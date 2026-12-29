@@ -205,8 +205,8 @@ void ggml_print_backtrace(void) {
 
     // fork: the debugger starts through posix_spawn, not fork(). fork() copies every DMA-pinned page of the process at once (Linux does not share pinned
     // anonymous pages copy-on-write), so a process with its weights pinned (cudaHostRegister: -nm, the expert pool) needs that much free RAM again just to
-    // print its stack: 4 GiB pinned cost the forked child 4.0 GiB (measured on PC1), and a crash with 90 GiB pinned (DeepSeek-V4.1, -nm 90) took 15 GiB in
-    // 8 s until the memory guard stopped it (2026-10-28); with 110 GiB pinned that is a frozen machine. posix_spawn runs the child in the parent's memory
+    // print its stack: 4 GiB pinned cost the forked child 4.0 GiB (measured on the two-card machine), and a crash with 90 GiB pinned (DeepSeek-V4.1, -nm 90) took 15 GiB in
+    // 8 s until the memory guard stopped it; with 110 GiB pinned that is a frozen machine. posix_spawn runs the child in the parent's memory
     // until it execs (vfork), so nothing is copied. The child is a shell that waits on the pipe until PR_SET_PTRACER allows it (the handshake below),
     // then becomes gdb, or lldb when there is no gdb; neither: the symbols as before.
     {
@@ -285,7 +285,7 @@ void ggml_print_backtrace(void) {
 }
 #elif defined(_WIN32)
 #include <dbghelp.h>
-// fork: Windows printed no stack at all ("uncaught exception: bad allocation" and nothing else, W10 2026-11-26): the frames as module+offset, with names
+// fork: Windows printed no stack at all ("uncaught exception: bad allocation" and nothing else, the 8 GB laptop): the frames as module+offset, with names
 // (and lines when a .pdb sits beside the DLL) from dbghelp, loaded at run time. The terminate handler runs before any unwind, so the throw site is on the stack.
 void ggml_print_backtrace(void) {
     if (getenv("GGML_NO_BACKTRACE")) {
@@ -388,7 +388,7 @@ void ggml_abort(const char * file, int line, const char * fmt, ...) {
 
     if (g_abort_callback) {
         g_abort_callback(message);
-        // fork: a callback replaces the print, and until 2026-12-24 the stack with it: no abort of a server left one in its log (its callback is common.cpp's
+        // fork: a callback replaces the print, and earlier the stack with it: no abort of a server left one in its log (its callback is common.cpp's
         // moe_auto_abort_cb), the bell's "a layer never rang" with GGML_BACKTRACE_ALL included (Hy4 on two cards: three aborts, no stack of the thread that hung)
         ggml_print_backtrace();
     } else {

@@ -1,6 +1,6 @@
 #pragma once
 // fork: the opening of the draft start check (server-context.cpp, spec_start_check_fork). A draft is judged where the server uses it, in an answer: the model is
-// asked through its own chat template to repeat the text. Read as plain text, a chat model would have written 3 of 15 words itself (Gemma 4 31B, 2026-12-23:
+// asked through its own chat template to repeat the text. Read as plain text, a chat model would have written 3 of 15 words itself (Gemma 4 31B:
 // 4 of 15 drafts right there, 69% accepted in its answers) and its draft was unloaded at every start.
 #include "chat.h"
 

@@ -1,5 +1,5 @@
 #pragma once
-// fork: one program for all (user 2026-12-29: "cant we have just one? sparky? and server is deduced via port switch?"). Options without a command in front:
+// fork: one program for all. Options without a command in front:
 // --port, --host and the options only a server has make it the server, anything else is the command line of llama-cli (chat, pictures, clips, speech by the model's files)
 #include <cstring>
 #include <string>

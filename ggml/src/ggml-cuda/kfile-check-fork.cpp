@@ -70,8 +70,8 @@ static int check(const fs::path & lib, const fs::path & dir) {
     auto say = [&](const std::string & m) { if (bad++ < 12) fprintf(stderr, "  %s\n", m.c_str()); };
     if (rev.empty() || b.find(rev) == std::string::npos) say("the library is not of the kernels' device code (kernels.idx rev " + rev + ")");
     // CUB's host dispatch refuses a device code version missing from the host's __CUDA_ARCH_LIST__ (invalid device function): the list, in
-    // CUB's namespace name (_V_300403_SM_750_800_..._), must hold every folder from its lowest entry up (a W10 build of 75-virtual had 750
-    // alone, every sm89 kernel file failed, 2026-12-18; sm70 lies below the list on purpose: its CUB kernels are CUDA 12's)
+    // CUB's namespace name (_V_300403_SM_750_800_..._), must hold every folder from its lowest entry up (an 8 GB laptop build of 75-virtual had 750
+    // alone, every sm89 kernel file failed; sm70 lies below the list on purpose: its CUB kernels are CUDA 12's)
     std::set<int> cub;
     for (size_t p = b.find("_V_"); p != std::string::npos; p = b.find("_V_", p + 3)) {   // <len>_V_<version>_SM_<arch>_<arch>... in a mangled name
         size_t d = p;

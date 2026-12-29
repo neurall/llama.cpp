@@ -12,7 +12,7 @@ struct plx_pass { uint32_t n = 0; double us = 0.0; std::vector<double> s; };   /
 // `done` tokens of the call. back_us_tok: once a call, per token of its largest pass (the weights its graph pushed off the card come back for the answer).
 // Lengths may differ along the prompt: attention that grows wants short passes up to its sparse gate or full window and the longest after it. The pass borders lie
 // on a grid of G steps, a multiple of the fewest passes that fit, so the plan with the fewest equal passes is always among those compared.
-// step: every border but the prompt's end is a multiple of it, the kernels' tiles (128 tokens; until 2026-12-26 a border lay anywhere: 3342 + 3342 + 4773 of 11457
+// step: every border but the prompt's end is a multiple of it, the kernels' tiles (128 tokens; earlier a border lay anywhere: 3342 + 3342 + 4773 of 11457
 // tokens). A largest pass off the step counts as the multiple below it, but a prompt that fits in one pass stays one, whatever its length. The last
 // pass is the rest and may be shorter than `least` where a pass costs nothing fixed (every real price holds a fixed part). 1: any border.
 template <class F>

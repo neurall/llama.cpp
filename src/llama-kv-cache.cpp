@@ -38,7 +38,7 @@ thread_local bool g_kv_no_tier_rot_fork = false;
 
 size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens);   // fork: the KV limit for a prompt ubatch (llama-moecache-fork.cpp; declared here, no header edit)
 // fork: a state restore (state_read_meta) asks find_slot for all its cells at once: it runs no prompt pass, so the pass cap above is not its limit. With it, the server's
-// prompt cache refused a 15486-token state on an 8 GB card ("a 15486-token pass ... is refused: its graph is sized 4388.6 MiB") and processed the prompt again (2026-11-29)
+// prompt cache refused a 15486-token state on an 8 GB card ("a 15486-token pass ... is refused: its graph is sized 4388.6 MiB") and processed the prompt again
 static thread_local bool g_kv_restoring = false;
 bool llama_moe_cache_kv_tail_grow_fork(ggml_backend_sched_t sched, uint32_t n);   // llama-moecache-fork.cpp: the zone holds n more cells (declared here, no header edit)
 
@@ -50,7 +50,7 @@ uint64_t llama_moe_cache_kv_backed_of_fork(const void * owner);   // fork: the s
 static std::atomic<uint32_t> g_kv_decode_pad_fork { [] { const char * e = getenv("LLAMA_KV_DECODE_PAD"); return e && atoi(e) == 0 ? 256u : 1024u; }() };
 void     llama_kv_decode_pad_set_fork(uint32_t pad) { g_kv_decode_pad_fork.store(pad); }
 uint32_t llama_kv_decode_pad_get_fork(void) { return g_kv_decode_pad_fork.load(std::memory_order_relaxed); }
-// --moe kv-whole-pads=0 (default 1): an answer call's zone and its read follow the zone's history, as before 2026-12-25 (kvz_answer_cells, llama-kvzone-fork.h)
+// --moe kv-whole-pads=0 (default 1): an answer call's zone and its read follow the zone's history, as before (kvz_answer_cells, llama-kvzone-fork.h)
 bool llama_kv_whole_pads_fork(void) { static const bool on = [] { const char * e = llama_moe_get_opt("kv-whole-pads"); return !e || atoi(e) != 0; }(); return on; }
 GGML_FORK_API void ggml_backend_sched_inputs_settle_fork(ggml_backend_sched_t sched);   // ggml-backend.cpp (bug-log 29)
 
@@ -164,7 +164,7 @@ std::string llama_moe_cache_kv_tail_why_fork(void * owner, size_t max_cell);   /
 // at row pos / ratio (set_rows with the indices of the compressor plan), not through find_slot / apply, so used_max_p1() stays 0. The pool sizes, moves and
 // pads the KV zone by the rows in use: with 0 it moved none of their rows when the zone moved (the rows written before stayed in blocks that went back to the
 // experts) and never zeroed the pad rows that their attention reads past the last row. DeepSeek 4.1 without -c, where its per-token compressed cache is the only
-// record that grows, read expert bytes as K (NaN) and produced token 0 for every token (2026-10-26). Such a cache's owner registers how many rows are in use;
+// record that grows, read expert bytes as K (NaN) and produced token 0 for every token. Such a cache's owner registers how many rows are in use;
 // the entry goes with the cache (tail_guard).
 // The owner also gives the tokens one row covers (ratio, 1 for a cache with a row per token). A compressed cache covers the whole context with fewer rows; a
 // sliding-window ring has fewer rows because it forgets. Only the ratio tells them apart: the pool lays a ring out at full size and grows a compressed cache with
@@ -178,7 +178,7 @@ void llama_kv_cache_tail_rows_fork(const void * kv, std::function<size_t()> fn, 
 }
 // fork: the tokens a record covers: its cells x ratio, at most the context it was made for. The compressed caches are padded to 256 cells, so cells x ratio
 // overshoots: ERNIE 5.5's ratio-128 cache at -c 4096 has 256 cells, "32768 tokens", and every plain record shorter than that was laid out as a fixed
-// sliding-window ring: no cell could grow, every request "Context size has been exceeded" (2026-11-29).
+// sliding-window ring: no cell could grow, every request "Context size has been exceeded".
 size_t llama_kv_cache_tail_tokens_fork(const void * kv, size_t cells) {   // declared where it is used (llama-moecache-fork.cpp), no header edit
     std::lock_guard<std::mutex> lk(g_tail_rows_mu);
     const auto it = g_tail_rows.find(kv);
@@ -249,7 +249,7 @@ llama_kv_cache::llama_kv_cache(
             if (offload && ggml_backend_dev_is_gpu(model.dev_layer(il))) { gpu_kv = true; break; }
         }
         const char * mt = llama_moe_get_opt("kv-msa-tail");   // MiniMax's block-sparse cache takes the growing record too (its gathers read cells by their own stride); --moe kv-msa-tail=0: the old fixed layout
-        const bool msa_ok = hparams.indexer_block_size == 0 || !(mt && atoi(mt) == 0);   // on by default since 2026-12-09 (bug 56: prompt 77.8 -> 115.6 i/s, decode equal)
+        const bool msa_ok = hparams.indexer_block_size == 0 || !(mt && atoi(mt) == 0);   // on by default now (bug 56: prompt 77.8 -> 115.6 i/s, decode equal)
         const bool can = tm && atoi(tm) != 0 && !other && n_stream == 1 && !v_trans && type_k == type_v && !share && offload && gpu_kv && msa_ok;
         if (kt && atoi(kt) != 0 && uc && !can) {
             const uint32_t user = (uint32_t) atoi(uc);
@@ -346,13 +346,13 @@ llama_kv_cache::llama_kv_cache(
     const char * o_kt_rev = llama_moe_get_opt("kv-tail");
     const bool   tail_req = o_kt_rev && atoi(o_kt_rev) != 0;
     const bool   tm_base = o_tm && atoi(o_tm) != 0 && !other && n_stream == 1 && !v_trans && type_k == type_v &&
-                           (type_k == GGML_TYPE_F16 || type_k == GGML_TYPE_BF16 || type_k == GGML_TYPE_F32 || type_k == GGML_TYPE_F8_E4M3 || ggml_is_quantized(type_k)) && !share;   // f8_e4m3: whole 1-byte elements (W10 Inkling -ctk/-ctv f8_e4m3 fell back to a KV buffer of its own, 16 GiB cudaMalloc on an 8 GB card)
+                           (type_k == GGML_TYPE_F16 || type_k == GGML_TYPE_BF16 || type_k == GGML_TYPE_F32 || type_k == GGML_TYPE_F8_E4M3 || ggml_is_quantized(type_k)) && !share;   // f8_e4m3: whole 1-byte elements (the 8 GB laptop Inkling -ctk/-ctv f8_e4m3 fell back to a KV buffer of its own, 16 GiB cudaMalloc on an 8 GB card)
     // kv-token-major=2 without the tail: cell c in row kv_size-1-c (reversed). The tail keeps forward rows (cell c is row c): its record sits in front of the
     // experts and grows toward them (fork/docs/kv-grow.md). A sparse-attention indexer (GLM5-Next, DeepSeek 3.2, Qwen4Exp) addresses its K rows by CELL number
-    // (k-pool gathers and scatters, mask columns): with reversed rows those reads were wrong and GLM answered '!!!!' (2026-10-17), so reversed rows are refused there.
+    // (k-pool gathers and scatters, mask columns): with reversed rows those reads were wrong and GLM answered '!!!!', so reversed rows are refused there.
     const bool   rev_req = tm_base && atoi(o_tm) == 2 && !tail_req;
     // MiniMax block-sparse attention (MSA, indexer_block_size > 0) reads K/V and its indexer keys through its own position<->cell maps: the token-major record's
-    // strided rows gave garbage from the first token (MiniMax M3.1 Flash 2026-12-01): the decode gather viewed several groups' heads of a cell as one row. The gather
+    // strided rows gave garbage from the first token (MiniMax M3.1 Flash): the decode gather viewed several groups' heads of a cell as one row. The gather
     // now takes whole cells and then each group's head (llama-msa-gather-fork.h, test-msa-gather-fork), so MSA takes the record too; --moe kv-msa-tail=0: the old layout
     const char * o_mt    = llama_moe_get_opt("kv-msa-tail");
     const bool   tm_on   = tm_base && !(rev_req && hparams.indexer_top_k > 0) && (hparams.indexer_block_size == 0 || !(o_mt && atoi(o_mt) == 0));
@@ -388,7 +388,7 @@ llama_kv_cache::llama_kv_cache(
     };
     // a layer whose KV lies in RAM keeps plain K and V tensors (unless the rows are reversed, which every layer of the cache must share): only the pool of a card needs rows side by
     // side. In RAM they cost cache: 8 layers of 4096 B are a stride of 32768 B, so all cells of a layer fall into the same few cache sets and every head reads them from RAM again
-    // (Bonsai 27B, 14k cells: 8.5 instead of 3.8 GB of RAM a token, attention 48 instead of 16 ms, 7.4 instead of 9.6 o/s, 2026-12-23)
+    // (Bonsai 27B, 14k cells: 8.5 instead of 3.8 GB of RAM a token, attention 48 instead of 16 ms, 7.4 instead of 9.6 o/s)
     const auto in_record = [&](ggml_backend_buffer_type_t buft) {
         ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft);
         return tm_on && (kv_rev || (dev && ggml_backend_dev_is_gpu(dev)));
@@ -1404,7 +1404,7 @@ llama_kv_cache::slot_info_vec_t llama_kv_cache::prepare(const std::vector<llama_
 
     // fork: a later pass of the call clears the positions below the ones it overwrites (apply_ubatch), cells of earlier calls too that no pass of this call takes: the
     // copies above do not hold them. Low placement of the ring (ring-low) met it with a first message shorter than the window and a long second one: the second did not
-    // see the first (Gemma 4, Inkling 2, MiMo V2, DeepSeek V4, 2026-12-27). The ring as a whole goes back
+    // see the first (Gemma 4, Inkling 2, MiMo V2, DeepSeek V4). The ring as a whole goes back
     std::vector<llama_kv_cells> ring_old;
     if (n_swa > 0 && ubatches.size() > 1) { ring_old = v_cells; }
 
@@ -1525,7 +1525,7 @@ bool llama_kv_cache::update(llama_context * lctx, bool do_shift, const stream_co
                 return updated;
             }
             // fork: --moe alias: this context's graphs live in the expert pool, the K-shift's too. The pool lends it the blocks it reaches before anything writes
-            // them, as process_ubatch does; without the lend the shift's tensors (an F32 copy of a layer's K when K is quantized) overwrote cached experts (audit 2026-11-10)
+            // them, as process_ubatch does; without the lend the shift's tensors (an F32 copy of a layer's K when K is quantized) overwrote cached experts (audit)
             if (!lctx->moe_alias_bufs.empty()) {
                 llama_moe_cache_alias_fork(sched, 1);
                 if (const char * why = llama_moe_cache_alias_err_fork()) {
@@ -1670,7 +1670,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
             head_cur = 0;
         }
         // fork, kv-tail: a sliding-window ring in the expert pool searches from cell 0, so the cells the window masked are taken again before the ring reaches
-        // new rows: it stays near the window plus a ubatch instead of filling all its cells (user 2026-12-04: the space is the experts' hit rate). need() below.
+        // new rows: it stays near the window plus a ubatch instead of filling all its cells (the space is the experts' hit rate). need() below.
         // Without the pool too (ring_low_fork): the answer reads fewer cells
         if ((kv_tail_on || ring_low_fork()) && n_swa > 0 && swa_type != LLAMA_SWA_TYPE_NONE) {
             head_cur = 0;
@@ -1796,7 +1796,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
 
     assert(res.s1 >= res.s0);
 
-    if (kv_tail_on) {   // the zone the pool laid out for this call must hold every cell it writes AND the padded rows the attention reads after them: refuse the slot here (the server retries with a smaller ubatch or answers with the reason), never write and abort in set_input_k_idxs (OLMoE 3500-token prompt, 1.0 GiB free: cell 2949, zone of 2962 cells, padded read 3072, 2026-10-18)
+    if (kv_tail_on) {   // the zone the pool laid out for this call must hold every cell it writes AND the padded rows the attention reads after them: refuse the slot here (the server retries with a smaller ubatch or answers with the reason), never write and abort in set_input_k_idxs (OLMoE 3500-token prompt, 1.0 GiB free: cell 2949, zone of 2962 cells, padded read 3072)
         size_t mx = 0;
         for (uint32_t s = 0; s < res.n_stream(); ++s) { for (uint32_t i = 0; i < res.size(); ++i) { mx = std::max<size_t>(mx, res.idxs[s][i]); } }
         if (!llama_moe_cache_kv_tail_covers_fork((void *) this, mx)) {
@@ -2869,7 +2869,7 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const 
         }
 
         // fork (layer-major): the attention half of every layer runs the same chunks over the same cells, so a chunk's mask is the same for all layers:
-        // filled once a chunk, copied for the other layers (W10 Qwen3.8 14k: 144 attention graphs spent 23.9 s before their compute, the mask 126 MB each)
+        // filled once a chunk, copied for the other layers (the 8 GB laptop Qwen3.8 14k: 144 attention graphs spent 23.9 s before their compute, the mask 126 MB each)
         int llama_lm_phase_fork();
         struct mask_memo { const void * kv; int64_t ne0, ne1, ne3; llama_pos p0, p1; uint32_t nt, k0; int type, causal; std::vector<int32_t> rows; std::vector<uint8_t> data; llama_pos hidden; };
         static std::vector<mask_memo> memo;
@@ -2917,7 +2917,7 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const 
             }
         }
 
-        if (lm) {   // shortcut: kept for the call (a few chunks, 126 MB each on W10); a call of many chunks keeps the last 8
+        if (lm) {   // shortcut: kept for the call (a few chunks, 126 MB each on the 8 GB laptop); a call of many chunks keeps the last 8
             if (memo.size() >= 8) { memo.erase(memo.begin()); }
             key.data.assign((const uint8_t *) dst->data, (const uint8_t *) dst->data + nb);
             memo.push_back(std::move(key));
@@ -3774,7 +3774,7 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
         } else {
             g_kv_restoring = true;
             // fork: the zone holds the restored cells before find_slot asks for them, as decode grows it before a call (a 15493-cell prompt cache met a zone of
-            // 4096 cells: "the zone does not cover cell 15492", the restore failed and the prompt ran again, 2026-11-29)
+            // 4096 cells: "the zone does not cover cell 15492", the restore failed and the prompt ran again)
             if (kv_tail_on) { llama_moe_cache_kv_tail_grow_fork(nullptr, cell_count); }
             sinfo = find_slot(ubatch, false);
             g_kv_restoring = false;
@@ -3926,7 +3926,7 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
 
     // For each layer, read the keys for each cell, one row is one cell, read as one contiguous block
     // fork: rows saved in another type than the record has now (the KV changed its tier between the save and the restore: a 15k-token prompt saved with
-    // Q4_0 keys, restored when the record was F16 again, "mismatched key type", the prompt ran again, 2026-11-29): read, through f32, into the record's type
+    // Q4_0 keys, restored when the record was F16 again, "mismatched key type", the prompt ran again): read, through f32, into the record's type
     auto read_conv = [&](ggml_tensor * t, ggml_type src, int64_t n_per_row, uint64_t size_row_ref) -> bool {
         const size_t srow = ggml_row_size(src, n_per_row), drow = ggml_row_size(t->type, n_per_row);
         const auto * tt = ggml_get_type_traits(src);
@@ -4432,7 +4432,7 @@ bool llama_moe_cache_kv_pool_bound_fork(const void * owner);
 uint32_t llama_kv_cache::get_size_reserve() const {
     if (const uint32_t o = g_kv_reserve_override.load()) { return std::min<uint32_t>(get_size(), o); }
     // whether THIS cache's context expects the pool (captured when the record was added), not the last context created: a DSpark draft created after the target
-    // turned the global flag off and the target's reserves took its full 1M-cell context (micro-batch 16384 -> 640, 2026-10-26)
+    // turned the global flag off and the target's reserves took its full 1M-cell context (micro-batch 16384 -> 640)
     return kv_tail_on && kv_tail_step > 0 && llama_moe_cache_kv_pool_bound_fork(this) ? std::min<uint32_t>(get_size(), kv_tail_step) : get_size();
 }
 uint32_t llama_kv_cache::kv_tail_cap(uint32_t n) const {

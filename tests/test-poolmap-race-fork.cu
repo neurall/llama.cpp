@@ -1,6 +1,6 @@
 // fork: the pool map's alloc kernel with a delay behind every barrier: some warps run on at once, others wait up to some thousand cycles. A shared value that is
 // read behind a barrier and written by a faster thread before a slow one has read it (a missing barrier) then goes wrong in every run. Without the delay
-// test-poolmap-cuda-fork saw it only while other programs used the card (red 37 times, green alone, 2026-12-26): four barriers were missing.
+// test-poolmap-cuda-fork saw it only while other programs used the card (red 37 times, green alone): four barriers were missing.
 // Compiled with the kernel's source, not against the library: the delay is in its barriers
 #include <cuda_runtime.h>
 #include <cub/cub.cuh>

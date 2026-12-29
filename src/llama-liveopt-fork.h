@@ -1,6 +1,6 @@
 #pragma once
-// fork: a --moe switch read once and kept, until the token debugger or the planner module changes a setting: then it is read again at its next use (user 2026-12-26: "we need live
-// token passes to work with changed params"). `const bool on = llama_live_opt([] { ... });` in place of `static const bool on = [] { ... }();`: each lambda is a type of its own, so
+// fork: a --moe switch read once and kept, until the token debugger or the planner module changes a setting: then it is read again at its next use.
+// `const bool on = llama_live_opt([] { ... });` in place of `static const bool on = [] { ... }();`: each lambda is a type of its own, so
 // each place keeps its own value. A server nobody changes reads each switch once, as before
 #include <atomic>
 #include <cstdint>

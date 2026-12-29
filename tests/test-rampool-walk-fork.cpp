@@ -1,6 +1,6 @@
 // Unit test of the RAM pool under a layer-by-layer prompt (ggml/src/ggml-rampool-fork.cpp). No GPU, no model: a file of L layers x 3 tensors x S slices, a pool of about
 // 45 % of them, and a prompt that walks the layers in order, each layer in 3 chunks of 8 stream entries, every chunk uploading the whole layer again (the card holds none
-// of it from chunk to chunk). Kimi K3.1 (2026-12-26, 507.9 GiB of slices, 220-227 GiB of pool): 422 to 817 GiB read a prompt where one read of every slice out of RAM is 280.
+// of it from chunk to chunk). Kimi K3.1 (507.9 GiB of slices, 220-227 GiB of pool): 422 to 817 GiB read a prompt where one read of every slice out of RAM is 280.
 // The calls are the engine's, in its order (llama-moecache-fork.cpp): lm_read_ahead at a layer's start; per chunk the reap of landed copies, cs_release_pool(0); per entry
 // cs_release_pool(1), cs_read_ahead, ggml_rampool_need_up_fork, use, and a hold per upload that lasts until the next graph's reap (ggml_rampool_async_src_fork takes the
 // same hold and stamp; it needs a card's events, so the test takes ggml_rampool_hold_fork).

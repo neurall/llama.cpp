@@ -13,7 +13,7 @@ static int g_fail = 0;
 int main() {
     ggml_init_params ip = { 64 * ggml_tensor_overhead(), nullptr, true };
     ggml_context * ctx = ggml_init(ip);
-    // Inkling 2 + DSpark draft on 2 cards (2026-11-26): a one-row view of a [4096 x 64] f32 tensor, its nb[1] taken from a parent whose rows are wider
+    // Inkling 2 + DSpark draft on 2 cards: a one-row view of a [4096 x 64] f32 tensor, its nb[1] taken from a parent whose rows are wider
     ggml_tensor * parent = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 8192, 64);
     ggml_tensor * one    = ggml_view_2d(ctx, parent, 4096, 1, parent->nb[1], 0);
     ggml_tensor * dst1   = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4096, 1);

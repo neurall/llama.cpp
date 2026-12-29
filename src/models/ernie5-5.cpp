@@ -639,7 +639,7 @@ llama_model_ernie5_5::graph::graph(const llm_graph_params & params) :
     if (lm_phase == 2) {
         const int il = lm_lo;
         GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
-        // --moe lm-split (user 2026-12-05): the FFN half over the cards, a token range each with its copies of the dense weights (hc mix and merge, norm,
+        // --moe lm-split: the FFN half over the cards, a token range each with its copies of the dense weights (hc mix and merge, norm,
         // routers, latent down / up, shared expert, dense-lead FFN); the routed experts for all tokens on the layer's home card, where the walk holds the layer
         if (llama_lm_split_fork() && ds_plan(64)) {
             ggml_tensor * h = lm_rows_input_fork(*this, hc_w);

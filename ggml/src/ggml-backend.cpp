@@ -71,8 +71,8 @@ const char * ggml_backend_buft_name(ggml_backend_buffer_type_t buft) {
 }
 
 // fork: --moe sim-vram=MB (GGML_SIM_VRAM_MB, test runs on a smaller card): every GPU reports MB MiB free from its first reading after the option is set
-// (common_hog takes it before any size is read) and less as memory is used, and a buffer past that fails as on the small card. Nothing is held (user 2026-11-11:
-// "fake free ram and vram in sim modes, no need to allocate them"). shortcut: cuBLAS workspaces and CUDA graphs are not refused past it, only buffers and the
+// (common_hog takes it before any size is read) and less as memory is used, and a buffer past that fails as on the small card. Nothing is held.
+// shortcut: cuBLAS workspaces and CUDA graphs are not refused past it, only buffers and the
 // CUDA memory pool (ggml-cuda.cu); upgrade if a sim row's real VRAM (runs.db vram_mib) goes past the simulated card.
 // GGML_SIM_SHARED (ggml-sim-fork.h): this process's own VRAM on the card, from NVML (Linux, NVIDIA); SIZE_MAX when unknown (the plain sim then)
 static size_t ggml_backend_sim_own_vram(ggml_backend_dev_t dev) {
@@ -86,7 +86,7 @@ static size_t ggml_backend_sim_own_vram(ggml_backend_dev_t dev) {
     static bool     tried  = false;
     if (!tried) {
         tried = true;
-        // the system copy second: LD_LIBRARY_PATH may name another driver's userspace (PC1 PERF_LD_EXTRA: 595 beside the 580 kernel, nvmlInit 18 = version mismatch)
+        // the system copy second: LD_LIBRARY_PATH may name another driver's userspace (the two-card machine PERF_LD_EXTRA: 595 beside the 580 kernel, nvmlInit 18 = version mismatch)
         const char * derr = nullptr;
         void * h = nullptr;
         int ir = -1;
@@ -163,7 +163,7 @@ static size_t ggml_backend_sim_vram_off(ggml_backend_dev_t dev, size_t free_now)
     return it->second;
 }
 
-// fork: VRAM guard (user 2026-11-14: "disable any non pool allocs ... so we can spot and fix them to use pool"). The MoE cache arms it once its block pool holds the
+// fork: VRAM guard. The MoE cache arms it once its block pool holds the
 // cards' VRAM (ggml_backend_vram_guard_fork): every later device buffer is named with its size, the first ones with their backtrace (mode 1), or aborts (mode 2).
 // The pool's own buffers are allocated before it is armed; host buffers (pinned or not) are not VRAM.
 static std::atomic<int>      g_vram_guard{0};
@@ -184,7 +184,7 @@ static void vram_guard_report(int mode, const char * what, size_t size) {
     if (mode >= 2) {
         GGML_ABORT("VRAM outside the block pool (--moe vram-guard=2)");
     }
-    if (n <= 16) {   // who allocated, in microseconds: ggml_print_backtrace attaches gdb, 0.35 s a call (6 s added to a K3 start, 2026-11-14)
+    if (n <= 16) {   // who allocated, in microseconds: ggml_print_backtrace attaches gdb, 0.35 s a call (6 s added to a K3 start)
 #if defined(__linux__) && defined(__GLIBC__)
         void * tr[12];
         backtrace_symbols_fd(tr, backtrace(tr, 12), 2);
@@ -205,8 +205,8 @@ static void vram_guard_check(ggml_backend_buffer_type_t buft, size_t size) {
     vram_guard_report(mode, ggml_backend_buft_name(buft), size);
 }
 
-// fork: the pool is open before the first weight is read (user 2026-12-25: "move pool creation up in time so loader can load to it no matter if joint device or
-// other"). From then on a device buffer is a part of its card's pool, whoever asks: the loader, a KV, the scheduler's graphs, a draft, the joint device for each of
+// fork: the pool is open before the first weight is read.
+// From then on a device buffer is a part of its card's pool, whoever asks: the loader, a KV, the scheduler's graphs, a draft, the joint device for each of
 // its cards. The pool's owner (src/llama-moecache-fork.cpp, llama_pool_open_fork) sets the three calls; without them nothing here changes.
 //   take: room in the pool of buft's card as a buffer: for a set of tensors (each gets its address) or, without tensors, for `size` bytes. NULL: that card has no open
 //         pool, the set is not one the pool places, or no free run is that long (said there)
@@ -221,7 +221,7 @@ static std::atomic<ggml_pool_left_t> g_pool_left{nullptr};
 GGML_FORK_API void ggml_backend_pool_calls_fork(ggml_pool_take_t take, ggml_pool_give_t give, ggml_pool_left_t left) { g_pool_give.store(give); g_pool_left.store(left); g_pool_take.store(take); }
 GGML_FORK_API size_t ggml_backend_pool_left_fork(ggml_backend_dev_t dev) { const ggml_pool_left_t f = g_pool_left.load(std::memory_order_relaxed); return f && dev ? f(dev) : 0; }
 
-// a backend's own device memory that no buffer type allocates (Vulkan's temporaries, ggml_vk_preallocate_buffers): before 2026-11-16 the guard never saw them
+// a backend's own device memory that no buffer type allocates (Vulkan's temporaries, ggml_vk_preallocate_buffers): before the guard never saw them
 GGML_FORK_API void ggml_backend_vram_guard_note_fork(const char * what, size_t size) {
     const int mode = g_vram_guard.load(std::memory_order_relaxed);
     if (mode > 0 && size > 0) {
@@ -229,15 +229,15 @@ GGML_FORK_API void ggml_backend_vram_guard_note_fork(const char * what, size_t s
     }
 }
 
-// fork: GGML_SIM_COMMIT_MB (tests, Linux): Windows' commit limit on this box, so W10's no-page-file failures reproduce on PC1 (user 2026-12-05: "fix on pc1 if
-// reproducible under same constraints"). Committed = the process's anonymous + shared RSS (pinned memory included) + every GPU's used VRAM (WDDM commits VRAM
+// fork: GGML_SIM_COMMIT_MB (tests, Linux): Windows' commit limit on this box, so the 8 GB laptop's no-page-file failures reproduce on the two-card machine.
+// Committed = the process's anonymous + shared RSS (pinned memory included) + every GPU's used VRAM (WDDM commits VRAM
 // allocations too). SIZE_MAX: no limit set, or not Linux. shortcut: RSS counts touched pages only (Windows commits at allocation); the allocation check below adds
 // the asked bytes, so a buffer is charged in full at its allocation.
 GGML_FORK_API size_t ggml_sim_commit_left_fork(void) {
     static const size_t lim = [] { const char * e = getenv("GGML_SIM_COMMIT_MB"); return e ? (size_t) strtoull(e, nullptr, 10) << 20 : SIZE_MAX; }();
     if (lim == SIZE_MAX) { return SIZE_MAX; }
 #if !defined(__linux__)
-    return SIZE_MAX;   // Linux-only emulation; the device registry is in ggml.dll, not ggml-base (W10 r1f_w10 link: undefined ggml_backend_dev_count)
+    return SIZE_MAX;   // Linux-only emulation; the device registry is in ggml.dll, not ggml-base (the 8 GB laptop r1f_w10 link: undefined ggml_backend_dev_count)
 #else
     size_t used = 0;
     if (FILE * f = fopen("/proc/self/status", "r")) {
@@ -266,12 +266,12 @@ GGML_FORK_API size_t ggml_sim_commit_left_fork(void) {
 }
 
 // fork: host memory refused (the commit limit, Windows or GGML_SIM_COMMIT_MB): the expert cache's RAM pool gives bytes back through this hook and the
-// allocation is tried once more. The pool grows into all the commit it is allowed; every later host buffer then failed (Ergo 8g 2026-12-06: the bell's
-// host chains, 63 MiB, "no memory for the host chains"; the cstream snapshots, 0.2 MiB, an assert; W10: an uncaught throw at the first decode)
+// allocation is tried once more. The pool grows into all the commit it is allowed; every later host buffer then failed (Ergo 8g: the bell's
+// host chains, 63 MiB, "no memory for the host chains"; the cstream snapshots, 0.2 MiB, an assert; the 8 GB laptop: an uncaught throw at the first decode)
 static size_t (*g_host_room_hook)(size_t) = nullptr;
 GGML_FORK_API void ggml_backend_host_room_hook_fork(size_t (*f)(size_t)) { g_host_room_hook = f; }
 // fork: pinned host memory a backend takes outside any buffer (the CUDA cross-card staging blocks, ggml_cuda_xstage_copy) asks the RAM pool for its bytes first:
-// a pin beside a pool sized to the RAM left drops the free RAM by the pin (Ergo two cards 2026-12-07: 13 staging blocks, 10 GiB outside the pool, the RAM guard
+// a pin beside a pool sized to the RAM left drops the free RAM by the pin (Ergo two cards: 13 staging blocks, 10 GiB outside the pool, the RAM guard
 // killed the run). The expert cache sets the hook (a shrink that keeps the blocks this graph and the one before read); 0 without a pool.
 static size_t (*g_host_pin_hook)(size_t) = nullptr;
 // fork: the server's stored prompts give RAM first, before any expert (server-slot-sched.cpp): asked for bytes, returns the bytes freed
@@ -284,7 +284,7 @@ GGML_FORK_API size_t ggml_backend_host_pin_ask_fork(size_t bytes) { return g_hos
 static size_t (*g_host_over_floor_hook)(void) = nullptr;
 GGML_FORK_API void   ggml_backend_host_over_floor_hook_fork(size_t (*f)(void)) { g_host_over_floor_hook = f; }
 // fork: cross-card staging counters (ggml-cuda's xstage copies; the backend is a module, the counters live here). Summed per request and printed by
-// the expert cache at the request's end under its debug log letter h; trace: one line per copy that crossed in pieces (user 2026-12-07: heavily changed
+// the expert cache at the request's end under its debug log letter h; trace: one line per copy that crossed in pieces (heavily changed
 // hot paths perf monitored, talkative in dbg mode)
 static std::atomic<uint64_t> g_xs_n{0}, g_xs_pieced{0}, g_xs_pieces{0}, g_xs_bytes{0}, g_xs_peer{0}, g_xs_us{0};
 static std::atomic<int> g_xs_trace{0};
@@ -1001,7 +1001,7 @@ static void ggml_backend_tensor_buft_groups(size_t n_tensors, cb_get_buffer && g
 
 // fork: how many entries from i on make one 2D transfer (same tensor and size, offsets and data offsets each a fixed stride apart), at least 1. The fallback of
 // get_n / set_n ran one transfer per entry unless the whole batch was one such run: the KV state's save in the token-major layout (one entry per cell, layer and
-// K/V) was ~1M blocking transfers for a 12k MiMo state on Vulkan, which has no get/set_tensor_n (2026-11-17, tests/test-vk-gappy-copy-fork.cpp).
+// K/V) was ~1M blocking transfers for a 12k MiMo state on Vulkan, which has no get/set_tensor_n (tests/test-vk-gappy-copy-fork.cpp).
 #include "ggml-run2d-fork.h"   // fork: ggml_backend_tensor_run_2d (tests/test-run2d-fork.cpp)
 
 // fork: the parts of a get_n batch that lie close together in one allocation, copied as one span each through a host landing buffer and spread to their places
@@ -1073,24 +1073,24 @@ static bool ggml_backend_tensor_spans_fork(bool set, struct ggml_tensor * const 
 
 // fork: the pool guard (--moe guard, registered by llama-moecache-fork.cpp). Writes into device memory that ggml makes on its own (tensor set, memset and copy,
 // CUDA's init_tensor padding clear, the matmuls' padding clear) pass through here first, so a write into bytes another owner holds right now is named where it
-// happens (2026-11-10: init_tensor zeroed row padding inside cached experts, which no check of ours could see). NULL: off, one pointer test per call.
+// happens (init_tensor zeroed row padding inside cached experts, which no check of ours could see). NULL: off, one pointer test per call.
 static void (*g_pool_access_fork)(const struct ggml_tensor * t, const void * ptr, size_t len, const char * op) = NULL;
 GGML_FORK_API void ggml_backend_fork_set_pool_access(void (*fn)(const struct ggml_tensor *, const void *, size_t, const char *)) { g_pool_access_fork = fn; }
 GGML_FORK_API void ggml_backend_fork_pool_access(const struct ggml_tensor * t, const void * ptr, size_t len, const char * op) {
     if (g_pool_access_fork != NULL && len > 0) { g_pool_access_fork(t, ptr, len, op); }
 }
 // fork: two handles over the same memory (a buffer and the gallocr twin copied from it share its context). The guard and the ledger place a tensor in a pool by
-// this, never by its address alone: every Vulkan buffer's addresses start at the same fake base (a compute buffer outside the pool read as the KV zone, 2026-11-16).
+// this, never by its address alone: every Vulkan buffer's addresses start at the same fake base (a compute buffer outside the pool read as the KV zone).
 GGML_FORK_API bool ggml_backend_buffer_same_memory_fork(ggml_backend_buffer_t a, ggml_backend_buffer_t b) {
     return a == b || (a != NULL && b != NULL && a->context != NULL && a->context == b->context && a->buft == b->buft);
 }
 
 // fork: a graph's own inputs (positions, masks, row indices, what the CPU computed), queued on the card's stream. A card has one queue for uploads, first in, first out,
 // and the cache's workers fill it with the next layers' experts: a copy of 50 KB stood behind 0.5 to 1.9 GB of them, both cards idle for 24 to 92 ms in front of every
-// sparse attention layer (GLM 5.3, 12k prompt, 2 x 3090, 2026-12-26). A backend whose cards can read host memory in a kernel registers that here (CUDA: as the copies
+// sparse attention layer (GLM 5.3, 12k prompt, 2 x 3090). A backend whose cards can read host memory in a kernel registers that here (CUDA: as the copies
 // between cards); false: this memory is not mapped for the card, the copy is queued as before. --moe inputs-direct=0: always the copy.
 // Both ways go through ggml_backend_tensor_set_queued: the bytes are read when the stream gets there, and a writer of the source waits for that only if the read is in the
-// hazard map. The driver's copy takes up to 64 KB at the call and hid a missing entry; the card's own read does not (7 models, wrong logits in the build's test, 2026-12-26)
+// hazard map. The driver's copy takes up to 64 KB at the call and hid a missing entry; the card's own read does not (7 models, wrong logits in the build's test)
 typedef bool (*ggml_backend_read_host_fn_t)(ggml_backend_t backend, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size);
 static ggml_backend_read_host_fn_t g_read_host_fn = NULL;
 static std::atomic<bool> g_inputs_direct{true};
@@ -1197,7 +1197,7 @@ void ggml_backend_tensor_get_2d_async(ggml_backend_t backend, const struct ggml_
 
 // fork: between _begin and _end the calling thread's ggml_backend_tensor_set calls of up to 64 KiB into device buffers are gathered and sent as one batch
 // (ggml_backend_tensor_set_n: one wait a buffer type, not one a tensor). A decode graph sets about 20 inputs, each a blocking transfer on CUDA: 116 us a
-// token on Qwen3.8 while the card waits for the graph (2026-11-19, LLAMA_STEP_TIME). The bytes are copied at the call: callers pass temporaries.
+// token on Qwen3.8 while the card waits for the graph (LLAMA_STEP_TIME). The bytes are copied at the call: callers pass temporaries.
 struct ggml_set_batch_fork {
     bool on = false;
     int  depth = 0;   // a batch opened inside a batch joins it: the outer end sends everything
@@ -1230,7 +1230,7 @@ void ggml_backend_tensor_set(struct ggml_tensor * tensor, const void * data, siz
     GGML_EV_SCOPE(GGML_EV_COPY, "set", (int64_t) size);
     GGML_ASSERT(tensor);
     ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
-    if (buf == NULL) {   // fork: name the input the scheduler never placed (Inkling DSpark probe decode, 2026-11-25)
+    if (buf == NULL) {   // fork: name the input the scheduler never placed (Inkling DSpark probe decode)
         GGML_LOG_ERROR("%s: tensor '%s' (%s, ne %lld x %lld) has no buffer, %zu bytes to set\n", __func__, tensor->name, ggml_op_desc(tensor),
                        (long long) tensor->ne[0], (long long) tensor->ne[1], size);
     }
@@ -1556,7 +1556,7 @@ enum ggml_status ggml_backend_graph_compute(ggml_backend_t backend, struct ggml_
     return err;
 }
 
-// fork: the preheat's dry calls (user 2026-12-16: "preheat exists just so we know what kernels to load"). While on, a GPU backend records its graph's kernels
+// fork: the preheat's dry calls. While on, a GPU backend records its graph's kernels
 // without running them (CUDA: a stream capture loads each kernel it records and is thrown away) and a CPU backend computes nothing, so no data moves and the
 // state after the preheat is the state before it. Set with the expert cache's preheat switch (llama_moe_preheat_quiet_fork); declared where used.
 static std::atomic<bool> g_backend_dry_fork{false};
@@ -1598,7 +1598,7 @@ ggml_backend_dev_t ggml_backend_get_device(ggml_backend_t backend) {
 // rows of a gappy view into a compact tensor of the same shape (fork; the layout of the token-major KV cache). The source's leading dims without a gap make one run,
 // the largest dim above them one 2D read (one submission on Vulkan, cudaMemcpy2D on CUDA), the dims left a loop; then one write of the whole destination. The
 // scheduler makes this copy where the backends cannot copy between themselves (Vulkan to another card): one transfer per row, a fence wait each, took MiMo V2.6's
-// K and V of an 11k prompt ~16 s per layer on two Vulkan cards (2026-11-17, tests/test-vk-gappy-copy-fork.cpp).
+// K and V of an 11k prompt ~16 s per layer on two Vulkan cards (tests/test-vk-gappy-copy-fork.cpp).
 static bool ggml_backend_tensor_copy_rows(const struct ggml_tensor * src, struct ggml_tensor * dst) {
     if (src->type != dst->type || !ggml_are_same_shape(src, dst) || src->nb[0] != dst->nb[0] || !ggml_is_contiguous(dst)) { return false; }
     size_t run = ggml_row_size(src->type, src->ne[0]);   // bytes of a row (whole blocks for a quantized type), then of the leading dims without a gap
@@ -1773,7 +1773,7 @@ static double ggml_backend_sched_pf_rate(ggml_backend_dev_t dev) {   // bytes pe
 // fork: bytes each card received from host memory for its expert matmuls (the staging fill's uploads, the range uploads of unstaged splits, the copy callback's
 // runs), for the dense split's pass statistics: the balance turns them into the card's upload time (bytes / its measured link rate), and the run display shows
 // stall = pass - compute - upload per card. Read and reset once per pass (ggml_backend_sched_upload_bytes_fork); any number of cards.
-// All of a card's link traffic the scheduler issues, by kind (user 2026-10-24: the x4 card received 6-7 GB/s in parts of a pass that has no expert on it;
+// All of a card's link traffic the scheduler issues, by kind (the x4 card received 6-7 GB/s in parts of a pass that has no expert on it;
 // what was it?): inputs from host memory (masks, positions, KV row indices: in_host), other cards' results (hand-offs, KV rows: in_card), its own results
 // sent to other cards (out_card). Read and reset with the expert uploads, once per pass (ggml_backend_sched_link_bytes_fork).
 struct sched_link_bytes { uint64_t up = 0, in_host = 0, in_card = 0, out_card = 0; };
@@ -1931,7 +1931,7 @@ int ggml_backend_sched_chain_stats(struct ggml_sched_chain_stat * out, int cap, 
 // nf / nl / ni / nn (debugging, GGML_SCHED_PASS_TRACE only): the names of the split's first and last op and of the first tensor it reads from another GPU, and its op
 // count, copied here because the graph is gone when the timeline is printed. They show what each split computes and what the next card waits for.
 struct ggml_sched_card_stamp { int backend_id; int moe; int xin; int upin; int64_t t0, tw, t1, ut0, ut1, up_host_us; int nn; char nf[40], nl[40], ni[40]; char ops[400]; };
-// Every upload from host memory into a card's compute stream (user 2026-10-24: "if any uploads happen to a card we must see them as upload time"): the
+// Every upload from host memory into a card's compute stream: the
 // user inputs (the attention mask and the KV row indices of a range: hundreds of MB at long context), expert ranges uploaded on the stream itself, the copy
 // callback's work. Stream stamps around each one of at least 1 MiB (an upload that blocks the host is timed on the host: up_host_us), each against the
 // split it feeds: they run in the gap in front of that split, and that much of the gap is the card's upload time, not a wait.
@@ -1940,11 +1940,11 @@ struct ggml_sched_up_stamp { int entry; int64_t t0, t1; };
 static struct ggml_sched_up_stamp g_up_buf[2][GGML_SCHED_MAX_UP_STAMPS];
 static int g_up_n[2] = { 0, 0 };
 static int g_cs_cur_set = -1, g_cs_cur_entry = -1;   // the measurement and the card stamp entry of the split whose inputs are being copied now
-// wait_dense_us / wait_moe_us: the card's idle time (2026-10-23, user: "collect each card's actual wait directly"): the gap between the end of its previous
+// wait_dense_us / wait_moe_us: the card's idle time: the gap between the end of its previous
 // split and the front stamp of a dense / an expert split, summed. The front stamp is queued behind the copies that bring the split's inputs from the other
 // cards, so the gap is the time the card sat idle for another card's result (plus that copy itself, plus any lag of the host issuing work); max_wait_us is
 // the longest single gap. Balanced cards wait only for the hand-off copies; a card that waits much more than the others is the one with too few tokens.
-// The same time by cause (user 2026-10-24: "stall is not stall", the x4 card's 13.9 s of 18 s were the expert card computing; every part measured, the
+// The same time by cause (the x4 card's 13.9 s of 18 s were the expert card computing; every part measured, the
 // parts add up to the pass): dense_us + moe_us are kernel time only (from tw, the wait for the staged experts left out); up_wait_us is the card waiting for
 // its expert uploads (t0 -> tw of a staged split, and the gap before a split whose experts are uploaded on the compute stream itself); xwait_us the gaps
 // before a split that reads another GPU's result (the card waits for that card, the hand-off copy included); host_us the other gaps (nothing queued: the
@@ -2065,7 +2065,7 @@ int ggml_backend_sched_card_stats(struct ggml_sched_card_stat * out, int cap, lo
     }
     // GGML_SCHED_PASS_TRACE=N (debugging, needs the pass statistics): the timeline of 36 consecutive splits from the middle of the first N big passes, one line per
     // split: which card ran it, dense or expert, whether it read another card's result, when it started and ended (ms from the pass's first split) and how long the card
-    // had been idle before it. It shows whether the cards run side by side or in turn, which the per-card totals cannot (user 2026-10-24: the expert card waited
+    // had been idle before it. It shows whether the cards run side by side or in turn, which the per-card totals cannot (the expert card waited
     // 29-36% of every pass for the helper whatever the shares).
     static int trace_left = -1;
     static long traced_gen = -1;
@@ -2095,7 +2095,7 @@ int ggml_backend_sched_card_stats(struct ggml_sched_card_stat * out, int cap, lo
         }
     }
     // GGML_SCHED_LAYER_TIME=1 (dev): each big pass's (5 s or more) expert kernel time per layer and card, from the layer number its splits' first op names carry
-    // ("ffn_moe_gate-40"): which layers grow between two arms (2026-12-18: Qwen4 14k with the MTP draft spent 8.3 s in expert kernels against 6.55 s without)
+    // ("ffn_moe_gate-40"): which layers grow between two arms (Qwen4 14k with the MTP draft spent 8.3 s in expert kernels against 6.55 s without)
     static const bool lt_on = getenv("GGML_SCHED_LAYER_TIME") != NULL;
     static long lt_gen = -1;
     if (lt_on && g_card_gen != lt_gen) {
@@ -2143,7 +2143,7 @@ void ggml_backend_set_split_callback(ggml_backend_split_cb_t cb, void * user_dat
 // behind the launch. Not by the launching thread behind the launch: a kernel that waits for the host holds its stream, a CUDA stream queues 1022 calls behind a
 // running kernel and the next call blocks until that kernel ends (fork/bench/launchblock.cu). A graph's first call is launched kernel by kernel (its CUDA graph
 // is captured from the second call on): Qwen3.8 UD-IQ4_XS, about 1500 kernels a card, stood in cuLaunchKernel behind the first rows kernel with a missing
-// pick, whose rows were to come once that launch had returned (2026-11-18; OLMoE's 500 kernels a card fitted the queue, so its rows never showed it).
+// pick, whose rows were to come once that launch had returned (OLMoE's 500 kernels a card fitted the queue, so its rows never showed it).
 // The thread sleeps between splits: it is woken before the launch, and the first bell rings only after the launch and the layer's attention.
 static ggml_backend_split_bell_cb_t g_split_bell_cb = NULL;
 static void *                       g_split_bell_ud = NULL;
@@ -2224,7 +2224,7 @@ GGML_FORK_API enum ggml_status ggml_backend_split_steps_fork(ggml_backend_t back
         // fork: the launch failed: the bells behind the point where it stopped never ring. What it had launched ends first (the bell thread serves
         // those layers meanwhile), then the bell thread is told to stop waiting. It waited its 10 s for layer 0 and aborted the process ("bell: a
         // layer never rang") where the caller was to grow CUDA's room and run the call again: the CUDA backend's guard for a kernel that loads on
-        // its first use had found 13 MiB free before a 4-token verify graph (Qwen3.8 Flash Next with its MTP draft at depth 3, 2026-11-28)
+        // its first use had found 13 MiB free before a 4-token verify graph (Qwen3.8 Flash Next with its MTP draft at depth 3)
         ggml_backend_synchronize(backend);
         g_bell_cancel_fork.store(1);
     }
@@ -2905,7 +2905,7 @@ static char causes[GGML_DEFAULT_GRAPH_SIZE*16 + GGML_SCHED_MAX_SPLITS_DEBUG*GGML
 // fork: a graph input as the scheduler must treat it: the tensor flagged GGML_TENSOR_FLAG_INPUT, or a view of one, through any chain of views. The dense split cuts
 // the attention mask and the KV row indices per card with views (ds_rows in llama-graph.cpp); the flag lives only on the original, so the checks that read the
 // flag alone took every slice for a computed tensor: its copy drained the destination card on the host (16 drains of ~240 ms in one 12k-token pass of
-// Qwen3.8-Flash-Next, 3.85 s of 8.2 s, 2026-10-24) while the one-card graph, reading the flagged tensor itself, never did. Every check of the flag goes through here.
+// Qwen3.8-Flash-Next, 3.85 s of 8.2 s) while the one-card graph, reading the flagged tensor itself, never did. Every check of the flag goes through here.
 // fork (bug-log 29, class: an async upload whose host source the caller rewrites): an async upload of an input from host memory was queued. The copy itself is in
 // the hazard map (ggml_backend_tensor_set_async); the scheduler keeps the range so the caller's next set of inputs, written through raw pointers, asks about it
 static void ggml_backend_sched_in_mark(ggml_backend_sched_t sched, const struct ggml_tensor * input) {
@@ -3011,7 +3011,7 @@ static int ggml_backend_sched_backend_id_from_cur(ggml_backend_sched_t sched, st
                     }
                 }
                 // fork: a norm, bias or scale in RAM is too small to choose a backend by: the operation runs where its neighbours do. The card's rule counts rows, one token's
-                // query has a row a head: each layer in RAM sent that multiplication to the card and took it back (3-6 % of an answer on an 8 GB card, 2026-12-29)
+                // query has a row a head: each layer in RAM sent that multiplication to the card and took it back (3-6 % of an answer on an 8 GB card)
                 if (sched->op_offload && src_backend_id == sched->n_backends - 1 && (tensor->op == GGML_OP_MUL || tensor->op == GGML_OP_ADD) && ggml_nelements(src) < ggml_nelements(tensor)) { return -1; }
                 // check if a backend with higher prio wants to offload the op
                 if (sched->op_offload && src_backend_id == sched->n_backends - 1 && ggml_backend_buffer_is_host(src->buffer)) {
@@ -3906,7 +3906,7 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
         // fork: the pipeline (n_copies > 1) re-plans a graph of a new shape without a sync when no buffer has to grow. Every write into a card's graph memory
         // is queued on that card's stream (user inputs too, see ggml_backend_sched_copy_input; a cross-card copy waits for its destination's stream), so the
         // tensors may move; only freeing memory a card still runs on needs the drain. Each prompt pass of a new length was a new shape: the sync held the
-        // cards in step, request 1 of Qwen4 16k on two cards ran ~5000 t/s a pass against ~7000 once the shapes had stored plans (2026-12-12).
+        // cards in step, request 1 of Qwen4 16k on two cards ran ~5000 t/s a pass against ~7000 once the shapes had stored plans.
         static const bool replan_nosync = !(getenv("GGML_SCHED_REPLAN_NOSYNC") && atoi(getenv("GGML_SCHED_REPLAN_NOSYNC")) == 0);   // 0: drain first (bug-log 65 bisect)
         if (sched->n_copies > 1 && replan_nosync) {
             ggml_gallocr_hold_grow_fork(1);
@@ -3966,7 +3966,7 @@ static struct sched_rd_ring * ggml_backend_sched_rd_ring(ggml_backend_sched_t sc
     }
     if (!R && sched->rd_n_rings < GGML_SCHED_MAX_PF_RINGS) {
         ggml_backend_buffer_type_t hb = ggml_backend_dev_host_buffer_type(dev);
-        // fewer chunks when the host is short (a commit limit: W10 without a page file, GGML_SIM_COMMIT_MB): 4 at least, so a batch read's 32 MiB in flight
+        // fewer chunks when the host is short (a commit limit: the 8 GB laptop without a page file, GGML_SIM_COMMIT_MB): 4 at least, so a batch read's 32 MiB in flight
         // never reaches the chunk being filled (Ergo 8g p1i: 512 MiB refused with 140 MiB of commit left, the copy then read the weight's no-access space)
         ggml_backend_buffer_t b = NULL;
         int nc = GGML_SCHED_RD_CHUNKS;
@@ -3999,7 +3999,7 @@ static int ggml_backend_sched_rd_slot(struct sched_rd_ring * R) {
 // in the pool as one copy), the rest and the bytes past the last whole expert from the file.
 // --moe side-reads=1: the file runs read side by side, packed into half the ring per round, the probe's reader count at a time. Off by default: on DeepSeek 12k it gave nothing
 // (424 / 456 t/s against 455 / 515; reads were 10 s of a 30 s pass, 23.6 GB in 6600 reads at 2.4 GB/s). Back for Kimi K3.1, whose 995-token pass is 80.8 s of reads in about 90 s:
-// 351 GB in 87557 runs of about 4 MB at 4.35 GB/s, one at a time, on a drive that gives 6.25 at queue depth 8 (2026-11-10).
+// 351 GB in 87557 runs of about 4 MB at 4.35 GB/s, one at a time, on a drive that gives 6.25 at queue depth 8.
 // --moe batch-reads: the ring chunks of one weight's read queue. Runs take ring places in the order the reader asks; a chunk's event goes in after the copies
 // of all its runs (the chunk the reader still fills waits until it moves on), so the chunk is taken again only when the card has read it.
 struct sched_rd_stream {
@@ -4243,7 +4243,7 @@ static void ggml_backend_sched_upload_weight_file(ggml_backend_sched_t sched, gg
 }
 
 // fork: the same upload for llama_context's copy callback (sched_copy_experts: the experts a chain or predicted pass uses that no card holds). It uploaded from
-// input->data, the file mapping where the experts stayed mapped (DeepSeek, --moe map-guard 2026-11-10: blk.0.ffn_gate_exps read through the mapping by cudaMemcpyAsync
+// input->data, the file mapping where the experts stayed mapped (DeepSeek, --moe map-guard: blk.0.ffn_gate_exps read through the mapping by cudaMemcpyAsync
 // in a 117-token decode chain call and in the stream with predicted staging; page cache next to the RAM pool and 3-5 MiB of readahead per page fault).
 GGML_FORK_API void ggml_backend_sched_upload_weight_fork(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy, size_t off, size_t n);
 void ggml_backend_sched_upload_weight_fork(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy, size_t off, size_t n) {
@@ -4311,7 +4311,7 @@ static size_t ggml_backend_sched_expert_pad(ggml_backend_sched_t sched, int back
 // one host wait for its event at the card's FIRST split of the graph. The event is recorded again behind every split, so the stock wait at the split that
 // copies a user input waited for this graph's own earlier splits on the card wherever that split was not the card's first: the host followed the card split
 // by split and the cards never overlapped (cache path, Qwen3.6 on two cards: inp_pos at the first full-attention layer, out_ids at the last layer; 18 waits
-// of ~490 ms in one 12k request, nsys 2026-11-26). Called before a split's input copies and before the copy-ahead of the next split.
+// of ~490 ms in one 12k request, nsys). Called before a split's input copies and before the copy-ahead of the next split.
 // blocking_write: the caller writes the card's memory from the host outside its stream order (a synchronous copy); after a re-plan without a drain that
 // write also waits for the graph before (bug-log 65). Writes queued on the card's stream need only the copy index's event (stream order does the rest).
 static void ggml_backend_sched_first_wait(ggml_backend_sched_t sched, int backend_id, bool blocking_write = false) {
@@ -4348,13 +4348,13 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
     // fork: a VIEW of a user input is a user input too. The dense split hands every card its slice of the attention mask and of the KV row indices (ds_rows in
     // llama-graph.cpp); a slice lives in the same host buffer, written before the graph, but has no flag of its own, so it took the generic path below, which for a
     // CPU source drains the destination card on the host: 16 drains of ~240 ms in one 12k-token split pass of Qwen3.8-Flash-Next (attn_inp_kq_mask, 3.85 s of an
-    // 8.2 s pass; nsys 2026-10-24: the scheduler thread 5.2 s in cudaStreamSynchronize). The scheduler stood still, neither card got new work: the cards of the
+    // 8.2 s pass; nsys: the scheduler thread 5.2 s in cudaStreamSynchronize). The scheduler stood still, neither card got new work: the cards of the
     // dense split ran in turn, the x4 card idle 75-80% of every pass. The one-card graph reads the whole mask (flagged) and never took that path.
     const bool user_input = ggml_backend_sched_is_user_input(input);
     // fork: a user input goes to a card ONCE per graph. Every split that reads it gets it as an input, and all of them on one card share the same copy
     // (tensor_copy: one per input, card and copy index; it stays allocated until its last reader). The host data does not change while the graph runs, and the
-    // first copy is ordered before the later readers on the card's stream, so the later copies only repeated the same bytes. Measured before (2026-10-24,
-    // Qwen3.8-Flash-Next 60k prompt, dense split x16 + x4): the attention mask rows went to each card once per attention layer, 12.5 times per pass, 24 GB per
+    // first copy is ordered before the later readers on the card's stream, so the later copies only repeated the same bytes. Measured before
+    // (Qwen3.8-Flash-Next 60k prompt, dense split x16 + x4): the attention mask rows went to each card once per attention layer, 12.5 times per pass, 24 GB per
     // pass into the x4 card at 63k cells (its 3.8 s upload wait of a 22.5 s pass) and the same 24 GB into the x16. Grows with tokens x cells.
     if (user_input && !g_in_done.insert(input_cpy).second) {
         return;
@@ -4370,7 +4370,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
         static const bool drain_in = getenv("GGML_SCHED_DRAIN") && atoi(getenv("GGML_SCHED_DRAIN")) == 1;
         // fork: with the pipeline (events, n_copies > 1) too. The stock synchronous copy below writes the copy index's slot from the host, outside the card's
         // stream order; that is safe only while every graph keeps one layout. A stored plan (ggml_gallocr_plan_load_fork) places a graph of a new shape without a
-        // sync, so the slot can hold tensors of the graph the card still runs: Qwen4 16k two cards, --moe pipe-stock=1, request 2 (2026-12-12): NaN logits or an
+        // sync, so the slot can hold tensors of the graph the card still runs: Qwen4 16k two cards, --moe pipe-stock=1, request 2: NaN logits or an
         // illegal address on CUDA1 at pass 2 (GGML_GALLOC_PLANS=0 passes). Queued on the card's stream, the write lands behind that graph.
         if (!drain_in && input->buffer && ggml_backend_buffer_is_host(input->buffer) &&
                 split_backend->iface.set_tensor_async != NULL && ggml_is_contiguous(input) && ggml_is_contiguous(input_cpy) &&
@@ -4434,7 +4434,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
     // fork: a whole weight in host memory is queued on the card's own stream too, on a scheduler without the expert cache's copy callback (the picture and sound
     // encoders, their weights wait in RAM): stream order puts it behind everything that may still read that memory, and a weight's host bytes never change. The
     // path below drains the card and copies on the host once per weight: 334 times a picture of Qwen4's encoder, 0.07 s against the 0.03 s of its 0.9 GB on the
-    // link (ten 2048x1536 pictures, 2026-12-27). GGML_SCHED_WEIGHT_ASYNC=0 restores it.
+    // link (ten 2048x1536 pictures). GGML_SCHED_WEIGHT_ASYNC=0 restores it.
     if (sched->callback_copy == NULL && ggml_backend_sched_is_host_weight(input) && split_backend->iface.set_tensor_async != NULL &&
             sched->events[split_backend_id][sched->cur_copy] == NULL && !ggml_moe_read_serves(input) && !(input->view_src && ggml_moe_read_serves(input->view_src)) &&
             ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_GPU && ggml_is_contiguous(input) && ggml_is_contiguous(input_cpy)) {
@@ -4530,7 +4530,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
     }
 
     // fork: a dense weight streamed from its file (the loader left it in the no-access space; the expert cache registered its file place, ggml_backend_set_moe_read_fn_fork):
-    // read from the file into the card's pinned ring and uploaded on the split's stream; nothing reads input->data (user 2026-12-05: dense beyond VRAM and RAM is seek-read)
+    // read from the file into the card's pinned ring and uploaded on the split's stream; nothing reads input->data (dense beyond VRAM and RAM is seek-read)
     // a view of a streamed weight, whole (K3.1: ggml_reshape_3d(ssm_a)) or a part, reads its base's file bytes
     size_t wsrc_offs;
     const struct ggml_tensor * wsrc = ggml_moe_read_base(input, &wsrc_offs);
@@ -4587,7 +4587,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
     // fork: a quantized tensor copied whole into this graph's memory (a dense weight one card reads from another card in a split graph) gets zeros behind it,
     // on the destination's stream before any matmul there reads past its last row (see ggml_backend_tensor_zero_tail_fork). The graph memory is not a COMPUTE
     // buffer any more (the compute alias places it in the expert pool, a WEIGHTS buffer), so the matmuls' own clear of a temporary tensor's padding is skipped.
-    // Measured 2026-10-18 (GGML_SCHED_NAN_CHECK=1): Qwen3.8-Flash-Next, dense split after a 40k prompt, CUDA0's copy of blk.5.ffn_down_shexp [640, 2560]
+    // Measured (GGML_SCHED_NAN_CHECK=1): Qwen3.8-Flash-Next, dense split after a 40k prompt, CUDA0's copy of blk.5.ffn_down_shexp [640, 2560]
     // IQ4_NL: NaN in the last element of every output row, then '!!!!'; the bytes behind the copy were what an expert upload or another tensor had left there.
     if (ggml_is_quantized(input_cpy->type) && ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_GPU) {
         ggml_backend_tensor_zero_tail_fork(split_backend, input_cpy);
@@ -4986,7 +4986,7 @@ static void ggml_backend_sched_slot_take(ggml_backend_sched_t sched, struct sche
 // GGML_SCHED_NAN_CHECK=1 (debug, slow): after every split of a big graph its card is drained and the float tensors the split leaves behind are read back: those
 // a later split reads (as a node input or as a copied input) and the split's last node. The others are skipped: their memory may already hold a later tensor of
 // the same split, of another type (read as floats, an id tensor looks like NaNs). The first tensor that holds a NaN is reported once per graph, for up to
-// GGML_SCHED_NAN_CHECK_REPORTS graphs (16; once per process before: the warm-up's report hid the request's NaN, NemoChonk MTP 2026-12-21):
+// GGML_SCHED_NAN_CHECK_REPORTS graphs (16; once per process before: the warm-up's report hid the request's NaN, NemoChonk MTP):
 // graph number, split, card, node, operation, name, shape, how many values are bad and where the first one sits, and for each of its inputs whether that input
 // holds bad values now. The drains change the timing: a fault that comes from two streams racing may not show.
 // how many graphs get a NaN report (each its first bad tensor): GGML_SCHED_NAN_CHECK_REPORTS, 16 by default
@@ -5102,7 +5102,7 @@ static int ggml_sched_nan_min_splits() {
 
 // GGML_SCHED_NAN_CHECK=2: the node launched last (scheduler, graph, split, card, node, operation, name, shape), printed when a CUDA error aborts the process.
 // Every node runs on its own and its card is drained after it, so an illegal memory access is reported at the drain right after the node that made it
-// (DSpark draft on DeepSeek 4.1, 2026-10-27: the error came 10-30 ms after the draft's graph with no node to name). The callback hands on to the one before.
+// (DSpark draft on DeepSeek 4.1: the error came 10-30 ms after the draft's graph with no node to name). The callback hands on to the one before.
 static char                  g_trace_last[512] = "none yet";
 static ggml_abort_callback_t g_trace_prev_abort = NULL;
 static void ggml_sched_trace_abort(const char * msg) {
@@ -5133,7 +5133,7 @@ static void ggml_sched_trace_note(ggml_backend_sched_t sched, int split_id, int 
 // smallest and largest value of an integer input (an expert id outside the tensor reads memory that is not an expert). One report per process.
 // GGML_SCHED_DUMP=DIR (with GGML_SCHED_NAN_CHECK=2): the output of every node run on its own, up to 1 MiB, of the first GGML_SCHED_DUMP_GRAPHS (default 6) graphs
 // that have such nodes, appended to DIR/<backend>-g<graph>.bin (per node: name[64], type int32, ne int64[4], bytes uint64, data). One prompt on two backends then
-// compares node by node (fork/node_dump_cmp.py): the first node that differs names the kernel or the input that went wrong (2026-11-16: the KV tail's decode on
+// compares node by node (fork/node_dump_cmp.py): the first node that differs names the kernel or the input that went wrong (the KV tail's decode on
 // Vulkan went wrong from layer 1 on while its stored rows matched CUDA's).
 static void ggml_sched_node_dump(ggml_backend_sched_t sched, int split_id, int j, long graph_no) {
     static const char * dir = getenv("GGML_SCHED_DUMP");
@@ -5345,7 +5345,7 @@ static bool ggml_sched_split_writes_state_fork(const struct ggml_cgraph * g) {
 
 // Test aid (test-llama-archs --token-ranges): what a card computes for another card and then keeps back behind its own attention. A piece of work (a split) is launched
 // whole and its small results are handed over when it has ended, so the other card's attention starts when this one's is over: GLM 5.3, 12k prompt, 372 instead of 262 ms
-// a sparse attention layer (2026-12-26); Qwen3.8 Flash-Next had the same (2026-10-24). A graph builder issues the other cards' ranges first (llama_dsplit_attn_order_fork).
+// a sparse attention layer; Qwen3.8 Flash-Next had the same. A graph builder issues the other cards' ranges first (llama_dsplit_attn_order_fork).
 // Counted where the other card has all it needs from this one and an attention still runs before it gets it, and where it has not waited for a later result of this one already
 static struct { std::atomic<bool> on{false}; int n = 0; std::string names; int64_t att[GGML_SCHED_MAX_BACKENDS] = {}; int64_t q = 0; } g_late;
 GGML_FORK_API void ggml_backend_sched_late_note_fork(bool on);
@@ -5474,7 +5474,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     // matmuls once per token range (one range per card), and the scheduler copies a host weight once per card, for the FIRST split that reads it; the later
     // ones read the same copy and do not list the weight among their inputs, so nothing stages or uploads it for them. The staging slot that fills the copy
     // must stay in place until the last of them has been launched: given back after the first, the later matmul read the copy's own memory in the graph
-    // buffer, which nothing had filled (NaN, '!!!!' answers: Qwen3.8-Flash-Next 12k and 60k, every run with split-pieces=1, 2026-10-24). The slot is then
+    // buffer, which nothing had filled (NaN, '!!!!' answers: Qwen3.8-Flash-Next 12k and 60k, every run with split-pieces=1). The slot is then
     // held across the splits in between (held_n: fire_ahead counts it as in flight, so the ring never hands it to another upload before it is released).
     std::unordered_map<const ggml_tensor *, int> cpy_last;
     std::unordered_map<int, std::vector<int>>    held_by;   // reader split -> the staged splits whose slots it releases at its launch
@@ -5521,7 +5521,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     std::vector<int32_t> late_hid;
     std::vector<uint8_t> late_used;
     int    pfs_pred_t = 0, pfs_late_t = 0;
-    // The time a ring has (user 2026-11-02): the nearest layer first, q1, a token's n picks, always, q2, the oversampling up to n x multiplier, as far as the time before that layer's matmuls
+    // The time a ring has: the nearest layer first, q1, a token's n picks, always, q2, the oversampling up to n x multiplier, as far as the time before that layer's matmuls
     // allows. What the time leaves goes to the layers behind it (pp-depth), which are ranked again at every step and mostly wrong from far: same 16 uploads per token, one look at l+1 found 93.9% of
     // the picks, looks at l+3 and l+2 alone 87.7 (Qwen 3.6, 21 requests). Each look adds n x multiplier experts that cost an upload, so a layer collects them as it comes closer. Time left = the last
     // layer's measured time, less what passed since it started, less what the ring still has to send (issued bytes over the link's rate).
@@ -5624,8 +5624,8 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         if (rate > 0.0) { pfu_free[ri] = std::max(pfu_free[ri], (double) ggml_time_us()) + bytes / rate; }
     };
     // What layer T stages for tensor `input` from its newest ranking, the one a nearer layer made knows better. held(id) = no upload (on the card, computed by another, already in the slot).
-    // q1, always: a token's first k1 ranks. q2, as far as cap_new allows: per token the next ranks that cost an upload, what the card holds takes no place, until the token sent k2 (user 2026-11-02:
-    // "skip and oversample 16 from next not yet in vram"; a link that cannot carry them sends fewer). Round by round, so the cap drops the worst ranks of all tokens. Returns the experts q1 sends.
+    // q1, always: a token's first k1 ranks. q2, as far as cap_new allows: per token the next ranks that cost an upload, what the card holds takes no place, until the token sent k2
+    // (a link that cannot carry them sends fewer). Round by round, so the cap drops the worst ranks of all tokens. Returns the experts q1 sends.
     // GGML_PRED_KM=m (default: GGML_PRED_K experts): k1 = m x (experts a token uses); GGML_PRED_KM2=m2: k2 = m2 x. GGML_PRED_BUDGET=b caps the staged count at b x (experts a token uses).
     const auto pred_pick = [&](int T, const ggml_tensor * input, int n_used, int64_t cap_new, auto && held, std::vector<uint8_t> & wanted) -> int64_t {
         static const double km  = getenv("GGML_PRED_KM")     ? atof(getenv("GGML_PRED_KM"))     : 0;
@@ -5826,7 +5826,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         // fork: two splits that read the same weight through the same copy tensor (the expert matmul of every token range of a dense split pass, --moe
         // split-pieces) are never staged at the same time. The copy's data pointer points at the slot from the fire to the split's launch, and a second fire in
         // between moved it under the first: that split ran on the other's slot while it was still being uploaded, the other on the unstaged buffer ('!!!!'
-        // answers, Qwen3.8-Flash-Next 60k, 2026-10-24). The later split is fired once the earlier one has launched (fire_ahead runs after every launch).
+        // answers, Qwen3.8-Flash-Next 60k). The later split is fired once the earlier one has launched (fire_ahead runs after every launch).
         for (int j = 0; j < target_id; ++j) {
             if (lookahead[j].redirected && lookahead[j].input_cpy == input_cpy) {
                 return;
@@ -5908,8 +5908,8 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         input_cpy->data   = pf_slot_data[ri][slot];
         // The slot rotates from graph to graph (ring cursor), so a reused graph's split may read its weights from another slot than at its capture. A new uid
         // makes the CUDA graph cache compare the split's nodes (the uid fast path compares nothing) and capture again when the address changed; a replay would
-        // otherwise read the slot of an earlier pass, which by now holds another layer's experts (the same kind of stale address as the scratch region of
-        // 2026-10-28). Prompt passes only: decode graphs stage nothing.
+        // otherwise read the slot of an earlier pass, which by now holds another layer's experts (the same kind of stale address as the scratch region of).
+        // Prompt passes only: decode graphs stage nothing.
         for (int j = target_id; j <= p.last_reader; j++) {   // the later splits that read the same copy too
             if (splits[j].backend_id == s->backend_id) { splits[j].graph.uid = ggml_graph_next_uid(); }
         }
@@ -5973,7 +5973,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                 for (int64_t id = p.lo; id < p.hi; ++id) { if (p.remote[id]) { wanted[id] = 0; } }
             }
             if ((n_res <= 0 || where_buf == NULL) && wanted.empty()) {
-                // a card's uploads run one after the other: a big weight in one piece held up the rows from the other card behind it for 4 ms, in every layer (FLUX.2 on two RTX 3090, 2026-12-28)
+                // a card's uploads run one after the other: a big weight in one piece held up the rows from the other card behind it for 4 ms, in every layer (FLUX.2 on two RTX 3090)
                 const size_t len = (size_t) (p.hi - p.lo)*esz + pad;
                 const size_t piece = dense_cross && dense && ggml_rampool_table_fork(input) == NULL && !ggml_moe_read_serves(input) ? (size_t) 4 << 20 : len;
                 for (size_t o = 0; o < len; o += piece) { ggml_backend_sched_upload_weight(sched, R->backend, input, input_cpy, off + o, std::min(piece, len - o)); }
@@ -6139,7 +6139,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     // card stamps (see ggml_sched_card_stat): the passes whose expert chains are measured, every split on a GPU
     static const bool card_stats = !(getenv("GGML_SCHED_CARD_STATS") && atoi(getenv("GGML_SCHED_CARD_STATS")) == 0);
     // A pass that streams into the cache's blocks (--moe staging=0) has no chain stamps: its expert splits start at the table read, not at a MUL_MAT_ID with an id
-    // range. Without card stamps the dense split's balance saw no pass at all: no balance line, the token shares stayed where they started (GLM 3.0 12k, 2026-11-12)
+    // range. Without card stamps the dense split's balance saw no pass at all: no balance line, the token shares stayed where they started (GLM 3.0 12k)
     bool cs_pass = false;
     // every multi-split pass of a prompt call while the caller asks for it (--moe pp-parts-all=1, ggml_backend_sched_card_stats_all): the planner's estimate
     // replay needs each pass's kernel times, also of the stream from RAM and of passes with every expert on the card
@@ -6222,10 +6222,10 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     std::vector<char> ahead_w_done(sched->n_splits, 0);   // the same for the host-weight inputs (expert copy callback), see below
     // fork: the bell thread's wait is deferred to the next split that needs it (one with bells: the thread serves one split at a time; one on the CPU: it may
     // use the host) or to the graph's end. With the wait right after the launch, the scheduler thread read no streamed dense weight while the bell of the
-    // layer before was served: W10 Ergo decode 12.2 s a token = 6.6 s of dense reads + the bells, one after the other. GGML_SCHED_BELL_DEFER=0: the old wait.
-    // Off by default: W10 r1zd Ergo decode 13.1 s a token with it against 11.7-12.0 without (bell 64 against 56 ms a layer): the dense reads and the bell's
+    // layer before was served: the 8 GB laptop Ergo decode 12.2 s a token = 6.6 s of dense reads + the bells, one after the other. GGML_SCHED_BELL_DEFER=0: the old wait.
+    // Off by default: the 8 GB laptop r1zd Ergo decode 13.1 s a token with it against 11.7-12.0 without (bell 64 against 56 ms a layer): the dense reads and the bell's
     // reads then share the drive, both slow down, and the scheduler still waits on the card at the read ring. GGML_SCHED_BELL_DEFER=1 turns it on.
-    // Measured per machine, live: W10 Ergo decode 13.1 s a token with it against 11.7-12.0 without (its drive shared by the two read streams); PC1 may differ
+    // Measured per machine, live: the 8 GB laptop Ergo decode 13.1 s a token with it against 11.7-12.0 without (its drive shared by the two read streams); the two-card machine may differ
     // (its drive is faster). So the decode graphs (bells, 300+ splits) try both, in turns, and keep the faster: after 2 graphs to settle, 6 of each alternating,
     // then the pick for 512 graphs and a new probe (the hit rate and the drive change). GGML_SCHED_BELL_DEFER=0/1 fixes it.
     static const int bell_defer_env = getenv("GGML_SCHED_BELL_DEFER") ? atoi(getenv("GGML_SCHED_BELL_DEFER")) : 0;   // the live probe (-1) only on request until a machine shows deferred winning
@@ -6278,7 +6278,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     // fork: the pipeline (n_copies > 1): every card's user inputs are queued on its stream before any split, so on a later card they run behind that card's
     // previous graph, not behind its wait for this graph's activations from the card before. The next graph's input writes wait for these uploads
     // (ggml_backend_sched_inputs_settle_fork); queued at the split they waited for the first card to finish this graph, and the host fed that card nothing
-    // meanwhile: Qwen4 16k two cards, passes of 4096, ~190 ms a pass with the first card idle (CUPTI, 2026-12-12)
+    // meanwhile: Qwen4 16k two cards, passes of 4096, ~190 ms a pass with the first card idle (CUPTI)
     if (sched->n_copies > 1) {
         std::vector<ggml_backend_t> d2h_up;
         for (int j = 0; j < sched->n_splits; j++) {
@@ -7062,7 +7062,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
 // fork: memory committed on first touch (Windows). Graph bookkeeping is sized for the worst case of a node budget (the graph results' meta buffers, the
 // scheduler's split context and id arrays: max_nodes x ~400 B, 2.6M nodes at a 16384-token micro-batch with the expert cache's chain term) and a graph
 // touches a small part of it. Linux overcommits untouched malloc; Windows charges the whole size to the commit at once, and without a page file the
-// commit is the RAM: W10 Qwen4 (12-06) lost 3.7 GiB of commit, working set +0.03 GiB, at its first prompt reserve, and the RAM pool stopped at 6.5 of
+// commit is the RAM: the 8 GB laptop Qwen4 lost 3.7 GiB of commit, working set +0.03 GiB, at its first prompt reserve, and the RAM pool stopped at 6.5 of
 // the 11.7 GiB its experts need (25-29 o/s against 35-38 with a page file). Here the range is only reserved; a vectored exception handler commits the
 // touched pages (zero-filled, as calloc) when the first access faults. Elsewhere: calloc. Pairs with ggml_lazy_free_fork.
 #if defined(__linux__)
@@ -7150,7 +7150,7 @@ GGML_FORK_API void ggml_lazy_free_fork(void * p) {
 }
 
 // fork: the pass measurements above name backends, and a context frees its backends right after its schedulers: the ones that name this scheduler's are forgotten. Read
-// after the free they crashed the first prompt call of the next model in the process (test-llama-archs --token-ranges, 2026-12-25)
+// after the free they crashed the first prompt call of the next model in the process (test-llama-archs --token-ranges)
 static void ggml_backend_sched_stats_forget(ggml_backend_sched_t sched) {
     const auto mine = [&](ggml_backend_t b) { return b != NULL && std::find(sched->backends, sched->backends + sched->n_backends, b) != sched->backends + sched->n_backends; };
     std::lock_guard<std::mutex> lk(g_chain_mu);
@@ -7283,7 +7283,7 @@ size_t ggml_backend_sched_prefetch_slot_bytes_dev(ggml_backend_sched_t sched, gg
 // Declared where it is used (llama-moecache-fork.cpp): the public header stays as it is.
 // The values are kept per split until the scheduler splits again: a split keeps its nodes, inputs and their shapes until then, and every split gets a new uid
 // each time (ggml_graph_next_uid, the rule the CUDA graph cache relies on too). A reused graph (every decode step after the first) then costs no call: the
-// DeepSeek 4.1 decode step asks ~1000 nodes on two cards, 0.37 ms per step (2026-10-27). So fn(user, ...) must depend on the nodes and on dev only.
+// DeepSeek 4.1 decode step asks ~1000 nodes on two cards, 0.37 ms per step. So fn(user, ...) must depend on the nodes and on dev only.
 GGML_API size_t ggml_backend_sched_node_max_dev(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t (*fn)(void * user, struct ggml_tensor * const * nodes, int n),
         size_t (*copy_fn)(ggml_backend_t src_backend, ggml_backend_t dst_backend, const struct ggml_tensor * src, const struct ggml_tensor * dst), void * user);
 size_t ggml_backend_sched_node_max_dev(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t (*fn)(void * user, struct ggml_tensor * const * nodes, int n),
@@ -7439,7 +7439,7 @@ void ggml_backend_sched_reserve_size(ggml_backend_sched_t sched, struct ggml_cgr
 }
 
 // fork: the same for a graph whose builder placed nodes on backends (ggml_backend_sched_set_tensor_backend). The reset above forgets those places: token rows over two cards were measured
-// as if one card computed them all, found no room when they were laid out, and the run went on with one card (2026-12-27). The caller resets before it builds
+// as if one card computed them all, found no room when they were laid out, and the run went on with one card. The caller resets before it builds
 extern "C" GGML_API void ggml_backend_sched_reserve_size_placed_fork(ggml_backend_sched_t sched, struct ggml_cgraph * measure_graph, size_t * sizes);
 void ggml_backend_sched_reserve_size_placed_fork(ggml_backend_sched_t sched, struct ggml_cgraph * measure_graph, size_t * sizes) {
     ggml_backend_sched_reserve_size_impl(sched, measure_graph, sizes, false);
@@ -7648,7 +7648,7 @@ enum ggml_status ggml_backend_sched_graph_compute_async(ggml_backend_sched_t sch
         const int64_t n_rot = rp.n_rot;
         static std::atomic<int> n_bad{0};
         if (!rp.ok() && n_bad.fetch_add(1) < 4) {   // logged, not fatal: run.py fails the row on this line (ENGINE_CHECK) and the answer and perplexity judge
-            // the output; the check once aborted a right graph it did not model (Inkling 2 query blocks, 2026-12-19)
+            // the output; the check once aborted a right graph it did not model (Inkling 2 query blocks)
             GGML_LOG_ERROR("rotation trace: graph %llu: %lld K-only attentions (%lld unpaired, %lld turned back after a matmul), %lld of %lld cache writes and "
                     "%lld of %lld cache reads disagree with how the cache stores its rows:\n%s", (unsigned long long) (n_graphs.load() + 1), (long long) rp.n_konly,
                     (long long) rp.n_unpaired, (long long) rp.n_mm_between, (long long) rp.n_bad_write, (long long) rp.n_writes, (long long) rp.n_bad_read,
@@ -7806,7 +7806,7 @@ enum ggml_status ggml_backend_tensor_alloc(ggml_backend_buffer_t buffer, struct 
     GGML_ASSERT(tensor->view_src == NULL);
     GGML_ASSERT(addr >= ggml_backend_buffer_get_base(buffer));
     if (!ggml_backend_buffer_is_meta(buffer) && (char *) addr + ggml_backend_buffer_get_alloc_size(buffer, tensor) > (char *) ggml_backend_buffer_get_base(buffer) + ggml_backend_buffer_get_size(buffer)) {
-        // fork: name what is placed past the end (layer-major FFN half on W10, 2026-12-02)
+        // fork: name what is placed past the end (layer-major FFN half on the 8 GB laptop)
         GGML_LOG_ERROR("%s: tensor '%s' (op %s, %zu bytes) at offset %zu of buffer %s (%zu bytes): ends %zu bytes past it\n", __func__, tensor->name, ggml_op_name(tensor->op),
             ggml_backend_buffer_get_alloc_size(buffer, tensor), (size_t) ((char *) addr - (char *) ggml_backend_buffer_get_base(buffer)), ggml_backend_buffer_name(buffer),
             ggml_backend_buffer_get_size(buffer), (size_t) ((char *) addr + ggml_backend_buffer_get_alloc_size(buffer, tensor) - (char *) ggml_backend_buffer_get_base(buffer)) - ggml_backend_buffer_get_size(buffer));
@@ -7833,7 +7833,7 @@ static struct ggml_tensor * graph_copy_dup_tensor(struct ggml_hash_set hash_set,
 
     struct ggml_tensor * dst = ggml_dup_tensor_layout(src->data && !src->view_src ? ctx_allocated : ctx_unallocated, src);
     // fork: ggml_dup_tensor_layout gathers a gappy tensor (the scheduler's copies between cards). This copy keeps the source's memory layout: a view shares its parent's bytes, and
-    // without its strides the unit tests' CPU reference read a stridden id view as contiguous (360 false failures of MUL_MAT_ID with n_used < n_mats, 2026-11-02).
+    // without its strides the unit tests' CPU reference read a stridden id view as contiguous (360 false failures of MUL_MAT_ID with n_used < n_mats).
     for (int i = 0; i < GGML_MAX_DIMS; i++) {
         dst->nb[i] = src->nb[i];
     }

@@ -2,15 +2,12 @@
 // One learned cost model per prompt path (fork/docs/rampool.md, "Robust planner design"): recursive least squares with its own covariance.
 // Shared by the dense split planner (llama-dsplit-fork.cpp: the split pass, the copy fill) and the moe-cache's one-card paths (llama-moecache-fork.cpp):
 // both sides of a pick are the same estimator, so neither can be overruled by a differently built number (faults A-G of the design).
-//
 // A call's time is linear in measured features, t = th . phi, phi = (1, tokens, tokens x cells, the path's calculated upload in us) - or (fill estimate)
 // for the copy fill. No tuned constant: the prior is the planner's own calculation with an uncertainty as large as itself, and every later number is a
 // measurement weighted by the covariance it earned. Internal header (static inline, no public API).
-//
 // Errors are relative: each sample is weighted by 1 / its own time (phi / y against 1), so a 4-token call and a 10k-token call teach alike. Replayed over
-// every prompt call in runs.db (975 calls, 240 runs, 2026-11-07), absolute least squares let the big calls own the fit and missed the small ones by
+// every prompt call in runs.db (975 calls, 240 runs), absolute least squares let the big calls own the fit and missed the small ones by
 // 100-2000% (decode chain median 101%); relative weighting: decode chain 21%, stream 21%, prompt chain 5%, dense 4%, predictions 7% (leave-one-out medians).
-//
 //   u = phi / y;  e = 1 - th.u;  q = u' P u;  g = P u / (1 + q);  th += g e;  P -= g u' P
 //   s2  running mean of e^2 / (1 + q)        (the relative residual variance; the prior s2_0 = RLS_S2_0, the measured repeat noise, counts as sample 0)
 //   NIS = e^2 / (s2 (1 + q))                 (1 on average when the model is right)
@@ -29,7 +26,7 @@
 //   RLS_SPLIT_ONE_RATIO  the split's mean before it ran once on this build (then its own RLS)
 //   th0 / P0             each path's coefficients from the measured rates (moe-cache, split plan), +- their own size
 //   fill coefficient 1   the planner's fill estimate, +- itself, until the first fill
-// The prior relative noise of a pass time: the repeat spread measured on the logs, not a tuning. 2026-11-07, GLM 3.5 12k x16+x4, 63 calls of 17 starts
+// The prior relative noise of a pass time: the repeat spread measured on the logs, not a tuning., GLM 3.5 12k x16+x4, 63 calls of 17 starts
 // (up9_merged2 .. rampool10), the same arm, call size and request state: pooled relative MAD 0.030, sd 0.045 (tests/test-planner-replay-fork.cpp). With
 // s2_0 = 1 (rampool10) one sample left a path +- 70% wide and a 25% faster split lost the warm 10400-token call to a draw (row 23769, pp 600 -> 497).
 static constexpr double RLS_S2_0 = 0.045 * 0.045;
@@ -44,7 +41,7 @@ struct dsf_rls {
     int    n = 0;           // samples (restarts at k + 1 on drift)
     bool det() const { return n >= k + 1; }   // identifiable: at least k + 1 samples since the last restart
     // R4: stored for the next process whenever it has a sample - not only once determined and quiet. A request gives a path 1-3 samples, so no
-    // one-card path ever reached n >= k + 1 (moe-state.ini 2026-11-07 held dsf.rls.split/fill only), and dropping a posterior after a surprise left
+    // one-card path ever reached n >= k + 1 (moe-state.ini held dsf.rls.split/fill only), and dropping a posterior after a surprise left
     // the other side's carried posterior unopposed (replay, carried state: 80 of 1700 picks lost up to 31%). The stored diag(P) carries the doubt.
     bool storable() const { return n >= 1; }
 };
@@ -214,7 +211,7 @@ static inline int rls_argmin(const double * v, const bool * ok, int n) {
 static inline int rls_split_choice(double g_this, double g_pos, double fill) { return g_this > 0.0 && g_pos > fill ? 1 : 0; }
 
 // The split's prior before it ever ran on this build: the one-card mean of the same pass x the split/one time ratio measured across models
-// (fork/bench planner dataset 2026-11-07, x16+x4, 32 sizes of DeepSeek, GLM 3.0/3.5, MiMo, Qwen3.6/3.8 with both arms measured: median 0.96, robust
+// (fork/bench planner dataset, x16+x4, 32 sizes of DeepSeek, GLM 3.0/3.5, MiMo, Qwen3.6/3.8 with both arms measured: median 0.96, robust
 // sd(log) 0.36). The plan's own split time (t_raw_ms) was 1.8x high on GLM 3.5 (2034 us per token against 1135 measured) and kept the split from ever
 // being tried; the release's working rule was the same idea (the plan trusted for the ratio, the size from one card measured: rule 41b).
 static constexpr double RLS_SPLIT_ONE_RATIO = 0.96, RLS_SPLIT_ONE_SDLOG = 0.36;
@@ -229,22 +226,22 @@ static inline double rls_ei(double mu, double var, double b) {
     const double sd = std::sqrt(std::fmax(0.0, var));
     if (sd <= 0.0) { return std::fmax(0.0, b - mu); }
     const double z = (b - mu) / sd;
-    // a pass cannot take less than 0, so the gain over the best arm b is at most b: an arm with a wild posterior (MiMo 64k, 2026-11-08: one card
+    // a pass cannot take less than 0, so the gain over the best arm b is at most b: an arm with a wild posterior (MiMo 64k: one card
     // 1170 s against the split's 19.7 s, variance in the thousands) otherwise wins a trial through its variance alone
     return std::min(std::fmax(0.0, b), (b - mu) * rls_ncdf(z) + sd * std::exp(-0.5 * z * z) / std::sqrt(2.0 * 3.141592653589793));
 }
 // Known here: the model's parameter uncertainty at this phi is no larger than the noise (phi' P phi <= mu^2, i.e. var <= 2 s2 mu^2): the arm ran at
 // comparable features. A measured arm extrapolated far from where it ran is not known here (the split measured at 10k says little at 2k).
-// Two samples at least (user 2026-11-08: "decisions on such noisy data? sample 2-3 times to denoise"): MiMo 64k warm let ONE sample of the decode chain
+// Two samples at least: MiMo 64k warm let ONE sample of the decode chain
 // (a 137x miss of its calculation) stand as that arm's mean and posterior, and the next calls priced from it.
 static inline bool rls_known(const dsf_rls & r, double mu, double var) { return r.n > 1 && var <= 2.0 * r.s2 * mu * mu; }
 
 // The arms that never ran (n_samples 0) priced by what a prior missed by where one ran at this size (cal = took / its prior's estimate; 0: none yet): the
-// priors share their inputs (SSD rate, resident bytes, link rates), so one measured miss is every prior's (user 2026-11-15: "planner shall calculate it").
+// priors share their inputs (SSD rate, resident bytes, link rates), so one measured miss is every prior's.
 // K3 1k prompt: the stream's k x1 arm estimated 45.9 s on its prior and took 70.4 s; only its own model learned it, the untried arms kept the same 35%-low
 // prior (71.6 s against its 95.2 s at the next call) and layer parallel won the next call: 77.4 s.
 // built (optional): the compute per token each arm's prior was built from, cal_built the one the prior that missed had. An arm built again since from a measured
-// compute is not priced by the old miss: that miss was the guess's, the measurement replaced it (GLM 12k on one Vulkan card, 2026-11-17: layer parallel's prior
+// compute is not priced by the old miss: that miss was the guess's, the measurement replaced it (GLM 12k on one Vulkan card: layer parallel's prior
 // at a guessed 12 ms a token missed x0.19, the stream rebuilt at the measured 2.3 ms got x0.19 on top: planned 6.1 s, took 29.3, request 2 left the faster path)
 static inline void rls_prior_cal(double * mu, double * var, const int * n_samples, int n, double cal, const double * built = nullptr, double cal_built = 0.0) {
     if (!(cal > 0.0)) { return; }
@@ -253,7 +250,7 @@ static inline void rls_prior_cal(double * mu, double * var, const int * n_sample
 
 // The arms built again since (the miss above does not price them) against the arm that did run: its prior by today's formula and inputs (ran_prior) misses its measured time
 // (ran_took) too, and the same miss is in theirs. 3 % on top: two arms priced alike are a tie, and the one that ran is known. fresh[i]: the arm rests on that formula alone.
-// GLM 5.3 on 8 GB, request 2 (2026-12-23): layer parallel ran in 18.9 s, its formula says 16.2 s now, the mix never ran and was priced 16.2 s by it: the mix ran, 24.2 s
+// GLM 5.3 on 8 GB, request 2: layer parallel ran in 18.9 s, its formula says 16.2 s now, the mix never ran and was priced 16.2 s by it: the mix ran, 24.2 s
 static inline void rls_prior_anchor(double * mu, double * var, const bool * fresh, int n, double ran_took, double ran_prior) {
     if (!(ran_took > 0.0) || !(ran_prior > 0.0)) { return; }
     const double r = 1.03 * ran_took / ran_prior;
@@ -289,14 +286,14 @@ static inline int rls_voi_pick(const double * mu, const double * var, const bool
 }
 
 // One card against the split for the passes left of a call: the split planner's pick (dsf_plan, llama-dsplit-fork.cpp) and the replay gate's
-// (tests/test-planner-replay-fork.cpp), one code (user 2026-11-15: "make picking one or 2 gpus unit test ... picks correctly").
+// (tests/test-planner-replay-fork.cpp), one code.
 // Per pass: its tokens T, the link-bound expert upload U (us), the one-card estimate (the moe-cache's pick, or the split planner's own one-card model where
 // that is narrower; kn1 known here, n1 its samples) and the split model's prediction (unused while the split never ran). Per call: the bench's one-card
 // compute, the split / one ratio, the split's model (rls_known), the fill owed and how often a one-pass call of this size came before in this process.
 struct dsf_arm_pass { double T = 0.0, U = 0.0, mu1 = 0.0, v1 = 0.0, mu2 = 0.0, v2 = 0.0; bool kn1 = false; int n1 = 0;
                       double m1 = 0.0, m2 = 0.0; int nm1 = 0, nm2 = 0; };   // m1, m2: the pass's time from the passes measured at this size (us), nm1, nm2 their count; 0: none
-// two cards only when they beat one card by more than min_win of its time (user 2026-12-21: "if 2 cards vs 1 not faster than 3% pick 1 card as 2nd card
-// can be utilized better by other model or save power"). A trial of the split still runs: it is how the split's time gets known
+// two cards only when they beat one card by more than min_win of its time.
+// A trial of the split still runs: it is how the split's time gets known
 static inline bool rls_split_wins(double t_one, double t_split, double min_win) { return t_split < (1.0 - min_win) * t_one; }
 
 struct dsf_call {
@@ -322,9 +319,9 @@ struct dsf_pick_out {
 };
 // The split prior's compute ratio (split / one card) from the plan's bench: at most 1 (rule 41b: trusted for the ratio, never for the size; -1: no plan).
 // Where the hand-offs block (the start's copy probe, dsplit_xcopy_probe) the plan prices what they cost, their bytes and the expert uploads they hold back
-// (dsxn_layer_us), and a ratio above 1 is a measured cost, not a model error: it stands (user 2026-11-17: "there will be no second chance on same prompt. the
-// first planner choice must be best one"; GLM 12k on two Vulkan cards: capped at 1 the split was tried on request 1, 31.6 s against one card's 26.5)
-// Without a token-range graph (DeepSeek 4.1, 2026-11-25) the split runs every layer's dense part on one card: ratio 1, whatever the plan modelled (it said 0.56)
+// (dsxn_layer_us), and a ratio above 1 is a measured cost, not a model error: it stands
+// (GLM 12k on two Vulkan cards: capped at 1 the split was tried on request 1, 31.6 s against one card's 26.5)
+// Without a token-range graph (DeepSeek 4.1) the split runs every layer's dense part on one card: ratio 1, whatever the plan modelled (it said 0.56)
 static inline double dsf_prior_ratio(double c_split, double c_one, bool blocks, bool ranges = true) {
     if (!ranges) { return 1.0; }
     if (!(c_split > 0.0 && c_one > 0.0)) { return -1.0; }
@@ -345,7 +342,7 @@ static inline dsf_pick_out dsf_pick(const std::vector<dsf_arm_pass> & passes, co
         double mu1 = p.mu1, v1 = p.v1, mu2 = p.mu2, v2 = p.v2;
         // MiMo 12k relcand2: one card measured 11.98 +- 0.76 s, the cap made it 11.97 +- 4.31, nothing was known, and the wide one card won a trial every request; the split (9 s) never ran.
         // So the cap is for an arm never measured (n1 0), not one measured once (rls_known wants more). One card never measured here: the moe-cache's cold prior (MiMo 3k,
-        // no-map-reads 2026-11-08: 8.7 s for a pass b14929 ran in 4.0-4.3 s on one card) sent every call to the split (5.2-5.5 s) and one pass of stake never paid the trial.
+        // no-map-reads: 8.7 s for a pass b14929 ran in 4.0-4.3 s on one card) sent every call to the split (5.2-5.5 s) and one pass of stake never paid the trial.
         // Same rule as the split's prior: max(upload, the bench's one-card compute), uncertain by RLS_SPLIT_ONE_SDLOG
         if (!p.kn1 && p.n1 == 0 && c.c_one_bench > 0.0) {
             const double b = std::max(p.U, p.T * c.c_one_bench);
@@ -364,7 +361,7 @@ static inline dsf_pick_out dsf_pick(const std::vector<dsf_arm_pass> & passes, co
         // (GLM 3.0 12k, first request: split 6.46 s measured, one card 4.90 +- 1.76 from the bench, picked, took 9.4 s)
         if (!p.kn1 && p.n1 == 0 && !c.split_prior && mu2 / c.ratio > mu1) { mu1 = std::max(p.U, mu2 / c.ratio); v1 = mu1 * mu1 * sd2; }
         // The split's learned model has no floor of its own: fit from a few pass sizes, its fixed part trades against the upload's coefficient (Hy4 12k,
-        // planner_guardpass 2026-12-15: -1.48 s and 1.28 x U from passes of 299-3588 tokens), and far below its samples it priced a 64-token split pass at
+        // planner_guardpass: -1.48 s and 1.28 x U from passes of 299-3588 tokens), and far below its samples it priced a 64-token split pass at
         // 0.27 s against an upload of 1.3 s, a 4-token pass below 0. The split leaves the upload as it is (the experts stay on the expert card): at least U
         // (after the mirror above, which reads the split's model, not this floor).
         mu2 = std::max(mu2, c.u_share * p.U);
@@ -385,21 +382,21 @@ static inline dsf_pick_out dsf_pick(const std::vector<dsf_arm_pass> & passes, co
     }
     o.am[0] = m1 + c.r_mu; o.am[1] = m2 + c.f_mu; o.av[0] = v1s + c.r_v; o.av[1] = v2s + c.f_v;
     // No trial of the split on a call its expert upload bounds (prior = U): the split shortens the compute only, so the trial cannot win there, and its sample
-    // teaches the split model an upload-bound time it then extrapolates (GLM 3.5 12k, both-splits 2026-11-08: the 2194-token first call, U 5.32 s, was the
+    // teaches the split model an upload-bound time it then extrapolates (GLM 3.5 12k, both-splits: the 2194-token first call, U 5.32 s, was the
     // trial; the 10240-token call then saw split 17.0 +- 9.2 s against one card 6.0 and stayed one card, 648 against 821-839 t/s on the builds that split).
     // And no trial where even a perfect split saves less than the fill it owes: it can only shorten the compute above the upload (GLM 3.0, 100-token prompt: one card 3.99 s,
     // upload 3.76 s, fill 0.74 s; the trial ran the split with the fill, 5.8 s against about 4)
     o.upload_bound = c.split_prior && (o.mu1_0 * c.ratio <= o.u0 || (o.mu1_0 - o.u0) * (double) std::max(1, o.np) <= c.f_mu);
     // A pair whose hand-offs block keeps its plan's ratio above 1 as a measured cost (dsf_prior_ratio), so a split priced no faster than one card is not tried
-    // against it (user 2026-11-17: "there will be no second chance on same prompt. the first planner choice must be best one"; GLM 12k on two Vulkan cards,
+    // against it (GLM 12k on two Vulkan cards,
     // plan 1.05: the trial ran the split 31.6 s against one card's 26.5). Both rules forbid a trial of the split, not the split where its mean is the lower:
     // MiMo 11k on two CUDA cards (upload 3.36 s, one card 4.00, the split 3.46 with its fill) was refused at ratio 0.84 and taken at 0.87.
     const bool no_gain = c.split_prior && (c.blocks || !c.ranges) && c.ratio >= 1.0;
     const bool aok[2] = { true, !((o.upload_bound || no_gain) && o.am[1] >= o.am[0]) }, akn[2] = { o.known1, o.known2 };
     // the trial's stake: the passes left in this call. The count of passes of this size seen so far grew with every pass and forced a trial of the
-    // never-known one-card arm once per request (GLM 3.5 64k, 2026-11-08: a 25.9 s one-card pass at 36k cells against 11.9 s split, 10% of the prompt);
+    // never-known one-card arm once per request (GLM 3.5 64k: a 25.9 s one-card pass at 36k cells against 11.9 s split, 10% of the prompt);
     // what a trial learns pays over the passes still to come here, and the next request starts from the stored posterior (R4) anyway.
-    // A one-pass call is the exception (user 2026-11-08, Qwen3.8 3.5k edit prompt: the dense split ran 1127 t/s for every repeat, 3.1 s, while one card, never tried, is 2.4 s in b14244; its prior
+    // A one-pass call is the exception (Qwen3.8 3.5k edit prompt: the dense split ran 1127 t/s for every repeat, 3.1 s, while one card, never tried, is 2.4 s in b14244; its prior
     // was a cold 11.4 s and one pass of stake never paid a trial): its next calls come with the same features, so the trial's two samples make the arm known and end the trials, and the
     // calls of this size class so far are the stake. Multi-pass calls keep the passes left: their features move with every pass, the arm never becomes known (GLM 3.5 64k).
     // + 1 for a one-pass call: a trial's sample is stored with the posteriors (dsf.rls.*), so it also pays the next call of this size, in this process or the
@@ -414,19 +411,19 @@ static inline dsf_pick_out dsf_pick(const std::vector<dsf_arm_pass> & passes, co
 }
 
 // INV phi (I6): a call's end teaches its arm only when none of its passes did (llama_moe_cache_pp_pass_learn_fork) and it streamed, and only then must its
-// average pass be the size its features were built for. A prompt of calls decided at different sizes averages between them (GLM on two Vulkan cards,
-// 2026-11-16: trial passes of 1664 tokens, then 1536; 9472 tokens in 6 passes is 1579 a pass, the passes had taught the arm, the check failed the row)
+// average pass be the size its features were built for. A prompt of calls decided at different sizes averages between them (GLM on two Vulkan cards:
+// trial passes of 1664 tokens, then 1536; 9472 tokens in 6 passes is 1579 a pass, the passes had taught the arm, the check failed the row)
 static inline bool rls_report_phi_off(double planned, double n1, int learned, bool streamed) {
     return learned == 0 && streamed && std::fabs(planned - n1) > 32.0;
 }
 // the average pass of n tokens cut into passes of `planned`: the last one takes the rest and is shorter. Qwen3.8 27B's end of 174 tokens ran as 128 + 46, 87 on average, and Gemma's
-// 152 as 128 + 24: "INV phi: prompt chain: features for 128 tokens, the pass had 87" failed good rows (2026-12-26). The check compares with this
+// 152 as 128 + 24: "INV phi: prompt chain: features for 128 tokens, the pass had 87" failed good rows. The check compares with this
 static inline double rls_plan_avg(double planned, double n) { return planned >= 1.0 ? n / std::max(1.0, std::ceil(n / planned)) : planned; }
 
 // The plan a prompt report reads (llama_moe_cache_prefill_report_fork, the decision line): the planner's totals (pp_add) count its own passes, but the context
 // cuts a call after the planner sized it (the KV retry at 3/4, the pass cap after a refusal, the cache tuner, the pipeline's halves). Read with the planner's
-// count, Qwen3.6 12k's call of 2 passes of 3456 was 1 pass of 6912 (2026-11-26, runs.db 36155-36158: "INV phi: ... features for 3456 tokens, the pass had
-// 6912", "passes=1", one upload in the compute fit); K3's 1824 + 612 was 1 of 2436 (2026-11-15). The passes that ran, counted at each pass's end, are the
+// count, Qwen3.6 12k's call of 2 passes of 3456 was 1 pass of 6912 (runs.db 36155-36158: "INV phi: ... features for 3456 tokens, the pass had
+// 6912", "passes=1", one upload in the compute fit); K3's 1824 + 612 was 1 of 2436. The passes that ran, counted at each pass's end, are the
 // plan where they cover the reported tokens; otherwise the plan stays as it was.
 struct rls_plan { uint32_t n = 0, P = 0, ub = 0; double Usum = 0.0; };   // tokens, passes, largest pass, the passes' upload estimates (us)
 static inline rls_plan rls_plan_ran(const rls_plan & plan, const rls_plan & ran, uint32_t n_report) {

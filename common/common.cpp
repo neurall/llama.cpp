@@ -475,7 +475,7 @@ bool parse_cpu_mask(const std::string & mask, bool (&boolmask)[GGML_MAX_N_THREAD
 }
 
 #if defined(_WIN32)
-// fork: Windows deaths that left no line (W10 Ergo r1j_w10 2026-12-06: 0xc0000409 in ucrtbase.dll at the first decode, nothing in the log): the CRT's invalid
+// fork: Windows deaths that left no line (the 8 GB laptop Ergo r1j_w10: 0xc0000409 in ucrtbase.dll at the first decode, nothing in the log): the CRT's invalid
 // parameter check, abort(), and any unhandled exception now say what and where on stderr before the process ends
 static void fork_win_invalid_param(const wchar_t * expr, const wchar_t * func, const wchar_t * file, unsigned line, uintptr_t) {
     fprintf(stderr, "\nFATAL: CRT invalid parameter: %ls in %ls (%ls:%u)\n", expr ? expr : L"?", func ? func : L"?", file ? file : L"?", line);
@@ -497,7 +497,7 @@ static LONG WINAPI fork_win_seh(EXCEPTION_POINTERS * ep) {
     const EXCEPTION_RECORD * er = ep->ExceptionRecord;
     if (er->ExceptionCode == 0xE06D7363 && er->NumberParameters >= 4 && er->ExceptionInformation[2] && er->ExceptionInformation[3]) {
         // a C++ throw (MSVC ABI, x64: RVAs from the image base): its type names, and what() when std::exception is among them. A worker thread's uncaught
-        // throw ends in abort() with no line: MSVC's terminate handler is per thread (W10 Ergo r1k_w10 at the first decode call, 2026-12-06)
+        // throw ends in abort() with no line: MSVC's terminate handler is per thread (the 8 GB laptop Ergo r1k_w10 at the first decode call)
         const char * base = (const char *) er->ExceptionInformation[3];
         const int32_t * ti = (const int32_t *) er->ExceptionInformation[2];
         const int32_t * cta = (const int32_t *) (base + ti[3]);
@@ -1578,7 +1578,7 @@ static size_t common_ram_total() {
     const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGE_SIZE);
     t = pages > 0 && page > 0 ? (size_t) pages * (size_t) page : 0;
 #endif
-    // --moe sim-ram: what the hog holds is not the simulated machine's RAM (a 32 GiB run kept PC1's 125.8 GiB margins and freeze guard, 2026-11-10)
+    // --moe sim-ram: what the hog holds is not the simulated machine's RAM (a 32 GiB run kept the two-card machine's 125.8 GiB margins and freeze guard)
     if (const char * h = llama_moe_get_opt("sim-ram-held")) { t -= std::min(t, (size_t) strtoull(h, nullptr, 10)); }
     return t;
 }
@@ -1588,11 +1588,11 @@ static size_t common_ram_available(bool with_pool = false) {
 #if defined(_WIN32)
     GGML_UNUSED(with_pool);
     // fork: the commit left (RAM + page file) and a job's limit count too: the pinned weights are committed, and a free-RAM reading pinned them beside too little
-    // commit for the rest (Inkling 2 Mini on W10 with the page file unable to grow: "bad allocation" at the first decode, 2026-11-26)
+    // commit for the rest (Inkling 2 Mini on the 8 GB laptop with the page file unable to grow: "bad allocation" at the first decode)
     const size_t a = host_room_fork();
     return a - ggml_sim_ram_sub_fork(a, common_sim_ram_held());
 #elif defined(__linux__)
-    size_t cma_kb = 0;   // free CMA pages are in MemAvailable but take no pinned page (PC1: 9.4 GiB with CmaTotal 0): never counted
+    size_t cma_kb = 0;   // free CMA pages are in MemAvailable but take no pinned page (the two-card machine: 9.4 GiB with CmaTotal 0): never counted
     { std::ifstream cf("/proc/meminfo"); std::string ck; size_t cv = 0; while (cf >> ck >> cv) { if (ck == "CmaFree:") { cma_kb = cv; break; } } }
     std::ifstream f("/proc/meminfo");
     std::string key;
@@ -1677,7 +1677,7 @@ std::pair<std::string, std::string> common_spec_state_key(const common_params & 
 }
 
 // fork: the weight bytes the fitter leaves in RAM for the stock layer split of this start (place_estimate's host_bytes). The fit runs on a copy of the
-// params as the load would run it, and the model tensors its host overrides match are summed (Inkling 2 Mini on two 3090s 2026-11-25: 6.2 GiB, which
+// params as the load would run it, and the model tensors its host overrides match are summed (Inkling 2 Mini on two 3090s: 6.2 GiB, which
 // cost the split 40% decode). 0 when the fit is off or keeps every weight on the cards.
 void common_fit_apply(common_params & params, llama_model_params & mparams, llama_context_params & cparams);
 static double place_split_host_bytes(const common_params & params) {
@@ -1702,8 +1702,8 @@ static double place_split_host_bytes(const common_params & params) {
     return bytes;
 }
 
-// fork: the draft a start uses when none was asked for (user 2026-12-07: "make draft use an automatic measured planner decision if compatible draft
-// files are found in the same dir on start"). The candidates: the drafts beside the target (spec_auto_compatible), the target's own MTP layers, no
+// fork: the draft a start uses when none was asked for.
+// The candidates: the drafts beside the target (spec_auto_compatible), the target's own MTP layers, no
 // draft. Each start runs one; the server records its decode time per token at the end of each request ([spec-auto <target>] <candidate>.<GPUs>);
 // the pick is the first candidate never measured, then the fastest (common/spec-auto-fork.h). --moe spec-auto=0: off (a start without -md and
 // --spec-type drafts nothing, as before).
@@ -1767,7 +1767,7 @@ static spec_auto_meta spec_auto_read_meta(const std::string & path) {
 
 void common_spec_auto_pick_fork(common_params & params) {
     // on by default, behind the KV room check (spec_auto_room_ok): the start without a draft runs first and records the KV capacity it measured; a draft
-    // runs only when its weights leave that capacity, capped at the model's context, unchanged (bug-log 31: W10 8 GB Qwen3.8, the 1.8 GiB MTP head left
+    // runs only when its weights leave that capacity, capped at the model's context, unchanged (bug-log 31: the 8 GB laptop 8 GB Qwen3.8, the 1.8 GiB MTP head left
     // room for 8960 q4_0 tokens and a 14810-token request was refused). --moe spec-auto=0: off
     const char * opt = llama_moe_get_opt("spec-auto");
     if (params.fork_off || (opt && atoi(opt) == 0)) { return; }   // --fork off drafts only what the user asked for, as stock does
@@ -1801,7 +1801,7 @@ void common_spec_auto_pick_fork(common_params & params) {
     }
     if (tgt.mtp) { names.push_back("mtp"); paths.push_back(""); types.push_back({ COMMON_SPECULATIVE_TYPE_DRAFT_MTP }); dbytes.push_back(0); }   // the target's own MTP layers
     // copies of the text (ngram-mod) are no candidate: they go in front of whatever is picked, none included (common_spec_copies_fork).
-    // User 2026-12-20: ngram and MTP are picked by the planner when they pay, no forced cells; the server logs the source per token position.
+    // User: ngram and MTP are picked by the planner when they pay, no forced cells; the server logs the source per token position.
     if (names.size() == 1) {   // only none: the lookup alone
         LOG_WRN("DECISION spec_auto: none (no draft file or MTP layers beside the model; --moe spec-auto=0: off)\n");
         return;
@@ -2010,14 +2010,14 @@ void common_spec_auto(common_params & params) {
     const double ratio = vram ? (double) common_model_file_size(params.model.path) / vram : 1e9;
     const bool mtp_head = std::find(params.speculative.types.begin(), params.speculative.types.end(),
                                     COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
-    // From depth 0 the first comparison ran while the expert cache refilled after the prompt (Qwen3.8 Flash Next IQ4_XS, 3.6x free VRAM, 12k prompt,
-    // 2026-11-28: depth 1 pinned 57-63 o/s, depth 2 62-68, no draft 56; MiMo-V2.6, 2.8x: +9% with its MTP layers)
+    // From depth 0 the first comparison ran while the expert cache refilled after the prompt (Qwen3.8 Flash Next IQ4_XS, 3.6x free VRAM, 12k prompt:
+    // depth 1 pinned 57-63 o/s, depth 2 62-68, no draft 56; MiMo-V2.6, 2.8x: +9% with its MTP layers)
     dft.n_start = spec_depth_start_fork(ratio, mtp_head || params.speculative.has_dft());
     // fork: an MTP draft keeps the default cap: the draft then takes the room of the target's bell (common_speculative_impl_draft_mtp) and the server's
-    // estimate picks within it. The cap of 2 hid depth 3 and deeper from every model bigger than the VRAM ("--moe spec-depth=3" ran depth 2, 2026-11-28)
+    // estimate picks within it. The cap of 2 hid depth 3 and deeper from every model bigger than the VRAM ("--moe spec-depth=3" ran depth 2)
     if (!dft.n_max_user && !mtp_head) {
         // the size guess picks where the depth tuner starts (n_start), not how deep it may look: a cap of 2 for a model bigger than the VRAM hid
-        // depths 3 and 4 from Inkling 2 Mini with its DSpark draft on 8 GB (W10 12k, 2026-12-14: pinned depth 3 and 4 47.0 o/s, the tuner at 2 44.7)
+        // depths 3 and 4 from Inkling 2 Mini with its DSpark draft on 8 GB (the 8 GB laptop 12k: pinned depth 3 and 4 47.0 o/s, the tuner at 2 44.7)
         dft.n_max = 5;
     }
     {   // fork: a depth the server's tuner measured on these GPUs before is the start (and a reason to load the draft), not the size guess
@@ -2130,7 +2130,7 @@ static void moe_auto_read(const std::string & path, moe_auto_rec & st, moe_auto_
 }
 
 static void moe_auto_write(const std::string & path, const moe_auto_rec & st, const moe_auto_rec & ca, const std::string & decided) {
-    // ini-fix (2026-10-22): placement records are not written: the placement is a static rule (2026-10-21) and nothing decides from them any more
+    // ini-fix: placement records are not written: the placement is a static rule and nothing decides from them any more
     if (true) { (void) path; (void) st; (void) ca; (void) decided; return; }
     std::string section, prefix;
     moe_auto_split(path, section, prefix);
@@ -2151,7 +2151,7 @@ static void moe_auto_write(const std::string & path, const moe_auto_rec & st, co
 static bool g_opoff_oom_fork = false;   // a GPU run stopped because op offload's weight copies do not fit (common_init_result)
 
 static void moe_auto_mark_failed() {
-    // No stored "this placement failed" verdicts (2026-10-17): a PIN_STALL exit, an assert from a bug under test or a killed run counted as "the cache could not start with this much
+    // No stored "this placement failed" verdicts: a PIN_STALL exit, an assert from a bug under test or a killed run counted as "the cache could not start with this much
     // free VRAM", and the next start of MiMo silently took stock placement. Every start decides from what is true now (the static rule); nothing is written, nothing is read back.
     return;
     if (g_moe_auto_mode.empty()) {
@@ -2183,7 +2183,7 @@ static uint32_t g_moe_auto_ub_auto = 0;   // the micro-batch maximum we chose ou
 // Restart this process with half the micro-batch (LLAMA_FORK_UB_CAP, read where the micro-batch is chosen) instead of dying, down to 512; the placement that
 // failed is recorded first, so a later start with a different free VRAM does not repeat it. The user's own -ub is never changed.
 // the last error line ggml logged before an abort: ggml-cuda's abort message is only "CUDA error", its cause ("out of memory", "unspecified launch failure")
-// is the error line before it. Without it every CUDA fault restarted the server as an OOM and hid the fault (p1t Xid 31, 2026-12-05).
+// is the error line before it. Without it every CUDA fault restarted the server as an OOM and hid the fault (p1t Xid 31).
 static ggml_log_callback g_moe_log_prev = nullptr;
 static void *            g_moe_log_prev_ud = nullptr;
 static bool              g_moe_log_on = false;
@@ -2293,7 +2293,7 @@ static std::string moe_auto_pick(const moe_auto_rec & st, const moe_auto_rec & c
 // each recorded run refreshes the two picks (better prefill, better generation); they only set where the next start begins, every run
 // then measures and decides again
 static void moe_auto_store_picks(const std::string & path, const moe_auto_rec & st, const moe_auto_rec & ca) {
-    if (true) { (void) path; (void) st; (void) ca; return; }   // ini-fix (2026-10-22): see moe_auto_write
+    if (true) { (void) path; (void) st; (void) ca; return; }   // ini-fix: see moe_auto_write
     std::string sec, pre; moe_auto_split(path, sec, pre);
     char b[16] = {0};
     for (int gen = 0; gen < 2; ++gen) {
@@ -2351,7 +2351,7 @@ void common_fit_last_dry_run_times(double & t_model, double & t_ctx);   // commo
 static double g_dense_kv_tok_fork = 0.0;   // bytes of KV a token takes, all layers together (common_auto_ctx's dry runs); 0: not known
 static bool g_dense_kv_short_fork = false;   // the KV of the model's longest context does not fit beside it in q4_0 (dense_kv_short)
 static uint32_t common_auto_ctx(common_params & params) {
-    const double   AUTO_CTX_SHARE = 1.0;   // the cards' whole cache VRAM: the limit is the model's max or what the VRAM holds, no share (user 2026-12-04: "stop putting arbitrary random constrains"); the KV grows into it only as the context does (kv-tail)
+    const double   AUTO_CTX_SHARE = 1.0;   // the cards' whole cache VRAM: the limit is the model's max or what the VRAM holds, no share; the KV grows into it only as the context does (kv-tail)
     const uint32_t C1 = 8192, C2 = 32768;
     std::vector<int64_t> s1, s2, cache0;
     std::vector<dense_kv_card> per;
@@ -2413,7 +2413,7 @@ static uint32_t common_auto_ctx(common_params & params) {
 // extra = compute buffer of this ubatch minus that of 512, cache_vram = VRAM left for cache slots; the decode loss is taken as
 // the share of cache slots lost. Constants measured: prefill grows with ub^0.6 (2.3x for 4x on a 16 GB card with experts in RAM,
 // 1.8x on 2x RTX 3090 and on OLMoE) and is ~11x the decode rate; np / ng are the request profile (-p / -n, else the agentic estimate).
-// What the model below stands for (measured GLM-5.3-Flash 3.0-bit pinned, 12k prompt, 2x RTX 3090, 2026-10-11, -ub 1024/2048/4096 = 177/275/370 t/s):
+// What the model below stands for (measured GLM-5.3-Flash 3.0-bit pinned, 12k prompt, 2x RTX 3090, -ub 1024/2048/4096 = 177/275/370 t/s):
 // one pass over a prompt chunk costs a fixed part a (uploading the experts the chunk uses, 4.1 s here) plus b per token (GPU compute, 1.7 ms here), so
 //   pass time = a + ub * b,   prompt speed = ub / (a + ub * b),   upper limit 1/b (about 590 t/s here), 455 t/s at ub 8192, 490 at 12288.
 // The ub^0.5-0.6 used below is that curve over 512..2048; it flattens further up. A bigger ubatch costs compute buffer VRAM, which the cache then lacks
@@ -2487,13 +2487,13 @@ static uint32_t common_auto_ubatch(common_params & params) {
 }
 
 // The micro-batch of a MoE model that fits the free VRAM: the expert placement code returns early for it, so no chooser ran and the stock 512 stayed (Qwen3.6-35B, 12k prompt,
-// 2x RTX 3090, 2026-10-21, -ub 512/1024/2048/4096/8192 = 5591/6830/7335/7302/7301 prompt tokens/s, decode unchanged; 128k prompt 512 -> 1024: +17%). There is no cache to compete
+// 2x RTX 3090, -ub 512/1024/2048/4096/8192 = 5591/6830/7335/7302/7301 prompt tokens/s, decode unchanged; 128k prompt 512 -> 1024: +17%). There is no cache to compete
 // with for VRAM and a short prompt only fills as many tokens as it has, so a bigger maximum costs nothing but the compute buffer. Same rule as the cache path: the maximum is the
 // context capped at 16384 (the gains flatten from 8192, and a pass as long as a big context makes some attention masks grow with its square), halved while the compute buffer
 // of that size would take more than half of the VRAM the weights and the context leave free on the cards. Never below the stock 512.
 // experts_in_ram: the model is past the free VRAM and its experts run from RAM (stock placement), so only the rest of the weights sits beside the compute
 // buffer. Counted with the whole model, every size failed and the pass stayed at 512 tokens: each pass then uploads every expert the scheduler offloads
-// (GLM 3.0-bit, Vulkan on two 3090s, 12k prompt: 24 passes, PC1 2026-11-16)
+// (GLM 3.0-bit, Vulkan on two 3090s, 12k prompt: 24 passes, the two-card machine)
 static uint32_t common_fits_ubatch(common_params & params, bool experts_in_ram = false) {
     const uint32_t SAFE = 512;
     uint32_t top = 16384;
@@ -2573,7 +2573,7 @@ static void place_fusions_pick() {
     const char * fv[2] = { "GGML_CUDA_EW_CHAIN", "GGML_CUDA_NORM_Q8" };
     bool user = false;
     for (const char * v : fv) { user = user || getenv(v) != nullptr; }
-    if (!user) {   // off, no trial arm: fusions lost every measured on/off pair (Qwen3.6 split 1483 vs 1602 i/s, Qwen3.8 cache 15.3 vs 15.8 o/s, 2026-11-25); GGML_CUDA_*=1 turns one on
+    if (!user) {   // off, no trial arm: fusions lost every measured on/off pair (Qwen3.6 split 1483 vs 1602 i/s, Qwen3.8 cache 15.3 vs 15.8 o/s); GGML_CUDA_*=1 turns one on
         decide_fork("fusions", "off", "decode fusions off by default: on lost every measured pair; per-kernel check before any comes back");
     }
 }
@@ -2612,12 +2612,12 @@ static void common_features_pick(const common_params & params) {
                 string_format("%zu default-off switches: %d wait for a measured pair or an estimator, %d stay off (worse by their method, or a bug)", rows.size(), n_wait, n_off));
 }
 
-// --moe sim-vram=MB / sim-ram=MB: every GPU / the RAM reports MB MiB free at start (test runs on a "smaller machine"). Faked since 2026-11-11, nothing held
-// (the held RAM swapped PC1): ggml-backend.cpp takes the gap off every card's free memory and refuses buffers past it (a real hold before: an early fake let
+// --moe sim-vram=MB / sim-ram=MB: every GPU / the RAM reports MB MiB free at start (test runs on a "smaller machine"). Faked now, nothing held
+// (the held RAM swapped the two-card machine): ggml-backend.cpp takes the gap off every card's free memory and refuses buffers past it (a real hold before: an early fake let
 // allocations go past the card), the RAM readers take sim-ram-held off. Runs before any size is read: the first reading fixes the gap.
 static void common_hog(void) {
     static std::vector<ggml_backend_buffer_t> gpu_hog;
-    // --moe vram-frac=F (several experiments on one card, user 2026-12-03): this process takes at most F of the smallest card and counts only its own use
+    // --moe vram-frac=F (several experiments on one card): this process takes at most F of the smallest card and counts only its own use
     // (GGML_SIM_SHARED, ggml-sim-fork.h); = sim-vram of F x the card's total memory
     static std::string vf_mb;
     if (const char * vf = llama_moe_get_opt("vram-frac"); vf && !llama_moe_get_opt("sim-vram") && atof(vf) > 0.0 && atof(vf) < 1.0) {
@@ -2643,7 +2643,7 @@ static void common_hog(void) {
     const char * hg = llama_moe_get_opt("sim-vram");
     const char * hr = llama_moe_get_opt("sim-ram");
     static bool sim_done = false;
-    if (hg && !sim_done) {   // the first reading fixes what each card reports free (ggml-backend.cpp): nothing is held (user 2026-11-11)
+    if (hg && !sim_done) {   // the first reading fixes what each card reports free (ggml-backend.cpp): nothing is held
         for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
             ggml_backend_dev_t dev = ggml_backend_dev_get(i);
             if (!ggml_backend_dev_is_gpu(dev)) { continue; }
@@ -2654,7 +2654,7 @@ static void common_hog(void) {
     }
     // --moe hog-<card>=MB (hog-CUDA0=7943): take MB MiB on that one card, a control run that holds what something else would (a DSpark draft took 7943 MiB of the
     // x4 card's expert pool: the same cut without the draft separates the smaller cache from the cost of drafting). The --moe parser stores every key in
-    // lower case (hog-cuda0), so the card name is looked up in lower case too: with the name as the backend spells it no key ever matched (2026-10-27)
+    // lower case (hog-cuda0), so the card name is looked up in lower case too: with the name as the backend spells it no key ever matched
     static bool hog_done = false;
     for (size_t i = 0; i < ggml_backend_dev_count() && !hog_done; i++) {
         ggml_backend_dev_t dev = ggml_backend_dev_get(i);
@@ -2677,7 +2677,7 @@ static void common_hog(void) {
         else                           { LOG_WRN("commit-cap: could not set a job limit of %.2f GiB (error %lu)\n", cap / 1073741824.0, (unsigned long) GetLastError()); }
     }
 #endif
-    if (hr && !sim_done) {   // every reader of the RAM (total and available) takes the gap off: nothing is held (it swapped PC1: user 2026-11-11 "no need to allocate them")
+    if (hr && !sim_done) {   // every reader of the RAM (total and available) takes the gap off: nothing is held (it swapped the two-card machine
         const size_t keep = (size_t) (atof(hr) * 1048576.0), avail = common_ram_available();
         if (avail > keep) {
             llama_moe_set_opt("sim-ram-held", std::to_string(avail - keep).c_str());
@@ -2691,10 +2691,10 @@ static void common_hog(void) {
     sim_done = true;
 }
 
-// pinned weights for every model, whether or not the expert cache is on (OLMoE fits the VRAM, the placement code returns early, and its weights were mapped: 2026-10-21)
+// pinned weights for every model, whether or not the expert cache is on (OLMoE fits the VRAM, the placement code returns early, and its weights were mapped:)
 // The pinned host buffer of the largest prompt pass (graph inputs: the attention masks and the model's per-token inputs, GLM-5.3-Flash 598,200 bytes per token
 // + 2 per token per cell), measured with a no-alloc probe of that pass before any weight is pinned. Pinning big models to the last GiB left GLM 3.0 (109.4 GiB)
-// a 1.5 GiB pass budget: its 12k prompt ran as 5 passes instead of 3, 520 instead of 641 prompt t/s (2026-10-22). The pass is the micro-batch ceiling up to
+// a 1.5 GiB pass budget: its 12k prompt ran as 5 passes instead of 3, 520 instead of 641 prompt t/s. The pass is the micro-batch ceiling up to
 // 8192 (the pass a 24 GB card can lend for the big models) at the context the cells of a long prompt reach (32k at most).
 static size_t common_pass_buffer_reserve(common_params & params) {
     auto mp = common_model_params_to_llama(params);
@@ -2715,7 +2715,7 @@ static size_t common_pass_buffer_reserve(common_params & params) {
 }
 
 // Room left under the container's memory limit (cgroup v2 memory.max minus memory.current), SIZE_MAX when there is none. In a VM or a container MemAvailable says what the host has,
-// not what this process may use (user 2026-11-02: many models will run in dynamic VM environments).
+// not what this process may use (many models will run in dynamic VM environments).
 static size_t common_cgroup_room() {
 #if defined(__linux__)
     size_t mx = 0, cur = 0;
@@ -2743,7 +2743,7 @@ static void common_auto_pin(common_params & params) {
     // in the RAM available now minus the margin below; a model that does not is pinned up to that limit and the rest is mapped
     // fork: a GPU that shares system RAM (measured: its memory not faster than RAM) pays for pinned host memory out of its own share: on Windows the Radeon 780M's 16 GB
     // (of 31.3) held the 14.7 GiB of pinned Inkling 2 Mini experts, the KV (200-320 MiB) and the compute buffers no longer fitted, Vulkan ended in a GPU page fault.
-    // The weights go to plain RAM instead (no host buffer, read, not mapped): both backends then ran the 18642-token prompt (W10, 2026-11-26)
+    // The weights go to plain RAM instead (no host buffer, read, not mapped): both backends then ran the 18642-token prompt (the 8 GB laptop)
     if (g_shared_ram_place && (params.auto_pin || params.pin_explicit) && params.load_mode == LLAMA_LOAD_MODE_AUTO) {
         params.load_mode = LLAMA_LOAD_MODE_NONE;
         params.no_host   = true;
@@ -2759,18 +2759,18 @@ static void common_auto_pin(common_params & params) {
         size_t avail = std::min(common_ram_available(true), common_cgroup_room());
         // the room for a part pin (the model does not fit): the commit left WITHOUT the margin added back. A part pin means weights stream, and the buffers that
         // come after the pin (the scheduler's read ring, layer-major's state rows, the CPU side of the graphs, the RAM pool's first piece) need commit beyond the
-        // 0.5 GiB reserve. Ergo 8g sim (12-05): the add-back made the pin 9.7 instead of 6.2 GiB, 0.14 GiB of commit was left, the ring (512 MiB) and the state
-        // rows (493 MiB) were refused and every cell failed; at 6.2 GiB 3.6 GiB stayed free and it ran. A whole pin (Inkling W10) keeps the add-back.
+        // 0.5 GiB reserve. Ergo 8g sim: the add-back made the pin 9.7 instead of 6.2 GiB, 0.14 GiB of commit was left, the ring (512 MiB) and the state
+        // rows (493 MiB) were refused and every cell failed; at 6.2 GiB 3.6 GiB stayed free and it ran. A whole pin (Inkling the 8 GB laptop) keeps the add-back.
         const size_t pass_buf = common_media_start_fork() ? 0 : common_pass_buffer_reserve(params);   // the largest prompt pass's host buffer, also taken off the part pin's commit below
         size_t avail_part = avail;
-        // the commit a whole pin may take: the part pin's cap (the host work after the pool and the pass buffer kept). W10 2026-12-06 (18.6 GiB of commit,
+        // the commit a whole pin may take: the part pin's cap (the host work after the pool and the pass buffer kept). the 8 GB laptop (18.6 GiB of commit,
         // 6.9 GiB of free VRAM): Inkling's 10.6 GiB passed the whole-pin test on the commit with the margin added back, the VRAM pool left 1.02 GiB of commit
         // and the third prompt call ended in "bad allocation" (rel_q6a_w10, inkdecw10b; b17509 pinned 6 GiB and ran)
         size_t whole_cap = SIZE_MAX;
         size_t commit_cap = SIZE_MAX;   // what the commit leaves a part pin (SIZE_MAX: no commit limit read); avail_ram: the RAM side alone
 #if defined(_WIN32)
         {   // fork: the devices' allocations still to come are committed too (WDDM): the pin leaves them their share of the commit, free VRAM as their ceiling.
-            // W10 2026-11-26: 21.8 GiB of commit left, 14.7 GiB pinned, 6.3 GiB left for a 3.3 GiB KV arena, the graphs and CUDA: "bad allocation" at the first decode
+            // the 8 GB laptop: 21.8 GiB of commit left, 14.7 GiB pinned, 6.3 GiB left for a 3.3 GiB KV arena, the graphs and CUDA: "bad allocation" at the first decode
             size_t vram = 0;
             for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
                 ggml_backend_dev_t dev = ggml_backend_dev_get(i);
@@ -2782,16 +2782,16 @@ static void common_auto_pin(common_params & params) {
             size_t phys = 0, commit = 0;
             host_room_fork(&phys, &commit);
             // in MemAvailable terms (host_room_equiv_calc): the margin below is RAM for the OS, taken off the free RAM; the commit left is net of what others
-            // committed and keeps only a 0.5 GiB reserve. Taken off both, W10 without a page file (12-05: 21.6 GiB commit, 6.9 GiB VRAM) could not pin Inkling's
+            // committed and keeps only a 0.5 GiB reserve. Taken off both, the 8 GB laptop without a page file (21.6 GiB commit, 6.9 GiB VRAM) could not pin Inkling's
             // 10.6 GiB whole (14.7 < 10.6 + 4 + 0.4) and ran it from a part-filled RAM pool: 250-410 instead of 525-538 prompt i/s
             const auto back = [](size_t x) { return x == SIZE_MAX ? x : x + HOST_COMMIT_MARGIN_BACK; };
             const size_t room = host_room_fork_calc(phys, back(commit), back(host_job_room_fork()), vram);
-            // and 1 GiB more of commit for the host work after the card's pool (the CPU threads' read rings, the jit slots, the graphs' host side): W10 Ergo
+            // and 1 GiB more of commit for the host work after the card's pool (the CPU threads' read rings, the jit slots, the graphs' host side): the 8 GB laptop Ergo
             // ran out of it (bad_alloc in a ring) when the pin and the VRAM pool took all but 2 GiB; cutting the VRAM pool instead lost the layer-major hold
             const size_t keep_host = (size_t) 1 << 30;
             const size_t part = host_room_fork_calc(phys, commit, host_job_room_fork(), vram);
             // and the largest prompt pass's host buffer, allocated after the pin: the sim with the same rule pinned 10.8 GiB of dense, the VRAM pool took the rest of
-            // the commit and the bell's host chains aborted (r1u/r1v Ergo 6.8g/28g/20 GiB, 12-06)
+            // the commit and the bell's host chains aborted (r1u/r1v Ergo 6.8g/28g/20 GiB)
             avail_part = std::min(avail_part, part > keep_host + pass_buf ? part - keep_host - pass_buf : 0);
             whole_cap  = part > keep_host + pass_buf ? part - keep_host - pass_buf : 0;
             commit_cap = whole_cap;
@@ -2813,11 +2813,11 @@ static void common_auto_pin(common_params & params) {
                     vram += fr;
                 }
                 // as Windows reads it (host_room_equiv_calc): the commit left is net of others, so the RAM margin taken below is added back to it, less a
-                // 0.5 GiB reserve. Without it the sim was 3.5 GiB stricter than W10 (12-05: Ergo's pin 5.0 instead of 8.5 GiB)
+                // 0.5 GiB reserve. Without it the sim was 3.5 GiB stricter than the 8 GB laptop (Ergo's pin 5.0 instead of 8.5 GiB)
                 const size_t left_b = left + HOST_COMMIT_MARGIN_BACK;
                 const size_t room = left_b > vram ? left_b - vram : 0;
                 // and 1 GiB for the host work after the pool plus the 0.5 GiB reserve Windows' commit room keeps (host_room_fork_calc): with 1 GiB alone
-                // the sim ran out of commit after the VRAM pool and the bell's host chains aborted (r1u Ergo 6.8g/28g/20 GiB commit, 12-06)
+                // the sim ran out of commit after the VRAM pool and the bell's host chains aborted (r1u Ergo 6.8g/28g/20 GiB commit)
                 const size_t keep_sim = ((size_t) 3 << 30) / 2;
                 const size_t room_part = left > vram + keep_sim + pass_buf ? left - vram - keep_sim - pass_buf : 0;   // and the pass buffer, as Windows
                 LOG_INF("%s: sim-commit: %.1f GiB for a whole pin, %.1f GiB for a part pin (%.1f GiB of commit left less %.1f GiB of free VRAM)\n", __func__,
@@ -2829,13 +2829,13 @@ static void common_auto_pin(common_params & params) {
             }
         }
 #endif
-        // RAM kept for the system, the KV cache in RAM and the page cache of the mapped rest: a tenth of the machine, at least 4 GiB (user 2026-11-02: a share, not 12 GiB on any machine; was 0 when
-        // the model fitted and 4 GiB when it did not until 2026-10-21), plus the largest prompt pass's pinned host buffer (user 2026-10-22: a full-size pass comes before how much of the model is pinned)
+        // RAM kept for the system, the KV cache in RAM and the page cache of the mapped rest: a tenth of the machine, at least 4 GiB (a share, not 12 GiB on any machine; was 0 when
+        // the model fitted and 4 GiB when it did not earlier), plus the largest prompt pass's pinned host buffer (a full-size pass comes before how much of the model is pinned)
         const size_t ram_total = common_ram_total();
         // kept free at the pool's start: the system's measured floor (llama_ram_floor_bytes_fork: kernel watermarks, Windows' low-memory signal, a supervisor's kill
-        // line via LLAMA_RAM_FLOOR_GB) plus the largest prompt pass's pinned host buffer, the one allocation beside the pool. The fixed 4 GiB of 12-05 is gone (user
-        // 2026-12-06); what requests need beside the pool is measured live (rp_need_now) and the grows leave it free.
-        const size_t margin = llama_ram_floor_bytes_fork() + pass_buf;   // the system's measured floor, no fixed 4 GiB (user 2026-12-06)
+        // line via LLAMA_RAM_FLOOR_GB) plus the largest prompt pass's pinned host buffer, the one allocation beside the pool. The fixed 4 GiB is gone;
+        // what requests need beside the pool is measured live (rp_need_now) and the grows leave it free.
+        const size_t margin = llama_ram_floor_bytes_fork() + pass_buf;   // the system's measured floor, no fixed 4 GiB
         llama_moe_set_opt("pass-buf", std::to_string(pass_buf).c_str());   // the RAM pool's grow keeps it free too (llama-moecache-fork.cpp, rp_grow_floor)
         LOG_INF("%s: the largest prompt pass needs a %.1f GiB pinned host buffer (kept free beside the system's floor %.2f GiB at the start)\n", __func__, pass_buf / 1073741824.0, llama_ram_floor_bytes_fork() / 1073741824.0);
         if (avail && model_size + margin <= avail && model_size > whole_cap) {
@@ -2848,13 +2848,13 @@ static void common_auto_pin(common_params & params) {
         } else if (avail) {
             // the model does not fit pinned RAM: pin as much as the machine can spare, in tensor order, and map the rest. Never the whole model through mmap behind the
             // user's back. The budget is the reserved huge-page pool (memory nothing else can use) plus the available RAM minus a safety margin for the system.
-            // two reads of free RAM: if it grew in between (Windows has no pool term at all) the difference wrapped to 16 EiB and pinned everything (780M smoke 2026-11-08)
+            // two reads of free RAM: if it grew in between (Windows has no pool term at all) the difference wrapped to 16 EiB and pinned everything (780M smoke)
             const size_t avail_np = common_ram_available(false);
             size_t pool         = avail_part > avail_np ? avail_part - avail_np : 0;
             const size_t mem    = avail_part - pool;
             // pages that cache files of earlier loads hold in the pool are not free now but are evicted when this load needs them (ggml_cuda_hugefs_evict):
             // count the whole 1 GiB pool, else a warm cache file shrinks the budget, the next load gets another buffer size and key, and the two files evict each
-            // other (GLM 12k prompt cell 2026-10-14: 43.6 GiB pinned, cold fill, rest through the page cache, 24 instead of 700+ prompt t/s)
+            // other (GLM 12k prompt cell: 43.6 GiB pinned, cold fill, rest through the page cache, 24 instead of 700+ prompt t/s)
             if (getenv("GGML_CUDA_HUGEFS")) {
                 if (FILE * f = fopen("/sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages", "r")) {
                     unsigned long long n = 0;
@@ -2862,16 +2862,16 @@ static void common_auto_pin(common_params & params) {
                     fclose(f);
                 }
             }
-            // The start value from the ratio of RAM to model (user 2026-11-02: "start from reasonable best base based on ram vs model size ratio", "70% as constant is nonsense"):
+            // The start value from the ratio of RAM to model:
             // what is not pinned and not kept for the system is page cache for the mapped rest, which needs a share h of its bytes cached: avail - pin = margin + h * (model - pin),
             // so pin = (avail - margin - h * model) / (1 - h). The Engram table (TENSOR_READ_LAZY) is never pinned by the loader whatever the budget says and a token touches a few hundred of its
-            // bytes, so it is no part of model here (user rule: model minus Engram). DeepSeek on 125 GiB, 100 and 500 tokens: 78 GiB pinned 7 and 34 prompt t/s, 96 GiB 11 and 45, 101 GiB 12 and 46.
+            // bytes, so it is no part of model here (model minus Engram). DeepSeek on 125 GiB, 100 and 500 tokens: 78 GiB pinned 7 and 34 prompt t/s, 96 GiB 11 and 45, 101 GiB 12 and 46.
             // --moe pin-cache=H changes h.
-            // --moe rampool, on by default for a model past the budget (user 2026-11-08: the pinned pool is the only RAM tier, heat in, coldest out, no second copy in the page
+            // --moe rampool, on by default for a model past the budget (the pinned pool is the only RAM tier, heat in, coldest out, no second copy in the page
             // cache that nothing controls): the experts past the budget live in the pool and are read O_DIRECT, so no RAM is kept for their page cache (h = 0) and the pool takes
             // what the margin leaves. rampool=0 keeps the mapped rest and its page cache share (the A/B arm).
             // Not under stock placement: no expert cache, so no pool fills the experts and the loader's no-mapping mode left the CPU layers' experts without bytes
-            // (W10 MiMo-V2.6 3bit, 107.7 GiB on 31 GiB RAM, 2026-12-03: placement stock, "no mmap", the CPU Q2_K dot read no-access memory at warmup, every build).
+            // (the 8 GB laptop MiMo-V2.6 3bit, 107.7 GiB on 31 GiB RAM: placement stock, "no mmap", the CPU Q2_K dot read no-access memory at warmup, every build).
             const char * rpv = llama_moe_get_opt("rampool");
             const bool rampool = rpv ? atoi(rpv) != 0 : !g_moe_place_stock;
             if (!rpv) { llama_moe_set_opt("rampool", rampool ? "2" : "0"); }
@@ -2882,7 +2882,7 @@ static void common_auto_pin(common_params & params) {
             // The RAM pool above the loader's budget where the commit is the limit: `mem` is min(RAM available, commit cap) and the margin (RAM for the OS) came
             // off it, so off the commit too, which is already net of every other process and of the host work kept above (commit_cap). The pool's start is
             // min(RAM available - margin, commit cap); its chunks check the commit left themselves (rp_alloc). The loader's pin keeps the lower budget (the
-            // buffers after it are not checked: Ergo 8g sim, 12-05). W10 Qwen4 without a page file, 12-06: 8.3 GiB where 12.3 fit, its experts need 11.7.
+            // buffers after it are not checked: Ergo 8g sim). the 8 GB laptop Qwen4 without a page file: 8.3 GiB where 12.3 fit, its experts need 11.7.
             if (rampool && commit_cap != SIZE_MAX && h == 0.0) {
                 const size_t ram_side = avail > margin ? avail - margin : 0;   // avail: RAM available (and the whole-pin commit room)
                 const size_t pool_eq  = std::min(ram_side, commit_cap);
@@ -2896,7 +2896,7 @@ static void common_auto_pin(common_params & params) {
             LOG_INF("%s: pin start %.1f GiB = (available %.1f - kept free %.1f - %.2f x (model %.1f - Engram %.1f)) / (1 - %.2f), reserved pool %.1f GiB\n", __func__,
                     params.load_pin_budget / 1073741824.0, mem / 1073741824.0, margin / 1073741824.0, h, model_size / 1073741824.0, engram / 1073741824.0, h, pool / 1073741824.0);
             // --moe pin-pct=N: at most N% of the machine's RAM pinned (the reserved pool always counts). Pinning all it can left DeepSeek (232 GiB) 12 GiB beside 109 GiB pinned: the page cache of the
-            // mapped rest stayed at 0, the kernel scanned 140 million pages a second and a second request's 16k pass read at 335 MB/s (user 2026-11-02: "make it %", fork/runs/paths.csv dsp-*)
+            // mapped rest stayed at 0, the kernel scanned 140 million pages a second and a second request's 16k pass read at 335 MB/s (fork/runs/paths.csv dsp-*)
             if (const char * pct = llama_moe_get_opt("pin-pct"); pct && ram_total > 0) {
                 params.load_pin_budget = std::max(pool, std::min(params.load_pin_budget, ram_total / 100 * (size_t) std::max(0, atoi(pct))));
             }
@@ -2913,7 +2913,7 @@ static void common_dense_cache_fork(const common_params & params) {
     const bool dense = !off("dense-q8") && !(dt && strcmp(dt, "off") == 0), hc = !off("hc-q8");
     if (off("dense-cache") || llama_moe_get_opt("tensor-file") || params.model.path.empty() || !(dense || hc)) { return; }
     const std::string types = std::string(dense ? (dt ? dt : "q6_k") : "nodense") + (hc ? ".hc-q8" : "");
-    const std::filesystem::path mdir = std::filesystem::path(params.model.path).parent_path();   // beside the model (user 2026-11-29): it lives and goes with the model's disk
+    const std::filesystem::path mdir = std::filesystem::path(params.model.path).parent_path();   // beside the model: it lives and goes with the model's disk
     const std::string path = llama_dense_cache_name_fork((mdir.empty() ? std::filesystem::path(".") : mdir).string(), params.model.path, common_model_file_size(params.model.path), types);
     llama_moe_set_opt("dense-cache-path", path.c_str());
     llama_moe_set_opt("dense-cache-model", params.model.path.c_str());
@@ -2932,7 +2932,7 @@ static void common_moe_cache_auto(common_params & params) {
     }
     // The VRAM the expert pool leaves free for CUDA's own use after it is the need an earlier session measured on the same card, driver and build (the
     // engine stores it, vram_margin), else 384 MiB; --moe margin_mb=N sets it by hand. The rule that stood here (0.1 MiB per micro-batch token, 8% on
-    // small cards) set margin_mb, which no engine setting read until 2026-10-22: every pool was sized with the 384 MiB default. The build is part of the
+    // small cards) set margin_mb, which no engine setting read earlier: every pool was sized with the 384 MiB default. The build is part of the
     // stored need's key (a new build measures again).
     params.moe_opts += (params.moe_opts.empty() ? "" : ",") + std::string("build-id=") + std::to_string(llama_build_number()) + "-" + llama_commit();
     // The planner's stored posteriors are valid only where the same features give the same time: the RAM pool, the load mode and a simulated VRAM/RAM
@@ -2946,7 +2946,7 @@ static void common_moe_cache_auto(common_params & params) {
         };
         // staging=0 too: a split pass streams into the cache's blocks there (GLM 3.0 12k: the staged split's 11.6 s stood as the prediction of a pass that took 15.5 s)
         const std::string rp = opt("rampool"), sv = opt("sim-vram"), sr = opt("sim-ram");
-        // --moe staging=0 is the default since 2026-11-13: a prompt streams into the cache's own blocks, no staging slots (--moe staging=1 keeps them). The engine
+        // --moe staging=0 is the default now: a prompt streams into the cache's own blocks, no staging slots (--moe staging=1 keeps them). The engine
         // reads the key in several places, so the default is written into the options here, once, with what arg.cpp does for the key. Measured at 200 W a card,
         // staged against staging=0, 12k prompts: Qwen3.8 at 8 GiB a card 1181 / 1507 prompt tokens/s on one card, 1390 / 1729 expert split; GLM 3.0 576 / 571 on
         // one card, 642 / 642 expert split, 16.9 / 16.4 s a dense split pass; DeepSeek 532 / 533.
@@ -3311,7 +3311,7 @@ static bool common_dense_halves(common_params & params, const std::string & arch
         const std::vector<double> held = cut_room_caps(rm, ctx);
         cap.assign(N, 0.0);
         for (size_t j = 0, k = 0; j < N; ++j) { if (share[j] > 0.0) { cap[j] = k < held.size() ? held[k] : 0.0; ++k; } }
-        if (forced) {   // given parts are not moved: a card that does not hold its own keeps the layers (it ran out of memory in the load until 2026-12-25)
+        if (forced) {   // given parts are not moved: a card that does not hold its own keeps the layers (it ran out of memory in the load earlier)
             if (const int j = cut_parts_over(share, cap); j >= 0) {
                 return off(string_format("card %d holds %.2f of the model at %u tokens of context, its given part is %.2f: whole layers per card", j, cap[j], ctx, share[j]) + "; " + why);
             }
@@ -3347,7 +3347,7 @@ static bool common_dense_halves(common_params & params, const std::string & arch
             grow && before.n_ctx <= 0 ? string_format(" growing with the requests up to %u", params.ctx_cap).c_str() : " fixed", params.n_ubatch), why);
     return true;
 }
-// One card for the whole model unless several are 3 % faster (user 2026-12-28), from the times the cards took for one of its layers; asked behind common_dense_halves, which finds what the
+// One card for the whole model unless several are 3 % faster, from the times the cards took for one of its layers; asked behind common_dense_halves, which finds what the
 // cut is worth. Only a card that holds the weights with the KV of the longest context is asked, so no context gets shorter by it. kv_b: bytes of KV a cell, all layers whole (a window
 // layer counted whole keeps several cards where one might do). Cards, a split or parts given by hand stay. --moe one-card=0: all cards, as before
 static bool common_dense_one_card(common_params & params, const common_params & before, int n_layer, uint32_t n_embd, double kv_b, uint32_t trained, bool prefer_in, bool prefer_out) {
@@ -3389,7 +3389,7 @@ static bool common_dense_one_card(common_params & params, const common_params & 
 static void common_moe_cache_auto_impl(common_params & params) {
     if (params.n_moe_cache_slots != -2) {
         COM_DBG("expert cache set by user (%d), no auto setup\n", params.n_moe_cache_slots);
-        if (params.n_moe_cache_slots != 0) { common_kv_tail_default(params); }   // a cache set by hand (llama-perplexity in run.py: --moe-expert-cache -1) keeps its KV in the pool too (task 5, 2026-11-29)
+        if (params.n_moe_cache_slots != 0) { common_kv_tail_default(params); }   // a cache set by hand (llama-perplexity in run.py: --moe-expert-cache -1) keeps its KV in the pool too (task 5)
         return;
     }
     params.n_moe_cache_slots = 0;
@@ -3471,7 +3471,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
             params.n_ctx = c ? c : 17408;
         }
         if (!params.ubatch_user) { params.n_ubatch = dense_pool_ubatch(params.n_ctx, pf_in, pf_out); }
-        // --moe dense-layers. "stay" (default, user 2026-12-24): the layers the fit leaves in RAM stay there, as in stock: the layers that came and went in the pool were a
+        // --moe dense-layers. "stay" (default): the layers the fit leaves in RAM stay there, as in stock: the layers that came and went in the pool were a
         // mechanism of their own beside the cache and come back as cache entries. A model that is whole on the cards keeps the fit it had with "auto" (none of its layers
         // moved), one that is not is fitted with fixed layers at the layer fit's own pass of 512 tokens (common_fit_apply, dense_stay_refit, dense_stay_ubatch). "auto" or a
         // number: the old way. "0": none of it, the fit at the full pass with the draft counted
@@ -3484,7 +3484,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
             if (!params.ubatch_user) { params.n_ubatch = std::max<uint32_t>(params.n_ubatch, 4096); }   // the layers make room for it, no placement pays for it
         }
         params.n_batch = std::max<uint32_t>(params.n_batch, 65536u);
-        // the RAM pool owns every weight that stays in RAM, as it owns the experts (user 2026-12-23): the loader leaves this file's to it (not a draft's file)
+        // the RAM pool owns every weight that stays in RAM, as it owns the experts: the loader leaves this file's to it (not a draft's file)
         if (const char * o = llama_moe_get_opt("dense-rampool"); !(o && atoi(o) == 0)) { llama_moe_set_opt("dense-ram-file", params.model.path.c_str()); }
         decide_fork("placement", "pool without experts", "a dense model: the KV and the graphs live in the pool, the context grows per request");
         return;
@@ -3502,7 +3502,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
     const std::string f = forced_mode ? forced_mode : "";
     // the cache holds layers with gate, up and down expert tensors (llama_moe_cache_init_fork), a merged ffn_gate_up_exps too (Inkling 2: split in place at the
     // cache's start). With none the cache placement left every expert in RAM with no cache in front: Inkling 2 Mini on one card before the split, --moe on,
-    // decode 31.8 t/s against 78.8 without it (2026-11-25)
+    // decode 31.8 t/s against 78.8 without it
     const bool cacheable = common_model_tensor_bytes(params.model.path, moe_cache_holds_tensor) > 0;
     const bool forced_cache = moe_mode_cache_forced(forced_mode, cacheable ? 1 : 0);
     if (f == "cache" && !forced_cache) {
@@ -3512,7 +3512,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
     // GPUs that share system RAM (integrated: Radeon 780M, Strix Halo): the expert cache would copy experts from RAM to the same RAM every miss. Stock
     // placement instead: the weights stay where they are and what the GPU's share cannot hold runs on the CPU over the same memory (780M ROCm, Qwen3.6 35B:
     // 7.8 t/s decode with the cache planned against Vulkan's 18.3 without one)
-    // Measured, not by device type (user 2026-11-08: "measure gpus ... speed and compare to ram and if not bigger disable moe cache"): the cache pays only where a GPU's own
+    // Measured, not by device type: the cache pays only where a GPU's own
     // memory is clearly faster than RAM. 2x: a shared-RAM GPU's copy can read a bit above the CPU's RAM read rate (it drives the memory harder than half the CPU
     // threads), discrete cards are 3-15x. Without a measurement (state off) the device type decides.
     const double ram_gbs = llama_moe_ram_read_gbs_fork();
@@ -3520,10 +3520,10 @@ static void common_moe_cache_auto_impl(common_params & params) {
     for (ggml_backend_dev_t d : g_gpu_used) { best_vram = std::max(best_vram, llama_moe_vram_gbs_fork(d)); }
     const bool measured = ram_gbs > 0.0 && best_vram > 0.0;
     // a discrete card's memory is never system RAM: the measurement can only clear an integrated GPU that reads fast, never mark a discrete one shared. Under
-    // contention (24 servers on 2 cards, 2026-12-05) the copy probe read a 3090 at 27-39 GB/s against RAM 19-20 and sent the cell to stock placement, which then
+    // contention (24 servers on 2 cards) the copy probe read a 3090 at 27-39 GB/s against RAM 19-20 and sent the cell to stock placement, which then
     // failed its 11.4 GB CPU buffer under the commit cap
-    // only for a model that fits RAM: past RAM the stock placement reads the whole model into a CPU buffer and fails (W10 780M Ergo 2026-12-06); the cache path
-    // keeps its hot experts in the RAM pool and reads the rest from the SSD into evicted blocks, the same two tiers as a discrete card (user 2026-12-06)
+    // only for a model that fits RAM: past RAM the stock placement reads the whole model into a CPU buffer and fails (the 8 GB laptop 780M Ergo); the cache path
+    // keeps its hot experts in the RAM pool and reads the rest from the SSD into evicted blocks, the same two tiers as a discrete card
     const bool fits_ram = model_size + ((size_t) 4 << 30) <= std::min(common_ram_available(true), common_cgroup_room());
     const bool shared_ram = !forced_cache && n_gpu > 0 && g_gpu_shared_only && (!measured || best_vram < 2.0 * ram_gbs) && fits_ram;
     if (!forced_cache && n_gpu > 0 && g_gpu_shared_only && !fits_ram) {
@@ -3559,7 +3559,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
             for (size_t i = 0; i < llama_max_devices(); ++i) { user_ts = user_ts || params.tensor_split[i] != 0.0f; }
             size_t n_gpu_dev = 0;
             std::vector<std::string> gpu_ids;   // a card two backends see (CUDA0 and Vulkan0, same PCI id) counts once, as the loader and g_gpu_used count it: counted twice,
-                                                // a CUDA+Vulkan release never took the one-card pick (Inkling 2 ran split over 2 cards where the CUDA build ran one, 2026-11-26)
+                                                // a CUDA+Vulkan release never took the one-card pick (Inkling 2 ran split over 2 cards where the CUDA build ran one)
             for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
                 ggml_backend_dev_t d = ggml_backend_dev_get(i);
                 if (!ggml_backend_dev_is_gpu(d)) { continue; }
@@ -3611,7 +3611,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
             }
             if (!ub && ub_split && !one_card) { ub = ub_split; }   // the estimate probed the split's micro-batch already (same params)
             if (!ub) { ub = common_fits_ubatch(params, in_ram); }
-            if (params.ubatch_user) { ub = std::min<uint32_t>(ub, params.n_ubatch); }   // -ub is a clamp on the largest micro-batch, not a fixed size (user 2026-10-25: dense ubatch sweep)
+            if (params.ubatch_user) { ub = std::min<uint32_t>(ub, params.n_ubatch); }   // -ub is a clamp on the largest micro-batch, not a fixed size (dense ubatch sweep)
             params.n_batch  = std::max<uint32_t>(params.n_batch, 2 * ub);
             if (params.n_ctx > 0) { params.n_batch = std::min<uint32_t>(params.n_batch, std::max<uint32_t>(params.n_ctx, ub)); }
             params.n_ubatch = ub;
@@ -3634,10 +3634,10 @@ static void common_moe_cache_auto_impl(common_params & params) {
         std::string decided;
         moe_auto_read(path, st, ca, decided);
         g_moe_auto_vram_free = vram_free;
-        // 2026-10-15 (user: "stored stock or cache is bad design, remove it"): the placement is a rule, not a comparison of stored per-token times (the same
-        // build on the same model landed on stock on some starts and on the cache on others). 2026-10-21: a remembered failed start no longer decides either
-        // (another process's out of memory locked a rented 5090 on stock, 8 t/s instead of 40); the failure is still written (failed_mib), nothing reads it.
-        // 2026-11-26 (owner: "static ctx is nonsense"): the rule (moe_place_pick) runs the cache also for a model that fits or is near the fit line, where a
+        // the placement is a rule, not a comparison of stored per-token times (the same
+        // build on the same model landed on stock on some starts and on the cache on others).: a remembered failed start no longer decides either
+        // (another process's out of memory locked a rented 5090 on stock, 8 t/s instead of 40); the failure is still written (failed_mib), nothing reads it.:
+        // the rule (moe_place_pick) runs the cache also for a model that fits or is near the fit line, where a
         // static rule ran stock, and with autotune off, where prompts of 3000 tokens or more ran stock.
         const std::string mode = place.cache ? "cache" : "stock";
         if (common_autotune_on(params) && f != "stock" && f != "cache") {
@@ -3658,10 +3658,10 @@ static void common_moe_cache_auto_impl(common_params & params) {
             const std::vector<double> dl = common_model_dense_per_layer(params.model.path);
             const double fixed = (double) (((size_t) 3 << 29) + ((size_t) n_gpu << 28));   // KV and compute buffers, as cache_need counts them
             double non_layer = (double) (model_size - expert_bytes) - [&] { double t = 0; for (double x : dl) { t += x; } return t; }();   // output, norms
-            // the pool's least: a stream ring, not a whole layer (Ergo: 4 GiB of experts a layer against 6.9 GiB free left no room and the spill never ran on W10)
-            // --moe spill-hold=1 (dense_passes, user 2026-12-05 "split dense"): room for one whole layer of experts, so a layer-major prompt holds the layer over its
+            // the pool's least: a stream ring, not a whole layer (Ergo: 4 GiB of experts a layer against 6.9 GiB free left no room and the spill never ran on the 8 GB laptop)
+            // --moe spill-hold=1 (dense_passes): room for one whole layer of experts, so a layer-major prompt holds the layer over its
             // chunks (Ergo 8g, p1f: a 4.43 GB layer did not fit, 36 chunks copied it 36 times, 41 s a layer); with no room left beside it every layer's dense spills
-            // default on (2026-12-05: Ergo 8g p1m 104-126 ms a token held against 246-261 without; Qwen3.6 at 1.9-2.0 GB the hold was in the best group of every
+            // default on (Ergo 8g p1m 104-126 ms a token held against 246-261 without; Qwen3.6 at 1.9-2.0 GB the hold was in the best group of every
             // wave); spill-hold=0 = the stream ring. Unset and a whole layer does not fit even with every dense weight out: the stream ring (K3-size layers)
             const char * sh = llama_moe_get_opt("spill-hold");
             const bool hold_set = sh != nullptr;
@@ -3674,7 +3674,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
             LOG_WRN("%s: dense spill: %s (a layer of experts %.2f GiB%s)\n", __func__, hold ? "hold one whole layer of experts" : "stream ring",
                     layer_exps / 1073741824.0, hold_set ? ", --moe spill-hold" : ", default");
             double room = (double) vram_free - fixed - std::max(0.0, non_layer) - expert_least;
-            // short of room (user 2026-12-05: "thats the whole point to create pressure, we need to solve smart"): the output weight goes to RAM too (a prompt
+            // short of room: the output weight goes to RAM too (a prompt
             // pass computes the logits of one row; Qwen3.6 35B on 2.0 GiB: 0.5 GiB of it was all the "outside the layers" that made the spill refuse)
             bool spill_out = false;
             if (room <= 0) {
@@ -3682,7 +3682,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
                 if (out_b > 0) { spill_out = true; non_layer -= out_b; room = (double) vram_free - fixed - std::max(0.0, non_layer) - expert_least; }
             }
             // all dense spills, the stream ring (or held layer) still fits. The last resort is judged on the KV and buffers' least (0.5 GiB + 0.125 a GPU), not
-            // the 1.75 GiB guess: the first reserve shrinks the micro-batch to the card (a 2048-wide model at 1.2 GiB went to the fork-off fallback, q36p 2026-12-06)
+            // the 1.75 GiB guess: the first reserve shrinks the micro-batch to the card (a 2048-wide model at 1.2 GiB went to the fork-off fallback, q36p)
             if (room <= 0 && (double) vram_free - fixed_least - std::max(0.0, non_layer) - expert_least > 0) { room = 1.0; }
             // holding: no layer keeps its dense on the card. The fixed 1.75 GiB is a guess and the pool's own lend and KV come out of the same room (Ergo 8g p1r:
             // output.weight to RAM left 1.2 GiB, layers 0-1 kept theirs, the held layer came out 1098 MiB short and layer-major copied its 4.43 GB once per chunk:
@@ -3716,7 +3716,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
                         "card (%.1f GiB of room beside %.1f GiB of KV and buffers and one layer's experts): prompt passes take the spilled dense part to the card, decode "
                         "runs it on the CPU", k, dl.size() - 1, [&] { double t = 0; for (size_t i = k; i < dl.size(); ++i) { t += dl[i]; } return t / 1073741824.0; }(),
                         k - 1, room / 1073741824.0, fixed / 1073741824.0));
-                // layer moving (user 2026-12-24: the same calculated trigger as for a model without experts): the first layers' dense weights come to the card for
+                // layer moving (the same calculated trigger as for a model without experts): the first layers' dense weights come to the card for
                 // an answer, where a stream ring's least is all the experts need beside them, and leave for a prompt (llama-moecache-fork.cpp expert_tensors_start).
                 // --moe expert-dense-entries=0: they stay in RAM; --moe expert-dense-layers=N: that many layers
                 const char * ee = llama_moe_get_opt("expert-dense-entries");
@@ -3785,7 +3785,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
                 decide_fork("cards", e.one ? std::string("one card (estimated): ") + ggml_backend_dev_name(g_gpu_used[pick]) : std::string("layer split (estimated)"), e.why);
             }
         }
-        // the expert cache's fusions (Qwen3.8 IQ4_XS 12k/4k on two cards, 2026-11-25: fusions on 15.23-15.37 o/s, off 15.84)
+        // the expert cache's fusions (Qwen3.8 IQ4_XS 12k/4k on two cards: fusions on 15.23-15.37 o/s, off 15.84)
         if (!g_gpu_used.empty()) { place_fusions_pick(); }
         auto & tbo = params.tensor_buft_overrides;
         tbo.insert(std::find_if(tbo.begin(), tbo.end(), [](const auto & o) { return o.pattern == nullptr; }), llm_ffn_exps_cpu_override());
@@ -3796,7 +3796,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
         // ~0.5 s there). --moe kv-tail=0 turns it off.
         common_kv_tail_default(params);
     }
-    // the default context is set before the micro-batch below, which takes the context as its maximum. Set after it (as until 2026-10-14), a run without -c
+    // the default context is set before the micro-batch below, which takes the context as its maximum. Set after it (as earlier), a run without -c
     // got the batch size instead: passes of 2048 tokens, Qwen3.8-Flash-Next 8k prompt in 4 passes at 798 prompt t/s where one pass gives 1201
     llama_moe_set_opt("kv-ctx-given", (params.n_ctx != 0 && params.n_predict < 0) ? "1" : "0");   // --moe kv-tail=1: an explicit -c caps the length of a request (prompt + answer), nothing is reserved for it; with -n present -n bounds the answer and -c is not applied
     if (params.n_ctx == 0) {
@@ -3842,7 +3842,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
             params.n_batch = std::min<uint32_t>(params.n_batch, std::max<uint32_t>(params.n_ctx, ub));
         }
         // fork (--moe layer-major): the call is the unit that streams each layer's experts once, so one call carries the whole prompt. Two calls of 6912 tokens
-        // (n_batch 2 x a 4096-token pass) uploaded the expert set twice for a 13.8k prompt (W10 4060 8 GB, Qwen3.8, 2026-12-02)
+        // (n_batch 2 x a 4096-token pass) uploaded the expert set twice for a 13.8k prompt (the 8 GB laptop 4060 8 GB, Qwen3.8)
         // unset: on where the context's default runs layer by layer (llama-context.cpp, lm_size -2: qwen4exp and mimo2 when the drives hold experts); a call
         // of the whole prompt costs nothing there when the default keeps passes (the call is planned into equal passes)
         const char * lm_opt = llama_moe_get_opt("layer-major");
@@ -3858,7 +3858,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
             return llama_arch_layer_major_fork(a.c_str());   // one list (llama-arch.cpp): every arch whose builders take a layer window
         }();
         if (lm_dflt || (lm_opt && strcmp(lm_opt, "0") != 0)) {
-            // not params.n_ctx: here it is the fit's starting context (8192 on W10), the KV grows per request; the context clamps n_batch to its own n_ctx
+            // not params.n_ctx: here it is the fit's starting context (8192 on the 8 GB laptop), the KV grows per request; the context clamps n_batch to its own n_ctx
             params.n_batch = std::max<uint32_t>(params.n_batch, 65536u);   // shortcut: a prompt over 64k tokens takes two calls
         }
         if (const char * cap = getenv("LLAMA_FORK_UB_CAP")) {   // set by moe_auto_abort_cb: the previous start of this process ran out of memory at this size
@@ -3869,7 +3869,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
         g_moe_auto_ub_auto = ub;
         params.n_ubatch = ub;
     }
-    // no core is left per GPU any more (user 2026-10-26: the OS runs thousands of threads anyway; the GPU and upload threads share the cores), and the
+    // no core is left per GPU any more (the OS runs thousands of threads anyway; the GPU and upload threads share the cores), and the
     // decode search starts on every hardware thread and steps down if fewer are faster (common_init_result, llama_context::thread_tune_feed)
     // resource saturator: compute threads on physical cores only (SMT siblings add no memory bandwidth), filled L3 domain
     // by domain so each domain's threads compute its rows (GGML_MOE_CCX_SPLIT), leaving each domain's highest core to its
@@ -4561,7 +4561,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
     const uint32_t  n_ubatch_dft_given = cparams_dft.n_ubatch;
     if (has_draft) {
         // fork: the draft runs at its own ubatch (common_speculative_draft_ubatch), so fit measures it there: at the target's 4096 it counted
-        // 6.3 GiB of draft compute it never takes and left the context at its 4096 minimum (Inkling 2 + DSpark, 2026-11-25)
+        // 6.3 GiB of draft compute it never takes and left the context at its 4096 minimum (Inkling 2 + DSpark)
         llama_model_params mp_dry = mparams_dft;
         mp_dry.no_alloc  = true;
         mp_dry.load_mode = LLAMA_LOAD_MODE_NONE;
@@ -4610,7 +4610,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
     bool       whole_moves = false;
     if (g_dense_stay_fork && g_dense_movable_fork > 0) {
         // the layers the CPU computes lie in RAM too, nothing is loaded yet: the whole model must fit there. Only the card layers' part was asked for: Gemma 4 31B with
-        // 14 GiB free "needed" 3.5 GiB and took 19 (6 GB card, 16 GB of RAM, 2026-12-27)
+        // 14 GiB free "needed" 3.5 GiB and took 19 (6 GB card, 16 GB of RAM)
         const size_t copy_b = common_model_file_size(params.model.path), ram_b = common_ram_available();
         if (dense_entries_auto(g_dense_layers_given_fork, g_dense_movable_fork, mparams.n_gpu_layers, copy_b, ram_b, kv_short)) {
             llama_moe_set_opt("dense-layers", "entries");
@@ -4686,8 +4686,8 @@ bool common_fit_made_ts_fork() { return g_fit_made_ts_fork; }
 #include <sys/stat.h>
 #endif
 
-// --refresh-ssd (user 2026-11-09: "on server start refresh model files for max perf of that server run"): every file of the model is rewritten in place with its own bytes
-// before anything reads it. Data written long ago reads slower on many SSDs (charge drift, read retries): PC1's NVMe read GLM 3.0 (written two months before, 706 extents, so not
+// --refresh-ssd: every file of the model is rewritten in place with its own bytes
+// before anything reads it. Data written long ago reads slower on many SSDs (charge drift, read retries): the two-card machine's NVMe read GLM 3.0 (written two months before, 706 extents, so not
 // fragmentation) at 5.0-5.4 GB/s and a fresh file at 6.9-7.3 GB/s. The same bytes go back to the same offsets, so the content never changes and a run cut short leaves every
 // block old or new, both the same data; the mtime is put back. O_DIRECT both ways (no page cache copy of 100+ GB); the bytes past the last 4 KiB boundary stay as they are.
 static void common_refresh_ssd(const common_params & params) {
@@ -4783,7 +4783,7 @@ static void common_text_start_fork(common_params & params) {
 
 common_init_result::common_init_result(common_params & params, bool model_only) :
     pimpl(new impl{}) {
-    // fork (2026-12-18): a draft model (DSpark/DFlash, EAGLE3, Gemma 4 assistant) given as the main model cannot run alone: it reads the target's embeddings
+    // fork: a draft model (DSpark/DFlash, EAGLE3, Gemma 4 assistant) given as the main model cannot run alone: it reads the target's embeddings
     // and output. Said once here; before, the fit and the placement retries reported "out of memory" three times.
     if (!params.model.path.empty()) {
         gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
@@ -4811,7 +4811,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     }
 
     common_fit_apply(params, mparams, cparams);
-    // fork (user 2026-11-27: "no silent fallback to cpu when started as gpu run, exit with error"): a GPU is there but the fit left it no layer (the device
+    // fork: a GPU is there but the fit left it no layer (the device
     // is out of memory for even one): an error, not a run on the CPU. Experts the placement keeps in RAM are no such fallback. -ngl 0 runs on the CPU.
     if (params.n_gpu_layers == -1 && mparams.n_gpu_layers == 0 && common_gpus_in_use_fork(params)) {
         LOG_ERR("%s: the GPU holds no layer of this model after fitting it to device memory (out of memory on the device): not running on the CPU instead (-ngl 0 does that)\n", __func__);
@@ -4837,7 +4837,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
             swapped / 1073741824.0, avail / 1073741824.0);
     } else if (params.load_pin_budget == 0 && llama_moe_get_opt("pin-budget") && atoll(llama_moe_get_opt("pin-budget")) > 0) {
         // fork: the budget came as an option (--moe pin-budget=B, run.py -nm GB) with -lm mmap: the loader pinned up to it, this line said "NOT pinned"
-        // although 89.5 GiB were pinned in place (DeepSeek 4.1 + DSpark, -nm 90, rows 40162/40163 failed on that line, 2026-12-02)
+        // although 89.5 GiB were pinned in place (DeepSeek 4.1 + DSpark, -nm 90, rows 40162/40163 failed on that line)
         if (llama_moe_get_opt("pool-nomap")) {   // the loader took the no-mapping mode (llama-model-loader: g_pool_nomap)
             LOG_INF("%s: no mmap: up to %.1f GiB pinned (--moe pin-budget), the experts past it read from the file by the RAM pool\n", __func__,
                 atoll(llama_moe_get_opt("pin-budget")) / 1073741824.0);
@@ -4952,7 +4952,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     pimpl->samplers.resize(cparams.n_seq_max);
     pimpl->samplers_seq_config.resize(cparams.n_seq_max);
 
-    // fork: a failed context creation leaves the backend samplers initialised; every retry below takes fresh ones (the second init asserted, W10 2026-12-01)
+    // fork: a failed context creation leaves the backend samplers initialised; every retry below takes fresh ones (the second init asserted, the 8 GB laptop)
     auto make_samplers = [&]() {
         for (int i = 0; i < (int) cparams.n_seq_max; ++i) {
             pimpl->samplers[i].reset(common_sampler_init(model, params.sampling));
@@ -4969,12 +4969,12 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     llama_moe_set_options((params.moe_opts + (common_autotune_on(params) ? "" : (params.moe_opts.empty() ? "autotune=0" : ",autotune=0"))).c_str());
     llama_context * lctx = llama_init_from_model(model, cparams);
     // the compute buffers did not fit (a card near its limit): the largest ubatch that does, by bisection between the largest that fit and the smallest that
-    // did not, in 32-token steps (user 2026-10-24: halving left GLM 3.0 at 8192 for good after one refused 16384, where the size between them fits). Every
+    // did not, in 32-token steps (halving left GLM 3.0 at 8192 for good after one refused 16384, where the size between them fits). Every
     // try below one that fit is a new context: the one that fit is freed first, its buffers would crowd the next. Only an ubatch of ours, the user's -ub is
     // respected. (A GPU fault at run time, Xid 31, kills the CUDA context and cannot be retried.)
-    // Down only (user 2026-11-25): the context's first reserve already cuts the micro-batch to what the card's free VRAM holds (fixed part + per token,
-    // sched_reserve), so a failure here means that size did not fit either; climbing back between a fit and a failure (the bisection of 2026-10-24) built
-    // 8 contexts on W10's RTX 4060 for an actual range of 3616-3936 tokens, each pinning the host inputs again.
+    // Down only: the context's first reserve already cuts the micro-batch to what the card's free VRAM holds (fixed part + per token,
+    // sched_reserve), so a failure here means that size did not fit either; climbing back between a fit and a failure (the bisection) built
+    // 8 contexts on the 8 GB laptop's RTX 4060 for an actual range of 3616-3936 tokens, each pinning the host inputs again.
     if (lctx == NULL && (!params.ubatch_user || common_autotune_on(params)) && cparams.n_ubatch > 128) {   // a clamp by -ub may still need to go lower
         while (!lctx && cparams.n_ubatch / 2 / 32 * 32 >= 128) {
             const uint32_t bad = cparams.n_ubatch;
@@ -4986,7 +4986,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     }
 #if defined(_WIN32)
     // fork: WDDM commits VRAM allocations against the system commit, and the expert cache's pool (sized from free VRAM at the first decode) comes after the
-    // compute buffers. A context whose host buffers leave less commit than the free VRAM is made again at half the ubatch. W10 4060 Ergo 2026-12-06: 4608-token
+    // compute buffers. A context whose host buffers leave less commit than the free VRAM is made again at half the ubatch. the 8 GB laptop 4060 Ergo: 4608-token
     // buffers left 4.7 GiB of commit, the pool (6.0 GiB at its floor) was refused and the cache could not start.
     while (lctx && (!params.ubatch_user || common_autotune_on(params)) && cparams.n_ubatch / 2 / 32 * 32 >= 512) {
         size_t phys = 0, commit = 0, vram = 0;
@@ -5014,9 +5014,9 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         cparams.op_offload = false;
         make_samplers();
         lctx = llama_init_from_model(model, cparams);
-    } else if (lctx == NULL && cparams.op_offload && !params.no_op_offload) {   // fork (user 2026-11-27): no silent move of the host-weight ops to the CPU
+    } else if (lctx == NULL && cparams.op_offload && !params.no_op_offload) {   // fork: no silent move of the host-weight ops to the CPU
         LOG_ERR("%s: context creation failed on the GPU (out of memory): not retrying with the host-weight ops on the CPU (--no-op-offload does that)\n", __func__);
-        g_opoff_oom_fork = true;   // the error above is the answer: no start-over with the fork off (it ended in "the GPU holds no layer", 2026-11-28)
+        g_opoff_oom_fork = true;   // the error above is the answer: no start-over with the fork off (it ended in "the GPU holds no layer")
     }
     if (lctx && params.cpuparams.auto_threads && common_autotune_on(params)) {
         llama_set_thread_autotune(lctx, true); // the count came from the default, not from the user: tune it on measured decode time
@@ -5291,7 +5291,7 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
     return res;
 }
 
-// fork: the decode graphs of the sizes the first request will meet, built before the server reports ready (2026-12-14). Request 1 on a fresh server ran 14 graph shapes it
+// fork: the decode graphs of the sizes the first request will meet, built before the server reports ready. Request 1 on a fresh server ran 14 graph shapes it
 // had not seen (1, 3, 4, 5, 6 tokens: fuser analysis, scratch plan, stream plan each) and its decode ramped 24 -> 108 o/s while request 2 ran at 133 from the first token
 // (Inkling 2 Mini + dspark: 1394 vs 1608 i/s prompt, 79 vs 113 o/s decode, same hot map, 100% expert hit). The generic warm-up above does not run with kv-tail (the KV record has
 // no memory before the expert pool starts), so the first real decode is the warm-up here: n_max tokens of sizes 1..n_max, one call each, then the KV is cleared. --moe warmup-graphs=0: off.
@@ -5411,7 +5411,7 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max, int n_widest) {
     }
     split_time(false);   // the weights lie whole from here on, for the first prompt too
     {   // the cards' shares of a prompt pass in token ranges, found on a few passes of mixed tokens, so request 1 starts with them (--moe split-preheat=0: off).
-        // Behind split_time: on the matrices' parts such a pass has no cut (Qwen3.8 27B stopped here, 2026-12-26). The kernels run: a dry pass has no times
+        // Behind split_time: on the matrices' parts such a pass has no cut (Qwen3.8 27B stopped here). The kernels run: a dry pass has no times
         LLAMA_API int  llama_split_ratio_pass_fork(llama_context * ctx, bool first, bool failed);   // llama-context.cpp (no header edit)
         LLAMA_API void llama_moe_heat_quiet_fork(bool on);   // llama-moecache-fork.cpp: the mixed tokens' experts are not counted as used
         const uint32_t n_vocab = (uint32_t) std::max(1, llama_vocab_n_tokens(vocab));
@@ -5436,7 +5436,7 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max, int n_widest) {
     }
 }
 
-// fork: the decode thread count, measured before the server is ready (user 2026-12-21: such decisions are made at the start, on measured data, and none
+// fork: the decode thread count, measured before the server is ready (such decisions are made at the start, on measured data, and none
 // inside a request). The context walks its counts on the tokens decoded here (llama_context::thread_tune_feed, src/llama-threadstart-fork.h): single tokens of
 // a pseudo-random stream, so the experts change from token to token and their weights come from RAM as in decode. --moe thr-at-start=0: off.
 LLAMA_API bool llama_thread_start_begin_fork(llama_context * ctx, int cores, double read1, double bw);
@@ -5470,7 +5470,7 @@ void common_threads_at_start_fork(llama_context * lctx) {
 }
 
 common_init_result::~common_init_result() {
-    // ini-fix (2026-10-22): nothing of the run is recorded for the placement (static rule), and no stale-state guard erases what the cache learned (strikes):
+    // ini-fix: nothing of the run is recorded for the placement (static rule), and no stale-state guard erases what the cache learned (strikes):
     // the state file is never deleted from the engine
     if (true || g_moe_auto_mode.empty() || !pimpl || !pimpl->context) {
         return;
@@ -5579,8 +5579,8 @@ common_context_seq_rm_type common_context_can_seq_rm(llama_context * ctx) {
 
     int ret;
     // fork: a decoder that reads an encoder's output needs one encode before its first call. The warm-up made it, and it does not run with kv-tail:
-    // cohere-transcribe aborted at load ("llama_encode must be called first", 2026-12-27)
-    // Not a draft whose encoder reads layers of its target (DFlash, DSpark, Eagle3): it takes no tokens, and the server crashed at load (GLM-5.4, 2026-12-28)
+    // cohere-transcribe aborted at load ("llama_encode must be called first")
+    // Not a draft whose encoder reads layers of its target (DFlash, DSpark, Eagle3): it takes no tokens, and the server crashed at load (GLM-5.4)
     if (llama_model_has_encoder(llama_get_model(ctx)) && llama_model_has_decoder(llama_get_model(ctx)) && llama_model_target_layer_ids_n(llama_get_model(ctx)) == 0) {
         common_batch batch = common_batch_get_one(ctx, tmp);
         llama_process(ctx, LLAMA_PROCESS_TYPE_ENCODE, batch.get());
@@ -5613,10 +5613,10 @@ done:
     return res;
 }
 
-// fork: the preheat (user 2026-12-15: "count only used kernels ... we need preheat to find them"): dry calls of the shapes the run uses before request 1
-// (2026-12-16: the GPU records each graph without running it, the CPU computes nothing, so request 1 finds the state of a run without the preheat; real
+// fork: the preheat: dry calls of the shapes the run uses before request 1
+// (the GPU records each graph without running it, the CPU computes nothing, so request 1 finds the state of a run without the preheat; real
 // calls left qni4 12k 37% slower on every later request), so their kernels load now and the expert pool's tail area for CUDA shrinks to what CUDA then holds (room_area_shrink) instead
-// of the startup probe's "every kernel of the build" (W10 Qwen3.8: 961 MiB kept, 38 used). The sizes come from the expert cache (none without its tail area).
+// of the startup probe's "every kernel of the build" (the 8 GB laptop Qwen3.8: 961 MiB kept, 38 used). The sizes come from the expert cache (none without its tail area).
 LLAMA_API int32_t llama_moe_preheat_sizes_fork(uint32_t n_ubatch, int32_t * out, int32_t cap);   // llama-moecache-fork.cpp (no header edit)
 LLAMA_API void llama_moe_preheat_quiet_fork(bool on);   // llama-moecache-fork.cpp: the calls' token-0 routing is not counted as heat
 void common_context_preheat_fork(llama_context * ctx) {

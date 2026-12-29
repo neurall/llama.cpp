@@ -5,7 +5,7 @@
 static int n_failed = 0;
 static void report(const char * what, bool ok) { printf("  %-62s %s\n", what, ok ? "OK" : "FAILED"); n_failed += !ok; }
 int main() {
-    // Qwen3.8 12k (2026-11-28): calls of 9216 (2 passes of 4608), 4566 and 13786 tokens; the draft keeps R = 512 rows (its catch-up pass)
+    // Qwen3.8 12k: calls of 9216 (2 passes of 4608), 4566 and 13786 tokens; the draft keeps R = 512 rows (its catch-up pass)
     const int64_t R = 512, n_seq = 1, n_batch = 32768;
     const int64_t rows = h_nextn_tail_rows(n_batch, R, n_seq);
     report("buffer of R + spare + seq rows", rows == R + 1 + n_seq);

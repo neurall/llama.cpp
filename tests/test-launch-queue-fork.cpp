@@ -1,6 +1,6 @@
 // fork: the CUDA driver holds a limited number of launches a stream; past it the launching thread waits until the card has worked some off, and a thread that serves two cards then
-// leaves the other one without work (Qwen3.8 27B, 2026-12-26: the first card stood still 84-93 ms of a 2048-token prompt). The backend asks for the largest queue (4093 launches), but
-// the driver reads the wish once, at its first call: since 2026-12-16 that call came first and the queue stayed at 1021. Checked by what it does: long work, then 2000 small kernels
+// leaves the other one without work (Qwen3.8 27B: the first card stood still 84-93 ms of a 2048-token prompt). The backend asks for the largest queue (4093 launches), but
+// the driver reads the wish once, at its first call: now that call came first and the queue stayed at 1021. Checked by what it does: long work, then 2000 small kernels
 // behind it on the same stream: launching them must end long before the work does. No CUDA card, or a queue size set by hand: nothing to check.
 #include "ggml-alloc.h"
 #include "ggml-backend.h"

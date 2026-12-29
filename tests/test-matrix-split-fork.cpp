@@ -43,9 +43,9 @@ struct graph {
     ggml_cgraph *    gf     = nullptr;
     ggml_tensor *    tokens = nullptr;
     ggml_tensor *    hidden = nullptr;
-    ggml_tensor *    wide   = nullptr;    // a result that is a view of a node that is none (Flash-Next's state for its draft: aborted, 2026-12-26)
+    ggml_tensor *    wide   = nullptr;    // a result that is a view of a node that is none (Flash-Next's state for its draft: aborted)
     ggml_tensor *    logits = nullptr;
-    ggml_tensor *    best   = nullptr;    // a sampler's steps behind the logits: they read whole rows of a result cut by vocabulary (aborted: Qwen3.8 27B, 2026-12-25)
+    ggml_tensor *    best   = nullptr;    // a sampler's steps behind the logits: they read whole rows of a result cut by vocabulary (aborted: Qwen3.8 27B)
     ggml_tensor *    out_ids = nullptr;   // the rows of the hidden state the logits are wanted of; none: of all
     ggml_tensor *    cells = nullptr;     // the cells of the KV the tokens are written to
 };
@@ -89,7 +89,7 @@ weights make_weights(ggml_backend_t host, bool shared_rows = false, bool quant =
         add("router" + s, N_EMBD, N_EXP);
         w.t["exp_up" + s]   = ggml_new_tensor_3d(w.ctx.get(), GGML_TYPE_F32, N_EMBD, N_FF_EXP, N_EXP);
         w.t["exp_down" + s] = ggml_new_tensor_3d(w.ctx.get(), GGML_TYPE_F32, N_FF_EXP, N_EMBD, N_EXP);
-        // in shared rows: memory that lies whole on one card and is a view, as the sparse index's keys in the pool (Qwen4 35B: asked for as its own base without end, 2026-12-26)
+        // in shared rows: memory that lies whole on one card and is a view, as the sparse index's keys in the pool (Qwen4 35B: asked for as its own base without end)
         w.t["exp_slots" + s] = shared_rows ? ggml_view_2d(w.ctx.get(), ggml_new_tensor_2d(w.ctx.get(), GGML_TYPE_I32, 1, 2 * N_EXP), 1, N_EXP, sizeof(int32_t), N_EXP * sizeof(int32_t))
                                            : ggml_new_tensor_2d(w.ctx.get(), GGML_TYPE_I32, 1, N_EXP);
         for (const char * n : { "exp_up", "exp_down", "exp_slots" }) { ggml_set_name(w.t[n + s], (n + s).c_str()); }
@@ -202,7 +202,7 @@ graph make_graph(const weights & w, ggml_backend_t bell_card, int n_out = -1, in
             ggml_tensor * slots = nullptr;
             if (l % 2 == 0) {
                 slots = ggml_get_rows(c, W("exp_slots" + s), flat);
-            } else {   // as an answer of the expert cache reads them (Qwen3.6 35B aborted at this op, 2026-12-26)
+            } else {   // as an answer of the expert cache reads them (Qwen3.6 35B aborted at this op)
                 void * bell = bell_of(bell_card, ggml_bell_size_t(N_EXP_USED, N_EMBD, N_TOK));
                 slots = ggml_moe_bell(c, flat, W("exp_slots" + s), xn, ggml_bell_init_t(bell, N_EXP_USED, N_EMBD, N_TOK));
                 slots->op_params[GGML_FORK_SLOT_BELL_COUNT_ONLY] = 1;
@@ -564,7 +564,7 @@ void halves_case(size_t n, size_t most, bool late) {
 }
 
 // A tensor cut inside its blocks (the states of recurrent layers), whole on card `home`: to its parts beside it and back, in steps of at most `most` bytes. It went whole through ordinary RAM
-// with a wait at every copy: 150 MiB in 110 ms (Qwen3.8 27B, 2026-12-26)
+// with a wait at every copy: 150 MiB in 110 ms (Qwen3.8 27B)
 void blocks_case(size_t n, size_t home, size_t most) {
     const size_t unit = 4, count = 5;
     std::vector<int64_t>  ne;   // two kinds of blocks: 3 of 6 units a card (the first card one more), 2 of 1 unit a card
@@ -614,7 +614,7 @@ void blocks_case(size_t n, size_t home, size_t most) {
 
 // the cards' own sum of two tensors, where their backend has one: sizes that rise (the CUDA backend's memory for them grows with the largest that came), one that falls,
 // and one above the most it takes, which goes in slices. Odd counts too: the CUDA backend stopped at a sum whose bytes are no multiple of 16 (Wan on
-// two cards, 2026-12-27)
+// two cards)
 void sums_case(const std::vector<ggml_backend_t> & cards) {
     const ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(cards[0]));
     const auto init = (ggml_backend_comm_init_t)             ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_init");
@@ -659,7 +659,7 @@ void env_default(const char * name, const char * value) {
 }
 
 // the rows of a table come with the call, as an input (Qwen4's second token table, read from the file), in a type a CUDA card looks up only in rows of 256 values:
-// the lookup is the host's. Sent to the cards it ended the server at its first token (Qwen4 35B, row 57866, 2026-12-27)
+// the lookup is the host's. Sent to the cards it ended the server at its first token (Qwen4 35B, row 57866)
 void input_table_case(ggml_backend_t host, std::vector<ggml_backend_t> cards) {
     const int64_t n = 128, rows = 6;
     ggml_init_params ip = { 16 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
@@ -694,7 +694,7 @@ void input_table_case(ggml_backend_t host, std::vector<ggml_backend_t> cards) {
 }
 
 // a layer whose KV lies whole on card 0: the other card's part has no elements and no memory. The part serves every cut, so a cut must not give it an address inside its
-// own memory: that cut went, and the next one made a view of memory that was gone (Gemma 4 31B with its draft and two users, rows 58947, 58950 and 58958, 2026-12-29)
+// own memory: that cut went, and the next one made a view of memory that was gone (Gemma 4 31B with its draft and two users, rows 58947, 58950 and 58958)
 void empty_part_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards) {
     std::vector<ggml_backend_t> cards(all_cards.begin(), all_cards.begin() + 2);
     ggml_init_params ip = { 32 * ggml_tensor_overhead() + 2 * ggml_graph_overhead(), nullptr, true };
@@ -771,7 +771,7 @@ int main(int argc, char ** argv) {
     run_case(host.get(), cards, w, { 2, 1, 1 },    { 24, 24, 16 },     { 10, 20, 10 });
     run_case(host.get(), cards, w, { 2, 2, 0 },    { 32, 32, 0 },      { 20, 20, 0 });   // a card that holds nothing
     run_case(host.get(), cards, w, { 1, 1, 1, 1 }, { 16, 16, 16, 16 }, { 10, 10, 10, 10 });
-    // as an answer pass: the logits of the last row only, and a pass that wants no output (the cut aborted on its empty row list: Gemma 4 31B, 2026-12-25)
+    // as an answer pass: the logits of the last row only, and a pass that wants no output (the cut aborted on its empty row list: Gemma 4 31B)
     run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1);
     run_case(host.get(), cards, w, { 3, 1 },       { 40, 24 },         { 25, 15 }, 0);
     // a layer whose attention is not cut, between cut ones
@@ -790,10 +790,10 @@ int main(int argc, char ** argv) {
     run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, -1, 0, false, false, true);
     run_case(host.get(), cards, w, { 2, 1, 1 },    { 24, 24, 16 },     { 10, 20, 10 }, 1, -1, 0, false, false, true);
     run_case(host.get(), cards, w, { 1, 1, 1, 1 }, { 16, 16, 16, 16 }, { 10, 10, 10, 10 }, -1, -1, 0, false, false, true);
-    // a deep graph (the cut ran out of stack: Qwen3.8 27B, 64 layers, 2026-12-25)
+    // a deep graph (the cut ran out of stack: Qwen3.8 27B, 64 layers)
     run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, -1, 8000);
     // the scratch of a cut graph was planned for all of a card's nodes together. One over 4 MiB among them says no side streams, but the pieces without it ran some and took more than was
-    // lent (Gemma 4 31B, 128 tokens: 18298880 bytes, 12095488 planned; 2026-12-26). A card rounds these matrices' input to 8 bits: where the order of a sum moves a value
+    // lent (Gemma 4 31B, 128 tokens: 18298880 bytes, 12095488 planned). A card rounds these matrices' input to 8 bits: where the order of a sum moves a value
     // over the edge of a step, the product moves by a step (2^-7 of the largest value) times a weight (at most a half)
     tolerance = std::ldexp(1.0, -8);
     const weights wq = make_weights(host.get(), true, true);

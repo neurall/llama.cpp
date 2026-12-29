@@ -7,7 +7,7 @@
 static int bad = 0;
 static void check(bool ok, const char * what) { printf("  %-80s %s\n", what, ok ? "OK" : "FAILED"); bad += !ok; }
 // Inkling 2 Mini UD-IQ4_XS (/m/ink, 14.64 GiB): the host tensors in tensor order are each layer's fused gate_up and down experts (the rest is on the card, the
-// token table read by rows is never pinned). W10 4060 8 GB, 31 GB RAM, 2026-11-30: pin budget 8.4 GiB gave the pool 0.1 GiB (decode 11.1 o/s), 12.7 GiB gave it 4.0 (26.1 o/s)
+// token table read by rows is never pinned). the 8 GB laptop 4060 8 GB, 31 GB RAM: pin budget 8.4 GiB gave the pool 0.1 GiB (decode 11.1 o/s), 12.7 GiB gave it 4.0 (26.1 o/s)
 static const size_t GU[24] = { 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 467140608, 467140608, 382205952, 360972288 };
 static const size_t DN[24] = { 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 233570304, 233570304, 233570304, 191102976 };
 static void inkling(double budget_gib) {
@@ -32,7 +32,7 @@ int main() {
           "no pool for a non-expert tensor, nor with the pool off (or a model within the budget)");
     check(!pin_plan_fork_pool_tensor("blk.3.ffn_down_exps.scale", true, true) && !pin_plan_fork_pool_tensor("blk.3.ffn_gate_up_exps.scale", true, false),
           "an expert tensor's per-expert scale stays a host tensor (its bytes are read whole at the cache's start)");
-    {   // bug-log 49: the loader's freeze guard cut the RAM pool's budget too; under --moe sim-ram its RAM moved with PC1's (Qwen4 8 GB: 15.6, then 14.3 GiB)
+    {   // bug-log 49: the loader's freeze guard cut the RAM pool's budget too; under --moe sim-ram its RAM moved with the two-card machine's (Qwen4 8 GB: 15.6, then 14.3 GiB)
         const size_t G = (size_t) 1 << 30, phys = (size_t) (251.53 * G), keep = 24 * G, budget = (size_t) (19.3 * G);
         size_t o1 = 0, o2 = 0, o3 = 0, o4 = 0;
         const size_t c1 = pin_plan_fork_guard(budget, phys - (size_t) (211.88 * G), keep, true, &o1);

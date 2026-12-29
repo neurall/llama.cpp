@@ -102,7 +102,7 @@ static inline float finish(__m256 main, __m256 delta) {
     return _mm_cvtss_f32(_mm_fmadd_ss(_mm_set_ss(hsum(delta)), _mm_set_ss(0.125f), _mm_set_ss(hsum(main))));
 }
 
-// ---- IQ1_S: d, qs[32], qh[8] words (bits 0-11: index bits 8-10 of the group's 4 entries, 12-14: scale s, 15: delta sign)
+// ---- IQ1_S: d, qs[32], qh[8] words (bits 0-11: index bits 8-10 of the group's 4 entries: scale s, 15: delta sign)
 
 struct prep_s {
     __m128i ix[4];

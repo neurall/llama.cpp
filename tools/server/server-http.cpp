@@ -430,7 +430,7 @@ bool server_http_context::init_listener(const common_params & params) {
 
     // register server middlewares
     // fork: the CORS settings by value: load_model writes the caller's params back (params = params_base) while this thread already serves health polls
-    // (ThreadSanitizer, tsan_audit Paris 2026-12-15: a data race on cors_origins, a string read during its reassignment)
+    // (ThreadSanitizer, tsan_audit Paris: a data race on cors_origins, a string read during its reassignment)
     srv->set_pre_routing_handler([cors_origins = params.cors_origins, cors_credentials = params.cors_credentials, cors_methods = params.cors_methods,
                                   cors_headers = params.cors_headers, managed_by_router, middleware_validate_api_key, middleware_server_state](const httplib::Request & req, httplib::Response & res) {
         if (managed_by_router && (req.has_header("Origin") || req.has_header("Sec-Fetch-Site") || req.has_header("Sec-Fetch-Mode"))) {

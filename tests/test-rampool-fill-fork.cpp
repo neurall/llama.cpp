@@ -7,7 +7,7 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
 
 int main() {
-    // Ergo 2026-12-04: 2966 slices on the cards, 836 of them also read into the blocks left over (RAM + VRAM dupes)
+    // Ergo: 2966 slices on the cards, 836 of them also read into the blocks left over (RAM + VRAM dupes)
     std::vector<rp_fill_el> v;
     for (int e = 0; e < 10; ++e) { v.push_back({ e < 3 ? HUGE_VAL : (double) e, 0, e }); }   // elements 0-2: a card holds them
     std::vector<rp_fill_el> a = v;

@@ -2,7 +2,7 @@
 // fork: a sequence's state taken between two passes of a running prompt call (llama_state_mark_fork, llama-context.cpp). The host's part (which cells hold what) is written at
 // once; the tensors' copies go into each card's queue behind the pass before and in front of the pass after, so nobody waits. The place is pinned RAM: into other RAM the copy
 // would wait for the card. A tensor's rows at one distance are one copy: in the pool all layers' rows of a cell lie together, so each cell is a piece of its own, and a copy
-// each was 159666 copies and 33.5 s of the host in the middle of Muse Glimmer 30B's prompt (78 tensors x 2047 window cells, 2026-12-26). Test: tests/test-io-queued-fork.cpp
+// each was 159666 copies and 33.5 s of the host in the middle of Muse Glimmer 30B's prompt (78 tensors x 2047 window cells). Test: tests/test-io-queued-fork.cpp
 #include "llama-io.h"
 #include "../ggml/src/ggml-run2d-fork.h"
 

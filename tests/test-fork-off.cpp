@@ -56,7 +56,7 @@ int main() {
         report("--fork off sets the engine's fork-off and thread-tune options", llama_moe_get_opt("fork-off") && strcmp(llama_moe_get_opt("fork-off"), "1") == 0 &&
                                                                                  llama_moe_get_opt("thread-tune") && strcmp(llama_moe_get_opt("thread-tune"), "0") == 0);
     }
-    {   // the draft sources: copies and the automatic draft are the fork's own (Glimmer copied with --fork off, 2026-12-23)
+    {   // the draft sources: copies and the automatic draft are the fork's own (Glimmer copied with --fork off)
         void common_spec_copies_fork(common_params &); void common_spec_auto_pick_fork(common_params &);   // common.cpp
         auto drafts = [](bool off) {
             common_params p;

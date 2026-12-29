@@ -1,21 +1,19 @@
-// fork: CUDA kernels from per-architecture kernel files beside the module: <module dir>/kernels/nv/<arch>/<source>.fatbin (user 2026-12-16;
-// kernels/amd/ for HIP later).
-//
-// GPU code does not depend on the host OS (the W10 and Linux sm89 modules hold the same SASS under the same kernel names), so the kernels
+// fork: CUDA kernels from per-architecture kernel files beside the module: <module dir>/kernels/nv/<arch>/<source>.fatbin
+// (kernels/amd/ for HIP).
+// GPU code does not depend on the host OS (the 8 GB laptop and Linux sm89 modules hold the same SASS under the same kernel names), so the kernels
 // are built once per architecture on one machine and the Linux and Windows host libraries load the same files. Every .cu file's static
 // initializer registers its embedded image with the CUDA runtime: __cudaRegisterFatBinary, __cudaRegisterFunction / __cudaRegisterVar per
 // kernel and variable, __cudaRegisterFatBinaryEnd. The CUDA files are compiled with those names defined to the ggml_kf_* functions here
-// (CMakeLists.txt, through -Xcompiler: nvcc drops -D of names starting with __cuda), which call the runtime's own: no symbol is overridden (W10's cudart.lib defines them in an object member, so a second
+// (CMakeLists.txt, through -Xcompiler: nvcc drops -D of names starting with __cuda), which call the runtime's own: no symbol is overridden (the 8 GB laptop's cudart.lib defines them in an object member, so a second
 // definition in the module is a duplicate), and a static runtime works as well.
 // Registration is held until the End call; by then the .cu file's kernel names are known, kernels/nv/kernels.idx (matched in an
 // OS-neutral form: Windows mangles int64_t / size_t as x / y, Linux as l / m) names the source that holds
 // them, and kernels/nv/<arch>/<source>.fatbin of the architectures of the cards present is registered in place of the embedded image (at ggml_kf_flush_fork), then the
 // held calls are replayed against the real handle. No kernels/nv folder, no index entry or no file: the embedded image, as before.
 // Runs inside the module's static initialization (on Windows under the loader lock): file reads only, no CUDA call.
-//
 // HIP (GGML_USE_HIP): clang emits the __hipRegister* calls itself (no End call, no header to rename them in), so this file defines them, hidden in the
 // module, and calls the HIP runtime's own through its library (the one that holds hipGetDeviceCount). The files are kernels/amd/<gfx>/<source>.hsaco, code
-// objects of one target each (W10's ROCm 7.13 runtime runs a PC1-built gfx1103 code object, 2026-12-16), joined into a clang offload bundle for the cards present.
+// objects of one target each (the 8 GB laptop's ROCm 7.13 runtime runs a two-card machine-built gfx1103 code object), joined into a clang offload bundle for the cards present.
 
 #include "kfile-archive-fork.h"
 #include "kfile-neutral-fork.h"
@@ -197,7 +195,7 @@ struct kfiles {
         nv = std::filesystem::path(dir) / "kernels" / KF_KIND;
         std::error_code ec;
         if (!std::filesystem::is_directory(nv, ec)) {
-#ifdef GGML_KF_SHARED   // a kernel-file build embeds only compute_75 PTX at -O1: without its folder it ran slow and aborted later on a pool assert (W10, 2026-12-18)
+#ifdef GGML_KF_SHARED   // a kernel-file build embeds only compute_75 PTX at -O1: without its folder it ran slow and aborted later on a pool assert (the 8 GB laptop)
             if (!(off && strcmp(off, "debug") == 0)) {
                 fprintf(stderr, KF_LOG ": no kernel folder %s: this build keeps its kernels in files there; copy the kernels folder of its release beside the module "
                         "(GGML_CUDA_KERNEL_FILES=0 runs the slow embedded fallback)\n", nv.string().c_str());
@@ -246,7 +244,7 @@ struct kfiles {
                     "(GGML_CUDA_KERNEL_FILES=any loads them anyway)\n", nv.string().c_str(), rev.empty() ? "unknown" : rev.c_str(), *GGML_KF_REV ? GGML_KF_REV : "unknown");
             abort();
 #endif
-#ifdef GGML_KF_SHARED   // the embedded images are compute_75 PTX at -O1: W10 rc_1220 ran its prompt 3.7x slower on them, with this line the only sign (2026-12-20)
+#ifdef GGML_KF_SHARED   // the embedded images are compute_75 PTX at -O1: the 8 GB laptop rc_1220 ran its prompt 3.7x slower on them, with this line the only sign
             if (!(off && strcmp(off, "debug") == 0)) {
                 fprintf(stderr, KF_LOG ": kernel files in %s are of device code %s, this build is %s: install the kernels of this build "
                         "(GGML_CUDA_KERNEL_FILES=0 runs the slow embedded fallback, =any loads these files anyway)\n",
@@ -348,8 +346,8 @@ struct kfiles {
                 }
             }
             // a kernel no source's file has: an instance the host's architecture list asks for and the files' compile does not (mmq.cuh's JIWZ
-            // order only where the list holds GB10: every MMQ file of W10's host-only module had 2 such of 34 and ran the embedded compute_75
-            // code, prompt 162 against 597 i/s, 2026-12-20). It stays out of the choice; launched, it fails by name (on GB10 only, for that one)
+            // order only where the list holds GB10: every MMQ file of the 8 GB laptop's host-only module had 2 such of 34 and ran the embedded compute_75
+            // code, prompt 162 against 597 i/s). It stays out of the choice; launched, it fails by name (on GB10 only, for that one)
             srcs.push_back(e ? &e->srcs : nullptr);
         }
         return ggml_kf_common_source(srcs, absent);

@@ -10,7 +10,7 @@ static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
 
 int main() {
-    // what fit's measure throws for a draft that cannot make a context alone (the case of 2026-11-25)
+    // what fit's measure throws for a draft that cannot make a context alone (the case)
     try { throw std::runtime_error(FIT_ERR_NO_CTX); }
     catch (const std::runtime_error & e) { CHECK(fit_retry_with_dry_target_fork(e.what())); }
     // the error text itself, should it ever reach fit

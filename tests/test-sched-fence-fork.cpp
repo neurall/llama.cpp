@@ -1,4 +1,4 @@
-// The 2-card MTP draft crash at the ggml level, no model (2026-12-02): two schedulers place their graphs in ONE external buffer, as the draft's per-shape
+// The 2-card MTP draft crash at the ggml level, no model: two schedulers place their graphs in ONE external buffer, as the draft's per-shape
 // schedulers do in the draft area. A runs a long chain that reads its input x at every step; B, in pipeline mode (n_copies > 1: user inputs are copied on
 // the host, outside the card's stream), starts right behind it and copies its own input into the same bytes. Without the fence ledger
 // (ggml-fence-ledger-fork.h) B's copy lands while A still reads x and A's sum is wrong; with it B waits for A's fence first. Needs a GPU, any power limit.

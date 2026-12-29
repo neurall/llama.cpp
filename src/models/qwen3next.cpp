@@ -465,7 +465,7 @@ llama_model_qwen3next::graph::graph(const llm_graph_params & params) :
         }
         inpL = ds_join(x, 1, ds_backend(model.dev_output()));
         // the output rows are taken here (the layer loop below, which crops at its last layer, does not run with the split): without this nothing read out_ids, the scheduler
-        // never allocated that input and set_input asserted (Qwen3.6, 4.7 GiB squeeze, 2026-10-18), and the logits would have been those of the first rows, not the output rows
+        // never allocated that input and set_input asserted (Qwen3.6, 4.7 GiB squeeze), and the logits would have been those of the first rows, not the output rows
         if (crop_before_nextn(inp_out_ids)) {
             inpL = ggml_get_rows(ctx0, inpL, inp_out_ids);
         }
@@ -974,7 +974,7 @@ llama_model_qwen3next::graph_mtp::graph_mtp(const llm_graph_params & params)
 
     ggml_tensor * inp_pos     = build_inp_pos();
     // fork: a call with no output rows (a draft's catch-up after a verify: every row output=false) only fills the MTP layer's KV; nothing reads
-    // what follows the attention (the same rule as the Qwen4 MTP graph, 2026-12-07: its catch-up ran the layer's MoE and head on every row)
+    // what follows the attention (the same rule as the Qwen4 MTP graph: its catch-up ran the layer's MoE and head on every row)
     const bool kv_only = cparams.embeddings_nextn_masked && n_outputs == 0;
     ggml_tensor * inp_out_ids = kv_only ? nullptr : build_inp_out_ids();   // an input no node reads asserts in set_input
     if (kv_only) {

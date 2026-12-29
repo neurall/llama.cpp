@@ -616,7 +616,7 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
 
 double mtmd_step_reuse_allowed(int n_steps) {
     if (n_steps < 10) {
-        return 0.0; // too few to find two that are alike (user 2026-12-28): a clip of 4 steps reused nothing
+        return 0.0; // too few to find two that are alike: a clip of 4 steps reused nothing
     }
     const char * o = llama_moe_get_opt("stepreuse");
     return o ? std::max(0.0, atof(o) / 100.0) : 0.10; // Qwen-Image-2.1, 20 steps: 10 % is a good picture (28 dB from every step computed), 20 % a broken one
@@ -1934,7 +1934,7 @@ bool mtmd_gen_image_runner::enter_choice() {
             }
             if (stage.part == DECODER) {
                 // when the decoder needs a new layout the network has done its work: 6.6 GB of it took 0.26 s of a decode of 0.56 s (Qwen-Image-2.1 behind steps on
-                // two cards, 2026-12-28). A layout that has room for the decoder stays, with the network in it
+                // two cards). A layout that has room for the decoder stays, with the network in it
                 prefixes[NETWORK].clear();
                 prefixes[NETWORK_HIGH].clear();
                 prefixes[ENCODER].clear();

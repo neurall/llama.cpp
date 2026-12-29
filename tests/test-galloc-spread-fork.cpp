@@ -98,7 +98,7 @@ int main() {
     ggml_gallocr_set_spread_fork(1024, (size_t) 1 << 20, true);
     const int spread = run(100000, 12);
     assert(spread == 0);   // the buffer the bigger graph left holds every branch apart
-    assert(run_after_wide() == 0);   // it fits the wide graph's plan and must not keep it (Glimmer with copies, 2026-12-23: 105 ms a token, 91 before the wide round)
+    assert(run_after_wide() == 0);   // it fits the wide graph's plan and must not keep it (Glimmer with copies: 105 ms a token, 91 before the wide round)
     const int tight = run(256, 1);
     assert(tight > 0);   // a buffer that holds one branch only: the plan as stock makes it, nothing grows for the spread
     ggml_gallocr_set_spread_fork(0, 0, false);

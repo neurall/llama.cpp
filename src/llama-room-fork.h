@@ -5,7 +5,7 @@
 // The plan runs outside a graph, where an out-of-memory aborts (ggml_cuda_error), and a load that fails breaks its kernel for good anyway. So the VRAM a
 // load takes comes from the pool, lent before: CUDA gets the whole tail area (what every kernel of the build takes, measured by the probe processes, plus
 // the page tables of the pins still to come: the area was sized from both) at the pool's start, where nothing is seen yet, and again at the lend of a
-// shape class not seen yet, before its plan; the free VRAM beside the pool is never counted on. Until 2026-11-26 the start gave the pins' share only and
+// shape class not seen yet, before its plan; the free VRAM beside the pool is never counted on. Earlier the start gave the pins' share only and
 // the lend grew the room after the plan: Hy4's first call (the 2-token warmup) planned its flash attention with what the pins had left (4 MiB beside the
 // pool) and aborted, "CUDA error: out of memory" at cudaFuncSetAttribute, at every micro-batch the start retried. 11-24 ran because that kernel fit then.
 // test: tests/test-room-fork.cpp
@@ -27,8 +27,8 @@ static inline size_t room_lo_before_plan(size_t want, bool seen, size_t vol_lo, 
 
 // The tail area after the preheat (the real calls of every shape the run uses, before request 1): what CUDA holds once their kernels and CUDA graphs are
 // loaded, plus the most one shape's first run grew CUDA's use (a shape the preheat did not cover is as large again at most), at least one block, in whole
-// blocks of `step`, never more than the area the probe gave. The probe's area is every kernel of the build (W10 Qwen3.8: 961 MiB kept, CUDA held 38,
-// 2026-12-15); the rest goes back to the lend, the KV zone and the cache. step 0 (no blocks): the area stays.
+// blocks of `step`, never more than the area the probe gave. The probe's area is every kernel of the build (the 8 GB laptop Qwen3.8: 961 MiB kept, CUDA held 38);
+// the rest goes back to the lend, the KV zone and the cache. step 0 (no blocks): the area stays.
 static inline size_t room_area_after_preheat(size_t held, size_t grow_max, size_t area, size_t step) {
     if (step == 0) { return area; }
     return std::min(area, poolx_up(held + std::max(grow_max, step), step));

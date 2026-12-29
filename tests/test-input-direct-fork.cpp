@@ -1,5 +1,5 @@
 // A graph's own inputs do not wait behind the uploads a card has queued (ggml_backend_tensor_set_input_fork, ggml-backend.cpp). A card has one upload queue: 50 KB of
-// row indices stood behind 0.5 to 1.9 GB of expert uploads in front of every sparse attention layer, both cards idle (GLM 5.3, 12k prompt, 2026-12-26).
+// row indices stood behind 0.5 to 1.9 GB of expert uploads in front of every sparse attention layer, both cards idle (GLM 5.3, 12k prompt).
 // Every card: a second stream queues uploads, then an input goes to the first stream, once as a copy and once read by the card. The read has to be there while the
 // uploads still run, with the right bytes, at every size and alignment a graph has, and with the bytes of the call when the caller writes the next graph's inputs into
 // the same memory at once (the first version was not in the list of pending host reads: wrong logits in 7 models). No card: nothing tested

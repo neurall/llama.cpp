@@ -178,7 +178,7 @@ static enum ggml_status ggml_backend_cpu_graph_plan_compute(ggml_backend_t backe
 static enum ggml_status ggml_backend_cpu_graph_compute(ggml_backend_t backend, struct ggml_cgraph * cgraph) {
     struct ggml_backend_cpu_context * cpu_ctx = (struct ggml_backend_cpu_context *)backend->context;
 
-    const uint64_t ev_p0 = GGML_EV_ON(GGML_EV_GRAPH) ? ggml_evlog_now() : 0;   // fork: plan and work buffer (diag, W10 Inkling request 1: 1.2 s before the first op)
+    const uint64_t ev_p0 = GGML_EV_ON(GGML_EV_GRAPH) ? ggml_evlog_now() : 0;   // fork: plan and work buffer (diag, the 8 GB laptop Inkling request 1: 1.2 s before the first op)
     struct ggml_cplan cplan = ggml_graph_plan(cgraph, cpu_ctx->n_threads, cpu_ctx->threadpool);
     if (ev_p0) { ggml_evlog_rec(GGML_EV_GRAPH, "cpu plan", ev_p0, ggml_evlog_now(), cgraph->n_nodes, (int64_t) cplan.work_size); }
 

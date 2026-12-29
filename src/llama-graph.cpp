@@ -6,7 +6,7 @@
 
 #include <atomic>
 // fork: token pieces (build_moe_ffn) only when they cut the pass count: llama_context::sched_reserve's micro-batch probe turns them off when the largest pass
-// fits without them (Qwen3.6, 24 GB: the 13.7k prompt is one pass either way, and its pieces cost 13% of the prompt, 7313/7715 against 8972 i/s, 2026-11-29)
+// fits without them (Qwen3.6, 24 GB: the 13.7k prompt is one pass either way, and its pieces cost 13% of the prompt, 7313/7715 against 8972 i/s)
 std::atomic<bool> g_cs_pieces_rt_fork{true};
 void llama_graph_cs_pieces_set_fork(bool on) { g_cs_pieces_rt_fork.store(on); }
 // layer-major prompt (fork/docs/layer-major-prompt.md): the layers [lo, hi) the next graph builds (hi < 0: to the last); a model builder that supports a window
@@ -23,7 +23,7 @@ void llama_lm_window_fork(int n_layer, int & lo, int & hi) {
 static std::atomic<int> g_lm_phase_fork{0};
 void llama_lm_phase_set_fork(int ph) { g_lm_phase_fork.store(ph); }
 int llama_lm_phase_fork() { return g_lm_phase_fork.load(); }
-// --moe lm-split=1 (research, user 2026-12-05): a layer-major FFN half splits its tokens over the cards (the model's builder decides whether it can, ds_plan)
+// --moe lm-split=1 (research): a layer-major FFN half splits its tokens over the cards (the model's builder decides whether it can, ds_plan)
 // --moe lm-split: 0 off (default until measured), 1 every layer, auto: the walk picks per layer by measured layer times (lm_next_pick, llama-context.cpp)
 static std::atomic<int> g_lm_split_now{-1};   // the walk's pick for the layer whose FFN half is built now; -1: none (the option decides)
 int llama_lm_split_opt_fork() {   // 0 off, 1 forced, 2 auto
@@ -138,7 +138,7 @@ int    llama_dsplit_hop_mode_fork();
 // whom: the layer's owner (the card with the dense weights) adds the partial sums, so it waits when a helper's sum arrives after its own chain has ended, and
 // the helper idles when it arrives before. No formula gets this right for every model, card and link: the balance depends on each card's compute, the bytes
 // of the layer's expert tensors (they differ between layers: mixed quantisations), the hop of the hidden state over the helper's link, the power caps.
-// So it is measured and tuned, per layer, as the user specified (2026-10-13):
+// So it is measured and tuned, per layer, as the user specified:
 //   start   a card that is not on the fastest link starts with its upload-balanced share (its upload rate over the sum of all rates: every link finishes
 //           the layer's uploads together), the cards on the fastest link share the rest. No fitted constants: the best share depends on the prompt
 //           length AND on the model (expert bytes per layer, quantisation, dense-to-expert ratio) and the cards; the bisection below finds it per layer and
@@ -853,7 +853,7 @@ void llm_graph_input_out_ids::set_input(const llama_ubatch * ubatch) {
 
     const int64_t n_tokens = ubatch->n_tokens;
 
-    if (!out_ids->buffer) {   // fork: say what this input is when the scheduler did not allocate it (qwen3.6 4.7 GiB squeeze repro, 2026-10-18)
+    if (!out_ids->buffer) {   // fork: say what this input is when the scheduler did not allocate it (qwen3.6 4.7 GiB squeeze repro)
         LLAMA_LOG_ERROR("%s: out_ids has no buffer: name '%s' tensor %p ne0 %lld flags 0x%x data %p view_src %p ubatch n_tokens %u n_outputs %d (this=%p)\n", __func__, out_ids->name, (void *) out_ids,
                 (long long) out_ids->ne[0], (unsigned) out_ids->flags, out_ids->data, (void *) out_ids->view_src, ubatch->n_tokens, (int) n_outputs, (void *) this);
     }
@@ -2587,8 +2587,8 @@ ggml_tensor * llm_graph_context::build_lora_mm(
 // another card computes. The matmul skips them (op_params[1]: their rows come out zero), but a gather BY those ids (per-expert weight scales, expert
 // biases) reads row -1, i.e. the bytes in front of the gathered tensor in the graph buffer: whatever another tensor left there. 0 x NaN is NaN:
 // Qwen3.8-Flash-Next (per-expert scales, GSQ-RCO) answered '!!!!' after long prompts whenever the planner gave the helper card a few experts in some
-// layers, and never with no helper experts or with one card; which runs failed depended on what happened to lie in front of the scale tensor
-// (2026-10-18). The gathers take the ids clamped to a real expert: the rows they scale or shift are the zero rows of skipped slots, any expert is right.
+// layers, and never with no helper experts or with one card; which runs failed depended on what happened to lie in front of the scale tensor.
+// The gathers take the ids clamped to a real expert: the rows they scale or shift are the zero rows of skipped slots, any expert is right.
 // fork: set while the expert cache's host chain is built (build_moe_ffn, mc_bell): its ids are the picks the card lacks, -1 for the others, so a per-expert
 // scale gathered by them takes the clamp below (moe_ids_for_gather) as a card's share does
 static thread_local bool g_mm_id_neg_fork = false;
@@ -2768,7 +2768,7 @@ llm_graph_qkv llm_graph_context::build_qkv(
                       int   il,
                      bool   reshape) const {
     const int64_t n_embd_q = n_embd_head_q * n_head_q;
-    const int64_t n_tokens = cur->ne[1];   // fork: the rows given (a dense split range has fewer than the graph: views by the graph's count overran it, Ergo 2026-12-05)
+    const int64_t n_tokens = cur->ne[1];   // fork: the rows given (a dense split range has fewer than the graph: views by the graph's count overran it, Ergo)
     const int64_t n_embd_k = n_embd_head_k * n_head_k;
 
     ggml_tensor * Qcur, * Kcur, * Vcur;
@@ -3079,7 +3079,7 @@ static thread_local ggml_tensor * g_moe_side_fork = nullptr;
 void llama_moe_side_set_fork(ggml_tensor * t) { g_moe_side_fork = t; }
 ggml_tensor * llama_moe_side_take_fork() { ggml_tensor * t = g_moe_side_fork; g_moe_side_fork = nullptr; return t; }
 
-// --moe split-order=0: a pass in token ranges orders its layers as until 2026-12-26 (casts behind the receive, a card's projections behind the other's K / V rows);
+// --moe split-order=0: a pass in token ranges orders its layers as earlier (casts behind the receive, a card's projections behind the other's K / V rows);
 // 2: also ds_attn_cache's in_turn, for measuring only
 static int split_order_fork() { return llama_live_opt([]() -> int { const char * e = llama_moe_get_opt("split-order"); return e ? atoi(e) : 1; }); }
 ggml_tensor * llm_graph_context::build_moe_ffn(
@@ -3179,13 +3179,13 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // the k arm on the stream into the cache's blocks (--moe staging=0) reads the same rankings: the cache, not the scheduler (llama-moecache-fork.cpp cs_sel)
         const bool cs_pred = cparams.moe_cache && llama_moe_cache_cs_pred_fork();
         // the router's weight and input: a model that computes its router itself passes the logits (Kimi K3.1's latent MoE: the router reads the full-width input,
-        // the experts the latent one, gate_inp is null); without this K3 prompts built no ranking and the k arm uploaded every expert late (2026-11-15)
+        // the experts the latent one, gate_inp is null); without this K3 prompts built no ranking and the k arm uploaded every expert late
         ggml_tensor * rw = gate_inp, * rin = cur;
         if (!rw && probs_in && probs_in->op == GGML_OP_MUL_MAT) { rw = probs_in->src[0]; rin = probs_in->src[1]; }
         if ((pred_k > 0 || ggml_backend_pred_get_fork() > 0.0 || cs_pred) && il >= 0 && il < 256) {
             // a new graph clears it: keyed by the builder's address alone, a layer-major group (its first MoE layer is not 0) read the router input of the
             // graph before, whose memory the new graph's tensors reuse: the visit marked a later node as seen ("GGML_ASSERT(cgraph->nodes[n - 1] == tensor)"
-            // at the FFN half's state copy, PC1 Qwen3.8 sim-vram 8192 call 2, W10 once), and the graph computed whatever sat there
+            // at the FFN half's state copy, the two-card machine Qwen3.8 sim-vram 8192 call 2, the 8 GB laptop once), and the graph computed whatever sat there
             const uint64_t gen = g_graph_gen_fork.load(std::memory_order_relaxed);
             if (hist.g != this || hist.gen != gen || il == 0) { hist.g = this; hist.gen = gen; std::fill(std::begin(hist.cur), std::end(hist.cur), nullptr); }
             for (int d = 0; d < pred_depth; ++d) {
@@ -3411,7 +3411,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     ggml_tensor *  mc_miss_ids    = nullptr;   // --moe miss-dev: the misses' ids (the rest -1), computed on the device holding up_m
     ggml_tensor *  mc_pred        = nullptr;
     // Kimi K3's prompts take the cache path too (the stream into the blocks, the chains, the predictions). Since the stream reads layers ahead (fbfb7a7979) it beats
-    // the scheduler's staged copies: K3.1 1k, 2 x 3090, 2026-11-14: 73.3 / 72.2 s against 88.7 / 82.6, and the pass graph loses the two whole expert tensors
+    // the scheduler's staged copies: K3.1 1k, 2 x 3090: 73.3 / 72.2 s against 88.7 / 82.6, and the pass graph loses the two whole expert tensors
     // the copies held on CUDA0 (6336 tokens: 6188 MiB against 7252; 3168: 3094 against 5457). --moe situ-pp=0: the staged copies, as before.
     const bool situ_pp = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("situ-pp"); return !e || atoi(e) != 0; });
     // fork: per-expert scales (NVFP4's second scale, Inkling 2) are taken: the cache's products apply them by expert id (mc_sc below), the host chain by its clamped ids
@@ -3420,7 +3420,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                                       : (type_op == LLM_FFN_SILU || type_op == LLM_FFN_GELU || type_op == LLM_FFN_RELU || type_op == LLM_FFN_RELU_SQR);
     if (cparams.moe_cache && n_tokens > 0 && n_tokens <= llama_moe_cache_max_batch_fork() && !gate_up_exps && up_exps && down_exps &&
         !up_exps_b && !gate_exps_b && !down_exps_b &&
-        // (SITU: Kimi K3, see mc_act; without it K3 ran the scheduler's staged copies only. Its prompts took them until 2026-11-14: the stream into the blocks read
+        // (SITU: Kimi K3, see mc_act; without it K3 ran the scheduler's staged copies only. Its prompts took them earlier: the stream into the blocks read
         // one expert at a time then, 486 GB at 1.8 GB/s, 270 s against 77 staged; see situ_pp above)
         mc_type_ok && !weight_before_ffn && loras->empty()) {
         mcache = llama_moe_cache_lookup_fork(up_exps);
@@ -3550,9 +3550,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // them, takes the rows of the picks it does not hold when the host has them, and its layers stay one graph (ggml-bell-fork.h). Not for the layouts with a
         // host step of their own (deferred experts, the predictor's copy, a pool on another card, the prompt paths).
         const int bell_defer = llama_live_opt([]() -> int { const char * e = moe_opt("defer"); return e ? atoi(e) : 0; });
-        // fork 2026-11-28: a call of a few tokens (an MTP verify call) rings too, once a layer with every token's picks; a 2-token call ran the scheduler's host
+        // fork: a call of a few tokens (an MTP verify call) rings too, once a layer with every token's picks; a 2-token call ran the scheduler's host
         // steps every layer (5.3 stream waits a token). llama_moe_cache_bell_fork says how many tokens the bell takes (nullptr: more).
-        // fork 2026-11-29: a layer whose model picks the experts itself rings too (ERNIE 5.5: a top-k over the sum of two sigmoids, handed in as the selection).
+        // fork: a layer whose model picks the experts itself rings too (ERNIE 5.5: a top-k over the sum of two sigmoids, handed in as the selection).
         // It was left to the scheduler's host steps: 172 splits a decode token on two cards (86 graph launches, 113 stream waits, 87 read-backs; -ev kern,
         // list ernie55 cell ernie-tetris), where a model with the bell runs one graph a card. Its router's weights are the ones behind the selection.
         // A selection beside a router handed in as gate_inp (DeepSeek 4's hash layers: ids looked up by token) keeps the host steps, as before.
@@ -3561,7 +3561,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         if (n_tokens >= 1 && cpu_backend && !mc_pp && !mc_ppk && !mc_mix_b && !mc_cstream && bell_defer <= 0 && bell_sel_ok &&
                 !(mcache->pred_on && (mcache->pred_all || mcache->pred_w)) && ggml_is_contiguous(mc_inp)) {
             // only a layer whose router runs on the card that holds its cache: the bell is mapped for that card, and a bell op placed on the other card wrote
-            // out of its range (OLMoE, 2 cards, 2026-11-18: Xid 13 at the one layer whose dense part and cache are on different cards)
+            // out of its range (OLMoE, 2 cards: Xid 13 at the one layer whose dense part and cache are on different cards)
             const ggml_backend_dev_t cache_dev  = mcache->dev_table && mcache->dev_table->buffer ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(mcache->dev_table->buffer)) : nullptr;
             const ggml_backend_dev_t router_dev = bell_router_w && bell_router_w->buffer ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(bell_router_w->buffer)) : nullptr;
             if (cache_dev && cache_dev == router_dev) {
@@ -3721,7 +3721,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
         // slot ids from the device table, after the CPU split above so they see the JIT's table updates;
         // get_rows batches over ids->ne[1] only when the table has matching ne[2]: flatten
-        // fork: decode read-ahead (Kimi K3.1, 2026-11-20): the next layer's router on this layer's router input, its top picks published on a bell of their
+        // fork: decode read-ahead (Kimi K3.1): the next layer's router on this layer's router input, its top picks published on a bell of their
         // own ahead of this layer's; the host reads the ones the card has no block for into the RAM pool while this layer is served (llama_moe_cache_bell_pred_fork)
         if (mc_bell && n_tokens == 1 && !selected_experts_in && il + 1 < (int) model.layers.size()) {   // one token's router: the read-ahead is for decode tokens; a model's own selection is no plain router on this input
             void * llama_moe_cache_bell_pred_fork(const llama_moe_cache_layer_fork * next, int64_t k);   // llama-moecache-fork.cpp (no header edit)
@@ -3730,7 +3730,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             const llama_moe_cache_layer_fork * nc = nl.ffn_up_exps && nl.ffn_gate_inp ? llama_moe_cache_lookup_fork(nl.ffn_up_exps) : nullptr;
             const auto dev_of = [](const ggml_tensor * t) { return t && t->buffer ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer)) : nullptr; };
             const ggml_backend_dev_t bdev = ggml_backend_get_device(mc_bell_b);
-            // --moe bell-pred-k=N: picks read ahead per layer (0: as many as the router takes; at most 32, the bell's room). K3 2026-11-20 at 16: 85% of the
+            // --moe bell-pred-k=N: picks read ahead per layer (0: as many as the router takes; at most 32, the bell's room). K3 at 16: 85% of the
             // slices read ahead were asked for, but they covered 36% of the experts still read from the SSD (cold picks rank low in the prediction)
             const int pred_k = llama_live_opt([]() -> int { const char * e = moe_opt("bell-pred-k"); return e ? atoi(e) : 0; });
             const int64_t kp = std::min<int64_t>(32, pred_k > 0 ? pred_k : n_expert_used);
@@ -4059,10 +4059,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     if ((!mcache || mc_cstream) && n_tokens >= 32 && sched && !up_exps_b && !gate_exps_b && !down_exps_b && !gate_up_exps_b && loras->empty()) {
         const float alpha = llama_moe_cache_prefill_alpha_fork();
         // fork: a dense split pass (moe_ranges) shares the experts over the cards of its ranges by the live balance's per-card shares (all on the expert card
-        // while the helpers hold none), whatever the expert-only split's alpha says. alpha is 0 by default since 2026-10-23 (MiMo fix), and this block then
+        // while the helpers hold none), whatever the expert-only split's alpha says. alpha is 0 by default now (MiMo fix), and this block then
         // never ran in a dense split: every expert stayed on the expert card and the balance's expert trial changed nothing but its log line.
         const bool range_mode = !moe_ranges.empty();
-        {   // why a forced expert split does not run (K3.1 k31ep2 2026-12-06: card 1 got no bytes): logged for the first expert layers of the first graphs
+        {   // why a forced expert split does not run (K3.1 k31ep2: card 1 got no bytes): logged for the first expert layers of the first graphs
             static int n_said = 0;
             if (alpha > 0.0f && !range_mode && llama_dsplit_cur_fork() == 0 && n_said++ < 4) {
                 LLAMA_LOG_WARN("%s: expert split off for layer %d (%lld tokens): the dense split's planner chose one card for this pass\n", __func__, il, (long long) n_tokens);
@@ -4249,7 +4249,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             if (parts.size() < 2) { parts.clear(); }
         }
     }
-    // staging=0 computes a pass that is no split and no mix where staged did (user 2026-11-13: staging removal changes where the copies land, nothing else): every layer's
+    // staging=0 computes a pass that is no split and no mix where staged did (staging removal changes where the copies land, nothing else): every layer's
     // experts on the expert card (a dense split pass: the split's expert card), from a shadow there for a layer of another card; --moe moe-split=home: on the layer's own card
     const ggml_backend_dev_t exp_dev = cs_home && parts.empty() && !llama_moe_cache_cs_mix_call_fork() ?
             llama_moe_cache_cs_expert_dev_fork(mcache, moe_ranges.empty() ? nullptr : ggml_backend_get_device(ds_r[llama_ds_xr_fork(ds_r)].b)) : nullptr;
@@ -4404,7 +4404,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         auto reduce = [&](ggml_tensor * e, ggml_backend_t b, ggml_tensor * w, bool rel = false) {
             ggml_tensor * first = nullptr;
             if (post_exp_norm && arch == LLM_ARCH_ERGO) {   // Ergo: a norm weight per expert [n_embd, n_expert], after the norm, as the layer's own chain (below);
-                // a part's zeroed rows stay zero (rms_norm of 0 is 0). It took the shared-weight form here and aborted on two cards: ggml_can_repeat (2026-12-04)
+                // a part's zeroed rows stay zero (rms_norm of 0 is 0). It took the shared-weight form here and aborted on two cards: ggml_can_repeat
                 GGML_ASSERT(post_exp_norm->ne[1] == n_expert && e->ne[1] == n_expert_used);
                 ggml_tensor * ids = ggml_is_contiguous(selected_experts) ? selected_experts : ggml_cont(ctx0, selected_experts);
                 ids = ggml_reshape_1d(ctx0, ids, n_expert_used * n_tokens);
@@ -4425,7 +4425,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 // in place: the expert outputs have no other reader, and a 15.5k pass held both (2 x 1.5 GB, the graph's peak on Qwen3.8; the lend evicted them from the cache)
                 // Not in place by default since: the product of an in-place MUL is a view of the experts, so its views point at the experts and CUDA's fused weighted
                 // sum (ggml_cuda_match_moe_weighted_reduction) never matched; the MUL and each ADD ran on their own (Qwen3.6 one card, every expert on the card: 44 ms
-                // of k_bin_bcast against 9 ms without the cache, prompt 4846 against 5084 i/s, 2026-11-25). The product still takes the experts' buffer: the allocator
+                // of k_bin_bcast against 9 ms without the cache, prompt 4846 against 5084 i/s). The product still takes the experts' buffer: the allocator
                 // reuses a parent with one reader, and the fusion keeps the product alive, not the experts (ggml-cuda.cu). LLAMA_MOE_WEIGHT_INPLACE=1: in place.
                 static const bool inpl = [] { const char * x = getenv("LLAMA_MOE_WEIGHT_INPLACE"); return x && atoi(x) != 0; }();
                 e = inpl ? ggml_mul_inplace(ctx0, e, w ? w : weights) : ggml_mul(ctx0, e, w ? w : weights);
@@ -4486,7 +4486,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             // half of a copy runs on the source card's stream, in order): the two chains ran one after the other (nsys, GLM-5.3-Flash 5.5k, dense split: the x16
             // waited 36 ms, then the x4 49 ms, per layer).
             // What each card sends is cast before any card receives (with the scheduler's early send): cast behind the receive, the two directions crossed in turn, 8.6 ms of a
-            // 107 ms layer on MiMo V2.6, 12032 tokens (2026-12-26). --moe split-order=0: as before
+            // 107 ms layer on MiMo V2.6, 12032 tokens. --moe split-order=0: as before
             for (size_t r = 0; r < moe_ranges.size() && hop_f16 && split_order_fork() != 0; ++r) {
                 const bool sent = std::any_of(parts.begin(), parts.end(), [&](const split_part & p) { return p.b != moe_ranges[r].b; });
                 if (!sent || r16[r] || moe_ranges[r].cur->type != GGML_TYPE_F32) { continue; }
@@ -4542,9 +4542,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // pieces, each piece's [n_ff | n_embd, n_expert_used, t] outputs freed before the next, and with every part on one card the parts' sums add up as each
         // part ends, not at the layer's end. A pass then lends its hidden state and one piece's chain, not every part's chain over every token: Qwen3.8 on an
         // 8 GB 4060 lent 0.32 MiB a token (one part's chain over all tokens ~0.12, the 8 parts' kept sums ~0.08, the hyper-connection state ~0.09), passes of
-        // 3520 tokens, 4 expert streams for a 13.8k prompt, where a layer-major prompt streams twice (2026-11-29). The pieces' down outputs are no larger
+        // 3520 tokens, 4 expert streams for a 13.8k prompt, where a layer-major prompt streams twice. The pieces' down outputs are no larger
         // than twice the layer's output (n_expert_used / 2 pieces); each piece reads the part's blocks again (VRAM reads, no uploads). The part's blocks are
-        // freed behind the last piece's matmuls (its cs_rel). Replaces --moe down-chunk=1 (the down matmul alone, a one-part layer only, 2026-11-23).
+        // freed behind the last piece's matmuls (its cs_rel). Replaces --moe down-chunk=1 (the down matmul alone, a one-part layer only).
         const bool cs_pieces_opt = llama_live_opt([]() -> bool { const char * e = moe_opt("cs-pieces"); return !e || atoi(e) != 0; });
         const bool cs_pieces = cs_pieces_opt && g_cs_pieces_rt_fork.load(std::memory_order_relaxed);   // off when the largest pass fits without them (fit_ub)
         const bool cs_prog = cs_pieces && moe_ranges.empty() && !mc_mix_b && !mix_on && parts.size() > 1 &&
@@ -4679,7 +4679,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             for (int j = 0; j < 2; ++j) { each(t->src[j], depth + 1); }
         };
         each(chain, 0);
-        // all_h unattached stays out of the graph, unallocated: bell_serve's copy into it wrote to NULL (Ergo SIGSEGV in bell_split_cb, 2026-12-04)
+        // all_h unattached stays out of the graph, unallocated: bell_serve's copy into it wrote to NULL (Ergo SIGSEGV in bell_split_cb)
         if (!first_mm) { first_mm = up_mm; }
         GGML_ASSERT(first_mm && "moe-cache: bell: the host chain has no gate or up product to show the picks");
         ggml_fork_mmid_set_src(first_mm, GGML_FORK_MMID_SRC_PICKS, all_h);
@@ -5544,7 +5544,7 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         ggml_flash_attn_ext_set_n_kv_max(cur, static_cast<int32_t>(n_kv_max));
         // fork: from which K/V length the gather runs, as measured at load (llama-dsplit-fork.cpp dsplit_sparse_bench; 0: the backend's own rule). The bench times
         // prompt tiles (512 queries, each its own selection); a one-token pass keeps the backend's rule (twice its selection): its one query gathers just the
-        // selection, the masked pass reads every cell. Qwen3.8 one card, 2026-11-20, gate 19995 cells: decode 80.2 t/s at 4k cells, 75.9 at 14k.
+        // selection, the masked pass reads every cell. Qwen3.8 one card, gate 19995 cells: decode 80.2 t/s at 4k cells, 75.9 at 14k.
         // --moe sparse-gate-decode=1: the measured gate for one-token passes too, as before
         const bool gate_decode = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("sparse-gate-decode"); return e && atoi(e) != 0; });
         if (const int32_t smin = q->ne[1] > 1 ? llama_dsplit_sparse_min_pass_fork(k->ne[1], q->ne[1]) : llama_dsplit_sparse_min_fork();
@@ -6004,7 +6004,7 @@ ggml_tensor * llm_graph_context::build_attn(
     const auto * mctx_cur = inp->mctx;
 
     // fork: a cache that stores rotated rows (quantized from the start, or converted in place by kv-fit) needs q and the new rows in its space
-    // (this path ignored the rotation: after an in-place conversion DeepSeek V2/V3 read rotated keys with plain queries, 2026-12-19)
+    // (this path ignored the rotation: after an in-place conversion DeepSeek V2/V3 read rotated keys with plain queries)
     ggml_tensor * k_rot = build_attn_k_rotate(mctx_cur, &q_cur, &k_cur, il);
 
     // these nodes are added to the graph together so that they are not reordered
@@ -6099,7 +6099,7 @@ ggml_tensor * llm_graph_context::build_attn(
             int       il) const {
     const auto * mctx_cur = inp->mctx->get_mla();
 
-    // fork: a cache that stores rotated rows (quantized, or converted in place by kv-fit) needs q and the new rows in its space (this path ignored it, 2026-12-19)
+    // fork: a cache that stores rotated rows (quantized, or converted in place by kv-fit) needs q and the new rows in its space (this path ignored it)
     ggml_tensor * k_rot = build_attn_k_rotate(mctx_cur, &q_cur, &k_cur, il);
 
     // these nodes are added to the graph together so that they are not reordered
@@ -6322,7 +6322,7 @@ static ggml_tensor * build_attn_iswa_impl(
                 hparams.swa_type == LLAMA_SWA_TYPE_STANDARD && kq_mask->type == GGML_TYPE_F16 && kq_mask->ne[1] == n_q && kq_mask->ne[2] == 1 && kq_mask->ne[3] == 1 &&
                 kq_mask->ne[0] == k->ne[2] && v->nb[1] <= v->nb[2]) {
             const int64_t b = llama_dsplit_att_block_layer_fork(gctx.model, il);
-            // a block counts its queries as the pass's tokens: Gemma 4's layers that read another layer's KV run the output rows only and got the wrong cells (2026-12-26)
+            // a block counts its queries as the pass's tokens: Gemma 4's layers that read another layer's KV run the output rows only and got the wrong cells
             if (b > 0 && n_q >= 2 * b && n_q == gctx.n_tokens) {
                 n_block = b;
                 // one copy of the mask on the layer's card, the blocks view it (a view of a graph input is a split input of its own, see build_attn below)
@@ -6424,7 +6424,7 @@ ggml_tensor * llm_graph_context::build_attn(
 
 // fork: attention over a K-only (MLA) cache, V a view of the first n_v of each K row. With a rotated K cache (k_rot: the cache's get_k_rot(), a quantized
 // type built so or converted in place) q and the stored rows are in the rotated space, so the output is turned back before v_mla: inside build_attn_mha
-// v_mla multiplied the still rotated latent (Hy4 window layers, glm5-next and kimi-k31 MLA layers on a quantized K cache, 2026-12-19). q must already be
+// v_mla multiplied the still rotated latent (Hy4 window layers, glm5-next and kimi-k31 MLA layers on a quantized K cache). q must already be
 // rotated by the caller (llm_graph_context::build_attn_k_rotate), as must the K it wrote.
 ggml_tensor * llm_graph_context::build_attn_k_out(ggml_tensor * k, ggml_tensor * q, ggml_tensor * k_rot, ggml_tensor * kq_mask, ggml_tensor * kv_rows,
         ggml_tensor * kq_b, ggml_tensor * sinks, ggml_tensor * v_mla, int64_t n_v, int64_t n_sel, float kq_scale, int il) const {
@@ -6898,7 +6898,7 @@ llm_graph_input_rs * llm_graph_context::build_rs_inp() const {
 }
 
 // fork: a decode ubatch (one token, one sequence) whose cell already holds its state (the copy is the identity: s_copy(0) == head) reads that state where it
-// is, through a view, instead of a gather of the whole state per layer and token (2 MB in each GDN layer of Qwen3.8, 2026-11-19). Only callers whose
+// is, through a view, instead of a gather of the whole state per layer and token (2 MB in each GDN layer of Qwen3.8). Only callers whose
 // consumer reads each state element before it writes it back may ask (qwen4exp's GDN and conv rows). A graph built so names its s_copy "rs_s_copy_ip";
 // llm_graph_input_rs::can_reuse keeps it only while the copy stays the identity. LLAMA_RS_INPLACE=0 turns it off.
 bool llama_rs_inplace_fork(const llama_memory_recurrent_context * mctx, const llama_ubatch & ub, uint32_t n_rs_seq) {
@@ -7102,7 +7102,7 @@ llm_graph_input_mem_hybrid_iswa * llm_graph_context::build_inp_mem_hybrid_iswa()
 
 // fork: the relative bias of one stream as flash attention's indexed bias (upstream's build_attn: the kernel adds table[bin] per query, key and head from
 // the dense distances); without flash attention the fork's [n_kv, n_tokens, n_head] mask (ggml_rel_bias_mask). Several streams take the distances always.
-// No switch since 2026-12-20: Inkling 2 Mini 12k on PC1 tied the mask (338-346 i/s, 15.6-15.9 o/s both), PPL equal, and the MMA kernel takes it for prompts.
+// No switch now: Inkling 2 Mini 12k on the two-card machine tied the mask (338-346 i/s, 15.6-15.9 o/s both), PPL equal, and the MMA kernel takes it for prompts.
 static bool llm_rel_fa_bias_fork(const llama_cparams & cparams) {
     return cparams.flash_attn;
 }
@@ -7239,7 +7239,7 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * m = nt == n_tokens ? raw : llama_kv_runs_view_fork(ctx0, ggml_view_4d(ctx0, raw, n_kv, nt, raw->ne[2], raw->ne[3], raw->nb[1], raw->nb[2], raw->nb[3], t0*raw->nb[1]), 0, c);
         if (n_stream == 1) {
             // fork: one op gathers the bias and adds the mask, writing the attention's mask type (it was get_rows, a permute copy, two casts and an add:
-            // 45% of an Inkling 2 prompt pass, nsys 2026-11-23)
+            // 45% of an Inkling 2 prompt pass, nsys)
             ggml_tensor * tp = nt == n_tokens ? inp->self_tok_pos : ggml_view_1d(ctx0, inp->self_tok_pos, nt, t0*inp->self_tok_pos->nb[0]);
             ggml_tensor * kp = w == n_kv ? kv_pos : llama_kv_runs_view_fork(ctx0, kv_pos, 0, c);
             m = ggml_rel_bias_mask(ctx0, tb, kp, tp, m, cparams.flash_attn ? GGML_TYPE_F16 : GGML_TYPE_F32);
@@ -7666,7 +7666,7 @@ static std::atomic<int64_t> g_ds_graphs { 0 };
 int64_t llama_ds_graphs_fork() { return g_ds_graphs.load(); }   // the graphs built in token ranges since the start of the process (tests/test-llama-archs.cpp --token-ranges)
 
 bool llm_graph_context::ds_plan(int64_t min_tokens) const {
-    // The planner chose the split for this pass and the builder cannot give it: say why. DeepSeek 4.1 (2026-11-12): every 12k pass was planned, timed and reported
+    // The planner chose the split for this pass and the builder cannot give it: say why. DeepSeek 4.1: every 12k pass was planned, timed and reported
     // as a dense split while its graph had no ranges; the balance's "0 cards in the range" was the only trace.
     const auto refuse = [&](const char * why) {
         static int n_log = 0;
@@ -7694,7 +7694,7 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
     if (!sched || (cur != 1 && !single && !lm_split) || n_tokens < std::max(min_tok, min_tokens)) {
         return false;   // (a pass under the minimum is the rule, not a refusal: a call's last few tokens)
     }
-    // a split is possible only when every layer's dense part sits on a card (user 2026-12-05 "it must consider split only when split is possible"): under stock
+    // a split is possible only when every layer's dense part sits on a card: under stock
     // placement most layers run on the CPU and the ranges had no card copies to run on (Ergo 8 GB, 6 of 64 layers on the cards: view assert building the graph)
     for (int il = 0; il < n_layer; ++il) {
         if (ggml_backend_dev_type(model.dev_layer(il)) == GGML_BACKEND_DEVICE_TYPE_CPU) { return refuse("a layer runs on the CPU (stock placement): no split"); }
@@ -7730,7 +7730,7 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
     if (share.size() != devs.size()) {
         share.assign(devs.size(), 1.0 / (double) devs.size());
     }
-    // Tokens per card (user 2026-10-24): the expert card takes 100% of what fits it in EVERY pass, min(its card limit, the pass), and only the other cards vary.
+    // Tokens per card: the expert card takes 100% of what fits it in EVERY pass, min(its card limit, the pass), and only the other cards vary.
     // They share the rest of the pass by the zero-wait shares, each at most what it finishes in the expert card's time (llama_dsplit_pass_size_fork sizes a
     // full pass so that the rest is exactly that). A pass no bigger than the expert card's limit -- a short prompt, the last pass of a call -- runs on the
     // expert card alone (one range). --moe dense-split-share (tests): the old cut by fixed shares.
@@ -7781,7 +7781,7 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
             if (last >= 0) { cnt[last] += extra - given; } else { cnt.back() += extra; break; }
         }
     }
-    // The ranges in token order, the expert card's range FIRST (2026-10-24; the other cards first before). A range continues the recurrent state, the conv
+    // The ranges in token order, the expert card's range FIRST (the other cards first before). A range continues the recurrent state, the conv
     // window and the KV of every range before it, layer by layer: the card with the later tokens waits, in every layer, for the cards with the earlier ones.
     // With the helpers first, that card was the expert card: Qwen3.8-Flash-Next 60k prompt on x16 + x4, the x16 card waited 19-37% of every pass for the x4
     // card's scan (13 + 30 ms a layer), while the x4 card waited for the x16's experts anyway (12k prompt, measured: 1832 -> 1925 prompt t/s, the x16's
@@ -7816,8 +7816,8 @@ void llm_graph_context::ds_skip() const {
 
 // Whether card b can run node t of a token range. A backend refuses a node whose source lies in another card's memory, though the scheduler copies such a source
 // over. The rotation of a quantized cache was refused that way (its constants lie beside the cache) and left to the scheduler, which ran it on the cache's card:
-// the range's queries and its attention's output crossed the link there and back (DeepSeek V4 Flash with a q8_0 cache, 12335 tokens in one pass, two RTX 3090,
-// 2026-12-26: 1.2 GB a crossing, 23.9 s a pass, both cards idle two thirds of it). So a second question with that source's place left out, when the source is
+// the range's queries and its attention's output crossed the link there and back (DeepSeek V4 Flash with a q8_0 cache, 12335 tokens in one pass, two RTX 3090:
+// 1.2 GB a crossing, 23.9 s a pass, both cards idle two thirds of it). So a second question with that source's place left out, when the source is
 // smaller than what would cross instead: the node's other sources and what it makes. there: the bytes that lie on another card
 static bool ds_runs_on(ggml_backend_t b, const ggml_tensor * t, size_t & there) {
     there = 0;
@@ -7842,7 +7842,7 @@ void llm_graph_context::ds_pin(ggml_backend_t b) const {
         if (t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE) { continue; }
         if (t->view_src != nullptr && t->view_src->buffer != nullptr) { continue; }   // writes into the memory (KV cache, recurrent state) run where it is
         size_t there = 0;
-        if (!ds_runs_on(b, t, there)) {   // no kernel on the card (NemoChonk Flash's 8 indexer heads aborted in CUDA, 2026-12-22): the scheduler places it
+        if (!ds_runs_on(b, t, there)) {   // no kernel on the card (NemoChonk Flash's 8 indexer heads aborted in CUDA): the scheduler places it
             static std::array<std::atomic<bool>, GGML_OP_COUNT> said{};
             if (!said[t->op].exchange(true)) {
                 LLAMA_LOG_WARN("dense split: %s (%s) of a token range does not run on %s (%.1f MiB of its sources lie on another card, it makes %.1f MiB): the scheduler places it, its data may cross the link\n",
@@ -7964,7 +7964,7 @@ std::vector<ggml_tensor *> llm_graph_context::ds_attn_cache(const llama_kv_cache
     // 1. every range's K/V into the cache (these writes run where the cache is, behind the range's projections)
     ds_skip();
     const int order = split_order_fork();
-    // each card's own projections first: built behind the other range's writes, a card stood still until those rows had crossed (8.8 ms of a 107 ms layer, MiMo V2.6, 2026-12-26)
+    // each card's own projections first: built behind the other range's writes, a card stood still until those rows had crossed (8.8 ms of a 107 ms layer, MiMo V2.6)
     for (size_t r = 0; r < ds_r.size() && order != 0; ++r) { for (ggml_tensor * t : { q_r[r], k_r[r], v_r[r] }) { ggml_build_forward_expand(gf, t); } }
     const auto store = [&](size_t r) {
         ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_r[r], ds_rows(k_idxs, r), il));
@@ -7975,7 +7975,7 @@ std::vector<ggml_tensor *> llm_graph_context::ds_attn_cache(const llama_kv_cache
     std::vector<ggml_backend_dev_t> rdev;
     for (const auto & rr : ds_r) { rdev.push_back(rr.dev); }
     // A sliding-window layer: the range's queries attend in blocks over the cells their window reaches, as in build_attn_iswa_impl on one card. Whole, a query reads every cell from the
-    // cache's first to its own: MiMo V2.6, 12450 tokens over two cards, 39 layers with a window of 128: 8.2 s a pass (2026-12-25). --moe split-window-blocks=0: whole, as before
+    // cache's first to its own: MiMo V2.6, 12450 tokens over two cards, 39 layers with a window of 128: 8.2 s a pass. --moe split-window-blocks=0: whole, as before
     const bool win_on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-window-blocks"); return !e || atoi(e) != 0; });
     llama_kv_run_fork run;   // where the pass's tokens lie in the cache; h = -1: not known (a reserve)
     if (win_on && hparams.is_swa(il) && hparams.swa_type == LLAMA_SWA_TYPE_STANDARD && kq_mask->type == GGML_TYPE_F16 && kq_mask->ne[2] == 1) { run = rel_run_fork(mctx_cur, kq_mask, ubatch, cparams); }

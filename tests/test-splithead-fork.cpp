@@ -1,5 +1,5 @@
 // fork: a split's identity must not depend on where a backend's graph_optimize put its nodes (ggml/src/ggml-splithead-fork.h).
-// The bug class (2026-12-17, NaN logits on Qwen3.8 at 8 GB, release b18685): the cstream hook named a split by its first node; a CUDA reorder moved a view in
+// The bug class (NaN logits on Qwen3.8 at 8 GB, release b18685): the cstream hook named a split by its first node; a CUDA reorder moved a view in
 // front, the hook found no marker and queued no wait for the layer's expert uploads.
 //  1. fuzz: random dependency-keeping reorders of a cstream-shaped split. The marker search finds the marker in every one; the old rule (the first node's
 //     name) misses it in some, so this test fails on the old rule. keep_head puts the cut node back first and the order stays legal.

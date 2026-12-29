@@ -1,5 +1,5 @@
 #pragma once
-// fork: what a cstream split's layer marker ("ffn_moe_cs_slots-<il>[-s<shadow>]") means for the wait on that layer's uploads (hardening 13, 2026-12-17).
+// fork: what a cstream split's layer marker ("ffn_moe_cs_slots-<il>[-s<shadow>]") means for the wait on that layer's uploads (hardening 13).
 // A marker that does not match the cache is a miss: the split's compute must wait for every pending upload of its card (fail closed), never skip the wait as
 // before. Test: tests/test-splithead-fork.cpp.
 #include <cstddef>

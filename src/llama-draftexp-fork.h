@@ -27,7 +27,7 @@ struct llama_draft_exps_fork {
 const llama_draft_exps_fork * llama_draft_exps_lookup_fork(const ggml_tensor * up);
 
 // does a prompt take the draft's part of the pool? Yes when its passes beside the draft are shorter than the prompt, and yes while no prompt graph was measured on
-// these pools: `pass` is a guess then. NemoChonk Flash's first request (2026-12-22) was planned as one pass beside the draft, its split pass did not fit and all
+// these pools: `pass` is a guess then. NemoChonk Flash's first request was planned as one pass beside the draft, its split pass did not fit and all
 // experts stayed on one card: 833 i/s against 997 in the second. A prompt on the decode chain (at most `chain` tokens) streams nothing: the draft stays
 static inline bool llama_draft_lend_wanted_fork(int32_t n_left, int32_t pass, bool measured, int32_t chain) {
     if (n_left <= std::max(chain, 1)) { return false; }
@@ -42,9 +42,9 @@ static inline bool llama_draft_out_first_fork(const std::vector<bool> & img, con
     return true;
 }
 
-// --moe draft-exps=auto (user 2026-12-23): a draft that takes at most its share of the pool's room on its card keeps all its experts there (0), a bigger one the most
+// --moe draft-exps=auto: a draft that takes at most its share of the pool's room on its card keeps all its experts there (0), a bigger one the most
 // used that fit in that share beside its other weights, an eighth of them at least. keep: what the target needs of the room to run at all, whatever the share (GLM 5.3 on
-// 8 GB, 2026-12-23: 70 % left 152 MiB for a 512-token graph of 259, the start aborted). pct: the share, --moe draft-share=PCT; half is a first guess, to be learned. n_layer: the draft's expert layers on the card, each: one expert's bytes
+// 8 GB: 70 % left 152 MiB for a 512-token graph of 259, the start aborted). pct: the share, --moe draft-share=PCT; half is a first guess, to be learned. n_layer: the draft's expert layers on the card, each: one expert's bytes
 static inline int32_t llama_draft_exps_auto_fork(int64_t n_expert, int64_t n_layer, size_t each, size_t other, size_t room, int pct = 50, size_t keep = 0) {
     if (n_expert <= 0 || n_layer <= 0 || each == 0 || room == 0) { return 0; }
     const size_t part = std::min(room / 100 * (size_t) std::min(std::max(pct, 1), 100), room - std::min(room, keep));
@@ -65,7 +65,7 @@ static inline std::vector<std::pair<int32_t, int32_t>> llama_draft_exps_swaps_fo
     return r;
 }
 
-// the hot map of a draft's layer, one counter an expert, over requests and restarts (user 2026-12-23): halved at each new request, so it follows the topics of
+// the hot map of a draft's layer, one counter an expert, over requests and restarts: halved at each new request, so it follows the topics of
 // the last few requests and never overflows; the next start fills the places from it instead of with experts 0..N-1
 static inline void llama_draft_exps_halve_fork(std::vector<int64_t> & cnt) { for (int64_t & c : cnt) { c >>= 1; } }
 static inline std::string llama_draft_exps_text_fork(const std::vector<int64_t> & cnt) {

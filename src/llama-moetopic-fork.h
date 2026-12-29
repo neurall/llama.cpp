@@ -1,22 +1,15 @@
-// Hot expert maps per topic (task 158; user idea 2026-10-27). The one hot map in moe-state.ini sums every request the model ever served, so a prompt about one
+// Hot expert maps per topic (task 158; user idea). The one hot map in moe-state.ini sums every request the model ever served, so a prompt about one
 // thing finds the experts of all the others cached: DeepSeek-V4.1 on the tetris test ran its prompt at 6.8 t/s from a state diluted by prose, JS and Python
 // requests and at 18.9 t/s after a few tetris runs had made the state tetris-like again (same build, same day). Here every request leaves its own map.
-//
-// Key: what the model holds at the prompt's last token, the router input of every MoE layer and the final hidden state the logits are made from (user
-// 2026-10-28: "that activation has nothing from template in it ... all prev prefill tokens are mixed in"; "store all layer acts ... calc 48 cos distances
-// and avg them"). Two keys are compared row by row, each row only with the same row of the other key, and the cosines averaged (a value means something
+// Key: what the model holds at the prompt's last token, the router input of every MoE layer and the final hidden state the logits are made from.
+// Two keys are compared row by row, each row only with the same row of the other key, and the cosines averaged (a value means something
 // else in each layer). On 19 prompts of 7 topics (Qwen3.6, thinking off) that average followed how alike the experts of the answers were at 0.90; the
 // pooled input embedding of the prompt's text, the key before, at 0.38. In memory the rows are 4 bits per value (0.901 against 0.903 with floats).
-//
-// Value: two maps per record (user 2026-10-28: "store 2 maps per emb ... if think tokens detected"): the answer's experts after </think> (or the whole
+// Value: two maps per record: the answer's experts after </think> (or the whole
 // answer when the request did not think) and the thinking phase's before it; each cut to what the cache holds (llama-moecache-fork.cpp, topic_hottest)
 // and replaced on its own phase's better hit rate. A record is one prompt: the hash of its tokens finds it again (activations of different prompts can be
 // alike to 0.99998).
-//
-// The store is a directory per model, <hot map dir>/<model>/, of plain JS that a page loads as it is and git diffs by line (user 2026-10-29: "make
-// modelname subdir and store hotmoe sets per layer ... in model dir have file named requests and in it line per req in js format too
-// k1=[emb1:hex,emb2:hex,etc];v1=[4,3,6,3,etc] ie key val pairs where val is just lineno in that layer file ... just append req. for same req again only
-// if hitrate better"):
+// The store is a directory per model, <hot map dir>/<model>/, of plain JS that a page loads as it is and git diffs by line:
 //   requests.js  one line per stored request, only appended (the same prompt again only with a better hit rate; the last line of a number wins):
 //                k5=["<row of the first MoE layer, fp8 E4M3 in hex>", ..., "<final hidden state>"];v5=[17,3,...];vt5=[-1,...];h5=0.8860;ht5=-1.0000;
 //                n5=1;src5="ini";hash5="...";time5="...";p5="<prompt>";th5="<thinking>";a5="<answer>";
@@ -259,7 +252,7 @@ static void moe_topic_store_lines(const std::string & file, F fn) {
 }
 
 // a float as fp8 E4M3 (bias 7, largest 448, no infinity; the nearest of the 127 codes, larger values clipped) and back: the key rows of requests.js are
-// fp8 in hex, 2 digits a value (user 2026-10-29: "fp8 is fine"; the 4-bit rows the lookup reads ranked prompts as well as floats did)
+// fp8 in hex, 2 digits a value (the 4-bit rows the lookup reads ranked prompts as well as floats did)
 static inline float moe_e2f(uint8_t v) {
     const int e = (v >> 3) & 15, m = v & 7;
     const float x = e == 0 ? (float) m / 8.0f * 0.015625f : std::ldexp(1.0f + (float) m / 8.0f, e - 7);
@@ -278,8 +271,8 @@ static inline uint8_t moe_f2e(float f) {
     return (uint8_t) (lo | (f < 0.0f ? 0x80 : 0));
 }
 
-// One layer's file of a store, <dir>/<layer>.js, plain JS that a page loads in order (user 2026-10-29: "store in js compat format so line 0 is
-// s1={e1:2423,e3:353};s2={e5:34534} and next line c1=[{e7:323},s1,s2] next line c2 etc"), one statement per line, its name's number the line it was
+// One layer's file of a store, <dir>/<layer>.js, plain JS that a page loads in order,
+// one statement per line, its name's number the line it was
 // first written on, so a request names its row by line number ("val is just lineno in that layer file"):
 //   s4={e15:52,e40:40};    a leaf set: experts with their uses, the hottest first
 //   c7=[{e7:323},s4,s9];   a row (combo): the sets wholly inside it, and its few own experts inline
@@ -290,7 +283,7 @@ static inline uint8_t moe_f2e(float f) {
 // shared part and the rest (two new leaves, the leaf redefined as their union) and the shared part referenced; what is left becomes a leaf of its own when
 // it has MIN_SET experts (later rows may share it), else stays inline (too few to ever be shared). So each layer's file grows the hierarchy of the expert
 // sets its prompts share: over long answers the sets are histogram lines that stop growing in number soon, and a rare prompt is a short row of names; the
-// early layers, which depend least on the topic (2026-10-29: code vs prose shared 0.34-0.46 of layers 0-3, 0.10-0.20 deeper), end up as a few shared
+// early layers, which depend least on the topic (code vs prose shared 0.34-0.46 of layers 0-3, 0.10-0.20 deeper), end up as a few shared
 // sets. Every expert of a row is in exactly one leaf of its tree or inline, so its uses are defined: a split keeps the leaf's.
 struct moe_topic_layer {
     static constexpr uint32_t MIN_SET = 8;   // a shared part smaller than this stays where it is (a set of its own costs more than it saves)
@@ -508,8 +501,8 @@ struct moe_topic_store {
     std::string path;              // the model's directory, <hot map dir>/<model> ("": nothing written)
     float last_cos = 0.0f, last_best = 0.0f;   // the last add: the nearest record's similarity, how alike the maps were (the log)
     // the model's global map: each layer's moes.js (the uses of every expert in every map written, none dropped). Its hottest are the experts every request
-    // needs whatever the task - language, grammar, syntax (user 2026-10-28) - and it stands in where the nearest topic is far (merge): "using global hot moes
-    // from per layer moes, not from ini" (user 2026-10-29)
+    // needs whatever the task - language, grammar, syntax - and it stands in where the nearest topic is far (merge): "using global hot moes
+    // from per layer moes, not from ini"
     std::vector<uint32_t> glob_map() const {
         std::vector<uint32_t> g(rec_cells(), 0);
         for (uint32_t li = 0; li < n_layers && li < lay.size(); ++li) {
@@ -526,7 +519,7 @@ struct moe_topic_store {
     bool  last_merged = false, last_kept = false;   // last_merged: the request went to a stored record; last_kept: its prompt, but no better hit rate
     bool  last_same = false;                         // the last add was a prompt already stored (its hash)
     // a request whose key is at least this alike to a stored one's (the averaged 4-bit row cosine) is that request again: not appended, its maps replaced
-    // only on a better hit rate, as for the same prompt hash (user 2026-10-29: "append only if cos dist too far from all existing"). A prompt scores about
+    // only on a better hit rate, as for the same prompt hash. A prompt scores about
     // 0.96 against its own record (4-bit rows), distinct prompts stayed below 0.92 (95th percentile 0.905 over 19 prompts of 7 topics); > 1: off
     float same_cos = 0.95f;
     bool  same_pool = false;                         // the same prompt again: its map added whatever its hit rate (--moe dynhot-same=pool), not
@@ -688,9 +681,9 @@ struct moe_topic_store {
 
     // a finished request: rows (n_rows x n_embd, as the model gave them), its answer map cnt and hit rate, what picked the cache's experts (source), its
     // prompt hash, its thinking map and hit rate (nullptr / < 0: it did not think), what it said and answered (tx).
-    //   - the same prompt (its hash): each map replaced on its own phase's better hit rate (user 2026-10-28: "store only if new heatmap better hitrate"),
+    //   - the same prompt (its hash): each map replaced on its own phase's better hit rate,
     //     else nothing changes; with same_pool the maps are joined instead;
-    //   - else the nearest record when at least merge_cos alike (merge_cos > 1: never, the server's default since 2026-10-28: merging is offline):
+    //   - else the nearest record when at least merge_cos alike (merge_cos > 1: never, the server's default now: merging is offline):
     //     the maps joined;
     //   - else a new record (replacing the least recently used one past max_records).
     // A map written goes into the layer files as a row of sets (moe_topic_layer::write_row), the request's line to requests.js. Returns its index; SIZE_MAX for a key
@@ -793,8 +786,7 @@ struct moe_topic_store {
     }
 
     // request i's line in requests.js (rows: its key as the model gave it): k the key rows (fp8 in hex), v / t per layer the line of its answer's /
-    // thinking's row in that layer's file (-1: none), h / ht the hit rates, then what it said and answered (user 2026-10-29: "k1=[emb1:hex,emb2:hex,
-    // etc];v1=[4,3,6,3,etc] ... store k,v,h=0.8 etc as hitrate per line too")
+    // thinking's row in that layer's file (-1: none), h / ht the hit rates, then what it said and answered
     std::string line_of(size_t i, const float * rows) const {
         const std::string n = std::to_string(seq[i]);
         char b[64];
@@ -875,7 +867,7 @@ struct moe_topic_store {
             if (tot == 0) { return; }
             for (uint32_t xi = 0; xi < n_exp; ++xi) { heat[(size_t) l * n_exp + xi] += w * (float) c[(size_t) l * n_exp + xi] / (float) tot; }
         };
-        // User 2026-10-29: the records come from the cosine averaged over all rows (the right requests: it followed the experts' overlap at 0.93, a single
+        // User: the records come from the cosine averaged over all rows (the right requests: it followed the experts' overlap at 0.93, a single
         // layer's row 0.72-0.93), weighted by it, and their maps (the answer's m or the thinking's mt counters) give each layer its hottest experts. "Only
         // if avg cos dst too far then per layer cos dist best sets hotsets or fallback per layer global hot": when the best averaged cosine is under
         // near_cos, each layer is looked up with its own row's cosine instead, the records nearest by that row weighting the layer's map, and the layer
@@ -888,7 +880,7 @@ struct moe_topic_store {
         last_wg = 0.0f;
         if ((!nb.empty() && nb[0].first >= near_cos) || !n_rows) {
             for (const auto & p : nb) {
-                // only records as near as near_cos: a record of another prompt (GLM, 2026-10-29: cosine 0.50 against 0.98 for the same prompt) merged in at
+                // only records as near as near_cos: a record of another prompt (GLM: cosine 0.50 against 0.98 for the same prompt) merged in at
                 // weight 0.50 made the cache hold 6428 experts for a map of 4462 and the hit rate no better than the ini's
                 if (p.first < min_cos || p.first < near_cos) { break; }
                 const uint32_t * c = (thinking ? think : counts).data() + p.second * rec_cells();

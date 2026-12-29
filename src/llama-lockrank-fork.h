@@ -3,12 +3,12 @@
 // declared: a lock taken while another is held records the edge "held, then taken"; a new edge that closes a cycle (B under A once, A under B now,
 // also through other mutexes and on other threads) is a deadlock two threads can hit, and logs one "moe-cache: INV lock order" line per mutex,
 // which fails the row (run.py ENGINE_CHECK); the lock is still taken. History: the order lived in comments, then in hand-set ranks; the ranks of
-// 2026-11-14 had g_dsf_mu and g_pp_mu the wrong way round (the comment they came from was wrong) and failed every row of their first run.
+// had g_dsf_mu and g_pp_mu the wrong way round (the comment they came from was wrong) and failed every row of their first run.
 // A second lock of a mutex the thread holds aborts at once with its name (a std::mutex hangs there for good: build lp_not_under_xsplit,
-// 2026-11-14, the server hung at start for 600 s with g_pp_mu taken twice on one thread).
+// the server hung at start for 600 s with g_pp_mu taken twice on one thread).
 // Cost per lock: a scan of the few mutexes the thread holds and one atomic load each; the cycle search runs only when an edge is new (a few times
 // per process). Up to 32 checked mutexes are tracked; more are still locked, without the order check.
-// The check is a debug switch (user 2026-12-15: "i hope its on dbg switch only"): LLAMA_LOCK_CHECK=1 in the environment (run.py -dbg sets it). Off, a lock
+// The check is a debug switch: LLAMA_LOCK_CHECK=1 in the environment (run.py -dbg sets it). Off, a lock
 // is the plain mutex's plus one predictable branch; a try of a mutex the thread holds then returns what the mutex says (glibc: busy).
 
 #include "ggml.h"

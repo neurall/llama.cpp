@@ -1,8 +1,8 @@
 #pragma once
-// fork: slow OS calls counted when they run inside a decode layer's host work (the bell thread's bell_serve, a bell pool worker's rows).
-// 2026-12-06, W10 Qwen4 14k: a read of the commit left (host_room_fork: GlobalMemoryStatusEx, a job query, a registry read, FindFirstFileA on the page
+// fork: slow OS calls counted when they run inside a decode layer's host work (the bell thread's bell_serve, a bell pool worker's rows).,
+// the 8 GB laptop Qwen4 14k: a read of the commit left (host_room_fork: GlobalMemoryStatusEx, a job query, a registry read, FindFirstFileA on the page
 // file, GetDiskFreeSpaceExA) and a std::thread a miss sat in bell_pool_serve, 25-30 layers a token: host chain 366 us a layer against 81-188 us without
-// them, decode 40 o/s against 48-53. On Linux the same read is one /proc/meminfo parse and PC1 has few misses, so no row there showed it.
+// them, decode 40 o/s against 48-53. On Linux the same read is one /proc/meminfo parse and the two-card machine has few misses, so no row there showed it.
 // hot_scope: this thread is inside a layer's host work. hot_slow(name): a slow call is about to run; counted when in a scope, and with
 // --moe hot-strict=1 the process ends there with the call's name (a row that sets it fails). hot_exempt: a slow call that belongs there (a miss whose
 // weights come from the drive: the read costs milliseconds), counted apart.

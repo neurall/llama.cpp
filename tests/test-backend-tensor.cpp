@@ -168,7 +168,7 @@ static bool test_tensor_n(ggml_backend_buffer_type_t buft) {
             expected[i] = input[offsets[i]];
         }
 
-        // fork: the gather path takes no device memory (user 2026-11-14: no VRAM outside the block pool; the server's prompt save ran it after the pool owned the cards)
+        // fork: the gather path takes no device memory (no VRAM outside the block pool; the server's prompt save ran it after the pool owned the cards)
         uint64_t n0 = 0, b0 = 0, n1 = 0, b1 = 0;
         ggml_backend_vram_guard_fork(1);
         ggml_backend_vram_guard_stats_fork(&n0, &b0);

@@ -2,7 +2,7 @@
 // A simulated slot: a round at depth d costs base, plus inc1 for the first draft (it also pays for having a draft at all: the catch-up call and the calls'
 // fixed parts), plus inc for each draft after it (with noise); each draft is accepted with its position's chance when the drafts before it were; the first
 // two rounds after a change of depth cost a rebuild each (measured: 137 ms entering one-token calls, 175 ms entering two-token calls, Qwen3.8 Flash Next
-// with its MTP draft, one RTX 3090, 2026-11-28); and the first rounds of a request are slower while the expert cache refills what the prompt took (a fifth
+// with its MTP draft, one RTX 3090); and the first rounds of a request are slower while the expert cache refills what the prompt took (a fifth
 // at the start, gone after 20-40 rounds; same model, 12k prompt). The pick must run close to the best fixed depth, on the first request and on the ones after.
 // -DSPEC_DEPTH_TEST_OLD runs the same checks on the rule this one replaced (alternating blocks of 8 rounds): it fails them, by the rebuilds.
 // build: cmake --build <dir> --target test-spec-depth-fork;  run: ctest -R test-spec-depth-fork
@@ -101,7 +101,7 @@ static run_out request(tuner_t & tn, const world & wd, std::mt19937 & rng, int n
 
 int main() {
     const world worlds[] = {
-        // measured 2026-11-28 (pinned depths, 12k prompt): rounds 17.8 / 26.7 / 33.4 ms at depth 0 / 1 / 2, drafts accepted 0.76, then 0.66
+        // measured (pinned depths, 12k prompt): rounds 17.8 / 26.7 / 33.4 ms at depth 0 / 1 / 2, drafts accepted 0.76, then 0.66
         { "verify 6.7 ms a draft (Qwen3.8 IQ4_XS, one 3090)", 17800, 8900, 6700,  0.2, { 0, 0.76, 0.66, 0.60, 0.50, 0.45, 0.40, 0.35, 0.30 }, 60000, 75000, 5, { 0, 1, 2 } },
         { "verify 2 ms a draft (every expert on the card)",   17200, 4000, 2000,  0.2, { 0, 0.80, 0.75, 0.70, 0.65, 0.60, 0.55, 0.50, 0.45 }, 60000, 75000, 5, { 2, 3, 4 } },
         { "a draft that misses",                              17800, 8900, 6700,  0.2, { 0, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30 }, 60000, 75000, 5, { 0, 1, 2 } },

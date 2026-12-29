@@ -1,4 +1,4 @@
-// ds on a simulated 8 GB card (2026-12-14): the ring reserve fits no cut of 1..8 chunks, 12 and 16 fit (cs_cand_wide in llama-moecache-fork.cpp).
+// ds on a simulated 8 GB card: the ring reserve fits no cut of 1..8 chunks, 12 and 16 fit (cs_cand_wide in llama-moecache-fork.cpp).
 // The classes are the ones the server logged: E experts a layer, block bytes, grid blocks, grid start, tail area start 2324 MiB.
 #include "../src/llama-passplan-fork.h"
 #include <cstdio>

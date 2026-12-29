@@ -1,12 +1,10 @@
 #pragma once
 // fork: the decode thread count decided before the first request (llama_context::thread_tune_feed's start mode, common_threads_at_start_fork), the pure part.
-//
-// Why before the first request: inside an answer the search ran two counts on alternate tokens. PC1, OLMoE IQ2_XXS without a card, 7 servers: 64 against 32
+// Why before the first request: inside an answer the search ran two counts on alternate tokens. the two-card machine, OLMoE IQ2_XXS without a card, 7 servers: 64 against 32
 // threads stayed undecided over 8 answers of 1024 tokens in every one, and the answers ran on the comparison's lead, 32 in three servers and 64 in four.
-//
 // Why visits and not short alternating blocks: a thread that left the team spins for KMP_BLOCKTIME (200 ms, ggml-cpu.c) before it sleeps, on the SMT sibling of
 // a core that computes. Blocks of 5 tokens (50 ms) after 48 or 64 threads therefore timed 32 threads with 16 or 32 spinners beside them: 10.45 ms a token
-// against 8.04 in answers that stayed on 32, while 48 read 9.04 against 9.2, and the start took 48 (rc4, 2026-12-21: 110 o/s against 124).
+// against 8.04 in answers that stayed on 32, while 48 read 9.04 against 9.2, and the start took 48 (rc4: 110 o/s against 124).
 
 #include <algorithm>
 #include <cmath>
@@ -21,7 +19,7 @@ static inline int thread_need(double bw, double read1, double kernel) {
 }
 // The counts worth a visit, the computed start first. need (thread_need) within the true cores: memory is the limit, so that count and the cores; second threads on
 // the cores add nothing. Above: compute is the limit. A second thread on three quarters of the cores first, which leaves CPUs to the system (14 of 16 gave 54.8 o/s
-// against 50.6 on 12 and 46 on 16, Ryzen 9 8945HS, OLMoE IQ2_S, 2026-12-22), then the cores, a second thread on half of them, all threads.
+// against 50.6 on 12 and 46 on 16, Ryzen 9 8945HS, OLMoE IQ2_S), then the cores, a second thread on half of them, all threads.
 static inline std::vector<int> thread_start_counts(int need, int cores, int all) {
     cores = cores > 0 ? std::min(cores, all) : all;
     std::vector<int> v;

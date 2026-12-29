@@ -1,5 +1,5 @@
 // fork: src/llama-iq4-avx512-fork.h, the AVX-512 VNNI IQ4_XS x Q8_K dot against the AVX2 form (bit for bit), one row and two rows.
-// Standalone (needs a CPU with AVX-512 F, BW, VNNI: none among the Linux test machines; W10's 8945HS has them):
+// Standalone (needs a CPU with AVX-512 F, BW, VNNI: none among the Linux test machines; the 8 GB laptop's 8945HS has them):
 //   clang++ -std=c++17 -O2 -mavx512f -mavx512bw -mavx512vl -mavx512vnni -mavx2 -mfma -mf16c -Isrc -Iggml/include -Iggml/src tests/test-iq4-avx512-fork.cpp
 //   "bench": ns a row of both forms, rows in cache and rows streamed from RAM
 #include "../src/llama-iq4-avx512-fork.h"

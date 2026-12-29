@@ -1,5 +1,5 @@
 // fork: the planner module's interface. --moe planner-module=FILE names a shared object with the planner's decisions as code: it is rebuilt in a second and
-// swapped while the server runs, the model stays loaded (user 2026-12-26: "reloadable planner module ... rebuild instant and logic complexity not crippled").
+// swapped while the server runs, the model stays loaded.
 // A token debugger session changes the module's source, builds it (fork/tools/tokdbg.py module), runs the same stretch of tokens again and compares.
 // The engine calls planner_step at the start of every outermost decode call of the main context with what it watches; the module answers with option values
 // (any --moe option: a feature's switch, a pass length, a constant of the planner). An option nobody set on the command line or through the debugger then has the

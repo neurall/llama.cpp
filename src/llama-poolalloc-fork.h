@@ -24,14 +24,14 @@
 #include <vector>
 
 // The place a card keeps in front of its layers for `copies` bytes of another card's weights (the two-card split of a prompt): all of them when they fit beside `front` and the
-// card's own layers, else nothing: they are laid whole or not at all, and a card must not send its own layers to RAM for copies that then find no room (2026-12-27: 27B on two 8 GB
+// card's own layers, else nothing: they are laid whole or not at all, and a card must not send its own layers to RAM for copies that then find no room (27B on two 8 GB
 // cards kept 13.6 GB for them, all 357 weights of the second card's layers waited in RAM and the card was idle)
 static inline size_t poolx_copies_place(size_t pool, size_t front, size_t layers, size_t copies) {
     return front + layers + copies <= pool ? copies : 0;
 }
 
 static inline size_t poolx_up(size_t x, size_t a) { return (x + a - 1) / a * a; }
-// Owner tags below -4 (bug 2026-11-16: the room took -5, the first stream shadow's tag too, and the shadows' reset swept unmapped room blocks back to free):
+// Owner tags below -4 (bug: the room took -5, the first stream shadow's tag too, and the shadows' reset swept unmapped room blocks back to free):
 static constexpr int32_t POOLX_ROOM    = -5;   // CUDA's room: a tail-area block whose memory CUDA holds (unmapped), never a cache, ring, lend or KV block
 static constexpr int32_t POOLX_DENSE   = -6;   // --moe lm-dense-stream: bytes of the card's dense weights (llama-lmdense-fork.h), or a layer of a model without experts (dense_layers_fit); never a cache, ring, lend or KV block
 static constexpr int32_t POOLX_SHADOW0 = -7;   // the first stream shadow's tag; shadow k owns its blocks as POOLX_SHADOW0 - k
@@ -40,7 +40,7 @@ static constexpr int32_t POOLX_SHADOW0 = -7;   // the first stream shadow's tag;
 static inline int32_t poolx_entry_owner(size_t n_layers, size_t n_tensors, size_t li) { return li < n_layers + n_tensors ? (int32_t) li : POOLX_SHADOW0 - (int32_t) (li - n_layers - n_tensors); }
 static inline int64_t poolx_entry_li(size_t n_layers, size_t n_tensors, int32_t owner) { return owner >= 0 ? (int64_t) owner : owner <= POOLX_SHADOW0 ? (int64_t) (n_layers + n_tensors) + (POOLX_SHADOW0 - owner) : -1; }
 static inline int poolx_entry_kind(size_t n_layers, size_t n_tensors, size_t li) { return li < n_layers ? 0 : li < n_layers + n_tensors ? 1 : 2; }   // 0 layer, 1 tensor, 2 shadow
-// The size classes of a dense model's weight tensors on one card (user 2026-11-07: "pool needs a dense size class"). One class per tensor size rounded up to `align`;
+// The size classes of a dense model's weight tensors on one card. One class per tensor size rounded up to `align`;
 // a block holds one tensor. The blocks come from a walk over the tensors in the order given, the most wanted first: each takes a block of its class until `room`
 // bytes are taken, and the first tensor that does not fit ends the walk (a later one that did fit would split a layer between the card and the CPU once more).
 // in: bytes[i]. out: cls_of[i] the tensor's class; n_res: the first n_res tensors have a block; cls: the classes in the order the walk meets them, with the block
@@ -66,7 +66,7 @@ static inline size_t poolx_tensor_classes(const std::vector<size_t> & bytes, siz
 }
 
 // Which dense weights of an expert model come to the card for an answer. K = the layers whose dense weights fit there: their bytes are the room. The weights that
-// have no place in RAM come first, whatever their layer: off the card each is read from its file for every token (MiMo V2.6 on 6 GB / 16 GB RAM, 2026-12-27: 11
+// have no place in RAM come first, whatever their layer: off the card each is read from its file for every token (MiMo V2.6 on 6 GB / 16 GB RAM: 11
 // weights, 0.56 GB, 211 of 857 ms a token), on it once an answer. The rest of the room goes to whole layers from the first on. Returns the candidates' indices in that order
 struct poolx_dense_cand { int il; size_t bytes; bool file; };
 static inline std::vector<size_t> poolx_dense_pick(const std::vector<poolx_dense_cand> & c, int K) {
@@ -86,7 +86,7 @@ static inline std::vector<size_t> poolx_dense_pick(const std::vector<poolx_dense
 
 // The bytes of one KV record that the layer fit kept free beside the card's layers (common_fit_apply: a context of 4096 tokens in passes of 512). A growing record
 // (as many rows as the model's context, `cells`) counts at 4096 rows. A sliding-window ring (fewer rows: its window and one pass) counts with the fit's pass in
-// place of the pool's largest one, `pass` (Gemma 4 31B on a simulated 8 GiB card, 2026-12-24: its rings counted at a 4096-token pass, 1200 MiB where the fit kept
+// place of the pool's largest one, `pass` (Gemma 4 31B on a simulated 8 GiB card: its rings counted at a 4096-token pass, 1200 MiB where the fit kept
 // 360, left 4 of 249 weight tensors without a block for good). A figure under the fit's own costs nothing: the KV zone takes the blocks it needs by itself
 static inline size_t poolx_kv_fit_bytes(size_t bytes, size_t row, size_t cells, size_t pass) {
     if (row == 0) { return 0; }
@@ -96,8 +96,8 @@ static inline size_t poolx_kv_fit_bytes(size_t bytes, size_t row, size_t cells, 
 }
 
 // ---- block sizing ----------------------------------------------------------------------------------------------------------------------------
-// One slice of an expert: one of its layer's expert tensors, whatever its role (the cache stores bytes, user 2026-12-04: "universal buffers of various
-// sizes"): its bytes (nb2), the type's block bytes (ts) and values per block (blck), values per row (ne0). An expert has 1..POOLX_MAXS slices
+// One slice of an expert: one of its layer's expert tensors, whatever its role (the cache stores bytes):
+// its bytes (nb2), the type's block bytes (ts) and values per block (blck), values per row (ne0). An expert has 1..POOLX_MAXS slices
 // (Ergo: up and down; most models: up, gate and down).
 static constexpr int POOLX_MAXS = 4;
 struct poolx_slice { size_t nb2, ts, blck, ne0; };
@@ -118,7 +118,7 @@ static inline poolx_block poolx_block_class(const poolx_slice * s, int n = 3) {
             c.past[k] = (512 - s[k].ne0 % 512) / s[k].blck * s[k].ts;   // ggml_row_size(type, 512 - ne0 % 512)
         }
         // the read past each slice stays behind that slice: writers put the bytes there (expert_past), so the next slice starts after them. Behind the down
-        // slice only until 2026-11-27: Inkling 2's up and gate rows (2304 values) read 144 bytes past, and an up past write landed on gate's first quant block
+        // slice only earlier: Inkling 2's up and gate rows (2304 values) read 144 bytes past, and an up past write landed on gate's first quant block
         off += poolx_up(s[k].nb2 + c.past[k], 128);
     }
     c.B = poolx_up(off, q);
@@ -162,7 +162,7 @@ static inline int32_t poolx_run_longest(const std::vector<int32_t> & owner) {
 
 // staging=0 ring: where a stream entry's n experts go, given each block's rank (-1 unusable: in flight, pinned, lent; else cs_plan's tier rank, 6 = a layer still to
 // come). The best ranks first (free, empty, own computed, other class), then cached experts already computed, then a layer to come: at a pass's start every block
-// holds one, and the window must still form there (2026-11-14, Qwen3.8 12k: gated on "the tiered pick would take them too", 0 of 123 entries found a run, the
+// holds one, and the window must still form there (Qwen3.8 12k: gated on "the tiered pick would take them too", 0 of 123 entries found a run, the
 // scattered picks kept the class scattered). -1: no run that long, the caller picks blocks one by one.
 // cold (--moe ring-cold=1): a run takes only blocks that displace no cached expert (free, empty, the stream's own computed writes); the rest go one by one, coldest first
 static inline int32_t poolx_ring_window(const std::vector<int8_t> & rank, int32_t from, int32_t n, bool cold = false) {
@@ -181,18 +181,18 @@ static inline int32_t poolx_ring_window(const std::vector<int8_t> & rank, int32_
 
 // staging=0 ring on a card's upload worker: how many of its oldest queued jobs must land before one more is queued, with depth jobs allowed in flight (0: no bound).
 // Depth 2 is double buffering: one job on the link, the next queued behind it, so the link never idles; a deeper queue only fills the driver's, whose blocked
-// submissions then hold everyone's calls (2026-11-14, Qwen3.8 12k: 14 GB queued on one ring, the scheduler thread's launches sat 343 ms behind it).
+// submissions then hold everyone's calls (Qwen3.8 12k: 14 GB queued on one ring, the scheduler thread's launches sat 343 ms behind it).
 static inline size_t poolx_ring_retire(size_t in_flight, size_t depth) { return depth > 0 && in_flight >= depth ? in_flight - depth + 1 : 0; }
 
 // staging=0 ring: what a block a stream entry may take holds (cs_plan's tiers): 0 free, 1 a layer's empty block, 2 an expert streamed this pass whose layer is computed,
 // 3 an expert cached before the pass whose layer is computed, 4 a cached expert of a layer still to come in this pass, 5 another class's bytes over nothing of a layer
 // to come, 6 another class's bytes over an expert of a layer to come, 7 a prediction giving way (the k arm's late fix), 8 an expert of the card's last queued entry
-// (it may still compute: its copy waits for that compute; user 2026-11-14 "not evict any moe selected [by] this processed layer"). Costly (4, 6): that expert goes up
-// again when its layer comes (Qwen3.8 IQ4_XS 12k staging=0, 2026-11-14: 2825 of pass 1's 23013 blocks were layers ahead and 4510 were claims ranked before computed
+// (it may still compute: its copy waits for that compute). Costly (4, 6): that expert goes up
+// again when its layer comes (Qwen3.8 IQ4_XS 12k staging=0: 2825 of pass 1's 23013 blocks were layers ahead and 4510 were claims ranked before computed
 // experts; 55.9 GB uploaded against staged's 47.9). Rank: the order taken, cheap before costly, the layer still computing after every other cheap block; a costly
 // block only for an entry needed now (poolx_ring_cheap).
 // 9 a decode-hot cached expert of a computed layer, 10 another class's bytes over one (--moe ring-keep-hot=1, default off): the stream takes them after every
-// other cheap block and only for the entry needed now, so a prompt leaves decode its hot experts (Qwen3.8 IQ4_XS 12k, 2026-11-15: staging=0 refilled 24-26 GB
+// other cheap block and only for the entry needed now, so a prompt leaves decode its hot experts (Qwen3.8 IQ4_XS 12k: staging=0 refilled 24-26 GB
 // after the prompt against staged's 14-15 GB, decode 45.8 against 49.95 t/s)
 // 12 (layer-major, the FFN half of a layer held on its card, --moe lm-hold-fit): an expert of the held layer itself whose entry computed in this pass (tiers 2, 3
 // and 8 of its own blocks): its next super-chunks read it again, so it goes last of all and only to the entry needed now (costly). Of a layer of several
@@ -220,7 +220,7 @@ template <class PS, class K> static int32_t poolx_shadow_drop(PS & ps, K && keep
     return n;
 }
 static inline int  poolx_ring_rank(int tier) { static const int r[12] = { 0, 1, 3, 5, 9, 4, 10, 11, 6, 7, 8, 2 }; return tier >= 0 && tier < 12 ? r[tier] : 12; }
-// The refill after a prompt in two parts (user 2026-11-15): part 1 = the experts the next tokens most likely use, the ones the cache misses among a layer's
+// The refill after a prompt in two parts: part 1 = the experts the next tokens most likely use, the ones the cache misses among a layer's
 // top k by decode score (k: the model's experts per token), at normal priority, so the step after waits for them; part 2 = every other missed expert with a
 // score, in the background behind decode's own misses. All at normal priority made a 121-token answer wait 0.9 s for 24 GB (Qwen3.8 IQ4_XS 11k: 34.0
 // against 45.8 t/s). score: the layer's experts' decode scores; cached: held, queued or adopting already. part[e]: 0 none, 1 first, 2 rest.
@@ -257,7 +257,7 @@ static inline poolx_take_kind poolx_ring_take(int tier) {
 static inline bool poolx_ring_cheap(size_t must, size_t nx, size_t lead) { return must == SIZE_MAX || (nx > must && nx != lead); }
 // The k arm's entries a card may plan ahead of the one it computes now. Its lists upload only predicted experts, and each planned entry keeps up to its range of
 // the class's blocks until its kernels ran; the entry being computed and its late fix (what its real ids use beyond the list) need up to two ranges more.
-// Kimi K3.1 2026-11-15, the first build with its prompt rankings: the plans ahead held 716 of a class's 831 blocks (340 in flight, 376 uploaded and not
+// Kimi K3.1, the first build with its prompt rankings: the plans ahead held 716 of a class's 831 blocks (340 in flight, 376 uploaded and not
 // computed, 115 lent), layer 11's late fix found no block and the server aborted. held: the blocks lent to graphs and under KV rows.
 static inline int poolx_k_ahead_max(int32_t class_blocks, int32_t held, int32_t entry_max) {
     if (entry_max <= 0) { return 1; }
@@ -268,7 +268,7 @@ static inline int poolx_k_ahead_max(int32_t class_blocks, int32_t held, int32_t 
 static inline bool poolx_late_yields(bool is_stream, int32_t q, size_t p) { return !is_stream && q >= 0 && (size_t) q > p; }
 // the tier of a cached expert's block for the entry at pass position p, -1 when the entry may not take it. q: the position of the layer (or shadow) holding it;
 // done: the card's entries queued; up_now: streamed in this pass; mix_home: a mix home's (its shadow left those out); cheap: poolx_ring_cheap
-// spare: the entry's own layer holds it, but for another chunk of the layer: this entry's kernels do not read it (GLM 5.3 on 8 GB, 2026-12-23: a layer in 2 chunks
+// spare: the entry's own layer holds it, but for another chunk of the layer: this entry's kernels do not read it (GLM 5.3 on 8 GB: a layer in 2 chunks
 // of 144 experts, 155 blocks for them, the layer's cached experts of the other chunk kept theirs, the server aborted). Taken last, like a layer's still to come
 static inline int poolx_ring_tier(size_t q, size_t done, size_t p, bool up_now, bool mix_home, bool cheap, bool spare = false) {
     if (q < done) { return q + 1 == done ? 8 : up_now ? 2 : 3; }
@@ -293,13 +293,13 @@ static inline double poolx_victim_rank(bool on, bool all, size_t o, size_t jli, 
     if (o > jli && o <= jli + 2) { return 1e12 - (double) o * 1e6 + s; }
     return s + 1e-3 * (1.0 - (double) o / (double) n_layers);
 }
-// The staging=0 ring's rank (prefill: every expert of every layer streams each pass, so when a block's expert is used again decides, not how hot it is; user
-// 2026-11-14 "prioritize moes that are to be used soon first", "the load and priorities are way different in prefill"): by next use over pass positions (n: the
+// The staging=0 ring's rank (prefill: every expert of every layer streams each pass, so when a block's expert is used again decides, not how hot it is):
+// by next use over pass positions (n: the
 // pass's entries), the next two entries last; a block streamed in this pass ranks by its layer alone (s ignored: one layer's blocks go in the cursor's order, so an
 // entry's copies stay in runs), a cached one coldest first within its layer.
 static inline double poolx_ring_victim(size_t o, size_t jli, size_t n, double s, bool streamed) { return poolx_rank_next_use(o, jli, n, streamed ? 0.0 : s, 2); }
 // the order taken: by tier rank, then the lower rank (poolx_ring_victim; a claim over a pending expert by its nearest pending layer, the furthest first); equal
-// ranks keep the cursor's order (stable sort). cold (--moe ring-cold=1, user 2026-11-20: "prefetch to gaps or coldest"): a cached expert of a computed layer
+// ranks keep the cursor's order (stable sort). cold (--moe ring-cold=1): a cached expert of a computed layer
 // (tier 3) and a claim over computed or empty bytes of another class (tier 5) share one rank and go by the decode score of what they displace, the coldest
 // first (rank_x: victim_score of the expert, of a claim the hottest expert under its bytes), not by next use or by the cursor
 static inline int poolx_ring_rank_of(int tier, bool cold) { return cold && tier == 3 ? poolx_ring_rank(5) : poolx_ring_rank(tier); }
@@ -307,11 +307,11 @@ static inline int poolx_ring_rank_of(int tier, bool cold) { return cold && tier 
 // writes of this pass (tier 2, and tier 8 when streamed this pass) lose nothing
 static inline double poolx_ring_lost(int tier, bool up_now, double s) { return tier <= 2 || (tier == 8 && up_now) ? 0.0 : s; }
 // --moe ring-cold=2: an entry planned beyond the one needed now and the card's next (poolx_ring_cheap) takes only blocks that lose nothing; those two take the
-// coldest. Qwen3.8 IQ3_S one card, 4k prompt, 2026-11-20: the entries planned ahead took computed layers' cached experts as cheap blocks (7770 claims, 1442
+// coldest. Qwen3.8 IQ3_S one card, 4k prompt: the entries planned ahead took computed layers' cached experts as cheap blocks (7770 claims, 1442
 // cached experts a pass) and the prompt left 3732 experts (7.1 GB, 248 of the layers' top 10) to refill in decode
 static inline bool poolx_ring_cold_ok(int level, bool cheap, double lost) { return !(level >= 2 && cheap && lost > 0.0); }
-// --moe cs-tail=1 (user 2026-11-20: "staging moved to moecache tail. moving used moes after use to closest gaps based on their hotness after whole layer processed
-// in pp freeing space for uploader again", "just 1 layer", "rest layers prefetch to gaps or coldest", "don't drop anything"): the blocks behind the floor (one entry
+// --moe cs-tail=1:
+// the blocks behind the floor (one entry
 // of the largest class, cs_ring_floor) are the stream's upload area, taken before every other block; and every expert of the pass's layers in a block the stream
 // takes moves card to card first, into a block of its class outside the tail, the hottest into the coldest (free and empty first), while it scores higher than what
 // lies there. The entry after a tail entry takes gaps or the coldest outside the tail (ring-cold).
@@ -355,10 +355,10 @@ template <class S> static int32_t poolx_lend_blocks(const S & sg, size_t need_b)
 }
 
 // ---- the speculative draft's compute area ----------------------------------------------------------------------------------------------------
-// (user 2026-10-26/27 and 2026-11-25: the draft lives in the pool, no VRAM beside it.) A draft context's compute graphs (its own scheduler) get [0, draft_c) of its
+// The draft lives in the pool, no VRAM beside it. A draft context's compute graphs (its own scheduler) get [0, draft_c) of its
 // card's pool. The size is what a measure-only reserve of the draft's worst-case graphs needs, on whole blocks (a lend's own rounding), never smaller than before
 // (a graph planned for the old size still fits). 0: the area would take more than half of what the pool lends (the target's graphs and the KV need the rest).
-// Qwen3.8 + its MTP draft (2026-11-25): the draft's buffer came after the pool and took 349 MiB on CUDA0 (1265 MiB on CUDA1 with two cards) beside it.
+// Qwen3.8 + its MTP draft: the draft's buffer came after the pool and took 349 MiB on CUDA0 (1265 MiB on CUDA1 with two cards) beside it.
 // fixed: the draft's weights at the area's start (llama_moe_cache_draft_fixed_fork). They were beside the pool before, so the half counts what is left without them.
 static inline size_t poolx_draft_most(size_t lendable, size_t fixed) { return fixed < lendable ? fixed + (lendable - fixed) / 2 : 0; }   // the biggest area
 // alone: a picture's or sound's encode (llama_media_lend_fork). It runs between the target's calls and gives the area back before the next one, so it may take all the pool lends
@@ -368,16 +368,16 @@ template <class P> static size_t poolx_draft_area(const P & ap, size_t need, siz
     return c <= (alone ? lendable : poolx_draft_most(lendable, fixed)) ? c : 0;
 }
 // what a draft's area holds: for every shape the draft runs, the graph and the CUDA scratch behind it. The biggest graph and the biggest scratch belong to different shapes:
-// NemoChonk Nano, 2026-12-22: 3.3 + 1.7 MiB at 1 row, 2.0 + 5.5 at 4; an area of the graphs alone (4.8) sent the scratch to CUDA's own memory: out of it, HTTP 500
+// NemoChonk Nano: 3.3 + 1.7 MiB at 1 row, 2.0 + 5.5 at 4; an area of the graphs alone (4.8) sent the scratch to CUDA's own memory: out of it, HTTP 500
 static inline size_t poolx_draft_need(size_t have, size_t graph, size_t scratch) { return std::max(have, (graph + 255) / 256 * 256 + scratch); }
 // the share of a refused draft pass that does fit: `front` of the area is taken (weights, the target's rows), the pass wants `want` bytes behind it. GLM 5.3 with half of its
-// draft on 8 GB (2026-12-23): 868 MiB wanted, 550 left: the catch-up of 2048 rows was given up and the draft never saw the prompt
+// draft on 8 GB: 868 MiB wanted, 550 left: the catch-up of 2048 rows was given up and the draft never saw the prompt
 static inline double poolx_draft_share(size_t most, size_t front, size_t want) { return want == 0 || most <= front ? 0.0 : std::min(1.0, (double) (most - front) / (double) want); }
 // where the lend ends once the draft's area is c: the target's last graph keeps its length and moves behind the area. want_b is the old end, the old area in it:
-// c + want_b counted that area twice, and with 7.5 GB of weights in it a card with room was refused (NemoChonk Flash on one card, 2026-12-21)
+// c + want_b counted that area twice, and with 7.5 GB of weights in it a card with room was refused (NemoChonk Flash on one card)
 template <class P> static size_t poolx_lend_end_behind(const P & ap, size_t c) { return c + (ap.want_b > ap.draft_c ? ap.want_b - ap.draft_c : 0); }
 // the most a token's graph needed is an end too, the draft's area in it: it moves with the area (was -> c). Kept as it was when a draft of 1784 MiB left, the KV zone stayed
-// behind 1840 MiB, the layers of a dense model came back up to there and the KV had 0 cells: HTTP 500 (Glimmer 30B + DFlash on 8 GB, 2026-12-23)
+// behind 1840 MiB, the layers of a dense model came back up to there and the KV had 0 cells: HTTP 500 (Glimmer 30B + DFlash on 8 GB)
 static inline size_t poolx_dec_need_moved(size_t dec_need, size_t was, size_t c) { return dec_need > was ? dec_need - was + c : dec_need; }
 // the one place that changes the draft's area: every end kept behind it moves along, and a refusal measured at the old place no longer holds
 template <class P> static void poolx_draft_area_moved(P & ap, size_t c) {
@@ -438,7 +438,7 @@ template <class PS, class F, class G> static void poolx_zone_take(PS & ps, const
         ps.owner[b] = tag;
     }
     // a lend from the start (the draft's area): the release walks up to *blocked, what lies past it never came back. A draft's prompt pass grew the area on a
-    // released pool: 457 blocks (1.05 GiB) stayed lent for the whole answer (NemoChonk Nano at 8 GB, draft-area=0, 2026-12-22)
+    // released pool: 457 blocks (1.05 GiB) stayed lent for the whole answer (NemoChonk Nano at 8 GB, draft-area=0)
     if (tag == -2 && blocked && !take.empty()) { *blocked = std::max(*blocked, take.back() + 1); }
     if (!free_mark.empty()) {
         ps.free.erase(std::remove_if(ps.free.begin(), ps.free.end(), [&](int32_t b) { return free_mark[b] != 0; }), ps.free.end());
@@ -465,7 +465,7 @@ template <class PS> static size_t poolx_zone_give(PS & ps, const std::vector<int
 }
 
 // ---- CUDA's room at the pool's tail ------------------------------------------------------------------------------------------------------------
-// (user 2026-11-16: "use tail", "give them to cuda as needed and reclaim when not", no gap kept free.) The tail of the pool holds cached experts only (no
+// ("give them to cuda as needed and reclaim when not", no gap kept free.) The tail of the pool holds cached experts only (no
 // stream, lend or KV there); CUDA's own memory (kernels loaded on first use, cuBLAS, CUDA graphs, page tables of pinned RAM) takes whole blocks from its top
 // when it runs out and gives them back as soon as its use drops. A call of a shape class not seen yet may load new kernels (mmq, mmvq and flash attention
 // variants are picked by the token count): tokens up to 8 alone, then steps of 8 up to 128, then powers of two.
@@ -480,7 +480,7 @@ static inline int64_t poolx_room_class(int64_t n_tokens) {
 // largest, in whole blocks of `step`, never past the tail area (room_max)
 // The tail area at the pool's creation (CUDA's room from the start), in whole blocks of the last class: the kernels the probe measured and the pins still
 // to come, plus at least one whole block. The probe measures the kernels' code; their first use takes a little more (Inkling-2-Mini CUDA1: probe 270 MiB,
-// 80 blocks of 3.39 MiB = 271 MiB, the first 205-token mul_mat_q failed with 1 MiB free and the request failed, 2026-12-15). At most half the class.
+// 80 blocks of 3.39 MiB = 271 MiB, the first 205-token mul_mat_q failed with 1 MiB free and the request failed). At most half the class.
 static inline size_t poolx_tail_area_bytes(size_t need, size_t block, size_t class_blocks) {
     if (need == 0 || block == 0) { return 0; }
     return std::min<size_t>(class_blocks / 2, need / block + 2) * block;
@@ -517,7 +517,7 @@ static inline poolx_buf_plan poolx_buffer_plan(size_t total, size_t longest_run,
 }
 // The experts a layer's share of a card holds (slots_for): what fits, at most all of them. The per-layer layout (--moe pool=0) keeps a dummy slot per layer and
 // stops at n_expert - 1; the block pool has none (an uncached expert is -1 in its tables). Its blocks past the shares are only the first class's: a class short
-// of whole layers never got the rest (OLMoE on one card, 2026-11-25: 63 of 64, the 3.92 MiB class 504 blocks for 512 experts).
+// of whole layers never got the rest (OLMoE on one card: 63 of 64, the 3.92 MiB class 504 blocks for 512 experts).
 static inline int32_t poolx_slots_cap(int64_t fit, int64_t n_expert, bool pool) {
     return (int32_t) std::max<int64_t>(0, std::min<int64_t>(fit, pool ? n_expert : n_expert - 1));
 }
@@ -531,7 +531,7 @@ static inline int32_t poolx_tail_topup(int32_t slots, int32_t n_expert, size_t a
 // tail area), so the FFN half of a layer can keep all its experts on the card (llama_moe_cache_lm_hold_room_fork). The bytes the sizing rounds left (`left`) go to
 // it (the plain rule gives them to the first class, under the ring the one with the FEWEST layers), and what it still lacks comes from the other classes' homes,
 // one block at a time from the class with the most blocks a layer, each keeping a block a layer: their grids reach over the last class, so their streams land as
-// before and only their decode cache shrinks. Kimi K3.1 on PC1, CUDA1: 6.85 MiB x 115 (2 layers), 7.55 x 168 (8), 6.15 x 756 (36) against 896 + 2 + 35.
+// before and only their decode cache shrinks. Kimi K3.1 on the two-card machine, CUDA1: 6.85 MiB x 115 (2 layers), 7.55 x 168 (8), 6.15 x 756 (36) against 896 + 2 + 35.
 // False, nblk unchanged: even that cannot make it up.
 static inline bool poolx_hold_class(std::vector<int32_t> & nblk, const std::vector<size_t> & B, const std::vector<size_t> & layers, size_t last, size_t left, int32_t need) {
     if (last >= nblk.size() || B.size() != nblk.size() || layers.size() != nblk.size() || B[last] == 0) { return false; }
@@ -552,7 +552,7 @@ static inline bool poolx_hold_class(std::vector<int32_t> & nblk, const std::vect
 }
 // The room's first byte after a give-back: the blocks [room_lo, E) leave the room when every chunk they touch can be mapped again. The driver backs whole
 // chunks (the VMM granularity `gran`, 2 MiB) and a block need not end on a chunk edge (Qwen3.8 IQ4_XS: 2.24 MiB blocks): a give-back counted in bytes
-// handed back a block whose second chunk the driver could not back with 3 MiB free (build room_graphs_clear 2026-11-16: a refill copy into it, abort).
+// handed back a block whose second chunk the driver could not back with 3 MiB free (build room_graphs_clear: a refill copy into it, abort).
 // first_unmapped: the room's first unmapped byte, a chunk edge >= room_lo (chunk edges are first_unmapped + k * gran). Returns the largest block edge E
 // whose chunks fit in the card's free whole chunks less `keep`.
 static inline size_t poolx_room_give_back_chunks(size_t room_lo, size_t first_unmapped, size_t tail_real, size_t free_b, size_t keep, size_t step, size_t gran) {
@@ -568,12 +568,12 @@ static inline size_t poolx_room_give_back_chunks(size_t room_lo, size_t first_un
 }
 // Whether CUDA's room gives its unused blocks back after a call: only while the card's cache has fewer free bytes than the whole tail area (room_max). A cache with
 // that much free gains nothing from them, and the next call of a shape still pending would take them again (Qwen3.6 on two cards, every expert in VRAM, 43644 of
-// 53884 blocks free: 84 -> 220 -> 84 MiB around every call, about 30 ms of a 460 ms prompt, 2026-11-25). A cache that fills (KV, a bigger model) gets them back.
+// 53884 blocks free: 84 -> 220 -> 84 MiB around every call, about 30 ms of a 460 ms prompt). A cache that fills (KV, a bigger model) gets them back.
 static inline bool poolx_room_give_back_wanted(size_t cache_free_b, size_t room_max) { return cache_free_b < room_max; }
 // After a call: a shape class lent the whole tail area (not seen yet) counts its own passes (`ran`: the class of every pass the call ran) and is seen after
 // its second, when its CUDA graphs exist too (ggml instantiates a graph's CUDA graph at the graph's second call). Until it is seen, each of its passes gets
-// the whole tail area again at its lend (room_lend), before anything of it runs, so the room may give back after any call. GLM 3.0 (build room_tag_fix
-// 2026-11-16: all 42 decode graphs ran out of VRAM at the second token) had its shape seen after its FIRST call; until 2026-11-19 every call counted for
+// the whole tail area again at its lend (room_lend), before anything of it runs, so the room may give back after any call. GLM 3.0 (build room_tag_fix:
+// all 42 decode graphs ran out of VRAM at the second token) had its shape seen after its FIRST call; earlier every call counted for
 // every pending class and the room gave back only with nothing pending: a prompt's shapes were seen two decode tokens later, their second calls (the next
 // request) got no room at the lend and found 15 MiB free, the kernel-load guard tripped in the middle of a prompt, and a recurrent model cannot take that
 // call back (Qwen3.8 on two cards, verify list, HTTP 500 on every second request). Returns true when no class is pending.
@@ -590,14 +590,14 @@ static inline bool poolx_room_after_call(std::vector<poolx_room_lent> & pending,
 // CUDA's room and recorded graphs. A graph is recorded at its second run with the same tensors, and asks for its recording at every run after that. A
 // give-back between the two runs leaves only the bytes the recording rule keeps for kernels and scratch (ggml_cuda_graph_may_record), so every later run is
 // refused: ERNIE 5.5, GLM 5.3 and DeepSeek V4 Flash on 8 GB recorded no decode graph after their first prompt (131072 graph runs unrecorded, answers 11 to
-// 24 % slower than the release, 2026-12-24).
+// 24 % slower than the release).
 // The give-back waits while the last call left graphs in their warmup, for the runs a recording takes at most: a graph that is never the same twice must
 // not keep the tail area from the cache. held: the give-backs held in a row so far.
 static constexpr int POOLX_ROOM_GRAPH_RUNS = 2;   // ggml records a graph at its second run
 static inline bool poolx_room_graphs_hold(bool warming, int held) { return warming && held < POOLX_ROOM_GRAPH_RUNS; }
 // The holds in a row after a look at the room: a look that held nothing ends the row. (Its first rule ended the row only at a call without a graph in its
 // warmup: the two warmup calls of a server's start used both holds, the prompt's calls left graphs in their warmup too, and the first answer token found no
-// hold left. ERNIE 5.5 and DeepSeek V4 Flash on 8 GB gave the room back between the two runs as before, 65536 graph runs unrecorded, 2026-12-25.)
+// hold left. ERNIE 5.5 and DeepSeek V4 Flash on 8 GB gave the room back between the two runs as before, 65536 graph runs unrecorded.)
 static inline int poolx_room_graphs_held(int held, bool held_now) { return held_now ? held + 1 : 0; }
 // Refused recordings ask for room (a context with no recorded graph to take the place of, ggml_cuda_graph_asks_room): the whole tail area is lent once
 // more, as for a shape class not seen yet. Once: `lent` stays set until a graph was recorded, so a card that is short with the whole area lent, or a graph
@@ -613,7 +613,7 @@ static inline size_t poolx_room_start(size_t vsz, size_t unmapped, size_t vol_lo
     return base + (first - base) / step * step;
 }
 // The page tables the loader's pins still to come take on every card (it reads into pinned buffers while the context is made): one 8 B GPU page table entry
-// per 4 KiB page (PC1 measured 1.4-2 MiB per GiB) and one 2 MiB step of the driver's page-table allocation; 0 when nothing is left to pin.
+// per 4 KiB page (the two-card machine measured 1.4-2 MiB per GiB) and one 2 MiB step of the driver's page-table allocation; 0 when nothing is left to pin.
 static inline size_t poolx_pins_vram(size_t pin_total, size_t pinned) {
     return pin_total > pinned ? (pin_total - pinned) / 4096 * 8 + ((size_t) 2 << 20) : 0;
 }
@@ -652,7 +652,7 @@ template <class SEGS, class GN, class F> static bool poolx_over(const SEGS & seg
 // The bytes of class pc's block b back from every other class: an expert there is evicted (evict(class, block); the caller drops it from its layer's table),
 // a free block leaves its free list; each becomes -4. Lent or zone blocks of another class are left (a lend or zone of its own over the same bytes). Called
 // before a claim (pc's block then free), a lend (-2) or the KV zone (-3) takes block b: without it a lend or zone over bytes another class's grid held an
-// expert in wrote over that expert while its table still pointed there (found 2026-11-14 reading the code; latent in the ring's calls).
+// expert in wrote over that expert while its table still pointed there (found reading the code; latent in the ring's calls).
 template <class SEGS, class PSV, class F> static void poolx_take_bytes(const SEGS & segs, PSV & ps, int32_t pc, int32_t b, F evict) {
     poolx_over(segs, [&](int32_t q) { return (int32_t) ps[q].owner.size(); }, pc, b, [&](int32_t q, int32_t x) {
         auto & qs = ps[q];
@@ -762,8 +762,8 @@ template <class P> static size_t poolx_floor(const P & ap) {
     for (int i = 0; i < t.n; ++i) { if (t.ap[i] == (const void *) &ap) { return t.floor[i]; } }
     return ap.floor_end;
 }
-// The card's region bounds behind the lend and the KV zone, the map's one record of them (user 2026-12-15: "for all actors use single global function that
-// maintains track of who owns what, in poolmap"; they were loose fields written by the tail-area shrink, the ring's chunk count, the rest ring and the build's
+// The card's region bounds behind the lend and the KV zone, the map's one record of them
+// (they were loose fields written by the tail-area shrink, the ring's chunk count, the rest ring and the build's
 // driver shortfall, each by hand, and a consumer then failed silently: qni4 12k after the shrink ran every pass on the resting ring, MoE x3):
 //   [floor_end, tail_end)   the ring reserve: the lend and the KV zone stop at floor_end; the stream writes a layer's chunk behind it (ring_n chunks a layer)
 //   [vol_lo, tail_real)     the tail area: cached experts only, no stream, lend or KV; CUDA's own memory takes [room_lo, tail_real) of it
@@ -793,7 +793,7 @@ template <class R> static int32_t poolx_bounds_ring_hi(const R & rc, const poolx
 template <class R> static int32_t poolx_bounds_tail_lo(const R & rc, const poolx_bounds & b) {
     return rc.members == 0 ? INT32_MAX : b.floor_end > rc.gbase ? (int32_t) std::min<size_t>((size_t) rc.gn, (b.floor_end - rc.gbase + rc.B - 1) / rc.B) : 0;
 }
-// Layers of a model without experts in the pool (user 2026-12-23): layer j's weights end where layer j-1's start, the first one at the pool's end. dense_layers_border: where
+// Layers of a model without experts in the pool: layer j's weights end where layer j-1's start, the first one at the pool's end. dense_layers_border: where
 // the first k of them start, on a block edge (the lend and the KV zone stop there); dense_layers_fit: the most that fit behind the front (a token's graph, the KV in use).
 static inline size_t dense_layers_border(const std::vector<size_t> & bytes, size_t k, size_t pool_b, size_t B) {
     size_t sum = 0;
@@ -801,13 +801,13 @@ static inline size_t dense_layers_border(const std::vector<size_t> & bytes, size
     return sum > pool_b ? 0 : (pool_b - sum) / B * B;
 }
 // dense_front_b: that front. The sliding-window rings count at their full size, as the KV's slot limit counts them: counted as laid out (24 of 62 MiB) a layer took the
-// room and the slot limit left 0 cells (Glimmer 30B on 8 GB, 2026-12-23)
+// room and the slot limit left 0 cells (Glimmer 30B on 8 GB)
 static inline size_t dense_front_b(size_t lend, size_t rings_laid, size_t rings_full, size_t rows, size_t row_b, size_t block_b) {
     return lend + std::max(rings_laid, rings_full) + rows * row_b + block_b;
 }
 // dense_entry_floor: the floor behind which a weight tensor that is a cache entry may take a block when an answer starts: the answer's front with the rings as its
 // layout left them. Their full size is the pool's largest pass (a ring holds its window and one pass), which an answer never runs. Gemma 4 31B on a simulated 8 GiB
-// card (2026-12-24): rings 720 MiB laid and 1200 full kept the first 90 MiB block under the floor and one tensor in RAM for the whole answer (148 ms a token against
+// card: rings 720 MiB laid and 1200 full kept the first 90 MiB block under the floor and one tensor in RAM for the whole answer (148 ms a token against
 // 143). The KV zone takes the blocks it needs later by itself: a floor that is too low costs one tensor's way back, one that is too high a tensor for the whole answer
 static inline size_t dense_entry_floor(size_t lend, size_t rings_laid, size_t rows, size_t row_b, size_t block_b) { return dense_front_b(lend, rings_laid, rings_laid, rows, row_b, block_b); }
 static inline size_t dense_layers_fit(const std::vector<size_t> & bytes, size_t want, size_t front_b, size_t pool_b, size_t B) {
@@ -823,13 +823,13 @@ static inline size_t dense_layers_fit(const std::vector<size_t> & bytes, size_t 
 template <class P> static const char * poolx_gate_kind(const P & ap, size_t lo, size_t hi, size_t * rlo, size_t * rhi) {
     if (poolx_kv_on(ap) && lo < poolx_kv_end(ap) && hi > ap.kv_start) { *rlo = ap.kv_start; *rhi = poolx_kv_end(ap); return "zone"; }
     // CUDA's room, a growth asked for included: its chunks are unmapped, and a copy there is no GPU fault but a CPU write inside libcuda (the driver takes an
-    // unknown address for host memory: segfault, glm-i and mimo-i 2026-11-16)
+    // unknown address for host memory: segfault, glm-i and mimo-i)
     const size_t r0 = std::min(ap.room_lo, ap.room_lo_want);
     if (ap.room_max > 0 && r0 < ap.tail_real && lo < ap.tail_real && hi > r0) { *rlo = r0; *rhi = ap.tail_real; return "room"; }
     return nullptr;
 }
 
-// The gate's inputs as the upload workers read them, without a lock (ThreadSanitizer, tsan_preheat 2026-12-15: pool_gate read kv_start, room_lo and tail_real
+// The gate's inputs as the upload workers read them, without a lock (ThreadSanitizer, tsan_preheat: pool_gate read kv_start, room_lo and tail_real
 // while the decode thread's kv_zone_commit and room_lend wrote them). The map's writers, all on the decode thread (pool_map_write_locked, kv_zone_commit,
 // room_ask, room_apply, room_shrink, the build), publish after each change; a reader takes a consistent copy (a sequence lock: an odd count is a write under
 // way, a count that moved while it read means read again). An upload pays a few loads; a write, two stores more.
@@ -911,7 +911,7 @@ template <class K> struct poolx_ranges {
         }
         cv.notify_all();
     }
-    // Async writes (bug-log 29, user 2026-12-07: "all pool moves and changes thru central funcs"; "let dma copies and moves interleave such that thing cant be
+    // Async writes (bug-log 29: "all pool moves and changes thru central funcs"; "let dma copies and moves interleave such that thing cant be
     // moved from under dmaed range"; "safe but not slow"): a DMA queued on a stream (the cstream ring copies) outlives the thread that queued it. Its ranges
     // stay here, exact (one per contiguous destination run), from before its first copy is queued until its fence (an event recorded behind it) has passed.
     // job: the queuing thread's key while it queues (a mover overlapping it waits); arm_job: queued, the fence recorded (a mover overlapping it synchronizes the
@@ -991,8 +991,7 @@ template <class K> struct poolx_ranges {
     }
     bool move_begin(K ap, size_t lo, size_t hi, int timeout_s = 10) { return move_begin(ap, lo, hi, timeout_s, [](const void *) {}); }
     std::atomic<int64_t> st_fence_n{0};   // fences a mover synchronized (DMAs over a moved range)
-    // a move announced on this pool covers [lo, hi) whole: every copy into the KV zone outside a graph runs inside one (kv_move_bytes checks it; user 2026-12-07:
-    // "moves changes that pool map doesnt know about is big problem and shall not happen")
+    // a move announced on this pool covers [lo, hi) whole: every copy into the KV zone outside a graph runs inside one (kv_move_bytes checks it)
     bool moving_covers(K ap, size_t lo, size_t hi) {
         std::lock_guard<std::mutex> lk(mu);
         for (int i = 0; i < moving.n; ++i) { if (moving.e[i].ap == ap && moving.e[i].lo <= lo && hi <= moving.e[i].hi) { return true; } }
@@ -1060,7 +1059,7 @@ static poolx_pick poolx_pick_slot(const PS & ps, int32_t n_active, Busy busy, Ex
         const int32_t o = ps.owner[b];
         if (o < -1) { continue; }   // lent, under the KV zone, another class's bytes (-4: a grid block not claimed, llama-moecache-fork.cpp)
         // an empty block has no victim: the owner of an earlier candidate must not stay in the answer. A caller evicts by owner and slot, and an adoption took expert -1 of that
-        // owner: a write before its table, and a general protection fault at the next step (Qwen Next, forced prompt mix, 2026-11-02)
+        // owner: a write before its table, and a general protection fault at the next step (Qwen Next, forced prompt mix)
         if (o < 0) { p.slot = b; p.owner = -1; best = 0; return p; }
         if (busy(o, b)) { continue; }
         const int32_t e = expert(o, b);
@@ -1076,7 +1075,7 @@ static poolx_pick poolx_pick_slot(const PS & ps, int32_t n_active, Busy busy, Ex
 // (movable), -1 empty, NaN busy (upload in flight, streamed). Sources: owned, movable blocks in the range, hottest first. Destinations: blocks of [0, n_active)
 // outside the range, free or empty first (the highest first), then the coldest; a move is made only while the source scores above the block it overwrites, so the range keeps
 // only experts colder than everything else and none is lost while a free block exists. Returns (source, destination) pairs.
-// (Until 2026-11-25 the destinations were only the blocks behind the range: CUDA's room at the pool's top had none, and evicted the 241 hottest experts
+// (Earlier the destinations were only the blocks behind the range: CUDA's room at the pool's top had none, and evicted the 241 hottest experts
 // of Qwen3.6 with 15214 of 25698 blocks free.)
 static std::vector<std::pair<int32_t, int32_t>> poolx_move_plan(const std::vector<int32_t> & owner, const std::vector<double> & score, int32_t n_active, int32_t from, int32_t to) {
     struct ent { double sc; int32_t b; };
@@ -1101,7 +1100,7 @@ static std::vector<std::pair<int32_t, int32_t>> poolx_move_plan(const std::vecto
 // New blocks for uploads still queued (not one byte copied) into blocks [from, to) that leave the cache: the free blocks (owner -1) of [0, n_active) outside the
 // range, the highest first (pick_slot's order: the experts placed best sit at the back), each once. dst[i] is queued[i]'s new block, -1 for a job outside the
 // range or when no free block is left (the range drops that job, as before).
-// (Qwen3.6 on one card, 2026-11-25: CUDA's room grew 80 ms after the boot fill over 241 blocks whose uploads were still queued or not yet published, and
+// (Qwen3.6 on one card: CUDA's room grew 80 ms after the boot fill over 241 blocks whose uploads were still queued or not yet published, and
 // dropped them all with 15214 of 25698 blocks free: 281 misses on the first request.)
 static std::vector<int32_t> poolx_retarget(const std::vector<int32_t> & owner, const std::vector<int32_t> & queued, int32_t n_active, int32_t from, int32_t to) {
     std::vector<int32_t> dst(queued.size(), -1);
@@ -1116,7 +1115,7 @@ static std::vector<int32_t> poolx_retarget(const std::vector<int32_t> & owner, c
 }
 
 // The picks of one step from one scan. poolx_pick_slot scans every block of the class for each pick: a decode step of Qwen3.8 made 9 to 21 picks of about 40 us
-// each (335 to 854 us a token on the thread the card waits for, 2026-11-19). Between the picks of a step only the picked blocks change (their upload is in
+// each (335 to 854 us a token on the thread the card waits for). Between the picks of a step only the picked blocks change (their upload is in
 // flight, or they left the free stack) and the ranks of the others stay, so the order of one scan answers every pick as a scan of its own would: a free block of the
 // stack first, then the first block of the scan without a cached expert, then the lowest rank, the lower block among equals. cap: how many ranked blocks are kept (a
 // step takes no more than its budget); when they run out and blocks were left out, the pick is a scan again (exact, never a guess).
@@ -1179,8 +1178,8 @@ static poolx_pick poolx_pick_order_next(poolx_pick_order & ord, const PS & ps, i
 // ---- the prompt chain: which blocks of a class a layer's misses may take -------------------------------------------------------------------------
 // fn(b, o) for every block that is free (-1), holds a layer's expert (>= 0) or, with grid (staging=0), is another class's bytes the chain may claim (-4). Every block
 // of the class, not only the first n_active: a grid block a layer of this pass claimed sits past the home and stays this class's until cls_home, so the layers after
-// it must see it as theirs to evict (a K3 4-token call after a 16k prompt: CUDA1's layers each claimed fresh grid blocks and the 26th found 38 for 50 misses, abort,
-// 2026-11-14). Lent (-2), under the KV rows (-3), CUDA's room (POOLX_ROOM) and a stream shadow's (<= POOLX_SHADOW0) are never passed.
+// it must see it as theirs to evict (a K3 4-token call after a 16k prompt: CUDA1's layers each claimed fresh grid blocks and the 26th found 38 for 50 misses, abort).
+// Lent (-2), under the KV rows (-3), CUDA's room (POOLX_ROOM) and a stream shadow's (<= POOLX_SHADOW0) are never passed.
 template <class PS, class Fn>
 static void poolx_chain_scan(const PS & ps, bool grid, Fn fn) {
     for (int32_t b = 0; b < (int32_t) ps.owner.size(); ++b) {
@@ -1189,7 +1188,7 @@ static void poolx_chain_scan(const PS & ps, bool grid, Fn fn) {
     }
 }
 
-// user 2026-11-22: classes stay (exact sizes, no padding) and stay gapless: a class is n blocks [0, n) of one size; the KV, the working blocks and a
+// classes stay (exact sizes, no padding) and stay gapless: a class is n blocks [0, n) of one size; the KV, the working blocks and a
 // neighbour class grow by taking blocks off its tail. poolx_tail_give: the k tail blocks leave the class; a tail expert hotter than the coldest expert
 // left inside moves onto it (that one leaves the card), the rest of the tail leaves. heat < 0: an empty block; pinned blocks neither move nor are moved over.
 // Returns the moves (from, to) and the evicted blocks; give.n_left = n - k. A pinned tail block stops the give at it (n_left > n - k).

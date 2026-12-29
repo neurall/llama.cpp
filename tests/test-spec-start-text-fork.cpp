@@ -1,5 +1,5 @@
 // fork: the draft start check asks through the model's chat template (common/spec-start-text-fork.h). It read its text plain, and Gemma 4 31B's draft was
-// unloaded at every start: 4 of 15 drafts right there, 69% accepted in its answers (2026-12-23).
+// unloaded at every start: 4 of 15 drafts right there, 69% accepted in its answers.
 #include "spec-start-text-fork.h"
 
 #include <cstdio>

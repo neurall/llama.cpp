@@ -4,7 +4,7 @@
 // (8 bytes a vocab entry a token) stay within the draft's own weight size, at least 64 (a draft block batch); a draft with a prompt ring
 // (DSV4: ring = its window + a draft block) never takes more than the ring in one call. Never above the target's ubatch.
 // The runtime (common_speculative_init_result) and fit's measure of the draft (common_fit_apply) both use it: fit measured the draft at the
-// target's ubatch, counted 6.3 GiB it never takes and left the context at its 4096 minimum (Inkling 2 + DSpark, 2026-11-25).
+// target's ubatch, counted 6.3 GiB it never takes and left the context at its 4096 minimum (Inkling 2 + DSpark).
 // test: tests/test-draft-ubatch-fork.cpp
 
 #include "llama.h"
@@ -32,7 +32,7 @@ static inline uint32_t draft_ubatch_fork(uint64_t n_vocab, uint64_t draft_bytes,
 
 // a DFlash/DSpark draft's prompt catch-up row makes no logits (only its block of a few rows does): measured 18.6 MiB of graph for 128 catch-up rows of
 // the Inkling 2 Mini DSpark draft (width 2304), 16 floats of the draft's width a row. Sized by vocab-wide rows its calls were 128 rows: 128 calls, 0.9 s
-// after a 16k prompt (user 2026-12-14: "make catch-up calls bigger by default")
+// after a 16k prompt
 static inline uint64_t draft_catchup_row_bytes_fork(uint64_t n_embd_draft) { return n_embd_draft * sizeof(float) * 16; }
 
 // the rule for a loaded (or dry-loaded, no_alloc) draft model

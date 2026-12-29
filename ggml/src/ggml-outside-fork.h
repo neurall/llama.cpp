@@ -1,5 +1,5 @@
-// fork: the ledger of memory taken outside the RAM pool after its fill (user 2026-12-07: "spot allocs outside so we can catch and prevent or redir",
-// "glibc all alloc free funcs hooks to capture and identify all callers"; bug-log 30: Kimi K3.1's layer-major carried rows, 6.98 GiB in 8 vector
+// fork: the ledger of memory taken outside the RAM pool after its fill
+// ("glibc all alloc free funcs hooks to capture and identify all callers"; bug-log 30: Kimi K3.1's layer-major carried rows, 6.98 GiB in 8 vector
 // resizes, were served by glibc beside the pool and RAM fell under the floor with nothing to name them).
 // ggml-malloc-track-fork.cpp feeds it from every malloc the pool heap could not serve and every anonymous mmap; each caller (call stack) is a site with
 // its live bytes, its peak and why the pool heap did not take it. Fixed arrays only: it runs inside malloc. Not thread-safe by itself: the caller locks.

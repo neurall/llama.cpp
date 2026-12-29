@@ -1,16 +1,13 @@
 // Vulkan copies a gappy view into a compact tensor the way CUDA does (ggml_backend_cuda_cpy_tensor_async, rows_copy): a layer's K or V inside the token-major KV
 // record has one row per cell with the other layers' rows in between, the scheduler gives its copy on another backend a compact layout
 // (ggml_dup_tensor_layout, ggml_backend_tensor_is_gappy) and calls the destination backend's cpy_tensor_async on the pair. Only the rows may cross, and nothing
-// past the destination may change. Before 2026-11-17 Vulkan copied the view's whole byte span flat: the wrong layout, and bytes written past the destination.
-//
+// past the destination may change. Before Vulkan copied the view's whole byte span flat: the wrong layout, and bytes written past the destination.
 // Cases per Vulkan card: the source in a buffer of the same card (another context on it) and in pinned host memory (ggml_backend_vk_host_buffer_type, from the
 // CPU backend); f16 and q8_0 rows; a small copy (the host path's CPU copy below 128 KiB) and a large one.
-//
 // The synchronous copy (ggml_backend_tensor_copy) is the scheduler's copy when the destination backend refuses the pair: Vulkan to another card, a card to the
-// CPU. It ran one transfer per row, a submission and a fence wait each: MiMo V2.6 on two Vulkan cards (2026-11-17) took ~16 s per layer for its K and V at an 11k
+// CPU. It ran one transfer per row, a submission and a fence wait each: MiMo V2.6 on two Vulkan cards took ~16 s per layer for its K and V at an 11k
 // prompt, 16 t/s for the whole prompt. Its cases copy an 11k-cell view in both layouts of a layer inside the record (heads outer, heads inside a cell) and fail
 // above 500 ms (a few transfers take ~10 ms).
-//
 // build: cmake --build <dir> --target test-vk-gappy-copy-fork;  run: test-vk-gappy-copy-fork
 #include "ggml.h"
 #include "ggml-alloc.h"

@@ -17,7 +17,7 @@
 
 // the dense split's look at the cards (sysfs reads, a device query: 67 to 80 us): a prompt pass takes it every time, a decode-sized call (a token, or a
 // draft's verify call of a few tokens) at most once a second. The rule was n_tokens > 1: a verify call of 2 or 3 tokens took it on every call (Qwen3.8 MTP
-// depth 1: "split decide" 104 us a call, LLAMA_STEP_TIME 2026-11-29). 64 tokens is where the split decision itself starts to look at a pass (dsplit_decide)
+// depth 1: "split decide" 104 us a call, LLAMA_STEP_TIME). 64 tokens is where the split decision itself starts to look at a pass (dsplit_decide)
 inline bool dsplit_hw_due(int64_t n_tokens, int64_t t_now_us, int64_t t_last_us) {
     return n_tokens >= 64 || t_last_us == 0 || t_now_us - t_last_us > 1000000;
 }
@@ -42,8 +42,8 @@ static inline std::string ppx_bench_file(const std::string & path, const std::fu
 // context's catch-up). A prompt is the prompt call of llama_context::decode: several tokens, at most one with logits, on the context that owns the cache.
 // Every other call of several tokens is a pass only above the smallest pass a prompt is cut into (granule). The rule was n_tokens > 1: every verify call of
 // 2 tokens was booked as a prompt pass: a planner sample and the state file written, the cards' prompt counters read, the VRAM looked at, the pass limits
-// read from /proc and two log lines (Qwen3.8 with its MTP draft, depth 1: about 1.2 ms of a 24 ms round with the card idle, perf + spans 2026-11-29)
-// round_max: the longest round of drafts of all users together (17 tokens each). Two users' round of 34 tokens was booked as a prompt pass (Gemma 4 31B 2026-12-29)
+// read from /proc and two log lines (Qwen3.8 with its MTP draft, depth 1: about 1.2 ms of a 24 ms round with the card idle, perf + spans)
+// round_max: the longest round of drafts of all users together (17 tokens each). Two users' round of 34 tokens was booked as a prompt pass (Gemma 4 31B)
 inline bool call_is_pass(int64_t n_tokens, int64_t n_out, bool ctx_other, int64_t granule, int64_t round_max = 0) {
     if (n_tokens <= 1) { return false; }
     if (!ctx_other && n_out <= 1) { return true; }
@@ -53,11 +53,11 @@ inline bool call_is_pass(int64_t n_tokens, int64_t n_out, bool ctx_other, int64_
 
 // Whether a prompt call's last pass waits for the cards before its time is read. The wait makes the pass's time real for the expert cache's learned prompt-path
 // means (unsynced, OLMoE 549 tokens read 11 ms of host time against 124 ms of prompt eval). Without the expert cache nothing learns from that time, and the
-// wait only stalls the host: Qwen3.8-27B 2k prompt 247.6 against 270.0 i/s (bisect 2026-12-16, cc00de0ff4).
+// wait only stalls the host: Qwen3.8-27B 2k prompt 247.6 against 270.0 i/s (bisect, cc00de0ff4).
 inline bool last_pass_waits(bool pass_call, bool last_pass, bool moe_cache) { return pass_call && last_pass && moe_cache; }
 
-// ---- strategy estimators (user 2026-11-10: "all our strategy deciders implemented as properly named functions taking all key metrics and returning new estimated time per token,
-// so planner can combine more strategies working in parallel") ----
+// ---- strategy estimators
+// ----
 // One function per strategy. In: the measured rates and the byte counts of the call being planned (pp_metrics, filled once in llama_moe_cache_pp_decide_fork). Out: us per prompt
 // token, or us per call where the name says time. Nothing here decides or stores: the planner compares them, teaches its models with the upload part, and may run two side by side.
 // What a model's experts add up to for a pass of n tokens. Filled one expert at a time by pp_sums_add: from the loaded model (llama_moe_cache_pp_decide_fork) and from a
@@ -96,11 +96,11 @@ static inline void pp_sums_add(pp_sums & s, double n, double S, double Sm, bool 
     if (!on_card && rl > 0.0) { s.miss.push_back({ std::log1p(-std::min(1.0, p1)), S / rl, rc > 0.0 ? S / rc : 0.0, Sm }); }
 }
 // The predictions' k arms rank the experts a pass will ask for and upload those ahead of it. Where the fastest card holds every expert there is nothing to upload, and
-// the ranking and its ids read back are all they add (Qwen3.6 one card, every expert on it, 2026-11-25: k x1 and k x2 trials on the second request's calls).
+// the ranking and its ids read back are all they add (Qwen3.6 one card, every expert on it: k x1 and k x2 trials on the second request's calls).
 static inline bool pp_k_arms_apply(const pp_sums & s) { return s.n_off > 0; }
 // Layers on two or more cards (`layers_on_cards`), each card holding every expert of its own layers: the stream, the mix and the predictions copy the other cards'
 // layers to the fastest card for nothing, the dense split copies them to its helpers. Layer parallel computes each layer where it sits, as the plain layer split does
-// (Qwen3.6 -ts 1,1, every expert in VRAM, 2026-11-25: the stream and the mix copied CUDA1's layers to CUDA0, 3888 MiB a request, 4602 against 6132 prompt i/s off).
+// (Qwen3.6 -ts 1,1, every expert in VRAM: the stream and the mix copied CUDA1's layers to CUDA0, 3888 MiB a request, 4602 against 6132 prompt i/s off).
 static inline bool pp_home_holds_all(const pp_sums & s, bool layers_on_cards) { return layers_on_cards && s.n_all > 0 && s.n_off_home == 0; }
 // The misses of a pass of n tokens: uploaded (once per expert the pass touches, us), on the CPU (once per token routed to them, us), and their bytes only the SSD has
 static inline void pp_sums_misses(const pp_sums & s, double n, double & up, double & cpu, double & ssd_bytes) {
@@ -148,11 +148,11 @@ static inline double estimate_mix_upload_time(const pp_metrics & m)           { 
 static inline double estimate_mix_time_per_token(const pp_metrics & m)        { return std::max(estimate_mix_upload_time(m), m.comp_us_tok * m.n) / m.n; }
 // Router path (prompt chain): each layer waits for its router's ids, uploads only the misses among the picks, then computes: the three add up.
 static inline double estimate_router_time_per_token(const pp_metrics & m)     { return (estimate_moe_miss_ongpu_time(m) + m.wait_us + m.comp_us_tok * m.n) / m.n; }
-// Router or full stream (user 2026-11-10): which of the two the planner strikes out for a call of m.n tokens. A path measured at this size counts with its real time
+// Router or full stream: which of the two the planner strikes out for a call of m.n tokens. A path measured at this size counts with its real time
 // (ran_r the router path, ran_s the stream: us a pass, 0 never ran here), the other with its estimate; the stream as soon as it costs the same or less. measured: an
 // input the estimates rest on was measured in this process (a pass timed the compute, a router pass its waits). Two estimates from calculated inputs alone strike
 // nothing: the calculated compute is a lower bound and an unknown router wait counts 0, so the router always looked faster (Qwen3.8 IQ3_S, 2442 tokens, first
-// request, 2026-11-14: compute calculated 78 us a token against about 560 measured, the router 339 ms against the stream's 1334; the chain took 2449 ms, the
+// request: compute calculated 78 us a token against about 560 measured, the router 339 ms against the stream's 1334; the chain took 2449 ms, the
 // release's stream and mix 1767). Then the planner's older rules pick (R1: no chain past the crossover before it ran).
 enum { PP_SWITCH_NONE = 0, PP_SWITCH_ROUTER_OUT = 1, PP_SWITCH_STREAM_OUT = 2 };
 static inline int pp_switch_pick(const pp_metrics & m, double ran_r, double ran_s, bool measured) {
@@ -186,8 +186,8 @@ static inline double estimate_layerparallel_time(const pp_metrics & m) {
     return t;
 }
 static inline double estimate_layerparallel_time_per_token(const pp_metrics & m) { return estimate_layerparallel_time(m) / m.n; }
-// What a path's copies cost later (user 2026-12-14: a path that evicts resident experts is faster now and slower on decode and the next request; no estimator
-// priced it, so a stream on a full card looked free: Qwen4 full card, short prompt, forced stream 20 i/s with 6776 uploads against 141 i/s, 2026-12-04).
+// What a path's copies cost later (a path that evicts resident experts is faster now and slower on decode and the next request; no estimator
+// priced it, so a stream on a full card looked free: Qwen4 full card, short prompt, forced stream 20 i/s with 6776 uploads against 141 i/s).
 // copy_bytes: what the path copies onto cards this pass; free_bytes: the free and empty blocks there (copies land there first); reuse: the share of the evicted
 // experts the next calls ask for again (measured: the evicted experts' share of the picks, 0 until measured); refetch_us_per_byte: their way back (link or SSD).
 // The evicted bytes come back at that cost x how often they are needed again.
@@ -196,7 +196,7 @@ static inline double estimate_eviction_cost(double copy_bytes, double free_bytes
     return evicted * std::min(1.0, std::max(0.0, reuse)) * std::max(0.0, refetch_us_per_byte);
 }
 
-// A pass the pool refused (its graph and the KV did not fit a card's pool). Kimi K3.1, 4588 tokens, 2026-11-15: layer parallel (never measured, picked on its prior,
+// A pass the pool refused (its graph and the KV did not fit a card's pool). Kimi K3.1, 4588 tokens: layer parallel (never measured, picked on its prior,
 // 45.7 s against the one card's 46.6) wanted a 5329.6 MiB graph on CUDA1 beside the KV in a 6206.6 MiB pool; the refusal became an out-of-memory ceiling for
 // every path, so the call and the next ran 2304 + 2436-token passes at 31-33 t/s where one card had run 3936-4190-token passes at 57-63 t/s.
 // A path with another path to fall back on (layer parallel, the mix, the k arms: the stream on one card takes their call) keeps the ceiling as its own, and the
@@ -212,10 +212,10 @@ static inline bool pp_pass_under(uint64_t tc, double n, double cells) { return t
 // refused graph's size before the pool refused it. A path-only refusal takes it back out: that graph never ran and its layout is the refused path's (layer parallel
 // computes layers 47-92's experts on CUDA1: 5329.6 MiB for 4588 tokens, the stream's graph there 0.953 MiB a token). Kept, it was CUDA1's only real size, the start-up
 // sizes left the fit, and the stream's cap read 1.16 MiB a token: 4512 tokens, the call ran as 2304 + 2284 in 151.4 s where its plan before the refusal was one pass
-// (Kimi K3.1, 2026-11-15). The last resort's refusal keeps it: its next pass is that same layout, smaller.
+// (Kimi K3.1). The last resort's refusal keeps it: its next pass is that same layout, smaller.
 template <class M> static inline void pp_refusal_drop(const pp_refusal & r, uint32_t n_tokens, M & sizes) { if (r.path_only) { sizes.erase((int32_t) n_tokens); } }
 
-// ---- a machine and a model as numbers (user 2026-11-10: tune on unit tests without a model: simulated SSD, memory and PCIe rates, card count, card memory, compute speed) ----
+// ---- a machine and a model as numbers (tune on unit tests without a model: simulated SSD, memory and PCIe rates, card count, card memory, compute speed) ----
 // pp_metrics_for builds a pass's metrics from them through the same sums llama_moe_cache_pp_decide_fork fills from the loaded model (pp_sums_add): the layers go to the cards,
 // each card holds the hottest experts of its layers, the RAM the hottest of the rest, what is left stays on the SSD. tests/test-estimate-fork.cpp sweeps machines with it.
 struct pp_machine {
@@ -279,7 +279,7 @@ static inline double pp_crossover_tokens(const pp_machine & hw, const pp_model &
     return limit + 1.0;
 }
 
-// ---- paired A/B of one multiplier on token times (user 2026-11-15: "or do abab every 100 tokens") ----
+// ---- paired A/B of one multiplier on token times ----
 // The CPU/GPU split of a layer's misses (llama_moe_cache_jit_fork) weighs the CPU side by this multiplier: 2 counts the CPU twice as dear (more uploads), 0.5 half (more on the
 // CPU). The token times decide it, as the decode thread search does: tokens run base and candidate in turn, b c b c b, every c against the mean of its two b neighbours (a
 // warming cache cancels); the candidate wins only when it was faster in every one of 3 pairs by the batch thread search's noise-scaled bar (0.5% to 3% from the b tokens'
@@ -338,16 +338,16 @@ struct ab_tune {
     }
 };
 
-// ---- decode thread search (user 2026-10-26: alternate the count in use with one lower candidate, token by token) ----
-// 2026-11-18 (user: "we need quick in max 12t solution", answers of 64-100 tokens): the search starts at the computed count, not on every hardware thread: with GPUs the
-// true cores (decode reads expert weights and SMT siblings add no bandwidth: on PC1's 3975WX 32 threads ran within 1% of the best on CUDA, 64 22-30% slower), CPU only
+// ---- decode thread search (alternate the count in use with one lower candidate, token by token) ----
+// (answers of 64-100 tokens): the search starts at the computed count, not on every hardware thread: with GPUs the
+// true cores (decode reads expert weights and SMT siblings add no bandwidth: on the two-card machine's 3975WX 32 threads ran within 1% of the best on CUDA, 64 22-30% slower), CPU only
 // all threads (common_thread_start_fork), or the count an earlier server stored. Tokens run b c b c ...; the only candidate is b's half (64 -> 32 -> 16). An answer
 // samples 2 warm-up tokens and at most per_request pairs (12 tokens); an undecided comparison goes on with its samples in the next answer, up to max_pairs. A clear win
 // (the half z standard errors faster) adopts it, and the next answer compares it with its own half (won); a clear loss, or max_pairs undecided, keeps b and ends the walk.
-// The sign of an undecided comparison never picks (MiMo 2026-11-18: 64 against 32 undecided at +0.88 +- 0.51 ms over 64 pairs kept 64 by its sign, then 48 took over).
+// The sign of an undecided comparison never picks (MiMo: 64 against 32 undecided at +0.88 +- 0.51 ms over 64 pairs kept 64 by its sign, then 48 took over).
 // A comparison fits token time = a + arm + CPU MiB + upload MiB + trend by least squares and decides on the arm's coefficient (the candidate's ms per token over b's at
 // the same work): most of a token's scatter is its own work, the bytes of experts it computes on the CPU and the bytes it uploads explain 84-94% of the variance of
-// 10-token windows (2026-11-15 TOK lines; before that, 2 pairs decided by majority settled DeepSeek on 63 threads where 30 ran 8% faster).
+// 10-token windows (TOK lines; before that, 2 pairs decided by majority settled DeepSeek on 63 threads where 30 ran 8% faster).
 // Least squares of y on the columns of X (row-major, n rows, p columns), a tiny ridge on columns from 2 on (a covariate without variance gets 0). Returns false when singular;
 // beta: the coefficients, se1: the standard error of coefficient 1.
 static inline bool small_ols(const std::vector<double> & X, const std::vector<double> & y, int n, int p, std::vector<double> & beta, double & se1) {
@@ -439,7 +439,7 @@ struct thread_search {
 };
 
 // The lookup-table kernels' A/B inside decode: the start's pick times single calls and misses what a token pays around them (the copies beside the weights in RAM
-// and cache, the copies' worker running beside decode: PC1 OLMoE iq1_s, tables picked by 6-25% a call, the model 7% slower). Decode tokens alternate the dots and
+// and cache, the copies' worker running beside decode: the two-card machine OLMoE iq1_s, tables picked by 6-25% a call, the model 7% slower). Decode tokens alternate the dots and
 // the picked tables (thread_search's rule: pairs, the difference at the same trend against its standard error); the tables stay only when decidedly quicker a
 // token, as at the start's pick (the stock path needs no proof). Nothing starts before a token computed rows from tables, and a tables token without such rows
 // voids the comparison (it would compare the dots with themselves).
@@ -473,15 +473,15 @@ struct kernel_ab {
 };
 
 // The watch beside a settled thread search: windows of 64 decode tokens; the box changed (other load) when a window runs 10% above the best window at comparable work, twice
-// in a row. Work = CPU + upload MiB a token (the expert cache's byte counters); a window with over 25% more work than the best is no evidence either way (2026-11-15: MiMo's
+// in a row. Work = CPU + upload MiB a token (the expert cache's byte counters); a window with over 25% more work than the best is no evidence either way (MiMo's
 // uploads come and go in ~320-token phases at +12% token time and restarted the search from 64 threads once a cell). reset() at a new request: its context and expert mix
 // make its own baseline. shortcut: a load change between two requests is not seen; upgrade to a best per context band if that matters (tests/test-estimate-fork.cpp).
 // Tokens while the expert cache refills after a prompt (refilling: its background uploads queued or in flight) are no sample and restart the baseline: GLM two-card
-// Vulkan 2026-11-17, every slow run 2 restarted the search from 64 threads during the refill ("64 tokens at 90.58 ms/token against 73.83 settled", 11-14 t/s against 17-18).
+// Vulkan, every slow run 2 restarted the search from 64 threads during the refill ("64 tokens at 90.58 ms/token against 73.83 settled", 11-14 t/s against 17-18).
 // The walk around the comparisons: which count the count in use is compared with next (thread_search runs one comparison). From the computed start it halves while
 // the half wins (h). When the half loses or stays undecided: the count between, 3/4 (q), where a win ends the walk; then 3/2 of the count (u) when that lies under
 // the count the walk came down from (never tested: 24 between a 16 that won and the 32 it beat) or, the walk never having gone down, under all the threads the pool
-// holds; from there a win tries all of them (a). The old search, from all threads down, settled 32 on three servers, 40 on one and 48 on two (2026-11-18 logs):
+// holds; from there a win tries all of them (a). The old search, from all threads down, settled 32 on three servers, 40 on one and 48 on two (logs):
 // halving alone reaches neither 24 nor 48 from 32. Each comparison still costs an answer at most 12 tokens.
 struct thread_plan {
     int  b = 0, n_max = 0;   // the count in use; all the threads the pool holds
@@ -534,8 +534,8 @@ struct drift_watch {
 };
 
 // The self-tuner's knob order (src/llama-moecache-fork.cpp self_tune): it tries one knob at a time, so the transient knobs (36-token slices, decided in
-// 72-216 decode tokens) go before the state-carrying ones (320-token slices, 640-1920 tokens), each group in its listed order. GLM two-card Vulkan
-// 2026-11-18: with SWAP_LEAD first, UPLOAD_WAIT (gate 0 53.6-55.0 against gate 3 63.8-71.3 ms/token) was never tried in 3 of 6 cells over two 1k
+// 72-216 decode tokens) go before the state-carrying ones (320-token slices, 640-1920 tokens), each group in its listed order. GLM two-card Vulkan:
+// with SWAP_LEAD first, UPLOAD_WAIT (gate 0 53.6-55.0 against gate 3 63.8-71.3 ms/token) was never tried in 3 of 6 cells over two 1k
 // answers, and their decode stayed at 11-14 t/s against 18 (tests/test-estimate-fork.cpp).
 template <class K> void tune_order(std::vector<K> & knobs) {
     std::stable_partition(knobs.begin(), knobs.end(), [](const K & k) { return !k.slow; });
@@ -543,7 +543,7 @@ template <class K> void tune_order(std::vector<K> & knobs) {
 
 // The self-tuner's slice order: a knob's values in turn from the one in use, then back (A B B A A B B A for two), so a token time that falls or rises over
 // the trial (the cache warming after a prompt, the context growing) costs every value the same. In plain rotation the value in use always ran first: in 13
-// UPLOAD_WAIT trials of 2026-11-17/18 (both backends, 36-token slices right after the prompt) the alternative had the lower mean 13 times, by 0.8-23%.
+// UPLOAD_WAIT trials (both backends, 36-token slices right after the prompt) the alternative had the lower mean 13 times, by 0.8-23%.
 // done: slices finished so far on this knob; inc: the value in use when its turn began.
 static inline size_t tune_slice_value(size_t done, size_t inc, size_t nv) {
     const size_t p = done % (2 * nv);
@@ -595,19 +595,19 @@ static inline tune_verdict tune_decide(const std::vector<std::vector<double>> & 
 // The two decode tuners take turns. The thread search (the decode thread count, llama_context::thread_tune_feed) and the self-tuner (the expert cache's
 // knobs, one at a time, src/llama-moecache-fork.cpp self_tune) both read token times, and each one's changes read as the other's signal: a self-tune slice
 // counts a token only while the thread search is not sampling, and the drift watch does not restart the thread search while a self-tune cycle is open (its
-// arms change token times by design). MiMo CUDA 12k/4k 2026-11-18 (b15807 37.9/38.5 t/s, upload_wait_tuned_first 34.5/33.6): UPLOAD_WAIT's 36-token slices
+// arms change token times by design). MiMo CUDA 12k/4k (b15807 37.9/38.5 t/s, upload_wait_tuned_first 34.5/33.6): UPLOAD_WAIT's 36-token slices
 // ran inside the first thread search, then a drift restart (28.2 against 25.3 ms/token) ran inside SWAP_LEAD's slices; SWAP_LEAD -2, a clear 10% win on
 // b15807, ended unsure after 8 slices each and stayed 0. The CPU/GPU split's A/B already runs on settled thread counts only (llama_moe_cache_split_feed_fork).
 static inline bool tune_slice_counts(bool cycle_open, bool prefill, bool threads_quiet) { return cycle_open && !prefill && threads_quiet; }
 static inline bool tune_drift_held(bool refilling, bool cycle_open) { return refilling || cycle_open; }
 
-// The refill after a prompt is a phase of its own (user 2026-11-18). The DDR gate (UPLOAD_WAIT: 3 the budget with its chunks, 2 or 1 the CPU phase; the upload
+// The refill after a prompt is a phase of its own. The DDR gate (UPLOAD_WAIT: 3 the budget with its chunks, 2 or 1 the CPU phase; the upload
 // worker in src/llama-moecache-fork.cpp) holds an upload while the CPU computes uncached experts, so a swap does not slow that phase. A refill upload pays a
 // debt instead: each expert it puts back removes a CPU miss from every later token, so it goes at the link's rate, ungated; steady swaps keep the gate.
-// refill_gated: --moe refill-gate=1 keeps the gate on refill uploads too, as before 2026-11-18 (the A/B arm: Vulkan refill gated vs ungated, user 2026-11-18)
+// refill_gated: --moe refill-gate=1 keeps the gate on refill uploads too, as before (the A/B arm: Vulkan refill gated vs ungated)
 static inline int upload_gate_for(int gate, bool refill, bool refill_gated = false) { return refill && !refill_gated ? 0 : gate; }
 
-// The self-tuner's stored verdicts for one knob (user 2026-11-18: resume where the last server left off): its last `keep` clear verdicts, comma-separated, newest
+// The self-tuner's stored verdicts for one knob (resume where the last server left off): its last `keep` clear verdicts, comma-separated, newest
 // last. A server starts the knob at the most frequent of them, the newest on a tie; an unsure verdict is not kept (the value in use stays).
 static inline void tune_history_push(std::string & h, double v, size_t keep = 8) {
     char b[32];
@@ -637,8 +637,8 @@ static inline bool tune_history_pick(const std::string & h, double & v) {
 
 // A model whose weights plus the reserve fit one card's free VRAM runs on that card: of the cards with the room the fastest (rate: their compute rates,
 // measured at this start), and of cards within 3 % of it the one with the most free VRAM; or -1 (one card only, or no card holds it). By free VRAM alone
-// (before 2026-12-26) Qwen3.6 35B ran on a card limited to 100 W with 80 MB more free beside an unlimited one: 2958 i/s, 83 o/s against 6931 i/s, 165 o/s. A layer split runs the layers one card after the other at decode, so it only adds the copies between the cards (Inkling 2 Mini, two 3090s,
-// 12k chat 2026-11-23: 1074 i/s, 33.9 o/s split against 1372 i/s, 56.9 o/s on one card). The caller still probes the pass and the context on that card.
+// (before) Qwen3.6 35B ran on a card limited to 100 W with 80 MB more free beside an unlimited one: 2958 i/s, 83 o/s against 6931 i/s, 165 o/s. A layer split runs the layers one card after the other at decode, so it only adds the copies between the cards (Inkling 2 Mini, two 3090s,
+// 12k chat: 1074 i/s, 33.9 o/s split against 1372 i/s, 56.9 o/s on one card). The caller still probes the pass and the context on that card.
 static inline int fits_one_card_pick(size_t model, size_t reserve, const size_t * free, int n, const double * rate = nullptr) {
     if (n < 2) { return -1; }
     for (int i = 0; rate && i < n; ++i) { if (!(rate[i] > 0.0)) { rate = nullptr; } }   // a card not measured: by free VRAM
@@ -655,10 +655,10 @@ static inline int fits_one_card_pick(size_t model, size_t reserve, const size_t 
 // The expert cache holds layers with gate, up and down expert tensors (llama_moe_cache_init_fork); a model file has them where a tensor name holds
 // ffn_gate_exps, or the merged ffn_gate_up_exps of Inkling 2 (the cache splits it in place into gate and up halves at its start), not ffn_gate_chexps.
 // an expert tensor the cache holds: the gate, a merged gate_up, or the up of a gateless FFN (Ergo, ReLU^2: up and down only; without it Ergo counted as not
-// cacheable and the dense spill never ran on W10's 8 GB card, 2026-12-05)
+// cacheable and the dense spill never ran on the 8 GB laptop's 8 GB card)
 static inline bool moe_cache_holds_tensor(const char * name) { return strstr(name, "ffn_gate_exps") != nullptr || strstr(name, "ffn_gate_up_exps") != nullptr || strstr(name, "ffn_up_exps") != nullptr; }
 // --moe mode=cache is forced only on a model the cache can hold (cacheable_bytes: its gate expert bytes). Without one the cache placement left every expert
-// in RAM with 0 cache slots: Inkling 2 Mini on one card before the split, --moe on, decode 31.5 o/s against 79 without it (2026-11-25).
+// in RAM with 0 cache slots: Inkling 2 Mini on one card before the split, --moe on, decode 31.5 o/s against 79 without it.
 static inline bool moe_mode_cache_forced(const char * mode, size_t cacheable_bytes) { return mode && std::string(mode) == "cache" && cacheable_bytes > 0; }
 
 // Arm A or arm B of a measured choice (p, g: ms per prompt / answer token of each arm's last long request): an arm without a record is tried
@@ -671,13 +671,13 @@ static inline bool measured_ab_pick(bool have_a, double pa, double ga, bool have
 
 // Prompt pass hill-climb (llama_moe_ubadapt_next_fork): tps = measured prompt tokens/s per pass size, base = the size the climb stands on (updated here).
 // A measured size replaces the base only when > 5% faster than it. An untried neighbour is tried only when this call can measure it: a call counts for a
-// size only at 2+ of its passes. Qwen3.6 split 2026-11-24: calls of 6912 tokens never measured 4096, so 4096 stayed "untried" and ran every call
+// size only at 2+ of its passes. Qwen3.6 split: calls of 6912 tokens never measured 4096, so 4096 stayed "untried" and ran every call
 // (1458-1588 i/s against 2048's 1597-1617). Returns the size this call runs.
 // The micro-batch pipeline's share of one card's time: P passes of a call over n cards take (P + n - 1) / n pass times against P.
 static inline double pipe_fill(double P, int n) { return n > 1 ? (P + n - 1) / (n * std::max(1.0, P)) : 1.0; }
 // stages: the cards the micro-batch pipeline runs a call's passes over (1: none). An untried double is tried only when the estimate from the base's
 // measured call says it does not lose: a pass's tokens cost the same at both sizes, so the call's time follows pipe_fill of the equal passes each runs
-// (Qwen3.6 12k two 3090s 2026-11-28, rows 37338-41: 7 passes of 1963 at 8831 t/s, the tried 4 passes of 3435 ran 7653 t/s; estimated 8074). skip_ub,
+// (Qwen3.6 12k two 3090s, rows 37338-41: 7 passes of 1963 at 8831 t/s, the tried 4 passes of 3435 ran 7653 t/s; estimated 8074). skip_ub,
 // skip_tps: the size left untried and its estimate (0 when none).
 // shortcut: no fixed cost per pass (a pass of 2048+ tokens is compute bound), so under the pipeline a bigger pass never wins on the estimate; add the
 // per-pass weight read when two measured sizes show a bigger pass winning there.
@@ -706,7 +706,7 @@ static inline void place_record_update(double & p, double & g, double & np, doub
     if (n_g >= 128 && g_ms > 0)  { g = g_ms; ng = n_g; }
 }
 
-// A stored record (place_read) counts as that arm's measurement when either phase was timed. Until 2026-11-25 both had to be: a chat server's prompts
+// A stored record (place_read) counts as that arm's measurement when either phase was timed. Earlier both had to be: a chat server's prompts
 // stay under 1024 tokens, so its arm never counted and every start ran the same first pick again.
 static inline bool place_record_counts(double p, double g) { return p > 0 || g > 0; }
 
@@ -719,12 +719,12 @@ static inline void place_totals(double p1, double g1, double p2, double g2, doub
 }
 
 // One card or the layer split for a model that fits one card is measured, not guessed: the split runs prompt passes pipelined over both cards and on
-// power-capped cards each card decodes its half faster (Qwen3.6 two 3090s 12k/1k 2026-11-24: split 8400 i/s 160 o/s, one card 6200 i/s 151 o/s), while
+// power-capped cards each card decodes its half faster (Qwen3.6 two 3090s 12k/1k: split 8400 i/s 160 o/s, one card 6200 i/s 151 o/s), while
 // Inkling 2 Mini loses on the split (above). One start runs one placement, so a cold state (every -cs gate cell, a new user's first start) cannot time
-// both: it runs the stock layer split, the release's default, and the next start tries one card once (one card first lost the gate: relgate1k 2026-11-25
+// both: it runs the stock layer split, the release's default, and the next start tries one card once (one card first lost the gate: relgate1k
 // Qwen3.6 13744/1024 cold on one card 5810 i/s 152.5 o/s against the release's split 8133 i/s 159.7 o/s). With both, the smaller total (place_totals)
 // wins and a tie keeps the split. True: one card.
-// est_one: the estimator's pick (place_estimate_pick), which a cold state runs first since 2026-11-25 (before: always the split, and Inkling 2 Mini lost
+// est_one: the estimator's pick (place_estimate_pick), which a cold state runs first now (before: always the split, and Inkling 2 Mini lost
 // 40% decode on its first start).
 static inline bool place_one_card_pick(bool have_one, double p1, double g1, bool have_split, double p2, double g2, double n_p, double n_g, bool est_one) {
     if (!have_one && !have_split) { return est_one; }   // nothing measured: the estimate's pick runs first
@@ -736,7 +736,7 @@ static inline bool place_one_card_pick(bool have_one, double p1, double g1, bool
 }
 
 // The estimate behind a cold start's placement (place_one_card_pick's est_one), from what is known before the model loads. What the layer split costs or
-// saves against one card, found from the server logs of 2026-11-25 (two 3090s):
+// saves against one card, found from the server logs (two 3090s):
 //   - Inkling 2 Mini 12k/1k: the split's arm was not a clean split. The fitter left 6.2 GiB of expert weights in RAM (rule=ts 11/37, tensor overrides 1,
 //     host weights read 6.7 GiB against 0.5 on one card), so every prompt pass uploaded them (+0.15 ms a prompt token) and every answer token read the
 //     used experts of those layers on the CPU (+11.2 ms a token, 25.5 against 14.3). CUDA graphs ran in both arms (graphs reused 1021 each).
@@ -810,7 +810,7 @@ static inline std::string place_estimate_wrong_line(const place_est_in & in, con
 }
 
 // The placement decision line (decide_fork "placement") for pick `one` on these records. It says "measured" only when both arms have a record; one arm's
-// record is "timed", and a phase it lacks is "not timed". The cold start's line in the relgate1k miss (2026-11-25) said "one card vs layer split is
+// record is "timed", and a phase it lacks is "not timed". The cold start's line in the relgate1k miss said "one card vs layer split is
 // measured" with nothing timed. common.cpp puts the card and the model's fit in front of a one-card reason.
 struct place_line { std::string label, why; };
 // est_why: the estimate's reason (place_estimate_why), the reason of a cold start.
@@ -843,15 +843,15 @@ static inline place_line place_pick_line(bool one, bool have_one, double p1, dou
 }
 
 // The stream variant (ring, mix, layer parallel) a dense split pass runs inside: a split pass teaches only the split planner, so the one-card arms' draws
-// never learn which variant the split runs best with (GLM 3.5 2026-11-25: mix and layer parallel both n=0, drawn every call). took[i] = the split pass
+// never learn which variant the split runs best with (GLM 3.5: mix and layer parallel both n=0, drawn every call). took[i] = the split pass
 // time measured with variant i at this size (0 = never ran), ok[i] = allowed this call. An untried allowed variant first (in order), else the fastest; -1 none.
 // shortcut: one sample per variant decides (the last pass of the size); upgrade to the posterior per variant if split passes prove noisy.
 // est[i] (may be null): the variant's one-card estimate. With it an untried variant is tried only where its estimate is not above the best measured
-// variant's (the lowest estimate first when none ran): Qwen3.8 12k q8_0 KV 2026-11-30, layer parallel tried untried, 6.01 s against the stream's 5.10 s.
+// variant's (the lowest estimate first when none ran): Qwen3.8 12k q8_0 KV, layer parallel tried untried, 6.01 s against the stream's 5.10 s.
 // The dense split's time per token by call size and stream variant (0 stream, 1 mix, 2 layer parallel), read back as one row of 3 for split_variant_pick. Was a
 // [variant][size] table read as [size]: the row of a size past 2 lay beyond the table and every split call saw "0 = not run yet", so mix and layer
-// parallel under the split were drawn on every call and never measured (Qwen-Next, Qwen3.8, GLM 30k logs, 2026-12-15). Per token, not per pass (until
-// 2026-12-15): a size class spans 2x, and a variant last measured on the smaller call of the class won by its size (Hy4 12k: layer parallel at 467
+// parallel under the split were drawn on every call and never measured (Qwen-Next, Qwen3.8, GLM 30k logs). Per token, not per pass (until):
+// a size class spans 2x, and a variant last measured on the smaller call of the class won by its size (Hy4 12k: layer parallel at 467
 // tokens in 2.7 s lost to the stream at 300 tokens in 2.0 s, 5.8 against 6.7 ms a token). put takes the call's time and tokens.
 struct pp_split_took {
     double us[32][3] = {};
@@ -861,7 +861,7 @@ struct pp_split_took {
 };
 // A path's measured pass time at a pass of n tokens, through its measured points (one per size class in size order: tokens and us of a pass; n <= 0 unset):
 // linear between two points; past the last one on through the last two (a pass has a fixed part), with one point in proportion; below the first one in
-// proportion, as pp_scaled_us does from a smaller size. Until 2026-12-15 a call below the first point got that point's whole time: a chain measured at
+// proportion, as pp_scaled_us does from a smaller size. Earlier a call below the first point got that point's whole time: a chain measured at
 // 300 tokens stood at its 300-token time for a 260-token call, 15% over a stream measured at 260, in the sizes where the switch between them falls.
 struct pp_took_pt { double n = 0.0, us = 0.0; };
 static inline double pp_took_interp(const pp_took_pt * pts, int npts, double n) {
@@ -880,7 +880,7 @@ static inline double pp_took_interp(const pp_took_pt * pts, int npts, double n) 
 // in a shorter pass (fewer tokens per expert leave the matmuls emptier), so a measured pass of s tokens at c us a token bounds any call of n tokens from
 // below by c x min(n, s), however the call is cut into passes (the sum of min(s_i, s) is at least min(n, s)); the floor is the largest such bound. Each
 // size class keeps its pass with the least compute per token (pts[i].us: us a token; noise errs low, a slower night pass never raises it). Until
-// 2026-12-15 the floor was the last calls' blended compute per token times n: after three 157-token calls at 5.3-5.8 ms a token, Qwen-Next IQ4_XS
+// the floor was the last calls' blended compute per token times n: after three 157-token calls at 5.3-5.8 ms a token, Qwen-Next IQ4_XS
 // priced a 303-token call at no less than 1747 ms (planner_guardpass, prompt path rotation), above the measured mix (1250), layer parallel (1286),
 // decode chain (1447) and prompt chain (1497): five arms tied at the floor, and the trial went to the widest, k x1 (2280 ms).
 static inline double pp_compute_floor(const pp_took_pt * pts, int npts, double n) {
@@ -918,7 +918,7 @@ static inline double pp_compute_floor_of(int path, double floor_us) { return pat
 static constexpr double PP_MIX_COLD = 4096.0;   // below it the prompt mix competes on its mean from the first request, above it only a trial (shortcut: a fixed size, the data has wins to 4.5k and losses at 12k; compute it from the cross-card traffic when 5-10k is measured)
 static constexpr double PP_MIN_BATCH = 32.0;   // GGML_OP_OFFLOAD_MIN_BATCH's default: under it a pass's experts run on the CPU, whichever path was planned
 // whether a prompt call of n1 tokens a pass teaches its path's model. A call under PP_MIN_BATCH ran a chain by rule (pp_path_rules), not by the posterior, and its
-// time is the fixed cost of one small call: the prompt chain learned from the 4-token call after a 13k prompt (Qwen4, 8 GB limits, rc3c 2026-12-07) and
+// time is the fixed cost of one small call: the prompt chain learned from the 4-token call after a 13k prompt (Qwen4, 8 GB limits, rc3c) and
 // priced the next 13k prompt at 4.2 s against 6.0 s for the stream that had run it in 5.4 s; the prompt chain took 10.8 s (1273 against 2565 i/s)
 static inline bool pp_call_teaches(double n1) { return n1 >= PP_MIN_BATCH; }
 
@@ -928,7 +928,7 @@ static inline bool pp_call_teaches(double n1) { return n1 >= PP_MIN_BATCH; }
 // under way. Out: known (ran at comparable features: the arms a trial is weighed against) and tonly (a trial only, never a mean pick), rls_voi_pick's inputs.
 static inline void pp_path_rules(double n, double xo, bool chain_sw, bool busy, const double * mu, const int * runs, const bool * kn, bool * ok, bool * known, bool * tonly) {
     // a call under the GPU's smallest expert batch (GGML_OP_OFFLOAD_MIN_BATCH, 32 tokens) streams nothing: its expert matmuls run on the CPU, each expert read from the pool or the SSD. The prompt's
-    // 4-token tail (2026-11-08) took 1.1 s on GLM 3.5 and 1.7 s on DeepSeek that way, 0.5 and 0.3 s on the decode chain: about 10% of a 3k prompt. A chain whenever one can run.
+    // 4-token tail took 1.1 s on GLM 3.5 and 1.7 s on DeepSeek that way, 0.5 and 0.3 s on the decode chain: about 10% of a 3k prompt. A chain whenever one can run.
     if (n < PP_MIN_BATCH && (ok[PP_CHAIN] || ok[PP_DEC])) {
         for (int p = 0; p < PP_PATHS; ++p) { if (p != PP_CHAIN && p != PP_DEC) { ok[p] = false; } }
     }
@@ -944,19 +944,19 @@ static inline void pp_path_rules(double n, double xo, bool chain_sw, bool busy, 
         if (ok[p] && n > xo && !known[p]) { ok[p] = false; }   // no trial past the crossover: MiMo 64k warm, a 16384-token decode chain trial calculated 8.6 s took 1170 s (the stream known, so the old test let it run)
     }
     // R1's mirror: at or below that crossover the chains are the cold pick, so an arm that streams and never ran here is no trial there, while a chain can
-    // run. DeepSeek 117 tokens (2026-11-10, third start of two builds): two decode chain samples of 3.7 s left a mean of 14.2 s (the first sample's error
+    // run. DeepSeek 117 tokens (third start of two builds): two decode chain samples of 3.7 s left a mean of 14.2 s (the first sample's error
     // went to the coefficient of the calculated time, which then read 4.4 s instead of 1.1), an unknown stream, k x1 drew 3.5 s and took 29.5 s (49 GB
     // read from the SSD). A stream measured here competes on its mean at any size.
     if (ok[PP_DEC] || ok[PP_CHAIN]) {
         for (int p = 0; p < PP_PATHS; ++p) { if (p != PP_CHAIN && p != PP_DEC && ok[p] && !known[p] && n <= xo) { ok[p] = false; } }
     }
-    // The predictions compete on their calculated upload (user 2026-11-08: "if we are not trying it prior full stream than it is bug"), the lowest k first: it stages the least,
-    // a higher k only after it ran. The mix competes on its mean up to PP_MIX_COLD (2026-11-08 auto rows: MiMo 418 tokens 3018 ms against the stream's 3834, 1016 tokens 3187
+    // The predictions compete on their calculated upload, the lowest k first: it stages the least,
+    // a higher k only after it ran. The mix competes on its mean up to PP_MIX_COLD (auto rows: MiMo 418 tokens 3018 ms against the stream's 3834, 1016 tokens 3187
     // against 3907; Qwen3.8 IQ3 1.5-4.5k +18-47%, GLM 3.5 2.3k +10%); past it a mix that never ran here is a trial only, never a mean pick: its prior is the stream's (means
     // equal to noise, rampool12 rows 23784-23789) and the cross-card traffic grows with the tokens (MiMo 12k 495 against 933 t/s, DS 12k 304 against 530)
     for (int p = 0; p < PP_PATHS; ++p) { tonly[p] = p == PP_MIX && runs[p] == 0 && n > PP_MIX_COLD; }
     // The mix's freeze drops the uploads not started yet (llama_moe_cache_pp_freeze_fork, pp_settle), as the prompt chain's graph does: right after a start that is the hot set on its
-    // way, and the fast card stays cold for the session (2026-11-08 forced mix cells, Qwen3.8: 24% of the asked experts found on it against 44%, every pass slower than the stream).
+    // way, and the fast card stays cold for the session (forced mix cells, Qwen3.8: 24% of the asked experts found on it against 44%, every pass slower than the stream).
     // So no try of a mix not known here while uploads run; a known one keeps its mean.
     if (busy && ok[PP_MIX] && !known[PP_MIX]) { ok[PP_MIX] = false; }
     // a higher k only after the one below ran, and held up: a never-run rung above a rung whose mean is over the best known here is no better bet (its
@@ -977,24 +977,24 @@ struct pp_pick_out { int pick = -1; bool trial = false; int best_mu = -1; int dr
 // The one-card path of a call (what it runs when the dense split does not take it, and the one-card side the split planner weighs it against):
 // the path the means picked, not the split's stream variant put in its place. The split planner priced Hy4's 470-token call against that variant (the
 // stream, 2.75 s on its model) where layer parallel had taken 2536 ms and the mix 2562 at this size, so the split took the call and ran 2889 ms
-// (planner_guardpass, prompt path rotation, 2026-12-15; the same at 468-475 tokens, 0.3 s a call).
+// (planner_guardpass, prompt path rotation; the same at 468-475 tokens, 0.3 s a call).
 static inline int pp_one_card_pick(const pp_pick_out & o) { return o.drawn >= 0 ? o.drawn : o.pick; }
 static inline pp_pick_out pp_pick(const double * mu, const double * var, const bool * ok, const bool * known, const bool * tonly, double R, const double * split_took) {
     pp_pick_out o;
     o.pick    = rls_voi_pick(mu, var, ok, PP_PATHS, R, &o.trial, known, tonly);
     o.best_mu = rls_argmin(mu, ok, PP_PATHS);
     // a stream whose mean is no lower than the prompt chain's saves nothing and still copies whole layers: the chain (Inkling-2-Mini, every expert on the
-    // card, first call of 47 tokens: every mean 0, the tie went to the stream by its index, 1173 ms against the chain's 434, 2026-12-15)
+    // card, first call of 47 tokens: every mean 0, the tie went to the stream by its index, 1173 ms against the chain's 434)
     if (!o.trial && o.pick == PP_RING && ok[PP_CHAIN] && mu[PP_CHAIN] <= mu[PP_RING]) { o.pick = PP_CHAIN; }
     if (o.best_mu == PP_RING && ok[PP_CHAIN] && mu[PP_CHAIN] <= mu[PP_RING]) { o.best_mu = PP_CHAIN; }
-    // the dense split ran this size: its pass teaches no one-card arm, so a stream variant drawn here is never answered (GLM 3.5 2026-11-25: mix and layer
+    // the dense split ran this size: its pass teaches no one-card arm, so a stream variant drawn here is never answered (GLM 3.5: mix and layer
     // parallel drawn at n=0 on every call, layer parallel 61.6 s against mix 59.9). The variant comes from the split passes measured per variant instead.
     if (split_took && (o.pick == PP_RING || o.pick == PP_MIX || o.pick == PP_LP)) {
         const int vp[3] = { PP_RING, PP_MIX, PP_LP };
         const bool vok[3] = { ok[PP_RING], ok[PP_MIX], ok[PP_LP] };
         const double vest[3] = { mu[PP_RING], mu[PP_MIX], mu[PP_LP] };
         const int v = split_variant_pick(split_took, vok, 3, vest);
-        if (v >= 0) {   // the split's own passes decide, not the means: the reason said "lowest mean among the paths known here" (Qwen3.6 1280, 2026-11-25), also when they pick the drawn path
+        if (v >= 0) {   // the split's own passes decide, not the means: the reason said "lowest mean among the paths known here" (Qwen3.6 1280), also when they pick the drawn path
             if (vp[v] != o.pick) { o.drawn = o.pick; o.pick = vp[v]; }
             o.trial = false;
             o.why = split_took[v] <= 0.0 ? "the dense split's stream variant not run at this size yet, tried first" : "the dense split's fastest stream variant at this size";
@@ -1002,7 +1002,7 @@ static inline pp_pick_out pp_pick(const double * mu, const double * var, const b
         }
     }
     // with no path known here the pick is the lowest mean outside the trial-only paths (rls_voi_pick), and the lower mean a trial-only one's: the
-    // reason said "among the paths known here" (Qwen3.8 IQ4_XS 13782 cold, 2026-11-25: layer parallel 22640 ms, the mix 22639, nothing ran)
+    // reason said "among the paths known here" (Qwen3.8 IQ4_XS 13782 cold: layer parallel 22640 ms, the mix 22639, nothing ran)
     bool any_known = false;
     for (int p = 0; p < PP_PATHS; ++p) { any_known = any_known || (ok[p] && known[p]); }
     o.why = o.trial ? "trial: its expected gain over the calls of this size beats its expected loss" : o.pick == o.best_mu ? "lowest mean"
@@ -1011,29 +1011,29 @@ static inline pp_pick_out pp_pick(const double * mu, const double * var, const b
 }
 
 // R1's crossover: past it a chain that never ran at this size is no trial (pp_path_rules). mb_auto: the measured CPU crossover (experts / picks); dec_max:
-// the largest pass the chains are calculated to win. Capped at 256 tokens (the 2026-10-31 forced sweep's crossover on MiMo and GLM) while no pass has
+// the largest pass the chains are calculated to win. Capped at 256 tokens (the forced sweep's crossover on MiMo and GLM) while no pass has
 // measured the compute: dec_max then rests on the calculated compute, a lower bound, and said thousands where a chain lost.
 static inline double pp_r1_crossover(double mb_auto, double dec_max, bool compute_measured) {
     return std::max(mb_auto, std::min(dec_max, 256.0));   // the cap stays with a measured compute too: Qwen3.6 16k at 4 GB, the stream calculated 7064 ms against 3428 measured put dec_max at the whole 8032-token pass, the chain then ran it at 2277 i/s against the stream's 2988 (rows 48194-48200)
 }
 // --moe pp-check=2: the option of the next prompt call (the planner's own, then each path forced in turn: stream, prompt chain, decode chain, mix, layer
 // parallel, the predictor at 1, 2 and 4 x the picks). call: the calls so far, advanced here. The mix and layer parallel exist only with a slower card beside
-// the fastest (a forced layer parallel on one card crashed the server, Qwen3.8 / Qwen3-Next / ERNIE / Qwen4 at 8 GB, 2026-12-14); a predictor rung only
+// the fastest (a forced layer parallel on one card crashed the server, Qwen3.8 / Qwen3-Next / ERNIE / Qwen4 at 8 GB); a predictor rung only
 // below k_max (the largest 2^i x picks short of all experts, 0: no k arm, every expert on the card). nullptr: the planner decides.
 // --moe pp-check=2: which prompt calls take the next option. A grow turn of n tokens is followed by a tail call of a few tokens; when the tail took a
-// slot too, a 9-option rotation gave the big calls only every second option (W10 Inkling: no planner time at 201-5118 tokens, k1/k2/k4 never on a
+// slot too, a 9-option rotation gave the big calls only every second option (the 8 GB laptop Inkling: no planner time at 201-5118 tokens, k1/k2/k4 never on a
 // big call). Calls under 8 tokens run the planner's pick and leave the rotation where it is.
 // What the prompt chain's pass costs beyond its own time when uploads are queued: it drops the ones not started (pp_settle), and the experts they were
 // bringing are uploaded again when a later call asks for them. Refills after a prompt are left out: they are queued again after the call anyway. Their bytes over their links' rates. Was a rule: any upload under way kept the chain out
 // of every call, so the calls of 34-471 tokens went to the decode chain or a stream (Qwen3.8 303 tokens: chain 1400 ms, the planner's stream, k x1 1792;
-// Qwen-Next 471: 1839 against 2180; Qwen4 67: 164 against 236; 2026-12-15).
+// Qwen-Next 471: 1839 against 2180; Qwen4 67: 164 against 236).
 static inline double pp_dropped_upload_us(const double * bytes, const double * bytes_per_us, size_t n) {
     double us = 0.0;
     for (size_t i = 0; i < n; ++i) { if (bytes_per_us[i] > 0.0) { us += bytes[i] / bytes_per_us[i]; } }
     return us;
 }
 // The share of a layer's experts a prompt call touched, measured on every call (the router's picks: distinct experts / experts, the mean over the call's
-// layers). No prediction (user 2026-12-15: "just trigger on the number of layer MoEs from the total, at 80% switch"): the smallest call that touched at
+// layers). No prediction: the smallest call that touched at
 // least the share sets the size from which calls stream; under it they take a chain. Until a call reaches it the planner decides alone.
 struct pp_touch_obs { double sum = 0.0, layers = 0.0, tokens = 0.0, n_at = 0.0; };
 static inline void pp_touch_layer(pp_touch_obs & o, double tokens, double used, double experts) {
@@ -1048,7 +1048,7 @@ static inline double pp_touch_call_end(pp_touch_obs & o, double share) {
 }
 // the path by that size: at or past it a stream (the planner's stream variant stays: plain, mix, layer parallel, a predictor rung), under it a chain (the
 // planner's chain stays: prompt or decode chain). n_at 0: the planner's pick as it is. took (us per path at this call size, 0: never ran here; nullptr: none):
-// a replacement that ran slower here than the planner's pick does not replace it. Hy4 1k (2026-12-16): a 555-token call touched 80% of the experts, so every
+// a replacement that ran slower here than the planner's pick does not replace it. Hy4 1k: a 555-token call touched 80% of the experts, so every
 // 258-263-token call was turned from mix (1661-1704 ms measured) to a chain (1890-2136 ms measured), about 0.4 s lost per call.
 static inline int pp_touch_pick(int pick, double n, double n_at, const bool * ok, const double * took = nullptr) {
     if (n_at <= 0.0 || pick < 0) { return pick; }
@@ -1074,7 +1074,7 @@ static inline const char * pp_rot_option(int & call, bool has_slower, int k_max)
     return nullptr;
 }
 // a forced option the stream into the cache's blocks would run (stream, mix, layer parallel, a predictor rung) when the lend left a layer's class fewer blocks than
-// one ring entry (cs_short): the decode chain instead, the path with no stream (Qwen3.6 16k at 4 GB, 2026-12-14: the predictor's late fix aborted with 202
+// one ring entry (cs_short): the decode chain instead, the path with no stream (Qwen3.6 16k at 4 GB: the predictor's late fix aborted with 202
 // takeable blocks of 2275, 1111 lent to the pass's graph). Other options, and every option without cs_short, stay.
 static inline const char * pp_force_when_cs_short(const char * force, bool cs_short) {
     if (!force || !cs_short) { return force; }
@@ -1082,7 +1082,7 @@ static inline const char * pp_force_when_cs_short(const char * force, bool cs_sh
     return streams ? "dec" : force;
 }
 // One prompt call's compute per token for the fit (c_new) when the call read the SSD: its passes waited for experts coming from the drive, and the cards'
-// kernel span counts those waits as kernel time (Qwen3.6 16k at 4 GB VRAM / 8 GB RAM, 2026-12-14: kernel share 0.9-0.99, "measured" 2219 us a token
+// kernel span counts those waits as kernel time (Qwen3.6 16k at 4 GB VRAM / 8 GB RAM: kernel share 0.9-0.99, "measured" 2219 us a token
 // against 151 with the model in RAM; the layer walk was priced at that compute plus its own drive reads and lost its first call, 18.5 s passes vs 13.3 s
 // layer measured). Such a call may lower the fit, never raise it: capped at the fit, else at the load-time matmul rate. A call without SSD reads is taken as is.
 // shortcut: with neither a fit nor a matmul rate the SSD call's sample is taken; a drive-free pass later halves the error each call (the fit's 0.5 mean).
@@ -1095,7 +1095,7 @@ static inline double pp_compute_sample(double c_new, bool ssd_read, double fit_u
 static inline int pp_lm_rot_option(int & call) { static const int opts[] = { -2, 0, 1 }; return opts[call++ % 3]; }
 // Does a prompt call stream into the cache's blocks (cstream)? Forced: --moe pp-path=cstream, or under staging=0 a forced stream, mix, layer parallel or k arm (their
 // own pick streams the same way, below). Forced layer parallel was missing: it ran without the stream into the blocks, so its graph was built as a plain stream
-// (OLMoE two cards 2026-12-14: 267 forced lp calls, none built as layer parallel). Not forced: staging=0 and neither chain.
+// (OLMoE two cards: 267 forced lp calls, none built as layer parallel). Not forced: staging=0 and neither chain.
 // A path's time has a floor its own calculation gives: what it uploads or reads (phi[3], U) at the smallest ratio of measured time to that
 // calculation this path has shown so far (r, 0 = no sample yet: no floor). The learned fit over (1, n, n x cells, U) went far below it with
 // few samples: OLMoE 176 tokens, the stream 178 ms predicted, 1854 calculated, 1843 taken, so it beat k x1 (1161 taken) on every call.
@@ -1115,7 +1115,7 @@ static inline bool pp_split_may_take(bool path_flag, bool call_forced, bool k_fl
 }
 static inline bool pp_call_streams_into_blocks(const char * force, bool no_staging, bool chain, bool dec) {
     // a forced chain the pass refused runs as the stream (decided again without the chain): it streams as the planner's own stream does. Taken as a forced
-    // chain it ran as plain graph inputs, the scheduler copying whole expert tensors from host memory the cache does not keep there (W10 Qwen3.8 83 tokens:
+    // chain it ran as plain graph inputs, the scheduler copying whole expert tensors from host memory the cache does not keep there (the 8 GB laptop Qwen3.8 83 tokens:
     // tensor_set of blk.0.ffn_down_exps, 450 MiB, crashed in the driver)
     if (force && ((strcmp(force, "chain") == 0 && !chain) || (strcmp(force, "dec") == 0 && !dec))) { force = nullptr; }
     if (force) {
@@ -1127,7 +1127,7 @@ static inline bool pp_call_streams_into_blocks(const char * force, bool no_stagi
 // --moe ds-check=2: the dense split choice of the next prompt call, in turn: the planner's (-1), the split (1), one card (0)
 static inline int pp_ds_rot_option(int & call) { static const int opts[] = { -1, 1, 0 }; return opts[call++ % 3]; }
 
-// ---- the whole prompt-path decision of the learned planner, pure (user 2026-12-14: crossover unit tests with synthetic inputs, part of the unit tests) ----
+// ---- the whole prompt-path decision of the learned planner, pure (crossover unit tests with synthetic inputs, part of the unit tests) ----
 // llama_moe_cache_pp_decide_fork fills the inputs from the cache and its learned state and runs exactly this; tests/test-pp-decide-fork.cpp runs it over synthetic
 // machines and models and checks every pick against the estimators and every switch against the crossover. Order: the candidates, the planner's rules
 // (pp_path_rules), the staging=0 strike-outs, the pool's refusals, the pipeline, the router/stream switch, the pick (pp_pick), then the two overrides that
@@ -1169,7 +1169,7 @@ static inline int pp_after_overrides(int path, bool v2, bool all_resident, bool 
     return path;
 }
 // the path a pass ran, for its trace label and the arm it teaches: the graphs that were built say it, except that a chain call whose layers held every expert builds no
-// chain graph (nothing to fetch) and runs the plain batched graph. That is the chain with no misses, not a stream (Qwen4 16k, 2026-12-15: 19 such passes taught
+// chain graph (nothing to fetch) and runs the plain batched graph. That is the chain with no misses, not a stream (Qwen4 16k: 19 such passes taught
 // the stream arm 73 ms at 67 tokens, a real stream there takes 320-710 ms; the planner then picked the stream and lost 280 ms against the decode chain's 46)
 static inline int pp_ran_path(int built, bool stream_graph, int decided) {
     return built == PP_RING && !stream_graph && (decided == PP_CHAIN || decided == PP_DEC) ? decided : built;
@@ -1194,7 +1194,7 @@ static inline pp_decide_out pp_decide(const pp_decide_in & in) {
     }
     if (in.switch_on && o.ok[PP_RING] && o.ok[PP_CHAIN]) {
         // a path whose model learned from passes counts with its mean, never with the calculated time alone (rls_voi_pick: a learned estimate is never
-        // overruled): Ergo 8444 tokens (rc_1220, 2026-12-21) had the stream learned at 95.7 s, the SSD measured at 0.22 GB/s priced it at 133 s against the
+        // overruled): Ergo 8444 tokens (rc_1220) had the stream learned at 95.7 s, the SSD measured at 0.22 GB/s priced it at 133 s against the
         // router's calculated 123 s, the stream was struck, and k x2 (never run, 209 s) took 127.6 s where the release's stream took 113.6
         const double ran_r = in.ran_r > 0.0 ? in.ran_r : in.runs[PP_CHAIN] > 0 ? in.mu[PP_CHAIN] : 0.0;
         const double ran_s = in.ran_s > 0.0 ? in.ran_s : in.runs[PP_RING]  > 0 ? in.mu[PP_RING]  : 0.0;
@@ -1207,7 +1207,7 @@ static inline pp_decide_out pp_decide(const pp_decide_in & in) {
     return o;
 }
 
-// The pool of a dense model takes no more of a card than the model can ever use there (user 2026-12-23: "a small dense model now also claims the whole card's free VRAM, do we want that?"):
+// The pool of a dense model takes no more of a card than the model can ever use there:
 // its KV at the whole context in q8_0 ("calc max kv in q8 size"; f16 up to half of it), the largest pass's graph and that pass's mask over the whole context (f16, one row a token).
 // and draft_b: a draft's weights and graphs and the two-card split's weight copies ("take just what draft needs no need for all. some gpus are 80g vram"). whole: layers that come and go use whatever there is
 static inline size_t dense_pool_cap(size_t room, bool whole, size_t kv_q8_b, size_t graph_b, size_t cells, size_t pass, size_t draft_b) {
@@ -1221,14 +1221,14 @@ static inline bool kv_layer_grows_in_ram(bool has_kv, bool sliding_window, bool 
 }
 
 // The context a cache with layers in RAM may have: their K and V are allocated and cleared for all of it at the start (row_ram bytes a token), whatever a request uses. Half of the
-// RAM over the system's floor: the other half is the prompt's host buffers and the file cache. Bonsai 27B, 30 of 64 layers on a 4 GB card: 262144 tokens took 8 GiB of RAM (2026-12-23)
+// RAM over the system's floor: the other half is the prompt's host buffers and the file cache. Bonsai 27B, 30 of 64 layers on a 4 GB card: 262144 tokens took 8 GiB of RAM
 static inline uint32_t kv_ram_ctx_cap(uint32_t n_ctx, uint64_t row_ram, uint64_t avail, uint64_t margin) {
     if (row_ram == 0) { return n_ctx; }
     const uint64_t room = avail > margin ? (avail - margin) / 2 : 0;
     return (uint32_t) std::min<uint64_t>(n_ctx, std::max<uint64_t>(4096, room / row_ram / 256 * 256));
 }
 
-// ---- A model without experts in the pool: how many layers stay on the card for a request's prompt, and its pass size (user 2026-12-23: "per req calculated") ----
+// ---- A model without experts in the pool: how many layers stay on the card for a request's prompt, and its pass size ----
 // A layer in RAM is sent over the link once per prompt pass and computed by the CPU for every answer token; a layer on the card takes the room of the pass's graph.
 struct dense_req_fork {
     double  n_in = 0, n_out = 0;          // the prompt's new tokens, the answer's expected tokens
@@ -1266,8 +1266,8 @@ static inline dense_plan_fork dense_plan_calc_fork(const dense_req_fork & r, boo
     return best;
 }
 
-// ---- A model without experts whose weights do not all fit the cards: where a token of the answer meets the weights that lie in RAM (user 2026-12-27: "for each strategy write
-// estimator", the planner compares what they claim) ----
+// ---- A model without experts whose weights do not all fit the cards: where a token of the answer meets the weights that lie in RAM
+// (the planner compares what they claim) ----
 // One function per way, us a token, all from what this PC measured at this start: which of link, RAM and card is the slow one differs from PC to PC. INFINITY: this way cannot run
 // here, or a number it rests on was not measured. Nothing here decides: dense_way_pick compares the claims, the start then times the way it took (llama_split_time_fork)
 struct dense_way_in {

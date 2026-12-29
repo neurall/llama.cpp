@@ -2848,7 +2848,7 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
                 // decreases performance with GPU offloading
                 // fork: a big gather from a quantized table does use them. It dequantizes every row and, on a mapped table, takes the page faults itself, so one thread
                 // means one read at a time: DeepSeek's Engram table, 786k rows in a 16k pass, 8.7k faults/s with the SSD good for 100k/s at queue depth 8, and the graph's
-                // only op, so the plan ran the whole split on one thread (2026-11-02). A small gather (a decode step) stays on one thread.
+                // only op, so the plan ran the whole split on one thread. A small gather (a decode step) stays on one thread.
                 n_tasks = ggml_is_quantized(node->src[0]->type) && ggml_nelements(node->src[1]) >= 256 ? n_threads : 1;
             } break;
         case GGML_OP_SCALE:
@@ -3895,7 +3895,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             ggml_barrier(state->threadpool);
         }
 
-        // fork: one event per CPU op on thread 0 (GGML_EVLOG graph): W10 Inkling request 1 spent 2.9 s of 3.3 s in CPU splits that take ~1 ms later (2026-12-18)
+        // fork: one event per CPU op on thread 0 (GGML_EVLOG graph): the 8 GB laptop Inkling request 1 spent 2.9 s of 3.3 s in CPU splits that take ~1 ms later
         const uint64_t ev_t0 = (state->ith == 0 && (ggml_evlog_mask & (1u << GGML_EV_GRAPH))) ? ggml_evlog_now() : 0;
         const int ev_node = node_n;
         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
@@ -4170,7 +4170,7 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
     struct ggml_threadpool * threadpool = cplan->threadpool;
 
     bool disposable_threadpool = false;
-    const uint64_t ev_g0 = GGML_EV_ON(GGML_EV_GRAPH) ? ggml_evlog_now() : 0;   // fork: the CPU compute's setup before its first op (diag, W10 Inkling request 1)
+    const uint64_t ev_g0 = GGML_EV_ON(GGML_EV_GRAPH) ? ggml_evlog_now() : 0;   // fork: the CPU compute's setup before its first op (diag, the 8 GB laptop Inkling request 1)
 
     if (threadpool == NULL) {
         //GGML_PRINT_DEBUG("Threadpool is not specified. Will create a disposable threadpool : n_threads %d\n", n_threads);

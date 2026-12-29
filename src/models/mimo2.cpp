@@ -114,7 +114,7 @@ llama_model_mimo2::graph::graph(const llm_graph_params & params) : llm_graph_con
         const int il = lm_lo;
         GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
         const auto & layer = model.layers[il];
-        // --moe lm-split (user 2026-12-05): the FFN half over the cards by token range (norm, dense FFN or router per range with its copies); the routed
+        // --moe lm-split: the FFN half over the cards by token range (norm, dense FFN or router per range with its copies); the routed
         // experts for all tokens on the layer's home card, where the walk holds the layer
         if (llama_lm_split_fork() && ds_plan(64)) {
             ggml_tensor * h = lm_rows_input_fork(*this, n_embd);
@@ -489,7 +489,7 @@ llama_model_mimo2::graph_mtp::graph_mtp(const llm_graph_params & params)
 
     ggml_tensor * inp_pos     = build_inp_pos();
     // fork: a call with no output rows (a draft's catch-up after a verify: every row output=false) only fills the MTP layer's KV; nothing reads
-    // what follows the attention (the same rule as the Qwen4 MTP graph, 2026-12-07: its catch-up ran the layer's MoE and head on every row)
+    // what follows the attention (the same rule as the Qwen4 MTP graph: its catch-up ran the layer's MoE and head on every row)
     const bool kv_only = cparams.embeddings_nextn_masked && n_outputs == 0;
     ggml_tensor * inp_out_ids = kv_only ? nullptr : build_inp_out_ids();   // an input no node reads asserts in set_input
     if (kv_only) {

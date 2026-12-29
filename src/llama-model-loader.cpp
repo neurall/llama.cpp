@@ -40,8 +40,8 @@ static std::string g_dense_cache_out;   // fork: the dense cache this load write
 #include <sys/mman.h>
 #endif
 
-// fork: the experts the RAM pool owns (--moe rampool, the model past the pin budget) get no file mapping at all (user 2026-11-30 "ram is precious and remove stupid
-// mmap"): their tensors live in reserved address space nothing may read (no RAM, no page cache), the loader reads nothing into it, and the RAM pool and the expert
+// fork: the experts the RAM pool owns (--moe rampool, the model past the pin budget) get no file mapping at all:
+// their tensors live in reserved address space nothing may read (no RAM, no page cache), the loader reads nothing into it, and the RAM pool and the expert
 // cache read them from the file (exps_file_locs). A reader left on such a tensor's data faults at once instead of paging the SSD in. --moe pool-nomap=0: the mapping
 static std::mutex g_noaccess_mu;
 static std::vector<std::pair<uintptr_t, uintptr_t>> g_noaccess;   // [lo, hi) of every no-access buffer
@@ -680,10 +680,10 @@ llama_model_loader::llama_model_loader(
     tensor_buft_overrides = param_tensor_buft_overrides_p;
     if (const char * pb = llama_moe_get_opt("pin-budget")) { pin_budget = (size_t) strtoull(pb, nullptr, 10); }   // fork: bytes that may stay pinned although mmap is on
 #if defined(__linux__)
-    // Freeze guard: 109 and 110 GiB pinned froze a 125 GiB machine (2026-11-02), 101 ran. No budget above RAM - 24 GiB unless --moe pin-force=1 (a test of the boundary itself).
+    // Freeze guard: 109 and 110 GiB pinned froze a 125 GiB machine, 101 ran. No budget above RAM - 24 GiB unless --moe pin-force=1 (a test of the boundary itself).
     if (pin_budget > 0 && !llama_moe_get_opt("pin-force")) {
         const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGE_SIZE);
-        const char * held = llama_moe_get_opt("sim-ram-held");   // --moe sim-ram: the simulated machine's RAM, not PC1's
+        const char * held = llama_moe_get_opt("sim-ram-held");   // --moe sim-ram: the simulated machine's RAM, not the two-card machine's
         const size_t phys = pages > 0 && page > 0 ? (size_t) pages * (size_t) page : 0, total = phys - std::min(phys, held ? (size_t) strtoull(held, nullptr, 10) : 0), keep = (size_t) 24 << 30;
         const char * rpo = llama_moe_get_opt("rampool"), * plo = llama_moe_get_opt("pin-lazy");
         const bool pool_sizes = rpo && atoi(rpo) != 0 && !(plo && atoi(plo) != 0);   // the RAM pool sizes itself from RAM available (pin_plan_fork_guard)
@@ -1746,7 +1746,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             }
         }
 
-        // fork (user 2026-11-16: "pinning memory that will never go to vram is slow and useless"): a table read by rows (GET_ROWS: the token embeddings, Engram,
+        // fork: a table read by rows (GET_ROWS: the token embeddings, Engram,
         // PLE) never reaches a GPU, no backend offloads GET_ROWS; in plain RAM it costs no pin time and no page tables on every card. Pinned stays what is uploaded
         if (op == GGML_OP_GET_ROWS || (flags & TENSOR_READ_LAZY)) {
             auto * bd = ggml_backend_buft_get_device(buft);
@@ -1760,7 +1760,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         // the RAM and the huge-page pool reach, in tensor order, and the rest is mapped (--moe pin-budget=BYTES, set by common_init_from_params)
         auto * buft_dev = ggml_backend_buft_get_device(buft);
         // fork: no card for the layers (CPU only): the CPU's own buffer type takes the same rule, the experts past the budget go to the RAM pool and the dense past it
-        // stream from the file (ggml-cpu.c ws_stage); without this the whole model was one CPU buffer (Ergo 263 GiB refused on 28 GB RAM, 2026-12-06)
+        // stream from the file (ggml-cpu.c ws_stage); without this the whole model was one CPU buffer (Ergo 263 GiB refused on 28 GB RAM)
         const bool cpu_only_layers = [&] {
             if (!buft_list_layer) { return false; }
             for (const auto & c : *buft_list_layer) { auto * d = ggml_backend_buft_get_device(c.second); if (d && ggml_backend_dev_type(d) != GGML_BACKEND_DEVICE_TYPE_CPU) { return false; } }
@@ -1768,7 +1768,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         }();
         auto * cpu_dev0 = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
         // any CPU buffer type (a repack one too: the pool and the stream hand the kernels plain file bytes, so such a weight loses its repack)
-        // or a card without a host buffer (no_host: an iGPU, whose memory is RAM, user 2026-12-06 "no need to pin in igpu"): plain RAM takes the pinned buffer's rule
+        // or a card without a host buffer (no_host: an iGPU, whose memory is RAM): plain RAM takes the pinned buffer's rule
         const bool no_host_list = buft_list_cpu && std::none_of(buft_list_cpu->begin(), buft_list_cpu->end(), [](const auto & c) {
             return c.first && ggml_backend_dev_type(c.first) != GGML_BACKEND_DEVICE_TYPE_CPU && c.second == ggml_backend_dev_host_buffer_type(c.first); });
         const bool cpu_pool = (cpu_only_layers || no_host_list) && cpu_dev0 && buft_dev == cpu_dev0;
@@ -1795,12 +1795,12 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         }
         // fork: no mapping (the RAM pool owns the experts): a weight in host memory past the budget (pinned or plain RAM alike) has no RAM to land in. Without
         // this it was read into plain RAM anyway: Ergo on 8 GB VRAM / 20 GiB commit read 16.4 GiB of spilled dense past a 5 GiB budget and every later
-        // allocation was refused (user 2026-12-05: "rest of dense in ram guaranteed never ssd ... if fitting that is", overflow from SSD). It goes to the
+        // allocation was refused (overflow from SSD). It goes to the
         // no-access space; the scheduler reads it from the file into the card that computes with it (ggml-backend.cpp, "a dense weight streamed from its file").
         // A table read by rows (GET_ROWS) is read by the CPU and stays in RAM.
         // Plain RAM counts against the same budget as the pinned weights (pin_used): dense before experts, the pool gets what is left ("pin-used").
         // fork: --moe dense-vram=MIB: dense weights (every token reads them all) take that much VRAM before the expert pool sizes itself, in tensor order (layer
-        // order). A token reads a VRAM dense byte instead of a drive byte for sure; the pool's last blocks save only their hit rate (W10 Ergo: 6.4 GB of expert
+        // order). A token reads a VRAM dense byte instead of a drive byte for sure; the pool's last blocks save only their hit rate (the 8 GB laptop Ergo: 6.4 GB of expert
         // blocks saved 2.7 GB of drive reads a token). A/B first (-ot rows eb-dv*/ex-dv*), the planner's measured share after.
         const size_t dv_budget = llama_live_opt([]() -> size_t { const char * e = llama_moe_get_opt("dense-vram"); return e ? (size_t) atoll(e) << 20 : (size_t) 0; });
         static size_t dv_used = 0;
@@ -1813,7 +1813,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             }
         }
         // a table with a row per expert (Ergo's ffn_post_exp_norm [n_embd, n_expert]) is read by GET_ROWS of the picked experts whatever op its tensor info names
-        // (MUL): it stays in RAM. Streamed it sat in the no-access space and the CPU's get_rows faulted at the load probe (Ergo 2 x 8 GB / 24 GB RAM, k31ds4 2026-12-06)
+        // (MUL): it stays in RAM. Streamed it sat in the no-access space and the CPU's get_rows faulted at the load probe (Ergo 2 x 8 GB / 24 GB RAM, k31ds4)
         const bool per_expert_table = op != GGML_OP_MUL_MAT && hparams.n_expert > 1 && t_meta->ne[2] <= 1 && t_meta->ne[1] == (int64_t) hparams.n_expert;   // not the router (a matmul on the card)
         if (g_pool_nomap && !budget_counted && !per_expert_table && t_meta->ne[2] <= 1 && op != GGML_OP_GET_ROWS && !(flags & TENSOR_READ_LAZY) && ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) &&
                 buft == ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU))) {
@@ -1823,13 +1823,13 @@ struct ggml_tensor * llama_model_loader::create_tensor(
                 llama_moe_set_opt("pin-used", std::to_string(pin_used).c_str());
             } else {
                 // every dense weight past the budget streams (a small one in RAM made its op a CPU split: r1s_w10 Ergo's walk 28.8 -> 40 ms a token with 432 norms
-                // and biases in RAM). K3.1's ssm_a faulted on this path at the load probe (2026-12-06): open, the stream path must take it (see todo)
+                // and biases in RAM). K3.1's ssm_a faulted on this path at the load probe: open, the stream path must take it (see todo)
                 buft = noaccess_buft();
                 LLAMA_LOG_DEBUG("%s: %s (%zu MiB) past the RAM budget: read from its file when a card computes with it\n", __func__, t_meta->name, ggml_nbytes(t_meta) >> 20);
             }
         }
 
-        // fork: the token embedding past the RAM budget: a decode token reads one row of it (Ergo: 2.1 GiB in RAM for ~7 KB a token, 12-06), so its rows are read
+        // fork: the token embedding past the RAM budget: a decode token reads one row of it (Ergo: 2.1 GiB in RAM for ~7 KB a token), so its rows are read
         // from the file on demand (ggml-cpu GET_ROWS row hook, llama_moe_rows_fork). Only with a separate output weight: a tied one is a matmul over the whole table
         if (g_pool_nomap && op == GGML_OP_GET_ROWS && !(flags & TENSOR_READ_LAZY) && strcmp(ggml_get_name(t_meta), "token_embd.weight") == 0 &&
                 weights_map.find("output.weight") != weights_map.end() && ggml_backend_buft_is_host(buft)) {
@@ -1941,8 +1941,8 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         return nullptr;
     }
     {   // fork: --moe hc-q8=1 (llama-hcq8-fork.h): this BF16 matrix becomes Q8_0 in its device buffer; load_all_data converts the file's bytes
-        const bool hc_on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("hc-q8"); return !e || atoi(e) != 0; });   // on unless --moe hc-q8=0 (2026-11-19)
-        const bool dense_on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("dense-q8"); return !e || atoi(e) != 0; });   // on unless --moe dense-q8=0 (2026-11-29)
+        const bool hc_on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("hc-q8"); return !e || atoi(e) != 0; });   // on unless --moe hc-q8=0
+        const bool dense_on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("dense-q8"); return !e || atoi(e) != 0; });   // on unless --moe dense-q8=0
         static const char * dense_opt = llama_moe_get_opt("dense-type");   // --moe dense-type=q6_k (default), q8_0, q5_k, q4_k, off
         const bool bf16 = t_meta.type == GGML_TYPE_BF16, host = ggml_backend_buft_is_host(buft);
         ggml_type to = GGML_TYPE_COUNT;
@@ -2481,7 +2481,7 @@ bool llama_model_loader::load_all_data(
     // reader at the drive's stored shape (2-4 buffered readers reached 2.4-2.9 GB/s against 1.4 for one on the test laptop). LLAMA_LOAD_THREADS=1 keeps the read inside the tensor.
     struct win_job { int fd; char * dst; size_t beg, len, need; };
     // buffered fd -> (no-buffering fd, file size), for this load only: a program-wide table handed a later file with the same fd number (the draft model's) the
-    // handle of an earlier one, and its weights were read from the wrong file (W10 2026-12-01: 1.5% of draft guesses accepted)
+    // handle of an earlier one, and its weights were read from the wrong file (the 8 GB laptop: 1.5% of draft guesses accepted)
     struct win_fds_t { std::map<int, std::pair<int, size_t>> m; ~win_fds_t() { for (auto & x : m) { if (x.second.first >= 0) { _close(x.second.first); } } } } wdfd;
     std::deque<win_job> wq; std::mutex wmtx; std::condition_variable wcv; std::vector<std::thread> wth; bool wstop = false; std::atomic<bool> wfail{false};
     std::atomic<size_t> wpending{0};
@@ -2525,7 +2525,7 @@ bool llama_model_loader::load_all_data(
     for (struct ggml_tensor * t : tensors) { if (conv_wanted(t)) { conv_list.push_back(t); } }
     llama_dense_cache_writer_fork dcw;   // fork (--moe dense-cache): the converted tensors also go to the cache file, in this order
     // the cache file holds each tensor in the model FILE's shape (the side-file check compares with it): a tensor the model reshapes on load (TENSOR_ALLOW_RESHAPE,
-    // ERNIE 5.5 attn_output_a: file [4096, 8192], model [4096, 1024, 8]) was written in the model's shape and the next start refused the cache, 2026-11-30
+    // ERNIE 5.5 attn_output_a: file [4096, 8192], model [4096, 1024, 8]) was written in the model's shape and the next start refused the cache
     std::vector<ggml_tensor> dc_shape_copy(conv_list.size());
     std::vector<const ggml_tensor *> dc_file_shapes;
     for (size_t i = 0; i < conv_list.size(); ++i) {
@@ -2591,7 +2591,7 @@ bool llama_model_loader::load_all_data(
             if (conv_ahead == cur) { conv_slot ^= 1; } else { conv_load(cur, conv_slot); }
             const ggml_bf16_t * src = conv_buf[conv_slot].get();
             std::unique_ptr<uint8_t[]> q(new uint8_t[n_size]);
-            {   // on every CPU thread, each through its own small F32 buffer: one thread took 37 s for ERNIE 5.5's 16.5 GiB (load 45 -> 82 s, 2026-11-29)
+            {   // on every CPU thread, each through its own small F32 buffer: one thread took 37 s for ERNIE 5.5's 16.5 GiB (load 45 -> 82 s)
                 const int64_t ne0 = cur->ne[0], n_rows = n_el / ne0, step = 32;
                 const size_t  row_size = ggml_row_size(cur->type, ne0);
                 const int64_t n_thr = llama_dense_threads_fork(std::thread::hardware_concurrency(), n_rows);

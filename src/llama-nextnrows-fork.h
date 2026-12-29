@@ -2,8 +2,8 @@
 // fork: the target's h_nextn device rows (an MTP draft's state rows) kept as the tail of each decode call.
 // An MTP draft that keeps only the last R rows of a prompt call (common/speculative.cpp keep_prompt_rows) needs no row for the tokens before them:
 // the buffer holds R rows, the token at batch index i of a call of n_call tokens goes to row i - (n_call - R), the earlier ones to the spare row R
-// (written, never read), and the caller's own rows start at R + 1. R 0: every token at its batch index (n_batch rows), as upstream.
-// 2026-11-28: Qwen3.8 Flash Next MTP, one 3090: 32769 rows of 10240 floats (1280 MiB) at the pool's start took 365 cached experts.
+// (written, never read), and the caller's own rows start at R + 1. R 0: every token at its batch index (n_batch rows), as upstream.:
+// Qwen3.8 Flash Next MTP, one 3090: 32769 rows of 10240 floats (1280 MiB) at the pool's start took 365 cached experts.
 #include <algorithm>
 #include <cstdint>
 

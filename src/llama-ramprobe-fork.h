@@ -8,8 +8,8 @@
 #include <vector>
 
 // one timed read of `buf` by nt threads, GB/s. The clock starts when every thread waits on the barrier (timed from before the threads started, the
-// thread start-up counted as reading: PC1 read 106.7 of 120.2 GB/s at a fixed half of the threads, tests/test-bw-probe-fork.cpp failed the release
-// build rel_sm86, 2026-12-16)
+// thread start-up counted as reading: the two-card machine read 106.7 of 120.2 GB/s at a fixed half of the threads, tests/test-bw-probe-fork.cpp failed the release
+// build rel_sm86)
 static inline double ram_read_pass_fork(const std::vector<uint64_t> & buf, unsigned nt) {
     std::atomic<unsigned> ready{0};
     std::atomic<bool> go{false};
@@ -33,8 +33,8 @@ static inline double ram_read_pass_fork(const std::vector<uint64_t> & buf, unsig
 }
 
 // other work at start (the SSD probe, a model load, the OS) only slows a pass, never speeds it, so the fastest pass is the rate; one more round is
-// worth it while it still raised the best by more than its own passes differ among themselves (user 2026-12-18: "measured pcie ssd or ram bw must
-// be measured properly, it killed us many times"; W10 read 30-44 GB/s in 134 of 2311 starts against a median of 47.5)
+// worth it while it still raised the best by more than its own passes differ among themselves
+// (the 8 GB laptop read 30-44 GB/s in 134 of 2311 starts against a median of 47.5)
 static inline bool ram_probe_settled_fork(double best_before, double best_after, double round_spread) {
     return best_after - best_before <= round_spread;
 }

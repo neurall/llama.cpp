@@ -59,7 +59,7 @@ int main() {
     }
     {   // the RAM pool reader's run limit: one run fills the drive's measured queue (block x in flight), 4..32 MiB; the old limit was one block, so two 0.7 MiB experts never joined
         const size_t K = 1024, M = 1024 * 1024;
-        assert(rr_run_cap(1024 * K, 8) == 8 * M);                                       // W10 Micron: 1024K x 8
+        assert(rr_run_cap(1024 * K, 8) == 8 * M);                                       // the 8 GB laptop Micron: 1024K x 8
         assert(rr_run_cap(256 * K, 32) == 8 * M);                                       // the default shape
         assert(rr_run_cap(256 * K, 2) == 4 * M);                                        // a shallow queue: at least 4 MiB
         assert(rr_run_cap(16 * M, 8) == 32 * M);                                        // the landing limit
@@ -70,7 +70,7 @@ int main() {
         assert(p.size() >= 8);                                                          // 0.7 MiB experts: at least 9 in one 8 MiB read
         assert(rr_pick_next(0, 4, q.data(), q.size(), 64, E, E, 1024 * K).empty());      // old cap (one block): no run
     }
-    {   // holes: experts already in RAM are not queued; the run reads through a hole of at most gap_bytes (W10: a third of Qwen3.8's experts sit in RAM, runs ended at ~3)
+    {   // holes: experts already in RAM are not queued; the run reads through a hole of at most gap_bytes (the 8 GB laptop: a third of Qwen3.8's experts sit in RAM, runs ended at ~3)
         std::vector<rr_cand> q;
         for (long long e : { 5LL, 6LL, 8LL, 9LL, 12LL, 13LL }) { for (int t = 0; t < 3; ++t) { q.push_back({ t, e, true }); } }
         auto p = rr_pick_next(0, 4, q.data(), q.size(), 64, E, E, 32u << 20);
@@ -82,7 +82,7 @@ int main() {
         p = rr_pick_next(0, 4, q.data(), q.size(), 64, E, E, 4 * E + E / 2, 1024 * 1024);
         assert(p.size() == 2);                                                           // the hole's bytes count against the cap: 4, 5, 6, 7 (read through), 8 = 5 E > 4.5 E
     }
-    {   // the hole read through: W10 Micron shape 2026-12-01 (1 MiB at 1.52 GB/s, best 3.03 at 16 MiB): about 1 MiB, not the 16 MiB block
+    {   // the hole read through: the 8 GB laptop Micron shape (1 MiB at 1.52 GB/s, best 3.03 at 16 MiB): about 1 MiB, not the 16 MiB block
         const size_t M = 1u << 20, h = rr_hole_bytes(M, 1.52, 3.03, 16 * M);
         assert(h > M * 95 / 100 && h < M * 105 / 100);
         assert(rr_hole_bytes(M, 3.0, 3.0, 16 * M) == 0);                                 // small requests as fast as big ones: no hole is worth reading
@@ -92,7 +92,7 @@ int main() {
     {   // the pool-0 CPU hook: tensors that already carry a file location need it too (the old rule counted only the moved ones and left the hook off: access violation at sim-ram 3000)
         assert(!rr_cpu_hook_wanted(false, 0, 0, false));   // nothing without host bytes: kernels read their own pointers
         assert(rr_cpu_hook_wanted(false, 5, 0, false));    // moved out of the mapping just now
-        assert(rr_cpu_hook_wanted(false, 0, 72, false));   // the loader left them unmapped already (the W10 case)
+        assert(rr_cpu_hook_wanted(false, 0, 72, false));   // the loader left them unmapped already (the 8 GB laptop case)
         assert(rr_cpu_hook_wanted(false, 0, 0, true));     // --moe pool-nomap=1
         assert(!rr_cpu_hook_wanted(true, 72, 72, true));   // a pool serves them: its own hook
     }

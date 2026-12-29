@@ -1,10 +1,8 @@
 // fork: copy a batch of small tensor parts that lie close together in one allocation as one span (ggml_backend_tensor_get_n / set_n).
-//
 // The KV state of the token-major layout (kv-token-major, kv-tail) is one part per cell, layer and K/V: Inkling 2 Mini's prompt save of 533 cells was 51264 parts
 // of 2 KiB, in the reversed record (kv-tail: cell c in row size-1-c) whose device addresses fall as the host offsets rise, so they form no 2D runs, and it took
-// 97.0 ms (1.12 GB/s, ~1.9 us a part) though the parts tile 533 whole record rows (rel_ernie4-ink24-ev.server.log, 2026-11-30). One copy of the covering span and
+// 97.0 ms (1.12 GB/s, ~1.9 us a part) though the parts tile 533 whole record rows (rel_ernie4-ink24-ev.server.log). One copy of the covering span and
 // a host memcpy of each part move the same bytes in a few large copies.
-//
 // The rule, from a part's cost: one call of its own costs CALL_S (the measured 1.9 us a part above, the bytes' own time included, so it is an upper bound), in a
 // span its bytes and the gap before it cost (gap + size) / BW, the span's copy and the host memcpy each at least BW. A part joins the span before it when
 // gap + size <= CALL_S * BW (CALL_BYTES): the bytes it adds take less time than the call it saves. BW 4 GB/s is the low end of a pageable device-to-host copy

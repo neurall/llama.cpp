@@ -1,11 +1,9 @@
-// Fork: the planner replay test on the live decision code (user 2026-12-15: "replay inputs to planner and estimators as unittest and trigger failure if sudden bad decision per
-// model ... on every change to planner or estimators rerun unittest prior commit"). No GPU, no model.
-//
+// Fork: the planner replay test on the live decision code.
+// No GPU, no model.
 // Fixtures: tests/planner-ppdi/*.ppdi, written by fork tools/planner_fixtures.py from the server logs of rotation runs (--moe pp-check=2: every call
 // size of a known prompt ran once on the planner's pick and once on each option). One line per planner call:
 //   CALL model=M prompt=P tokens=N cells=C ms=path:ms,path:ms,... | PPDI v1 ...
 // ms: the measured time of the call on each option (milliseconds, the fastest of its runs). The PPDI part is every input of the planner's decision.
-//
 // Per call: the record is replayed through the current estimators (pp_up_of) and pp_decide (llama-ppreplay-fork.h).
 //   - Estimators unchanged and the pick differs from the logged one: the record misses an input (logger bug): FAIL.
 //   - The pick moved: its measured time against the logged pick's. Worse by more than 5% of the best option: FAIL. A pick into an option with no
@@ -106,7 +104,7 @@ static int replay_file(const std::string & path, std::map<std::string, model_sum
     return fails;
 }
 
-// Qwen4 35B, 6 GB card, 16 GB of RAM, 3511 tokens (2026-12-27): the stream's first pass took 12.2 s and measured the drives at 0.59 GB/s. It must teach the path at the
+// Qwen4 35B, 6 GB card, 16 GB of RAM, 3511 tokens: the stream's first pass took 12.2 s and measured the drives at 0.59 GB/s. It must teach the path at the
 // estimate of that rate; learned at the old one the next call expected 73 s and ran the prompt chain (33 s expected, 19.5 taken)
 static int slow_drive_counts_once() {
     const double n = 3511, took = 12.2e6, c = 45.74, th0[4] = { 0.0, c, 1.0, 1.0 }, fl[4] = { 64.0 * c, 0.0, 0.0, 0.0 };

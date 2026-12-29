@@ -793,7 +793,7 @@ int main(int argc, char ** argv) {
     ok &= lut_repack_pays(1.0, 100.0, 0.0, 0.0) && lut_repack_pays(50.0, 90e3, 2.0, 1e6) && !lut_repack_pays(1.0, 90e3, 2.0, 1e6) && !lut_repack_pays(10.0, 1e3, 1.0, 1e4)
        && !lut_repack_pays(0.0, 90e3, 0.0, 0.0);
     // a copy only for a measured or forced table variant: the dots (-1) and no pick (-2) keep a dot per row. The old rule gave a matrix without a pick a
-    // copy once one thread's in-cache timing had the tables quicker (MiMo 12k on PC1, 2026-12-21: the unmeasured q2_K + q3_K chains ran tables, decode -7%)
+    // copy once one thread's in-cache timing had the tables quicker (MiMo 12k on the two-card machine: the unmeasured q2_K + q3_K chains ran tables, decode -7%)
     {
         const bool r = !lut_copy_wanted(-2) && !lut_copy_wanted(LUT_PICK_DOTS) && lut_copy_wanted(0) && lut_copy_wanted(LUT_N_VAR - 1);
         if (!r) { printf("lut_copy_wanted: FAILED\n"); }
@@ -808,7 +808,7 @@ int main(int argc, char ** argv) {
         if (!ok) { printf("lut_copy_fits: FAILED\n"); }
     }
     // a matrix's kernel is decided at its first use and kept: a missing copy is made then (others wait), a refused one stays on the dots for good, even
-    // when room appears later (the W10 Inkling 12k request 1 / request 2 difference came from copies landing between requests)
+    // when room appears later (the 8 GB laptop Inkling 12k request 1 / request 2 difference came from copies landing between requests)
     {
         const bool r = lut_first_use_of(true, false, false, false) == LUT_USE_COPY && lut_first_use_of(false, true, false, true) == LUT_USE_WAIT
                     && lut_first_use_of(false, false, false, true) == LUT_USE_MAKE && lut_first_use_of(false, false, false, false) == LUT_USE_DOTS_FOR_GOOD
@@ -836,7 +836,7 @@ int main(int argc, char ** argv) {
         };
         const double K = 448.0 * 16 / (20.0 * 10);   // 14336 x 4096 against 640 x 2560: batches x blocks
         const pick_case cs[] = {
-            // W10 Zen 4 8945HS, one pinned core, 640 x 2560 in cache (kernel-w10-sweep-zen4-2026-12-18.txt)
+            // the 8 GB laptop Zen 4 8945HS, one pinned core, 640 x 2560 in cache (kernel-w10-sweep-zen4-2026-12-18.txt)
             { "zen4 iq1_s 640x2560",   { 15.63, 16.88, 16.26, 17.48, 23.06, 24.95 }, 91.01,  { 15.63, 16.88, 16.26, 17.48, 23.06, 24.95 }, 91.01, 0, 0, 1, 16, 47.5, 18.12 },
             { "zen4 iq1_m 640x2560",   { 27.59, 29.14, 28.59, 28.93, 31.50, 31.93 }, 81.81,  { 27.59, 29.14, 28.59, 28.93, 31.50, 31.93 }, 81.81, 0, 0, 1, 16, 47.5, 30.99 },
             { "zen4 iq3_s 640x2560",   { 34.96, 40.64, 34.50, 36.89, 35.52, 40.70 }, 111.70, { 34.96, 40.64, 34.50, 36.89, 35.52, 40.70 }, 111.70, 0, 0, 1, 16, 47.5, 40.86 },
@@ -858,7 +858,7 @@ int main(int argc, char ** argv) {
               448.0 * 16 * 4288, 14336.0 * 16 * 136, 1, 16, 47.5, 0 },
             { "zen4 q2_K 14336x4096",  { 4956.06, 3774.11, 4409.54, 3840.56, 3620.47, 0 }, 1141.09, { 38.00 * K, 38.52 * K, 37.37 * K, 38.78 * K, 42.07 * K, 0 }, 28.46 * K,
               448.0 * 16 * 4672, 14336.0 * 16 * 84, 1, 16, 47.5, 0 },
-            // PC1 Zen 2, one thread, 640 x 2560 in cache (kernel-gains.md: the wired variant and the pool dot)
+            // the two-card machine Zen 2, one thread, 640 x 2560 in cache (kernel-gains.md: the wired variant and the pool dot)
             { "zen2 iq1_s 640x2560",   { 29.3, 0, 0, 0, 0, 0 }, 130.5, { 29.3, 0, 0, 0, 0, 0 }, 130.5, 0, 0, 1, 10, 110, 0 },
             { "zen2 iq3_s 640x2560",   { 62.9, 0, 55.0, 0, 0, 0 }, 129.8, { 62.9, 0, 55.0, 0, 0, 0 }, 129.8, 0, 0, 1, 10, 110, 0 },
             { "zen2 q3_K 640x2560",    { 53.9, 0, 52.3, 0, 69.1, 0 }, 62.4, { 53.9, 0, 52.3, 0, 69.1, 0 }, 62.4, 0, 0, 1, 10, 110, 53.6 },
@@ -869,19 +869,19 @@ int main(int argc, char ** argv) {
             { "zen2 iq1_m 640x2560",   { 0, 38.1, 0, 43.4, 0, 44.5 }, 103.6, { 0, 38.1, 0, 43.4, 0, 44.5 }, 103.6, 0, 0, 1, 10, 110, 38.5 },
             { "zen2 q2_K 640x2560",    { 61.2, 0, 0, 0, 0, 0 }, 39.8, { 61.2, 0, 0, 0, 0, 0 }, 39.8, 0, 0, 1, 10, 110, 0 },
             { "zen2 iq4_xs 640x2560",  { 74.7, 0, 0, 0, 0, 0 }, 68.6, { 74.7, 0, 0, 0, 0, 0 }, 68.6, 0, 0, 1, 10, 110, 0 },
-            // PC1, OLMoE --cpu-moe, 32 pool threads, a layer = 8 experts x (up, gate) of 1024 x 2048 from RAM at 110 GB/s (measured, 32 threads): the model runs measured the tables
+            // the two-card machine, OLMoE --cpu-moe, 32 pool threads, a layer = 8 experts x (up, gate) of 1024 x 2048 from RAM at 110 GB/s (measured, 32 threads): the model runs measured the tables
             // 10-15% slower in o/s (measured columns: o/s turned into relative time, dots = 1). Compute terms: the Zen 2 in-cache times x 16 matrices x 256 / 200
             { "zen2 olmoe iq2_xs all threads",  { 250.0 / 215, 0, 0, 0, 0, 0 }, 1.0, { 72.5 * 20.48, 0, 0, 0, 0, 0 }, 99.4 * 20.48,  16.0 * 256 * 4416, 16.0 * 1024 * 8 * 74,  32, 10, 110, 0 },
             { "zen2 olmoe iq2_s all threads",   { 258.0 / 208, 0, 0, 0, 0, 0 }, 1.0, { 73.7 * 20.48, 0, 0, 0, 0, 0 }, 100.2 * 20.48, 16.0 * 256 * 4416, 16.0 * 1024 * 8 * 82,  32, 10, 110, 0 },
             { "zen2 olmoe iq3_xxs all threads", { 0, 0, 0, 236.0 / 198, 0, 0 }, 1.0, { 0, 0, 0, 65.9 * 20.48, 0, 0 }, 145.5 * 20.48, 16.0 * 256 * 4288, 16.0 * 1024 * 8 * 98,  32, 10, 110, 0 },
             { "zen2 olmoe iq3_s all threads",   { 0, 0, 234.0 / 206, 0, 0, 0 }, 1.0, { 0, 0, 55.0 * 20.48, 0, 0, 0 }, 129.8 * 20.48, 16.0 * 256 * 4288, 16.0 * 1024 * 8 * 110, 32, 10, 110, 0 },
-            // PC1 2026-12-18, OLMoE iq3_s --cpu-moe start, the pool's own timing (log lines "kernel pick: ... measured us a call", 32 threads, other experts
+            // the two-card machine, OLMoE iq3_s --cpu-moe start, the pool's own timing (log lines "kernel pick: ... measured us a call", 32 threads, other experts
             // every run): compute = the log's one-thread in-cache times x matrices (dots 185.8, t2 55.1 us a matrix, table build 4.9 us), 16.8 GB/s a thread
             { "pc1 pool iq3_s 8 picks", { 268.9, 264.7, 229.4, 238.9, 252.2, 254.5 }, 195.1, { 0, 0, 55.1 * 16, 0, 0, 0 }, 185.8 * 16, 16.0 * 256 * 4288, 16.0 * 1024 * 8 * 110, 32, 16.8, 110, 0 },
             { "pc1 pool iq3_s 4 picks", { 146.9, 141.5, 123.6, 129.8, 143.0, 138.5 }, 100.9, { 0, 0, 55.1 * 8, 0, 0, 0 },  185.8 * 8,  8.0 * 256 * 4288,  8.0 * 1024 * 8 * 110,  32, 16.8, 110, 0 },
             { "pc1 pool iq3_s 2 picks", { 88.2, 77.6, 79.0, 79.8, 111.3, 108.2 }, 52.8,     { 0, 0, 55.1 * 4, 0, 0, 0 },  185.8 * 4,  4.0 * 256 * 4288,  4.0 * 1024 * 8 * 110,  32, 16.8, 110, 0 },
             { "pc1 pool iq3_s 1 pick",  { 58.5, 57.9, 74.4, 73.6, 85.1, 98.2 }, 33.7,       { 0, 0, 55.1 * 2, 0, 0, 0 },  185.8 * 2,  2.0 * 256 * 4288,  2.0 * 1024 * 8 * 110,  32, 16.8, 110, 0 },
-            // the same layer on a dual-channel machine (8 threads, 47.5 GB/s: the median of 1095 "machine: RAM read" lines of W10 server logs, p10-p90 44.7-48.4): the bigger copy costs more there, the dots stay
+            // the same layer on a dual-channel machine (8 threads, 47.5 GB/s: the median of 1095 "machine: RAM read" lines of the 8 GB laptop server logs, p10-p90 44.7-48.4): the bigger copy costs more there, the dots stay
             { "consumer olmoe iq3_s 8 threads", { 0, 0, 2.0, 0, 0, 0 }, 1.0, { 0, 0, 55.0 * 20.48, 0, 0, 0 }, 129.8 * 20.48, 16.0 * 256 * 4288, 16.0 * 1024 * 8 * 110, 8, 16, 47.5, 0 },
         };
         for (const pick_case & c : cs) {
@@ -894,7 +894,7 @@ int main(int argc, char ** argv) {
             if (!side || !var) { printf("kernel pick estimate FAILED: %s: measured %s, estimated %s\n", c.name, lut_var_name(want), lut_var_name(got)); }
             ok &= side && var;
         }
-        {   // KNOWN MISSES of the estimate (printed, not asserted, until the model is fixed): PC1 2026-12-18, OLMoE iq1_s --cpu-moe start, the pool's own
+        {   // KNOWN MISSES of the estimate (printed, not asserted, until the model is fixed): the two-card machine, OLMoE iq1_s --cpu-moe start, the pool's own
             // timing, 32 threads, 117.6 GB/s all threads, 16.2 a thread; one thread in cache: dots 111.1, tables 26.2 us a matrix, table build 1.5 us.
             // Measured: the tables win at every pick count (8 picks: t4pf 72.1 us against dots 93.2); the estimate says dots (tables 92.6, dots 55.7):
             // the dots run at 0.6 of compute / threads in the pool and the copy's bytes cost less than bytes / rate here
@@ -919,7 +919,7 @@ int main(int argc, char ** argv) {
             double r5[5] = { 5, 4, 3, 2, 1 };
             lut_runs_range(r5, 5, &lo, &med, &hi);
             ok &= lo == 2 && med == 3 && hi == 4;
-            // dots 40.5..41.2; t2pf 40.1..40.9 (medians 40.5 against 40.8, PC1 OLMoE iq1_m: ranges touch, dots), t1 30..35 (clear), t4 28..41 (lowest median, range touches: not it)
+            // dots 40.5..41.2; t2pf 40.1..40.9 (medians 40.5 against 40.8, the two-card machine OLMoE iq1_m: ranges touch, dots), t1 30..35 (clear), t4 28..41 (lowest median, range touches: not it)
             double l[LUT_N_KERN] = { 40.5, 30, 0, 0, 40.1, 28 }, m[LUT_N_KERN] = { 40.8, 33, 0, 0, 40.5, 29 }, h[LUT_N_KERN] = { 41.2, 35, 0, 0, 40.9, 41 };
             ok &= lut_pick_margin(l, m, h) == 0;
             m[1] = 0;   // t1 not measured: nothing clears the dots
@@ -928,7 +928,7 @@ int main(int argc, char ** argv) {
             ok &= lut_pick_margin(l, m, h) == 1;
             const double in[LUT_N_KERN] = { 41.0, 34, 23 }, drift[LUT_N_KERN] = { 41.0, 34, 25 }, other[LUT_N_KERN] = { 41.0, 99, 23 };   // l / h as earlier extremes; variant 1 (t1pf) the quickest
             ok &= lut_pick_settled(1, 1, l, h, in, 1) && !lut_pick_settled(0, 1, l, h, in, 1) && !lut_pick_settled(1, 1, l, h, drift, 1) && lut_pick_settled(1, 1, l, h, other, 1);
-            {   // thread counts: PC1 (32 workers, 4 GB/s a thread, 128 all: 32 fills RAM), W10 (8 workers, 23 and 50: 3), duplicates and 1 worker
+            {   // thread counts: the two-card machine (32 workers, 4 GB/s a thread, 128 all: 32 fills RAM), the 8 GB laptop (8 workers, 23 and 50: 3), duplicates and 1 worker
                 int c[4], n = lut_thread_candidates(32, 4.0, 128.0, c);
                 ok &= n == 3 && c[0] == 32 && c[1] == 16 && c[2] == 8;
                 n = lut_thread_candidates(8, 23.0, 50.0, c);

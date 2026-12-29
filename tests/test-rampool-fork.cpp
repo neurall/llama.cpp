@@ -108,7 +108,7 @@ static size_t rows_call(const void * key, size_t rs, std::vector<int32_t> rows, 
     return nh;
 }
 
-// the fill's thread count from its windows (rp_tune_step): Kimi K3.1's drive on PC1, 2026-11-20, as a rate by threads that keeps rising past the probe's pick:
+// the fill's thread count from its windows (rp_tune_step): Kimi K3.1's drive on the two-card machine, as a rate by threads that keeps rising past the probe's pick:
 // 4 threads 4.58 GB/s (the dev fill), 16 threads 5.34 (b15843's fill), flat after that
 static double k3_fill_gbs(int n) { return n <= 4 ? 4.58 : n <= 8 ? 5.05 : n <= 16 ? 5.34 : 5.36; }
 static void test_tune() {
@@ -126,7 +126,7 @@ static void test_tune() {
     CHECK(c.settled && c.n == 64);
 }
 
-// the pool's start and grows against the RAM a request needed beside it (rp_start_pick, rp_grow_cap, rp_need_now): Kimi K3.1 on PC1, 2026-11-20 (b16041 gainers)
+// the pool's start and grows against the RAM a request needed beside it (rp_start_pick, rp_grow_cap, rp_need_now): Kimi K3.1 on the two-card machine (b16041 gainers)
 static size_t gib(double g) { return (size_t) (g * 1073741824.0); }
 static bool near(size_t a, double g) { const double d = (double) a / 1073741824.0 - g; return d > -0.01 && d < 0.01; }
 static void test_start() {
@@ -146,7 +146,7 @@ static void test_start() {
     CHECK(near(rp_start_pick(r), 217.0));
     r.kept = gib(250.0);  // less RAM available than the room to keep: the equation, as before
     CHECK(near(rp_start_pick(r), 217.0));
-    // GLM 5.3 3.5-bit on PC1, 2026-11-27: budget 211.3 GiB, 108.1 GiB really available (128 GiB of 1 GiB pages reserved beside it). The start took the budget,
+    // GLM 5.3 3.5-bit on the two-card machine: budget 211.3 GiB, 108.1 GiB really available (128 GiB of 1 GiB pages reserved beside it). The start took the budget,
     // the first two size classes took 104 GiB and the third got 0 of 5472 blocks: the request failed. The start is capped at what is available less the floor,
     // so ggml_rampool_open_fork's share shrinks every class alike
     rp_size_rule g { gib(211.3), gib(108.1), 0, 0, gib(5.16) };
@@ -161,26 +161,26 @@ static void test_start() {
     CHECK(near(rp_grow_cap(gib(9.0), gib(241.7), gib(217.0), gib(13.27), gib(5.16)), 241.7 - 13.27 - 5.16 - 217.0));
     CHECK(rp_grow_cap(gib(2.0), gib(241.7), gib(230.0), 0, gib(5.16)) == gib(2.0));
 
-    // W10 Qwen3.8 2026-11-29: a 0.08 GiB ask took a 1.00 GiB chunk (lowest pressure); the smallest last chunk that covers the ask goes instead
+    // the 8 GB laptop Qwen3.8: a 0.08 GiB ask took a 1.00 GiB chunk (lowest pressure); the smallest last chunk that covers the ask goes instead
     std::vector<std::pair<size_t, double>> c { { gib(1.00), 0.1 }, { gib(0.17), 0.5 }, { gib(0.83), 0.3 }, { 0, 0.0 } };
     CHECK(rp_pick_shrink(c, gib(0.08)) == 1);
     CHECK(rp_pick_shrink(c, gib(0.36)) == 2);
     CHECK(rp_pick_shrink(c, gib(1.50)) == 0);   // none covers: the lowest pressure, as before
     CHECK(rp_pick_shrink({ { 0, 0.0 } }, gib(1.0)) == -1);
-    // the grow takes back the loan of the prompt passes while RAM is free now, past the cap that kept the prompt's peak free (W10: 10.3 -> 6.0 GiB, never back)
+    // the grow takes back the loan of the prompt passes while RAM is free now, past the cap that kept the prompt's peak free (the 8 GB laptop: 10.3 -> 6.0 GiB, never back)
     CHECK(rp_grow_with_loan(0, gib(2.0), gib(4.1), gib(9.0), gib(4.0)) == gib(2.0));
     CHECK(rp_grow_with_loan(0, gib(8.0), gib(4.1), gib(20.0), gib(4.0)) == gib(4.1));
     CHECK(rp_grow_with_loan(0, gib(8.0), gib(4.1), gib(5.0), gib(4.0)) == gib(0.5));   // half of what is free above the floor
     CHECK(rp_grow_with_loan(gib(1.0), gib(8.0), 0, gib(20.0), gib(4.0)) == gib(1.0));   // no loan: the cap's own
-    // the need beside the pool counts the loan as pool (W10: pool 11.0 GiB lent 4.1 to a pass, RAM at its lowest 0.5 of 16.2 available at the start)
+    // the need beside the pool counts the loan as pool (the 8 GB laptop: pool 11.0 GiB lent 4.1 to a pass, RAM at its lowest 0.5 of 16.2 available at the start)
     CHECK(near(rp_need_now(gib(16.2), gib(11.0 - 4.1) + gib(4.1), gib(0.5)), 4.7));
-    // W10 Inkling 12k (2026-11-29): five passes took the pool 4.4 -> 1.0 GiB. With the passes' host buffer released at decode start the whole loan comes back,
+    // the 8 GB laptop Inkling 12k: five passes took the pool 4.4 -> 1.0 GiB. With the passes' host buffer released at decode start the whole loan comes back,
     // where the grow's rule (half above the 4 GiB grow floor) gave a part of it, and only after the request
     CHECK(rp_repay_bytes(gib(3.4), gib(6.0), gib(0.1)) == gib(3.4));
     CHECK(rp_grow_with_loan(0, SIZE_MAX, gib(3.4), gib(6.0), gib(4.0)) == gib(1.0));
     CHECK(near(rp_repay_bytes(gib(3.4), gib(2.0), gib(0.5)), 1.5));   // less RAM came back than was lent: what is above the floor and the decode buffer
     CHECK(rp_repay_bytes(gib(3.4), gib(0.3), gib(0.5)) == 0);
-    // request start (rp_begin_ask): K3.1 32k on PC1, 2026-12-07: 9.6 GiB free after the fill, 3.6 at the first request (the context's buffers took 6.0),
+    // request start (rp_begin_ask): K3.1 32k on the two-card machine: 9.6 GiB free after the fill, 3.6 at the first request (the context's buffers took 6.0),
     // the prompt took 3 GiB more and the guard killed the server at 0.7. The start now gives back floor + 6.0 - 3.6 = 6.2 GiB
     CHECK(near(rp_begin_grow(false, 0, gib(9.6), gib(3.6)), 6.0));
     CHECK(near(rp_begin_ask(gib(3.6), gib(3.77), rp_begin_grow(false, 0, gib(9.6), gib(3.6))), 6.17));
@@ -239,7 +239,7 @@ static void test_repay_classes(int fd) {
 }
 
 // a repay at a request's start whose first call runs prompt passes: the chunks come back empty (no refill reads), so the pass's borrow right after takes
-// them back whole. With the refill queued, every block of the repaid chunks was RP_READING and the borrow got 0 (W10 Qwen3.8 14k 2026-12-15: 0.00 of 0.21
+// them back whole. With the refill queued, every block of the repaid chunks was RP_READING and the borrow got 0 (the 8 GB laptop Qwen3.8 14k: 0.00 of 0.21
 // GiB, the pass cut from 3776 to 32 tokens, 12 i/s against 194)
 static void test_repay_then_borrow(int fd) {
     static int ka = 0;
@@ -260,7 +260,7 @@ static void test_repay_then_borrow(int fd) {
 
 // bug-log 48: a repay asked for exactly the RAM room (rp_repay_bytes: the RAM over the floor) while the allocator refuses what passes the room. The chunk is its
 // blocks plus one pad block: the first ask was refused, and the refusal ended the whole repay (0.00 GiB added of 0.53 asked, rg8g-qwen4-12k request 2)
-// A stream upload the admission declines takes no RAM block, so the residents a pass needs later stay (Kimi K3.1 4k edit, 2026-12-22: 130 GB read twice);
+// A stream upload the admission declines takes no RAM block, so the residents a pass needs later stay (Kimi K3.1 4k edit: 130 GB read twice);
 // a CPU demand still takes one: its kernel reads the bytes from the pool
 extern "C" void ggml_rampool_need_up_fork(const void * const * keys, int nk, const int32_t * ids, int n);
 extern "C" void ggml_rampool_admit_fork(bool (*admit)(const void * key, int64_t e, double victim, void * ud));
@@ -546,7 +546,7 @@ int main() {
     for (size_t i = 0; i < 32; ++i) { CHECK(holds_own_bytes(out[i])); }
     for (size_t i = 32; i < out.size(); ++i) { CHECK(tab(out[i]) == nullptr); }   // nothing hotter was left out, nothing else came
 
-    // one tier per expert (user 2026-12-04): an element a card took gives its block back once no graph can read it; the next miss takes that block, evicting nothing
+    // one tier per expert: an element a card took gives its block back once no graph can read it; the next miss takes that block, evicting nothing
     {
         const int64_t up = out[0];
         need(up, up + 1);   // this graph asked for it: the block stays while it may be read
@@ -562,7 +562,7 @@ int main() {
         ggml_rampool_free_fork(K(0), TN);
     }
 
-    // the card gives an element back while its free still waits for the graphs reading it: the free is cancelled, RAM keeps it (W10 Inkling 2026-12-18: the
+    // the card gives an element back while its free still waits for the graphs reading it: the free is cancelled, RAM keeps it (the 8 GB laptop Inkling: the
     // give-back saw "in RAM already", the deferred free ran after it, and the element was nowhere: 84 slices read from the drive again in request 2)
     {
         const int64_t x = out[4];

@@ -3630,9 +3630,9 @@ void ggml_vec_dot_iq2_s_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const vo
 }
 
 #if !defined(GGML_IQ3_NO_FAST_AVX2)
-// Akido 2026-10-13: faster AVX2 dot products for IQ3_S / IQ3_XXS. On by default since 2026-10-16: bit-identical to the previous implementation on random
+// Akido: faster AVX2 dot products for IQ3_S / IQ3_XXS. On by default now: bit-identical to the previous implementation on random
 // weights (same dot products to the last digit, checksum and error against a double-precision reference equal), IQ3_S 40.0 -> 29.4 ns per 256-weight block
-// (-27%), IQ3_XXS level (26.0 -> 25.7). -DGGML_IQ3_NO_FAST_AVX2 builds the previous implementation. History: it was switched off on 2026-10-15 after a segfault
+// (-27%), IQ3_XXS level (26.0 -> 25.7). -DGGML_IQ3_NO_FAST_AVX2 builds the previous implementation. History: it was switched off after a segfault
 // on Qwen3.8-Flash-Next IQ3_S that the micro test (fork/tests/iq3dot.cpp) does not reproduce; the model run decides.
 static void ggml_vec_dot_iq3_xxs_q8_K_fast(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     assert(n % QK_K == 0);
@@ -3962,9 +3962,9 @@ void ggml_vec_dot_iq3_xxs_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const 
 }
 
 #if !defined(GGML_IQ3_NO_FAST_AVX2)
-// Akido 2026-10-13: faster AVX2 dot products for IQ3_S / IQ3_XXS. On by default since 2026-10-16: bit-identical to the previous implementation on random
+// Akido: faster AVX2 dot products for IQ3_S / IQ3_XXS. On by default now: bit-identical to the previous implementation on random
 // weights (same dot products to the last digit, checksum and error against a double-precision reference equal), IQ3_S 40.0 -> 29.4 ns per 256-weight block
-// (-27%), IQ3_XXS level (26.0 -> 25.7). -DGGML_IQ3_NO_FAST_AVX2 builds the previous implementation. History: it was switched off on 2026-10-15 after a segfault
+// (-27%), IQ3_XXS level (26.0 -> 25.7). -DGGML_IQ3_NO_FAST_AVX2 builds the previous implementation. History: it was switched off after a segfault
 // on Qwen3.8-Flash-Next IQ3_S that the micro test (fork/tests/iq3dot.cpp) does not reproduce; the model run decides.
 static void ggml_vec_dot_iq3_s_q8_K_fast(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     assert(n % QK_K == 0);

@@ -1,14 +1,12 @@
-// The prompt planner's estimators replayed on the planner's own trace (user 2026-12-14: log every estimator's advice as the prompt grows, replay the
+// The prompt planner's estimators replayed on the planner's own trace (log every estimator's advice as the prompt grows, replay the
 // saved traces, find which estimators were wrong and why, fix them, repeat). Each "moe-cache: PPTRACE pass" line of a server log holds a pass's size, its
 // middle cell, the path it ran on, what it took and the call's estimator inputs (src/llama-moecache-fork.cpp, pp_trace_pass). This rebuilds pp_metrics from
 // them and runs the CURRENT src/llama-estimate-fork.h on every pass: after a change to an estimator, the same logs show whether it now meets the measured
 // times, with no GPU run.
-//
 //   test-estimate-replay-fork LOG [LOG ...]    one row per pass: cells, tokens, path ran, measured ms, each path's full-pass estimate, est / measured of the path ran
 //                                              and per path ran a summary: passes, median and worst est / measured, by cell range
 //   test-estimate-replay-fork --blame LOG ...    per pass with measured parts: is the estimate of the path that ran wrong because of its inputs (data) or its
-//                                              formula (math)? (user 2026-12-14: "workflows that identify bad planner choice and then bisect if data fed to
-//                                              estimators or estimator math was wrong")
+//                                              formula (math)?
 // Without arguments: the built-in checks below (the parser and one estimator case), so the test runs in the suite.
 #undef NDEBUG   // a release build keeps the asserts
 #include "../src/llama-estimate-fork.h"

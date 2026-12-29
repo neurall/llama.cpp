@@ -1,5 +1,5 @@
-// fork: the pool heap (user 2026-12-05: "make all allocs even small ones grow from mini heap ... by eating from pool start", "redir to pool heap phalloc
-// and phfree and phcalloc"). One contiguous range at the start of the pool's reserved address space: [base, top) carved, [top, lim) granted and unused.
+// fork: the pool heap.
+// One contiguous range at the start of the pool's reserved address space: [base, top) carved, [top, lim) granted and unused.
 // Boundary tags: a 16-byte head before each block's user bytes (size | in use | previous in use), a free block keeps its size at its end and sits in a bin.
 // Growth asks the grow callback for more bytes at lim (before the pool: fresh pages; after: the pool's lowest blocks, their experts moved or dropped).
 // Not thread-safe by itself: the caller holds the lock (ggml-malloc-track-fork.cpp).

@@ -1,5 +1,5 @@
 // Unit test of CUDA's room before anything can load a kernel (src/llama-room-fork.h room_lo_before_plan). No GPU, no model.
-// The numbers are CUDA0's of the Hy4 start that failed on 2026-11-26 (release b16903, RTX 3090): blocks of 2.43 MiB, a tail area of 132 blocks (every
+// The numbers are CUDA0's of the Hy4 start that failed (release b16903, RTX 3090): blocks of 2.43 MiB, a tail area of 132 blocks (every
 // kernel of the build, 202 MiB, measured by the probe processes, plus the page tables of the pins still to come, 117 MiB), 4 MiB free beside the pool.
 // The order that failed: CUDA's room from the start held the pins' share only (49 blocks), and the first call's scratch plan (the 2-token warmup's flash
 // attention) ran before the lend grew the room: it loaded its kernel with what the pins left and aborted, out of memory. The rule: the whole tail area is
@@ -53,7 +53,7 @@ int main() {
     check(lo_of(vol_lo, false, room_max / 2) == vol_lo, "a larger room than asked stays (the room only grows here)");
     check(lo_of(tail_real, false, 0) == tail_real, "no room on the card (no VMM, --moe room=0): nothing changes");
 
-    {   // Recorded graphs on a card whose cache is full (ERNIE 5.5 on 8 GB, 2026-12-24), in the call order of its server log: two warmup calls at the start
+    {   // Recorded graphs on a card whose cache is full (ERNIE 5.5 on 8 GB), in the call order of its server log: two warmup calls at the start
         // (each a graph of its own, the cache full), the prompt (its graphs warm too; its lend's blocks are free, so no give-back is wanted), then the answer's
         // tokens with the cache full again, one every 0.3 s. The answer's graph warms at its first run and asks for its recording at every run after that; a
         // give-back leaves 63 MiB free, under the 64 the recording rule keeps; a recording takes 65 MiB. Returns the first call that replays a recording

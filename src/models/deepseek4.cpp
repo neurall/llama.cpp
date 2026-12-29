@@ -844,7 +844,7 @@ void llama_model_deepseek4::graph::build_window_write(llm_graph_input_dsv4_raw *
 // fork: the queries of a long pass attend in blocks, each over the cells its window can reach (llama_kv_block_runs_fork) and all compressed rows; the cells cut
 // are masked for every query of the block, so the scores are unchanged. Whole, every query read every cell the pass wrote: ERNIE 5.5 Flash, a prompt of 12560
 // tokens in one pass, 37 layers with a window of 128: 11.0 s of attention and dense layers on one RTX 3090 and 30.1 s on a second one at 100 W, against
-// 3.7 and 8.9 s for half as many tokens (2026-12-25). A block makes its own q and output, so a pass holds one block of them and not [n_embd_head * n_head]
+// 3.7 and 8.9 s for half as many tokens. A block makes its own q and output, so a pass holds one block of them and not [n_embd_head * n_head]
 // floats a token (2 GiB each at 16384 tokens). --moe window-blocks=0: whole, as before
 ggml_tensor * llama_model_deepseek4::graph::build_window_attention(
         llm_graph_input_dsv4_raw * inp_attn,
@@ -1567,7 +1567,7 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
     // fork: the layer inputs a draft reads (DSpark: layers 37-39), of only the pass's last rows when the draft sees no more than those
     // (llama_set_embeddings_layer_inp_last: its sliding window, 129 positions). The mean is taken of those rows alone, so a prompt pass of 16384 tokens holds
     // 3 x 129 rows (8 MiB) for the draft instead of 3 x 16384 (960 MiB of VRAM, kept to the end of the graph; it no longer fit beside the pool when the
-    // draft switched them on after the pool was sized, 2026-10-28)
+    // draft switched them on after the pool was sized)
     auto layer_inp = [&](ggml_tensor * x) {
         const int64_t last = cparams.embeddings_layer_inp_last;
         if (last > 0 && x->ne[2] > last) {
@@ -1581,7 +1581,7 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
     // caches are made in one piece on the layer's own card, from products every range makes on its card. Per layer every card runs, for its token range and with
     // its own copy of the dense weights: the hyper-connection mix, the norm, the queries with their attention and its output matrices (over the cells its
     // tokens see and the compressed rows, copied from the layer's card: build_attention_ranges), the hyper-connection merge, the router and the shared expert.
-    // The routed experts are shared by id range (build_moe_ffn in range mode). Until 2026-12-25 the whole attention block ran on the layer's card
+    // The routed experts are shared by id range (build_moe_ffn in range mode). Earlier the whole attention block ran on the layer's card
     // (--moe attn-ranges=0) and the other card waited for it.
     bool ds_done = false;
     {

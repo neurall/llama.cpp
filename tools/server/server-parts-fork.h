@@ -1,5 +1,5 @@
 // fork: a stored prompt as parts by token position. Prompts with the same start hold the same parts, so a system prompt many users share is in RAM once.
-// What goes first when RAM is needed (user 2026-12-29: "lowest temp with system prompt surviving longest so token pos is temp"): the part whose last use is
+// What goes first when RAM is needed: the part whose last use is
 // oldest, at equal age the one at the later position, and always from a prompt's end, so what stays is a start that can be used.
 #pragma once
 

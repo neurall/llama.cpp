@@ -5,8 +5,8 @@
 // Draft k is offered when it raises the expected tokens per ms: with E = the tokens the round is expected to commit so far (1 + the joint
 // chances of the drafts offered) and c = the joint chance through draft k:  (E + c) / t[k + 1] > E / t[k].
 // A fixed depth offers a weak draft as readily as a sure one, and a fixed chance threshold ignores what an extra row costs on this machine.
-// No backend code: the rule runs on the host for any device. Only what is offered changes, the target checks every draft as before.
-// 2026-11-28: Qwen3.8 Flash Next, MTP draft, one 3090: fixed depth 1 accepted 84-87%, depth 2 lost to depth 1 (43.6 vs 51.1 o/s).
+// No backend code: the rule runs on the host for any device. Only what is offered changes, the target checks every draft as before.:
+// Qwen3.8 Flash Next, MTP draft, one 3090: fixed depth 1 accepted 84-87%, depth 2 lost to depth 1 (43.6 vs 51.1 o/s).
 #include <cmath>
 #include <cstddef>
 

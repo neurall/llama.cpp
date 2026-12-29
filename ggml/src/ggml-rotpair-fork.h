@@ -45,7 +45,7 @@ static inline bool ggml_rot_is_shape(const ggml_tensor * t) {
 }
 
 // a scheduler's input copy -> the tensor it copies (the scheduler puts its copies into the nodes' sources: a row rotated on one card and copied to the
-// card of its cache write is a leaf there; MiMo after kv-fit's conversion, 2026-12-19)
+// card of its cache write is a leaf there; MiMo after kv-fit's conversion)
 typedef std::unordered_map<const ggml_tensor *, const ggml_tensor *> ggml_rot_copies;
 
 // back through shape ops and scheduler copies; with n_mm, also through plain matmuls (via src[1], counted)

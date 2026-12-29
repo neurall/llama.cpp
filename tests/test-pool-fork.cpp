@@ -1,18 +1,16 @@
 // Unit tests of the expert pool buffer (the fork's block pool, compute-alias lend, KV zone and range map). No GPU, no model: the rules live in two header-only
 // files the engine itself includes (src/llama-poolalloc-fork.h, src/llama-kvzone-fork.h), so these tests run the engine's own code, never a copy of it.
-//
 // Every fixed bug gets a check that fails if it comes back (fork/docs/bug-log.md entry in brackets):
 //   [#3, #6]  pad rows: the zone and the pass cap count the cells rounded up to the attention pad       -> test_regress_padded_rows
 //   [#4]      lend potential counts the cells of the graph asked about                                   -> test_regress_lend_potential_cells
-//   [#5]      a zone lies behind the lend inside the expert blocks, across class boundaries (no zero blocks since 2026-10-24) -> test_regress_zone_across_classes
+//   [#5]      a zone lies behind the lend inside the expert blocks, across class boundaries (no zero blocks now) -> test_regress_zone_across_classes
 //   [#7]      (ggml level, not covered here)  [#1, #2] (model level)
 //   [#8]      the lend potential walks the same gaps (block-aligned starts) as the placement              -> test_regress_potential_matches_place
 //   [#9]      capacity is the largest gap, not pool bytes / row                                           -> test_regress_capacity_is_gap
 //   [#10]     capacity and claim check are the LEAST over every card                                      -> test_regress_least_over_cards
-//   [2026-11-30] the pool guard names the block that holds a write's bytes (a claimed grid block, a stream shadow's), a done ring entry's copy is cs_copy's -> test_regress_guard_owner
+//   the pool guard names the block that holds a write's bytes (a claimed grid block, a stream shadow's), a done ring entry's copy is cs_copy's -> test_regress_guard_owner
 //   plus the allocator itself: block sizing, lend granularity (never more blocks than a class has), the owner ledger under random operations with a byte-exact
 //   check that no two owners claim the same byte, the gate, the range map's collision rule, and the range map and free list from many threads.
-//
 // build: cmake --build <dir> --target test-pool-fork;  run: ctest -R test-pool-fork   or   test-pool-fork [iterations] [seed]
 #include "../src/llama-poolalloc-fork.h"
 #include "../src/llama-kvzone-fork.h"
@@ -181,7 +179,7 @@ static void test_block_sizing() {
     const poolx_block c = poolx_block_class(q);
     report("640-value down rows keep their read-past guard inside the block", c.past[2] > 0 && c.off[2] + c.len[2] + c.past[2] <= c.B);
     // [Inkling 2 Mini] up and gate rows of 2304 values read 144 bytes past their slices: those bytes are written behind each slice (expert_past), so the next
-    // slice may not start there, or an up past write lands on gate's first quant block (2026-11-27: W10 answers missed the prompt's last ~200 tokens)
+    // slice may not start there, or an up past write lands on gate's first quant block (the 8 GB laptop answers missed the prompt's last ~200 tokens)
     poolx_slice ik[3] = { { 1492992, 136, 256, 2304 }, { 1492992, 136, 256, 2304 }, { 1492992, 136, 256, 2304 } };
     const poolx_block ci = poolx_block_class(ik);
     report("2304-value up and gate rows: the next slice starts behind the read past", ci.past[0] > 0 && ci.off[1] >= ci.off[0] + ci.len[0] + ci.past[0] && ci.off[2] >= ci.off[1] + ci.len[1] + ci.past[1]);
@@ -318,7 +316,7 @@ static void test_ledger_random() {
 // A class's grid block takes other classes' bytes (the ring's cls_claim, the chain's misses), the lend and the KV zone walk the homes, an expert leaves a block,
 // the end of a prompt call returns every class home. Checked after every operation, byte by byte: at most one block (an expert's or a free one, any class,
 // home or grid) holds a byte, and none lies over the graph's bytes or the zone's. Negative control: the same runs with the lend and the zone NOT taking claimed
-// bytes back (the code before 2026-11-14) must break that, or the run proves nothing.
+// bytes back (the code before) must break that, or the run proves nothing.
 static std::string check_grid_pool(const tpool & p) {
     std::vector<int> held(p.tail_end, 0);
     const size_t z0 = p.kv_h > 0 ? p.kv_start : 0, z1 = p.kv_h > 0 ? poolx_kv_end(p) : 0;
@@ -588,7 +586,7 @@ static void test_gate() {
     for (long it = 0; it < g_iters && !bad; ++it) {
         tpool p = make_pool(rng, true);
         p.kv_h = rng() % 6; p.kv_row = 1 + rng() % 20; p.kv_start = rng() % p.tail_end; p.kv_fixed = rng() % 3 ? 0 : rng() % 100;
-        // CUDA's room (bug 2026-11-16: uploads into its unmapped chunks crashed inside libcuda): sometimes none, sometimes a growth asked for (room_lo_want)
+        // CUDA's room (bug: uploads into its unmapped chunks crashed inside libcuda): sometimes none, sometimes a growth asked for (room_lo_want)
         p.tail_real = p.tail_end; p.room_max = rng() % 2 ? p.tail_end / 4 : 0;
         p.room_lo = p.tail_real - (p.room_max ? rng() % (p.room_max + 1) : 0); p.room_lo_want = rng() % 3 ? p.room_lo : p.tail_real - (p.room_max ? rng() % (p.room_max + 1) : 0);
         const size_t lo = rng() % p.tail_end, hi = lo + 1 + rng() % 64;
@@ -623,7 +621,7 @@ static void test_range_collision() {
 
 // ---- range map: async DMAs (bug-log 29 class: a pool writer the map does not see) ---------------------------------------------------------------
 // A DMA queued on a stream outlives its queuing thread. It holds its exact ranges from before its first copy until its fence passed; a mover over them
-// synchronizes that fence (never waits for the thread once armed), a mover elsewhere touches nothing (user 2026-12-07: "safe but not slow").
+// synchronizes that fence (never waits for the thread once armed), a mover elsewhere touches nothing.
 static void test_range_async() {
     printf("Testing async DMAs in the range map:\n");
     int a; int j1, j2; int F1, F2;
@@ -893,7 +891,7 @@ static void test_range_async() {
             return body.substr(q, p - q);
         };
         const std::string mc = slurp("../src/llama-moecache-fork.cpp"), gb = slurp("../ggml/src/ggml-backend.cpp");
-        {   // callers of the pool may only alloc and free, the pool alone moves, evicts and writes its map (user 2026-12-24). The counts are what still works around that: they only go down, to 0
+        {   // callers of the pool may only alloc and free, the pool alone moves, evicts and writes its map. The counts are what still works around that: they only go down, to 0
             const std::string code = mc + slurp("../src/llama-poolalloc-fork.h");
             struct { const char * what; const char * re; int most; } rule[] = {
                 { "a block's owner is written",               R"(owner\[[^\]]*\]+ *= [^=]|\.owner\.(assign|resize))", 19 },
@@ -912,7 +910,7 @@ static void test_range_async() {
                 report(fmt("outside the pool's alloc and free: %s", r.what).c_str(), n == r.most, fmt("%d lines, the test expects %d: more is a new way around the pool, fewer: lower the number here", n, r.most));
             }
         }
-        {   // what is kept by the address of a model or a context goes with it, the next one may get that address (2026-12-23: a freed probe model's reading order cost the model that runs its ring)
+        {   // what is kept by the address of a model or a context goes with it, the next one may get that address (a freed probe model's reading order cost the model that runs its ring)
             std::string left, src = __FILE__;
             src = src.substr(0, src.rfind('/') + 1) + "../src";
             int n = 0;
@@ -1037,7 +1035,7 @@ static void test_range_async() {
                 n_take++;
                 const std::string f = fn_at(mc, at, body);
                 if (body.find("pool_hand_over(") == std::string::npos) { bad += std::string(" ") + pat + " in " + f; }
-                // the staging ring writes lent bytes on a stream of its own: whoever gives it its places tells it when they changed hands (Gemma 4 31B, garbage, 2026-12-27)
+                // the staging ring writes lent bytes on a stream of its own: whoever gives it its places tells it when they changed hands (Gemma 4 31B, garbage)
                 if (body.find("set_prefetch_region_dev(") != std::string::npos && body.find("prefetch_renew_fork(") == std::string::npos) { bad += " the staging ring is not told in " + f; }
             }
         }
@@ -1046,7 +1044,7 @@ static void test_range_async() {
         report("the door, VRAM: every take for a non-expert owner hands over after the copy-outs; every move joins the other contexts",
                bad.empty() && n_take >= 2, bad.empty() ? fmt("%d take sites", n_take) : bad);
         bad.clear();
-        // the pool map's region bounds (user 2026-12-15: "single source of truth"): written by the map's one writer (pool_map_write_locked) and the build
+        // the pool map's region bounds: written by the map's one writer (pool_map_write_locked) and the build
         // before the map exists (a floor's trial is thread-local, poolx_floor); the ring's write cursor cs_byte also by the stream's plan (cs_plan). The tail-area shrink, the
         // chunk count and cs_pick's pricing each wrote them by hand (qni4 12k after the shrink: every pass on the resting ring, MoE x3)
         int n_bound = 0;
@@ -1264,7 +1262,7 @@ static void test_regress_padded_rows() {
     }
     report("a lend promised for the padded rows leaves a gap for the padded rows", bad == 0, first);
 }
-// the experts' floor (2026-11-11): the zone and the lend stay in front of floor_end, so each size class keeps one layer's experts for the prompt chain
+// the experts' floor: the zone and the lend stay in front of floor_end, so each size class keeps one layer's experts for the prompt chain
 static void test_experts_floor() {
     printf("Testing the experts' floor (floor_end) bounds the zone and the lend:\n");
     tpool p = shaped({ { 100, 50 }, { 60, 20 } }, 10);   // class 0: 50 blocks of 100 B, class 1: 20 of 60 B right behind it
@@ -1290,7 +1288,7 @@ static void test_regress_lend_potential_cells() {
 }
 static void test_regress_zone_across_classes() {
     printf("Testing [bug 5] a zone lies behind the lend, inside the expert blocks, across class boundaries:\n");
-    // MiMo shape (9 classes on the x4 card, 2026-10-24): a fixed part bigger than any one class, behind a lend: it fits across the classes
+    // MiMo shape (9 classes on the x4 card): a fixed part bigger than any one class, behind a lend: it fits across the classes
     tpool p = shaped({ { 100, 10 }, { 100, 10 }, { 100, 30 } }, 1, 1600);
     const size_t bmax = kvz_bmax(p), s = kvz_gap_place(p, bmax, 1000, 1000, 1600 + 50);
     bool bad0 = s == (size_t) -1;
@@ -1360,7 +1358,7 @@ static void test_regress_least_over_cards() {
 }
 
 // The bytes a matmul reads past each slice (Qwen3.8's down rows of 640) for a run of n experts e..e+n-1 copied into consecutive blocks: the next expert's first bytes,
-// so one strided copy covers the rows whose next expert exists (poolx_past_rows), and only the tensor's last expert takes zeros on its own. Qwen3.8 IQ4_XS 12k, 2026-11-14:
+// so one strided copy covers the rows whose next expert exists (poolx_past_rows), and only the tensor's last expert takes zeros on its own. Qwen3.8 IQ4_XS 12k:
 // one copy per expert per tensor, 12461 copies before a split pass's first kernel (650 ms of the scheduler thread, both cards idle 1.29 s against 0.62 staged).
 static void test_regress_past_rows() {
     printf("Testing the bytes past a run's slices in one copy:\n");
@@ -1379,8 +1377,8 @@ static void test_regress_past_rows() {
     report("cs_copy writes a run's past bytes with one strided copy", b != std::string::npos && src.substr(a, b - a).find("poolx_past_rows(") != std::string::npos);
 }
 
-// staging=0, a layer's uploads coalesced (user 2026-11-14: "sort and coalesce and upload moes needed for compute as one n size class coalesced upload, after which upload
-// rest to overlap with compute"). Qwen3.8 IQ4_XS 12k on 2 x 3090 (nsys): the tiered block pick scattered a layer over the class (8323 runs for 22894 experts a pass), the
+// staging=0, a layer's uploads coalesced.
+// Qwen3.8 IQ4_XS 12k on 2 x 3090 (nsys): the tiered block pick scattered a layer over the class (8323 runs for 22894 experts a pass), the
 // scheduler thread issued every layer its blocks allowed before the pass's first kernel and sat 3.4 s of a request in copy calls with the queues full.
 static void test_regress_coalesced_ring() {
     printf("Testing the coalesced ring (one run of blocks a layer, copies on the card's upload worker):\n");
@@ -1506,11 +1504,11 @@ static void test_regress_ring_costly() {
     report("costly: a layer ahead's cached expert, another class's bytes over one", poolx_ring_costly(4) && poolx_ring_costly(6));
     report("cheap: free, empty, computed in this pass, the layer still computing, another class's bytes without one",
            !poolx_ring_costly(0) && !poolx_ring_costly(1) && !poolx_ring_costly(2) && !poolx_ring_costly(3) && !poolx_ring_costly(5) && !poolx_ring_costly(8));
-    // user 2026-11-14: "remember to not evict any moe selected [by] this processed layer": the card's last queued entry may still compute; its experts go after
+    // the card's last queued entry may still compute; its experts go after
     // every other computed block, before any layer to come's (that one goes up twice, this one only waits for its compute)
     report("the layer still computing after every other computed block and claim", poolx_ring_rank(8) > poolx_ring_rank(2) && poolx_ring_rank(8) > poolx_ring_rank(3) && poolx_ring_rank(8) > poolx_ring_rank(5));
     report("the layer still computing before any layer to come", poolx_ring_rank(8) < poolx_ring_rank(4) && poolx_ring_rank(8) < poolx_ring_rank(6));
-    {   // two-part refill after a prompt (2026-11-15): part 1 = the missed experts among a layer's top k by decode score, part 2 = every other missed one with a score
+    {   // two-part refill after a prompt: part 1 = the missed experts among a layer's top k by decode score, part 2 = every other missed one with a score
         const std::vector<double> sc = { 5, 4, 3, 2, 1, 0 };
         const std::vector<bool>   ca = { true, false, false, false, false, false };
         const std::vector<int8_t> pt = poolx_refill_parts(sc, ca, 2);
@@ -1522,7 +1520,7 @@ static void test_regress_ring_costly() {
         const std::vector<int8_t> pt2 = poolx_refill_parts(tie, none, 1);
         report("refill parts: equal scores keep the expert order (exactly k first)", pt2[0] == 1 && pt2[1] == 2 && pt2[2] == 2);
     }
-    {   // ring keep-hot (Qwen3.8 IQ4_XS 12k 2026-11-15: the stream took decode-hot experts, staging=0 refilled 24-26 GB against staged's 14-15)
+    {   // ring keep-hot (Qwen3.8 IQ4_XS 12k: the stream took decode-hot experts, staging=0 refilled 24-26 GB against staged's 14-15)
         const std::vector<uint64_t> cnt = { 0, 0, 10, 1, 1 };
         const double cut = poolx_hot_cut(cnt);
         report("decode-hot: at or above the layer's mean visits, never an unvisited one", poolx_is_hot(10, cut) && !poolx_is_hot(1, cut) && !poolx_is_hot(0, cut) && !poolx_is_hot(0, 0.0));
@@ -1535,14 +1533,14 @@ static void test_regress_ring_costly() {
            poolx_ring_tier(20, 9, 12, false, false, false) == 4 && poolx_ring_tier(10, 9, 12, true, false, false) == -1 && poolx_ring_tier(12, 9, 12, false, false, false) == -1);
     report("the entry's own layer, an expert of another chunk: taken last by the entry needed now, never ahead, never a mix home's",
            poolx_ring_tier(12, 9, 12, false, false, false, true) == 4 && poolx_ring_tier(12, 9, 12, false, false, true, true) == -1 && poolx_ring_tier(12, 9, 12, false, true, false, true) == -1);
-    {   // GLM 5.3 on 8 GB, 2026-12-23: 155 blocks for the first entry, experts 0 to 143 of 288; the layer holds 21 cached ones (how many of them were the entry's was not logged: 9 here)
+    {   // GLM 5.3 on 8 GB: 155 blocks for the first entry, experts 0 to 143 of 288; the layer holds 21 cached ones (how many of them were the entry's was not logged: 9 here)
         int take = 0;
         for (int b = 0; b < 155; ++b) { take += b >= 21 ? 1 : poolx_ring_tier(0, 0, 0, false, false, false, b >= 9) >= 0; }
         report("a layer in 2 chunks fits beside its cached experts of the other chunk", take >= 144 - 9);
     }
     report("an entry planned ahead of its need takes no layer to come's expert, nor a mix home's", poolx_ring_tier(20, 9, 12, false, false, true) == -1 && poolx_ring_tier(20, 9, 12, false, true, false) == -1);
     report("planned ahead: beyond the entry needed now and the card's next", !poolx_ring_cheap(5, 5, 6) && !poolx_ring_cheap(5, 6, 6) && poolx_ring_cheap(5, 7, 6) && poolx_ring_cheap(SIZE_MAX, 0, SIZE_MAX));
-    // the shared parts (user 2026-11-14: "have adapted prefill copy sharing just same parts so both benefit"): next use, and the decode cache's score within a layer
+    // the shared parts: next use, and the decode cache's score within a layer
     report("next use: later in this pass, else at its turn in the next one", poolx_next_use(30, 20, 48) == 10 && poolx_next_use(5, 20, 48) == 33 && poolx_next_use(20, 20, 48) == 48);
     bool same = true;   // the decode cache's all-visited prompt rank is the shared next-use rank
     for (size_t o = 0; o < 48; ++o) { if (poolx_victim_rank(true, true, o, 20, 48, 7.0) != poolx_rank_next_use(o, 20, 48, 7.0, 2)) { same = false; } }
@@ -1551,7 +1549,7 @@ static void test_regress_ring_costly() {
     const auto vr = [](size_t o, double s) { return poolx_victim_rank(false, true, o, 20, 48, s); };
     report("decode: computed layers' coldest expert first, whichever layer", vr(3, 5.0) < vr(17, 50.0) && vr(17, 5.0) < vr(3, 50.0));
     report("decode: every computed layer's expert before any layer to come's", vr(19, 9e5) < vr(47, 0.0));
-    // prefill's weighting (user 2026-11-14: "prioritize moes that are to be used soon first", "the load and priorities are way different in prefill"): next use first
+    // prefill's weighting: next use first
     const auto rv = [](size_t o, double s, bool st) { return poolx_ring_victim(o, 20, 48, s, st); };
     report("prefill: the most recent computed layer first (its next use is the latest)", rv(17, 1.0, false) < rv(3, 800.0, false));
     report("prefill: layers to come furthest first, the next two last", rv(40, 800.0, false) < rv(25, 1.0, false) && rv(25, 800.0, false) < rv(21, 1.0, false));
@@ -1559,7 +1557,7 @@ static void test_regress_ring_costly() {
     report("prefill: one layer's streamed blocks keep the cursor's order (copies in runs)", rv(17, 1.0, true) == rv(17, 800.0, true) && rv(17, 0.0, true) <= rv(17, 1.0, false));
     report("same tier: the lower rank first; equal ranks keep the cursor's order", poolx_ring_before(3, 1.0, 3, 9.0) && !poolx_ring_before(3, 9.0, 3, 1.0) && !poolx_ring_before(2, 0.0, 2, 0.0));
     report("cheap before pending, whatever the rank", poolx_ring_before(3, 9e12, 4, -1e12) && !poolx_ring_before(4, -1e12, 3, 9e12));
-    // the churn (Qwen3.8 IQ4_XS 12k staging=0, 2026-11-14: entries planned far ahead took layers to come's experts, 55.9 GB a pass against staged 47.9)
+    // the churn (Qwen3.8 IQ4_XS 12k staging=0: entries planned far ahead took layers to come's experts, 55.9 GB a pass against staged 47.9)
     const ring_sim nw = ring_sim_run(8, 16, 4, 64, 3, false), od = ring_sim_run(8, 16, 4, 64, 3, true);
     printf("  sim: uploads a pass %d %d %d (old rule %d %d %d), churn %d (old %d), still-computing blocks taken %d\n", nw.up[0], nw.up[1], nw.up[2], od.up[0], od.up[1], od.up[2], nw.churn, od.churn, nw.busy);
     report("sim: no entry planned ahead takes a layer to come's expert", nw.bad == 0);
@@ -1604,7 +1602,7 @@ static void test_regress_ring_costly() {
     report("the engine: cs_done moves only in cs_mark_done, which records the event and its cover", !md.empty() && md.find("cs_cov[") != std::string::npos && n_move == 0);
 }
 
-// K3 4-token call after a 16k prompt (2026-11-14): CUDA1's home blocks were lent, the chain claimed grid blocks layer by layer, and a claimed block lies past
+// K3 4-token call after a 16k prompt: CUDA1's home blocks were lent, the chain claimed grid blocks layer by layer, and a claimed block lies past
 // n_active: the old scan (owned blocks below n_active, grid only at -4) never offered it again, the 26th layer found 38 for 50 misses (GGML_ABORT).
 static void test_regress_chain_reuses_claimed_grid() {
     printf("Testing the prompt chain's blocks over a pass (a claimed grid block stays the class's):\n");
@@ -1642,7 +1640,7 @@ static void test_regress_chain_reuses_claimed_grid() {
     report("the engine: the chain's misses pick from poolx_chain_scan", y != std::string::npos && src.substr(x, y - x).find("poolx_chain_scan(") != std::string::npos);
 }
 
-// Kimi K3.1 2026-11-15, the first build with its prompt rankings: the k arm planned entries ahead while cheap blocks lasted; their blocks stay until their kernels
+// Kimi K3.1, the first build with its prompt rankings: the k arm planned entries ahead while cheap blocks lasted; their blocks stay until their kernels
 // ran, and layer 11's late fix found none of its class's 831 (340 in flight, 376 uploaded and not computed, 115 lent): abort. A class of 831 ring blocks, 115 lent,
 // a layer of 896 experts in 8 entries of 112: every entry ahead holds its whole range (a 995-token call ranks every expert), the entry being computed holds its
 // range, its late fix needs up to a range more.
@@ -1667,7 +1665,7 @@ static void test_regress_k_ahead_room() {
     report("the engine: cs_ahead bounds the k arm by cs_k_ahead_max", y != std::string::npos && src.substr(x, y - x).find("cs_k_ahead_max(") != std::string::npos);
 }
 
-// Qwen3.8 at 8 GB simulated, 2026-11-28, "stream, k x1": layer 19's late fix found too few of its class's 378 blocks (31 KV, 245 under in-flight uploads of its class,
+// Qwen3.8 at 8 GB simulated, "stream, k x1": layer 19's late fix found too few of its class's 378 blocks (31 KV, 245 under in-flight uploads of its class,
 // 102 under in-flight predictions of other classes ahead) and aborted: it took back only its own class's predictions. The entry of 256 holds 200 listed experts.
 static void test_regress_k_late_claim() {
     const size_t p = 10;
@@ -1866,7 +1864,7 @@ static void test_regress_room_graph_warmup() {
     }
 }
 static void test_regress_pool_buffer_limits() {
-    printf("Testing [bug: Vulkan pool cut to 1 GiB buffers, the ring off, PC1 RTX 3090 2026-11-16] the pool's buffers from the backend's real limits:\n");
+    printf("Testing [bug: Vulkan pool cut to 1 GiB buffers, the ring off, two-card box RTX 3090 2026-11-16] the pool's buffers from the backend's real limits:\n");
     // ggml_backend_buft_get_max_size on Vulkan is its 1 GiB suballocation block (what the graph allocator should ask for), not the device's limit: the pool split
     // every class into buffers under 1 GiB and ran without the ring. The 3090 takes 1 TiB in one buffer and its shaders index with 64 bits.
     const size_t G = (size_t) 1 << 30, T = (size_t) 1 << 40, total = 40 * G, longest = 20 * G;
@@ -2009,7 +2007,7 @@ static void test_regress_room_give_back_chunks() {
     }
     report("random rooms: the largest block edge whose chunks fit, never more", bad == 0, fmt("%d bad of 20000", bad));
 }
-// [2026-11-25] CUDA's room at the pool's top evicted the hottest experts (the tail area holds them) while most blocks were free: Qwen3.6 one card, 241 of 261
+// CUDA's room at the pool's top evicted the hottest experts (the tail area holds them) while most blocks were free: Qwen3.6 one card, 241 of 261
 // evicted with 15214 of 25698 blocks free, 281 misses on request 1. Rule: every expert leaving the cache lands in a free block while one exists, so all VRAM
 // stays filled with experts; with no free block left, an expert overwrites only a colder one.
 static void test_regress_room_moves_not_evicts() {
@@ -2062,7 +2060,7 @@ static void test_regress_room_moves_not_evicts() {
     report("free and empty blocks are filled before any expert is overwritten", plan.size() == 10 && n_free == 3, fmt("%zu moves, %d to free", plan.size(), n_free));
 }
 
-// ---- the draft's compute area ([Qwen3.8 + MTP draft, 2026-11-25]: the draft's compute buffer came after the pool, outside it: 349 MiB on CUDA0, 1265 MiB on CUDA1) ----
+// ---- the draft's compute area ([Qwen3.8 + MTP draft]: the draft's compute buffer came after the pool, outside it: 349 MiB on CUDA0, 1265 MiB on CUDA1) ----
 static void test_regress_kv_zone_growth_epoch() {
     printf("Testing [bug: Qwen3.8 + MTP draft on two cards, 2026-12-02] a KV zone grown in place stops a graph reuse (the old rule looked at the start only):\n");
     report("nothing changed: reuse allowed", !kvz_layout_changed(1000, 1000, 256, 256));
@@ -2107,7 +2105,7 @@ static void test_regress_draft_area() {
         report("a grown draft area is counted once", poolx_lend_end_behind(g, 7579 * MiB) == 7579 * MiB);
         report("the target's graph keeps its length behind it", poolx_lend_end_behind(h, 300 * MiB) == 900 * MiB && poolx_lend_end_behind(z, 300 * MiB) == 1000 * MiB);
     }
-    {   // NemoChonk Flash, CUDA1 (2026-12-22): the draft's 7928 MiB were lent to a prompt down to the target's 88 MiB of rows, its last pass lent up to 16180 of 16943 MiB
+    {   // NemoChonk Flash, CUDA1: the draft's 7928 MiB were lent to a prompt down to the target's 88 MiB of rows, its last pass lent up to 16180 of 16943 MiB
         struct { size_t draft_c, want_b; } g = { 88 * MiB, 16180 * MiB }, d = { 88 * MiB, 88 * MiB };
         report("back behind the prompt's lend, the draft's area does not fit the pool", poolx_lend_end_behind(g, 7928 * MiB) > 16943 * MiB);
         report("with the prompt's lend ended first it ends at its own size", poolx_lend_end_behind(d, 7928 * MiB) == 7928 * MiB);
@@ -2146,7 +2144,7 @@ static void test_draft_weight_area() {
     llama_draftw_image_make_fork(a, off, W, [&](size_t i) { return bytes[i]; }, [&](size_t i) { return room[i]; }, [&](size_t i) { return names[i]; });
     for (size_t i = 0; i < 3; ++i) { memset(a.img.data() + off[i], (int) i + 1, bytes[i]); }
     std::vector<uint8_t> now = a.img;
-    {   // a draft's output layer against the target's (2026-12-22): another quant of the same rows is the same, one dead row does not decide, other weights are not
+    {   // a draft's output layer against the target's: another quant of the same rows is the same, one dead row does not decide, other weights are not
         std::vector<float> x(5 * 64), q, o;
         for (size_t i = 0; i < x.size(); ++i) { x[i] = std::sin(0.7f * i * i); }
         q = x; o = x;
@@ -2208,7 +2206,7 @@ static void test_draft_weight_area() {
     now = a.img;
     memset(now.data() + off[1] - 4, 0x77, 8);   // a write over the border of two parts
     report("a write over a border names both parts", llama_draftw_diffs_fork(a, now.data()).size() == 2);
-    // LLAMA_ASYNC_LOAD: taken off the card under the loader's reads, the draft's experts were unread bytes and no draft was accepted (NemoChonk, 2026-12-22)
+    // LLAMA_ASYNC_LOAD: taken off the card under the loader's reads, the draft's experts were unread bytes and no draft was accepted (NemoChonk)
     std::string src, path = __FILE__;
     path = path.substr(0, path.rfind('/') + 1) + "../src/llama-model.cpp";
     if (FILE * fp = fopen(path.c_str(), "r")) { char buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, fp)) > 0) { src.append(buf, n); } fclose(fp); }
@@ -2216,7 +2214,7 @@ static void test_draft_weight_area() {
     report("the engine: the draft's weights leave the card after its load has ended", fn != std::string::npos && wait < get && get < done);
 }
 
-// [2026-11-25] CUDA's room still evicted its blocks' experts after keep-hot: its first grow came 80 ms after the boot fill, whose uploads into those blocks were still
+// CUDA's room still evicted its blocks' experts after keep-hot: its first grow came 80 ms after the boot fill, whose uploads into those blocks were still
 // queued or landed but not published. Busy, they could not move, and the range dropped them: Qwen3.6 one card, 241 of 261 blocks with 15214 blocks free. Rule:
 // a queued upload into a range leaving the cache takes a free block outside it (no byte is copied yet), the highest first, while one is left.
 static void test_regress_room_keeps_queued_uploads() {
@@ -2251,7 +2249,7 @@ static void test_regress_room_keeps_queued_uploads() {
            fmt("%d %d %d", d2.size() > 0 ? d2[0] : -9, d2.size() > 1 ? d2[1] : -9, d2.size() > 2 ? d2[2] : -9));
 }
 
-// [2026-11-25] A card whose pool holds every expert still left some out: the slot count stopped at n_expert - 1 (the per-layer layout's dummy slot, which the pool
+// A card whose pool holds every expert still left some out: the slot count stopped at n_expert - 1 (the per-layer layout's dummy slot, which the pool
 // does not have), and CUDA's room took its blocks from the tail class's share. OLMoE on one card: the 3.92 MiB class of 8 layers had 504 blocks for 512 experts,
 // its room up to 52 more, while the other class held 5883 blocks no expert of it could use; every prompt streamed what was missing. Rule: when every expert fits,
 // each class holds all of them and the tail class also its tail area's blocks.
@@ -2269,7 +2267,7 @@ static void test_regress_pool_holds_every_expert() {
     report("never more than the VRAM left", poolx_tail_topup(E, E, area, B, 10 * B + 5) == 10 && poolx_tail_topup(E, E, area, B, 0) == 0 && poolx_tail_topup(E, E, 0, B, (size_t) 5 << 30) == 0);
 }
 
-// [2026-11-25] With every expert in VRAM the cache had 43644 of 53884 blocks free, yet after every call CUDA's room gave its unused blocks back to the cache and the
+// With every expert in VRAM the cache had 43644 of 53884 blocks free, yet after every call CUDA's room gave its unused blocks back to the cache and the
 // next call of a shape still pending took them again: Qwen3.6 on two cards, request 2, 84 -> 220 -> 84 MiB on each card around the 4-token tail, about 30 ms of a
 // 460 ms prompt (12 + 7 ms grow, 5 + 5 ms give-back). Rule: the room gives back only while the card's cache has fewer free bytes than the whole tail area.
 static void test_regress_room_keeps_while_cache_free() {
@@ -2282,7 +2280,7 @@ static void test_regress_room_keeps_while_cache_free() {
 }
 
 // ---- the pool guard's owner of a write (guard_dma, guard_split_cb, guard_owners) ------------------------------------------------------------------------
-// [2026-11-30] --moe guard=1 logged 64 VIOLATION lines a run, none of them real: ring uploads into claimed grid blocks were judged by the home blocks under them
+// --moe guard=1 logged 64 VIOLATION lines a run, none of them real: ring uploads into claimed grid blocks were judged by the home blocks under them
 // (-4), and a stream shadow's block counted as no layer's. The logs' own layouts and writes: the old rule flags them with the logs' numbers, the new one does not,
 // and still flags a write into a free, lent or CUDA's-room block, into bytes no class holds, and across a block's end. Then random grid pools, byte by byte: the
 // block poolg_block_at names is the one block over the byte whose owner is not -4.
@@ -2356,7 +2354,7 @@ static void test_regress_guard_owner() {
         for (int32_t own : { -1, -2, -3, POOLX_ROOM }) { ps[0].owner[801] = own; bad += judge(segs, ps, s0, s0 + 704000, false).empty() ? fmt(" %d passed", own) : ""; }
         report("sim card, new rule: still flags a free, lent, zone or CUDA's-room block", bad.empty(), bad);
     }
-    {   // W10 4060, Qwen3.8 14k ("903 x 2.24 MiB (43 layers), 58 x 3.32 MiB (1 layers, grid of 687), 84 x 3.08 MiB (4 layers, grid of 678)", a layer in 3 chunks): a
+    {   // the 8 GB laptop 4060, Qwen3.8 14k ("903 x 2.24 MiB (43 layers), 58 x 3.32 MiB (1 layers, grid of 687), 84 x 3.08 MiB (4 layers, grid of 678)", a layer in 3 chunks): a
         // class 0 shadow's entry (pass position 4) holds class 0 block 200; the host marks it done, then layer 2's entry claims class 1 grid blocks 270 and 271 over it.
         // The shadow's down slice began 9 ms after its queueing: "across the end of expert block 270 of class 1 ... class 1 block 270 +3145728: L2 e24 ... L2 e25"
         const std::vector<tseg> segs = { { 1, 0, 3483776, 58 }, { 2, 202059008, 3231360, 84 }, { 0, 473493248, 2344320, 903 } };
@@ -2368,14 +2366,14 @@ static void test_regress_guard_owner() {
         const poolg_hit h = new_at(segs, ps, d0);
         const std::string at = fmt("class %d block %d +%zu", h.pcls, h.b, d0 - h.lo), first = judge(segs, ps, d0, d0 + 921600, false);
         const std::string done = judge(segs, ps, d0, d0 + 921600, false, poolg_ring_handed_on(1, 4, 1, 5));
-        report("W10 card, owners alone: the done shadow's down slice is across the end of class 1 block 270 +3145728 (the log)",
+        report("8 GB laptop card, owners alone: the done shadow's down slice is across the end of class 1 block 270 +3145728 (the log)",
                at == "class 1 block 270 +3145728" && first == "across the end of class 1 block 270", at + ": " + first);
-        report("W10 card, a ring copy of a done entry: no line", done.empty(), done);
-        report("W10 card, an entry not done yet (or a worker's copy): still checked, a pass that is over: handed on",
+        report("8 GB laptop card, a ring copy of a done entry: no line", done.empty(), done);
+        report("8 GB laptop card, an entry not done yet (or a worker's copy): still checked, a pass that is over: handed on",
                !poolg_ring_handed_on(1, 4, 1, 4) && !poolg_ring_handed_on(1, 4, 1, 0) && poolg_ring_handed_on(1, 4, 2, 0));
         std::string bad;
         for (int32_t own : { -2, -3, POOLX_ROOM }) { ps[1].owner[270] = own; bad += judge(segs, ps, d0, d0 + 921600, false, true).empty() ? fmt(" %d passed", own) : ""; }
-        report("W10 card, a handed-on ring copy over a lend, the zone or CUDA's room: still a line", bad.empty(), bad);
+        report("8 GB laptop card, a handed-on ring copy over a lend, the zone or CUDA's room: still a line", bad.empty(), bad);
     }
     std::mt19937_64 rng(g_seed + 31);
     long n_bytes = 0, bad_new = 0, miss_old = 0, two = 0; std::string first;
@@ -2425,7 +2423,7 @@ static void test_regress_guard_owner() {
     report("random grids: the homes-only rule misses claimed grid bytes (not vacuous)", miss_old > 0, fmt("%ld of %ld bytes", miss_old, n_bytes));
 }
 
-// --moe lm-hold-class=1: the ring's class gets a whole layer in front of the tail area (Kimi K3.1 IQ1_S on PC1, the sizing rounds of 21 blocks a layer)
+// --moe lm-hold-class=1: the ring's class gets a whole layer in front of the tail area (Kimi K3.1 IQ1_S on the two-card machine, the sizing rounds of 21 blocks a layer)
 static void test_hold_class() {
     printf("Testing the ring's class sized for a held layer (poolx_hold_class):\n");
     const size_t M = 1048576;
@@ -2509,7 +2507,7 @@ static void test_shadow_drop() {
     report("regression k31hold row a: 4 entries, 22 super-chunks -> 16.75 x", std::fabs(r22 - 16.75) < 1e-9, fmt("%.2f", r22));
     report("regression k31hold row b: 4 entries, 26 super-chunks -> 19.75 x", std::fabs(r26 - 19.75) < 1e-9, fmt("%.2f", r26));
     report("held as one entry: 22 super-chunks -> 1 x", std::fabs(r1 - 1.0) < 1e-9, fmt("%.2f", r1));
-    // layer-major + expert split (2026-12-06): the other card's part of the walked layer is a shadow; kept over the group's chunks it goes up once, not per chunk
+    // layer-major + expert split: the other card's part of the walked layer is a shadow; kept over the group's chunks it goes up once, not per chunk
     {
         auto split = [](bool keep, int k) {
             tps p;
@@ -2614,7 +2612,7 @@ static int test_kv_fit_bytes() {
     check(poolx_copies_place(6494 * M, 600 * M, 5750 * M, 13642 * M) == 0, "copies that do not fit take no place from the card's own layers");
     check(poolx_copies_place(6494 * M, 600 * M, 5000 * M, 895 * M) == 0, "copies are laid whole or not at all");
     check(poolx_copies_place(23000 * M, 600 * M, 7000 * M, 9000 * M) == 9000 * M, "a card with room keeps the place for all of them");
-    const size_t row = 245760, grow = 24576, cells = 262144;   // Gemma 4 31B on a simulated 8 GiB card (2026-12-24): rings of 1024 + pass rows, 262144 tokens of context
+    const size_t row = 245760, grow = 24576, cells = 262144;   // Gemma 4 31B on a simulated 8 GiB card: rings of 1024 + pass rows, 262144 tokens of context
     check(poolx_kv_fit_bytes((1024 + 4096) * row, row, cells, 4096) == (1024 + 512) * row, "a ring laid for a 4096-token pass counts with the fit's 512-token pass (1200 MiB counted whole left 4 of 249 tensors in RAM)");
     check(poolx_kv_fit_bytes((1024 + 512) * row, row, cells, 512) == (1024 + 512) * row, "a ring laid for the fit's own pass counts whole");
     check(poolx_kv_fit_bytes((1024 + 256) * row, row, cells, 256) == (1024 + 256) * row, "a pass under the fit's: the ring counts whole");
@@ -2658,7 +2656,7 @@ static int test_entry_index() {
     check(poolx_entry_li(L, 0, 55) == 55 && poolx_entry_li(0, 0, 3) == 3, "an owner that is not negative is its own index, whatever the counts");
     // a pool with expert layers AND weight tensors (an expert model whose dense part moves): the cache's callers took `layers + k` for shadow k and every index past the layers for a shadow
     check(poolx_entry_kind(L, T, L) == 1 && poolx_entry_kind(L, T, L + T - 1) == 1 && poolx_entry_li(L, T, POOLX_SHADOW0) == (int64_t) (L + T), "layers and tensors together: index L is a tensor's, shadow 0 sits behind the tensors");
-    // the stream hook of a layer in chunks took index L + k for shadow k (ERNIE 5.5 on 8 GB, 2026-12-25: a tensor's entry, no upload ever landed, the server aborted)
+    // the stream hook of a layer in chunks took index L + k for shadow k (ERNIE 5.5 on 8 GB: a tensor's entry, no upload ever landed, the server aborted)
     for (int32_t k = 0; k < 3; ++k) { check(poolx_entry_kind(L, T, L + k) == 1 && poolx_entry_kind(L, T, (size_t) poolx_entry_li(L, T, POOLX_SHADOW0 - k)) == 2, "the hook of chunk k: L + k is a tensor, the owner code's index is the shadow"); }
     for (int32_t o : { -1, -2, -3, -4, POOLX_ROOM, POOLX_DENSE }) { check(poolx_entry_li(L, T, o) == -1 && poolx_entry_li(L, 0, o) == -1, "free and the tags are no entry's"); }
     for (size_t k : { (size_t) 0, (size_t) 1, (size_t) 9 }) {
@@ -2667,7 +2665,7 @@ static int test_entry_index() {
     return bad;
 }
 
-// a sliding-window ring grows with the zone's horizon and stops at its own size (Ergo: 16896 cells of 102400 B, 1.65 GiB from the first token before 2026-12-04)
+// a sliding-window ring grows with the zone's horizon and stops at its own size (Ergo: 16896 cells of 102400 B, 1.65 GiB from the first token before)
 static int test_ring_grows() {
     int bad = 0;
     auto check = [&](bool ok, const char * what) { if (!ok) { fprintf(stderr, "FAIL ring: %s\n", what); bad++; } };
@@ -2678,7 +2676,7 @@ static int test_ring_grows() {
     check(kvz_ring_bytes(300000, 16896, 102400) == 16896ull * 102400, "past the window: never more than full size");
     check(kvz_ring_bytes((size_t) -1, 16896, 102400) == 16896ull * 102400, "a plan: full size");
     check(kvz_ring_bytes(3, 7, 10) % 256 == 0 && kvz_ring_bytes(3, 7, 10) >= 30, "on a 256-byte edge");
-    // a ring made for the configured micro-batch, the passes cut to the card's free VRAM afterwards (Gemma 4 31B, one 24 GB card, server log of 2026-12-24: pool
+    // a ring made for the configured micro-batch, the passes cut to the card's free VRAM afterwards (Gemma 4 31B, one 24 GB card, server log: pool
     // 5338 MiB, a lend of 552 MiB, ring rows of 819200 B, growing rows of 81920 B, a request of 15859 tokens)
     const size_t MiB = 1048576, ring_row = 819200, made = (1024 + 4096 + 255) / 256 * 256, runs = (1024 + 2752 + 255) / 256 * 256;
     check(made == 5120 && kvz_ring_bytes((size_t) -1, made, ring_row) == 4000 * MiB, "the ring made for 4096-token passes: 5120 cells, 4000 MiB");
@@ -2774,8 +2772,8 @@ static void test_dense_region() {
 }
 
 
-// the pool map's region bounds (2026-12-15): one record, checked as a whole before any actor applies it. Layout: Qwen3.8 IQ3_S at 8 GB simulated (2026-11-28,
-// tests/test-pass-fork.cpp test_ring_floor), seven classes back to back, each grid from its own base
+// the pool map's region bounds: one record, checked as a whole before any actor applies it. Layout: Qwen3.8 IQ3_S at 8 GB simulated
+// (tests/test-pass-fork.cpp test_ring_floor), seven classes back to back, each grid from its own base
 static void test_bounds_one_record() {
     printf("Testing the pool map's region bounds (one record, checked whole: ring floor, ring end, tail area, CUDA's room):\n");
     struct R { int32_t E, gn; size_t B, gbase; size_t members; };
@@ -2826,8 +2824,8 @@ static void test_bounds_one_record() {
     report("a class without a layer on the card has no upload start", poolx_bounds_tail_lo(foreign, b) == INT32_MAX);
 }
 
-// bug-log 38 (user 2026-12-07: "if mechanism for growing shrinking is not using single source of truth poolmap fix it", "moves changes that pool map doesnt know
-// about is big problem and shall not happen"): the KV zone had three writers (kv_layout, the retype, kv_tail_bind), each setting the place, the blocks and the
+// bug-log 38:
+// the KV zone had three writers (kv_layout, the retype, kv_tail_bind), each setting the place, the blocks and the
 // views by hand, and the map left out a zone of rings only. Now one writer (kv_zone_commit) and these rules: the map, the gate and kvz_bad see a ring-only zone;
 // the owners agree with the map's zone after the shared take/give rule (poolx_zone_diff) and a stray owner is named; a copy outside an announced move is seen.
 static void test_regress_zone_one_writer() {
@@ -2917,7 +2915,7 @@ static void test_gate_view() {
 
 // A request may fail only when nothing is left to free. Random small cards, dense models, drafts and requests run through the rules the engine uses: poolx_draft_area_moved,
 // dense_front_b + dense_layers_fit, kvz_slot_cells, kvx_refused_step, kvx_keeps_format, kvx_select. The formats' estimate may promise up to 40 % too many cells, as it does
-// when a small round needs more than those measured before. Written after Glimmer 30B on 8 GB found four faults in one request (2026-12-23), each of which this test finds.
+// when a small round needs more than those measured before. Written after Glimmer 30B on 8 GB found four faults in one request, each of which this test finds.
 struct sc_pool { size_t draft_c = 0, dec_need = 0, refused_b = 0; };
 struct sc_caps { size_t f16 = 0, k8v8 = 0, k4v4 = 0, ram = 0, k8v4 = 0, k8tq = 0, tq = 0; };
 static void test_small_card_never_stuck() {
@@ -3093,7 +3091,7 @@ int main(int argc, char ** argv) {
         GGML_ASSERT(dense_layers_fit(l, 9, 17 * M, 32 * M, 2 * M) == 2);
         GGML_ASSERT(dense_layers_fit(l, 1, 0, 32 * M, 2 * M) == 1);
         GGML_ASSERT(dense_layers_fit(l, 9, 0, 8 * M, 2 * M) == 1);
-        {   // Glimmer 30B + DFlash on 8 GB (2026-12-23): the draft (1806 MiB) leaves, a token's graph is 34 MiB, rings 24 of 62.4 MiB laid out, layers of 260 MiB
+        {   // Glimmer 30B + DFlash on 8 GB: the draft (1806 MiB) leaves, a token's graph is 34 MiB, rings 24 of 62.4 MiB laid out, layers of 260 MiB
             GGML_ASSERT(poolx_dec_need_moved(1840 * M, 1806 * M, 0) == 34 * M && poolx_dec_need_moved(34 * M, 0, 1806 * M) == 1840 * M);
             GGML_ASSERT(poolx_dec_need_moved(0, 0, 1806 * M) == 0);
             const std::vector<size_t> g(23, 260 * M);
@@ -3103,7 +3101,7 @@ int main(int argc, char ** argv) {
                 GGML_ASSERT(dense_layers_border(g, k, pool, 2 * M) >= dec + full + 256 * row);   // what the slot limit asks for one pad of cells
             }
         }
-        // 2 of 3 layers leave and come back: the range handed to the take/give rule is what stays (2026-12-23: the range that left was handed over, the layers
+        // 2 of 3 layers leave and come back: the range handed to the take/give rule is what stays (the range that left was handed over, the layers
         // that stayed lost their blocks, the others kept theirs and nobody came back)
         struct { int32_t n = 16; size_t base = 0, B = (size_t) 2 << 20; } sg;
         std::vector<int32_t> owner(16, -1), take, give;

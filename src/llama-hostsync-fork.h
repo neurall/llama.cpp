@@ -1,12 +1,11 @@
 #pragma once
 // fork: the host waits (GPU -> CPU syncs) a prompt call's planned path takes, against a budget of one a pass. Pure; the planner logs its WARN line
 // (llama_moe_cache_pp_decide_fork) and tests/test-bugreplay-fork.cpp replays the logged case.
-//
 // A cached MoE layer of the chains meets the host once a pass: the prompt chain's upload op runs on the CPU behind the router, the decode chain's CPU side
 // computes the misses (llama-graph.cpp build_moe_ffn: mc_cpu_backend), the predictions' host waits for the rankings and reads the ids back for the late fix
 // (ggml-backend.cpp, predicted staging). The host waits there for the router's top-k (copy_input, site 2). The stream into the blocks, the mix and layer
 // parallel have no CPU split and no host step per layer (cstream: cpu_backend = nullptr). The dense split is the split planner's (not counted here).
-// Qwen3.6 12k, 2 x 3090, pipe_first_wait (2026-11-26, GGML_PF_STATS=2, pipe_first_wait-fpw-12k-pipe.server.log): call 2 of 6828 tokens drew the prompt chain
+// Qwen3.6 12k, 2 x 3090, pipe_first_wait (GGML_PF_STATS=2, pipe_first_wait-fpw-12k-pipe.server.log): call 2 of 6828 tokens drew the prompt chain
 // with every expert of its 40 layers in the pool ("over 0 experts off the card"): 78 waits over 1 ms (ffn_moe_topk-0..38, 2 passes), 3.25 s; under the
 // micro-batch pipeline they ran the cards in lockstep. With every expert on its card the layer's host step uploads nothing: one wait a pass at most (the
 // output rows' read), not one a layer. Below PP_MIN_BATCH tokens the chains are the rule (pp_path_rules) and nothing is flagged.

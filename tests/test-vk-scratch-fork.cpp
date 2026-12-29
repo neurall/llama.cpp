@@ -1,7 +1,6 @@
 // GPU test of Vulkan's temporaries (prealloc_x, prealloc_y, prealloc_split_k and the add+rms partials) inside a region of a buffer the caller lends: the region the
-// expert pool lends each graph behind its tensors (llama_moe_cache_alias_fork), as on CUDA. Before 2026-11-17 Vulkan made them on demand outside the pool (the VRAM
+// expert pool lends each graph behind its tensors (llama_moe_cache_alias_fork), as on CUDA. Before Vulkan made them on demand outside the pool (the VRAM
 // guard named 9 such buffers in an OLMoE request); with the region they are views into the lent buffer, sized per graph by the sizing pass (scratch_measure).
-//
 // Every op that takes temporaries runs on each Vulkan card without a region (the backend's own buffers) and with one, in a buffer filled with a pattern first:
 //  - the output is the same, bit for bit (only where the temporaries live differs);
 //  - no byte of the lent buffer outside [offset, offset + what ggml_backend_fork_nodes_scratch_fork computed) changed;
@@ -9,7 +8,6 @@
 //  - no device memory was made while the region was lent (VRAM guard).
 // A region lent to another context of the card is not used (its mark stays 0), and one too small is not used either (the op takes its own buffers, the mark says
 // how much it asked, so the pool learns it was short).
-//
 // build: cmake --build <dir> --target test-vk-scratch-fork;  run: test-vk-scratch-fork [card]   (no Vulkan card: skipped, exit 0)
 #include "ggml.h"
 #include "ggml-alloc.h"
@@ -178,7 +176,7 @@ int main(int argc, char ** argv) {
             return n;
         };
         printf("Testing Vulkan's temporaries in a lent region, card %zu %s:\n", d, ggml_backend_dev_name(dev));
-        {   // the pattern itself: every byte of the cleared buffer holds it (a clear that filled 32-bit words with the value left A5 00 00 00, 2026-11-17)
+        {   // the pattern itself: every byte of the cleared buffer holds it (a clear that filled 32-bit words with the value left A5 00 00 00)
             size_t first = 0;
             ggml_backend_buffer_clear(pool, pat);
             const size_t n = spilled(pool_size - off, first);   // every byte before off is checked
@@ -219,7 +217,7 @@ int main(int argc, char ** argv) {
             ggml_build_forward_expand(gf, y);
             std::vector<ggml_tensor *> nodes(ggml_graph_n_nodes(gf));
             for (int i = 0; i < (int) nodes.size(); ++i) { nodes[i] = ggml_graph_node(gf, i); }
-            // the engine sizes graphs before they have memory too (sched_reserve, the fit): the sizing pass must not need it (2026-11-17: soft_max's small path
+            // the engine sizes graphs before they have memory too (sched_reserve, the fit): the sizing pass must not need it (soft_max's small path
             // asserted dst->buffer in ggml_vk_op_f32 at the first reserve) and must give what it gives once the graph has memory
             const size_t unalloc = nodes_fn((int) d, nodes.data(), (int) nodes.size());
             ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, be);

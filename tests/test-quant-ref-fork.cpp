@@ -1,8 +1,8 @@
 // Every weight type x op (MUL_MAT, MUL_MAT_ID, GET_ROWS) x backend (CPU and each GPU) against a reference in double precision: the quantized weights as
 // upstream's to_float gives them, times the f32 activations. A kernel or quant change that moves a result shows as a larger normalized error than the
-// stored baseline (user 2026-11-27: Inkling 2 Mini PPL 1.61 with experts on the CPU against stock's 1.592; "unit test per quant specific op on cpu and gpu").
+// stored baseline (Inkling 2 Mini PPL 1.61 with experts on the CPU against stock's 1.592; "unit test per quant specific op on cpu and gpu").
 // Build against a dev build (no rebuild of the tree needed):
-//   B=/p/bw/rels/devbuilds/<build>; clang++ -std=c++17 -O2 -I ggml/include tests/test-quant-ref-fork.cpp -o /tmp/tqr -L $B -lggml -lggml-base -Wl,-rpath,$B
+//   B=/path/to/builds/<build>; clang++ -std=c++17 -O2 -I ggml/include tests/test-quant-ref-fork.cpp -o /tmp/tqr -L $B -lggml -lggml-base -Wl,-rpath,$B
 //   /tmp/tqr $B [baseline.txt [--write]]       one line a case: backend type op shape nmse; exit 1 when a case is over its bound
 // Bound: 3x the baseline's error for the case (+1e-7), or 1e-3 without a baseline. The activations are quantized by the backends (q8_1 / q8_K), so a few
 // 1e-5 is the normal error; a wrong kernel is orders above it.

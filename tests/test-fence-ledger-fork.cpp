@@ -84,7 +84,7 @@ int main() {
         check("nothing of A left", l.owned(D1, 0, 1000, A) == 0);
     }
 
-    {   // the staging slots: uploads on a queue of their own, over the bytes of one scheduler (Gemma 4 31B, garbage in warm requests, 2026-12-27)
+    {   // the staging slots: uploads on a queue of their own, over the bytes of one scheduler (Gemma 4 31B, garbage in warm requests)
         fence_ledger l; std::vector<fence_ledger::hit> w;
         int s0 = 0, s1 = 0;
         const fence_ledger::fence F0 = { &s0, &ba }, F1 = { &s1, &ba };

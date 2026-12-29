@@ -1,7 +1,7 @@
 #pragma once
 // fork: room for host allocations, and what a host allocation that fails does instead of ending the process.
-// Windows charges every committed byte (heap, pinned, the pinned weights) against the commit limit, RAM + page file. A box whose page file cannot grow (W10
-// 2026-11-26: N: full, page file held at 16 of its 32 GiB, 24.7 of 47.3 GB committed while idle) has 22 GB of free RAM beside little commit, and a free-RAM
+// Windows charges every committed byte (heap, pinned, the pinned weights) against the commit limit, RAM + page file. A box whose page file cannot grow (the 8 GB laptop:
+// N: full, page file held at 16 of its 32 GiB, 24.7 of 47.3 GB committed while idle) has 22 GB of free RAM beside little commit, and a free-RAM
 // reading pinned the weights up to it: the first decode ended in "uncaught exception: bad allocation". The room is the smaller of free RAM, the commit left and
 // the room under a job object's process limit (Windows' cgroup; --moe commit-cap=MiB sets one for tests). The commit left counts what the page file can still
 // grow by on its drive (host_pagefile_growth_fork), so a page file that can grow does not shrink the pin.
@@ -31,17 +31,17 @@
 #endif
 
 // the rule: every reading is a ceiling, the room is the lowest (SIZE_MAX: no such ceiling). dev_commit: commit the devices will still take from the same
-// limit (Windows WDDM backs the KV arena, the compute buffers and CUDA's modules with commit: under a job cap the 3346 MiB arena's cudaMalloc failed, W10
-// 2026-11-26); taken off the commit and the job room, not off the free RAM.
+// limit (Windows WDDM backs the KV arena, the compute buffers and CUDA's modules with commit: under a job cap the 3346 MiB arena's cudaMalloc failed, the 8 GB laptop);
+// taken off the commit and the job room, not off the free RAM.
 static inline size_t host_room_fork_calc(size_t avail_phys, size_t avail_commit, size_t job_room, size_t dev_commit = 0) {
     const auto less = [](size_t a, size_t b) { return a == SIZE_MAX ? a : a - std::min(a, b); };
     return std::min(avail_phys, std::min(less(avail_commit, dev_commit), less(job_room, dev_commit)));
 }
 
 // room for a host allocation beside a margin: the margin (what the OS and other programs need in RAM) is taken off the free RAM only. The commit left is already
-// net of everything committed elsewhere, so it keeps only a small reserve: taking the RAM margin off it too counted the OS twice. W10 without a page file
-// (12-05, commit limit = RAM 31.3 GB, 11.7 GB committed by others): 5 GiB of commit left minus 4 GiB = the pass budget's 1 GiB floor, passes of 1280 instead
-// of 3200 tokens, prompt 525 -> 250 i/s with the same binary (user: "removing swap shall not drop our perf")
+// net of everything committed elsewhere, so it keeps only a small reserve: taking the RAM margin off it too counted the OS twice. the 8 GB laptop without a page file
+// (commit limit = RAM 31.3 GB, 11.7 GB committed by others): 5 GiB of commit left minus 4 GiB = the pass budget's 1 GiB floor, passes of 1280 instead
+// of 3200 tokens, prompt 525 -> 250 i/s with the same binary
 static inline size_t host_budget_calc(size_t avail_phys, size_t avail_commit, size_t job_room, size_t margin, size_t commit_reserve) {
     const auto less = [](size_t a, size_t b) { return a == SIZE_MAX ? a : a - std::min(a, b); };
     return std::min(less(avail_phys, margin), std::min(less(avail_commit, commit_reserve), less(job_room, commit_reserve)));
@@ -49,14 +49,14 @@ static inline size_t host_budget_calc(size_t avail_phys, size_t avail_commit, si
 
 // the room in MemAvailable terms: every caller takes a RAM margin (4 GiB floor, reserves) off this reading, as off Linux's MemAvailable. The commit left is already
 // net of what others committed, so the margin is added back to it (less a 0.5 GiB reserve): min(RAM, commit) less the margin counted the OS twice on a box
-// without a page file (W10 12-05: the pool gave back 2.1 of 7.3 GiB after its fill, "RAM available 2.58 < reserve 4.0", with 13 GiB of RAM free)
+// without a page file (the 8 GB laptop 12-05: the pool gave back 2.1 of 7.3 GiB after its fill, "RAM available 2.58 < reserve 4.0", with 13 GiB of RAM free)
 static constexpr size_t HOST_COMMIT_MARGIN_BACK = ((size_t) 4 << 30) - ((size_t) 512 << 20);
 static inline size_t host_room_equiv_calc(size_t avail_phys, size_t avail_commit, size_t job_room) {
     const auto plus = [](size_t a) { return a == SIZE_MAX ? a : a + HOST_COMMIT_MARGIN_BACK; };
     return host_room_fork_calc(avail_phys, plus(avail_commit), plus(job_room));
 }
 
-// what a page file can still grow by: up to its maximum, as far as its drive's free space reaches beyond a reserve the system keeps (W10 2026-11-26: the commit
+// what a page file can still grow by: up to its maximum, as far as its drive's free space reaches beyond a reserve the system keeps (the 8 GB laptop: the commit
 // left read 19.7 GiB with the page file at 16 of its 32 GiB and 112 GB free on N:, so the pin took 8.3 instead of 14.7 GiB: 27.8 instead of 30.4 prompt t/s)
 static inline size_t host_pagefile_growth_fork_calc(size_t cur, size_t max, size_t disk_free, size_t reserve) {
     const size_t want = max > cur ? max - cur : 0;
@@ -78,7 +78,7 @@ static inline size_t host_pagefile_growth_fork() {
         char path[MAX_PATH] = {};
         unsigned long long init_mb = 0, max_mb = 0;
         if (sscanf(e, "%259s %llu %llu", path, &init_mb, &max_mb) != 3 || max_mb == 0) { continue; }
-        WIN32_FIND_DATAA fd = {};   // the directory entry: GetFileAttributesExA on the open page file fails with a sharing violation (error 32, W10 2026-11-26)
+        WIN32_FIND_DATAA fd = {};   // the directory entry: GetFileAttributesExA on the open page file fails with a sharing violation (error 32, the 8 GB laptop)
         HANDLE fh = FindFirstFileA(path, &fd);
         if (fh == INVALID_HANDLE_VALUE) { continue; }
         FindClose(fh);

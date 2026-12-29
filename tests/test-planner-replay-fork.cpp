@@ -1,11 +1,9 @@
-// The planner's replay gate (user 2026-11-07: "a planner change is only built when the replay shows no pick losing >5% vs the measured best").
+// The planner's replay gate.
 // Feeds logged requests, in their order and from a fresh state, through the planner's estimator and decision kernels (src/llama-rls-fork.h: rls_*,
 // rls_argmin, rls_split_choice - the same functions llama-moecache-fork.cpp and llama-dsplit-fork.cpp decide with) and scores each pick against the
 // measured best arm of that call class (size, cold/warm request).
-//
 //   test-planner-replay-fork [events.csv truth.csv [seeds]]      (fork/planner_events.py writes both from the q5h stats logs; --all: every kept log, per model)
-// Without arguments: the GLM 3.5 12k x16+x4 medians of 2026-11-07 (63 logged calls, 17 starts, builds up9_merged2 .. rampool10) are built in.
-//
+// Without arguments: the GLM 3.5 12k x16+x4 medians (63 logged calls, 17 starts, builds up9_merged2 .. rampool10) are built in.
 // Arms: one-card paths stream / mix / predictions k x1..x32 / decode chain / prompt chain with the moe-cache's features, layer parallel (the stream with each
 // card computing its own layers: a one-card path in the pick, two cards in the outcome), the dense split with its fill.
 // The outcome of a pick is the measured median of its arm class (stream, mix and predictions share the stream's: the logs have too few of each);
@@ -241,7 +239,7 @@ int main(int argc, char ** argv) {
             if (c.size() >= 4 && (c.size() < 5 || atoi(c[4].c_str()) >= 2)) { T[c[0] + "," + c[1] + "," + c[2]] = atof(c[3].c_str()); }
             if (c.size() >= 7) { g_range[c[0] + "," + c[1] + "," + c[2]] = { atof(c[4].c_str()), atof(c[5].c_str()), atof(c[6].c_str()) }; }
         }
-    } else {   // built in: GLM 3.5 12k medians (truth.csv of 2026-11-07) and one start's call features (rampool10 rp0)
+    } else {   // built in: GLM 3.5 12k medians (truth.csv) and one start's call features (rampool10 rp0)
         T = { { "10k,c,dense", 15844 - 1478 }, { "10k,c,stream", 17329 }, { "10k,w,dense", 13280 - 1478 }, { "10k,w,stream", 17387 }, { "2k,c,dec", 19304 }, { "2k,c,dense", 15932 - 8904 },
               { "2k,c,stream", 8354 }, { "2k,w,dec", 20248 }, { "2k,w,dense", 8450 - 1397 }, { "2k,w,stream", 7338 } };
         for (int s = 0; s < 4; ++s) {

@@ -2,7 +2,7 @@
 // type traits, and its AVX2 form ggml_vec_dot_<f>_avx2 that the per-type kernel tuner may pick), bit for bit (memcmp of the float).
 // Loads only the CPU backend variant (ggml_backend_load_all_from_path would start CUDA too). One thread; GGML_CPU_GPU_SHAPE forced off (with it on,
 // ggml's Q8_0 / Q2_0 dots switch to the CUDA-order sums these kernels do not reproduce). From the repo root:
-//   B=/p/bw/rels/devbuilds/defaults_on OUT=/tmp/test-iq4-avx2-fork
+//   B=/path/to/builds/defaults_on OUT=/tmp/test-iq4-avx2-fork
 //   clang++ -std=c++17 -O2 -mavx2 -mfma -mf16c -I src -I ggml/include -I ggml/src tests/test-iq4-avx2-fork.cpp -o $OUT -L $B -lggml -lggml-base -Wl,-rpath,$B
 //   $OUT [build dir, default $B] [cpu variant, default haswell] [bench | hot]
 // bench: single-thread rows per second, weights cold (each timing walks rows of a 64 MiB buffer not touched for the last 30 timings: past L2 and
@@ -215,7 +215,7 @@ int main(int argc, char ** argv) {
     setenv("OMP_NUM_THREADS", "1", 1);
     setenv("GGML_CPU_GPU_SHAPE", "0", 1);
     setenv("GGML_CPU_KERNEL_TUNE", "0", 1);
-    const std::string dir = argc > 1 ? argv[1] : "/p/bw/rels/devbuilds/defaults_on";
+    const std::string dir = argc > 1 ? argv[1] : "build/bin";
     const std::string lib = dir + "/libggml-cpu-" + (argc > 2 ? argv[2] : "haswell") + ".so";
     ggml_backend_reg_t reg = ggml_backend_load(lib.c_str());
     traits = reg ? (const ggml_type_traits_cpu * (*)(ggml_type)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_get_type_traits") : nullptr;

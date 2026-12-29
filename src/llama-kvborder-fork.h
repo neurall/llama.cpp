@@ -1,4 +1,4 @@
-// fork: --moe kv-border=1 (debug; user 2026-12-07: "focus on instrumenting kv move and growth borders and poison, check kernels"; bug-log 29). The KV zone's
+// fork: --moe kv-border=1 (debug: "focus on instrumenting kv move and growth borders and poison, check kernels"; bug-log 29). The KV zone's
 // growing rows are hashed per cell row and per column (a column: one `unit` of the combined row, the grain the records are placed on) before and after each
 // prompt graph and between graphs. A graph may change only the rows of its own cells; between two graphs nothing may change the rows (a zone move keeps the
 // content, only its place changes); the rows past the cells in use stay zero (the pad the attention reads). A change outside those rules names its row (the

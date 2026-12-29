@@ -2,7 +2,7 @@
 // llama-moecache-fork.cpp (llama_moe_cache_kv_ram_fork) call these.
 //   tiers: 0 f16, 1 q8_0/q8_0, 2 q4_0/q4_0 (all converted in place in the pool), 3 RAM (whole layers' KV in host memory)
 //   --moe kv-fallback=f16,k8v8,k4v4  the tiers allowed, f16 included (default KVX_DEFAULT; "none": f16 only, nothing after it). A tier not in the list is off: "k8v8"
-//   starts at q8_0. RAM is the last resort of every list but "none" (user 2026-11-11: "only then move kv to ram as last possible option to keep running"); "ram" alone puts
+//   starts at q8_0. RAM is the last resort of every list but "none"; "ram" alone puts
 //   every layer's KV in host memory from the first token (the A/B arm). Order: the cheapest listed tier that holds the request with the experts at their floor (one
 //   layer per size class kept behind the KV zone), RAM last (kvx_select).
 #pragma once
@@ -18,9 +18,9 @@
 
 static const char * const KVX_DEFAULT = "f16,k8v8,k4v4";
 
-// Tier ids (stable: ids 0-3 keep their old meaning) and the order they are tried in (rank: fewer bytes a cell = higher). 2026-12-09: mixed and 3-bit steps
-// (user: "q8 q4 step between q8 and q4 when kv mem runs out", "add tq as last", "and q8 tq"): K8V4 (q8_0 K, q4_0 V: K is the sensitive one), K8+TQ (q8_0 K, TBQ3_0 V),
-// TQ (TBQ3_0 both). Bits a value: f16 16, k8v8 8.5, k8v4 6.5, k8tq 5.875, k4v4 4.5, tq 3.25 (tbq3_0: one scale per 64 values since 2026-12-09). Off until listed (kv-fallback) until perplexity says otherwise.
+// Tier ids (stable: ids 0-3 keep their old meaning) and the order they are tried in (rank: fewer bytes a cell = higher).: mixed and 3-bit steps:
+// K8V4 (q8_0 K, q4_0 V: K is the sensitive one), K8+TQ (q8_0 K, TBQ3_0 V),
+// TQ (TBQ3_0 both). Bits a value: f16 16, k8v8 8.5, k8v4 6.5, k8tq 5.875, k4v4 4.5, tq 3.25 (tbq3_0: one scale per 64 values now). Off until listed (kv-fallback) until perplexity says otherwise.
 enum { KVX_F16 = 0, KVX_K8V8 = 1, KVX_K4V4 = 2, KVX_RAM = 3, KVX_K8V4 = 4, KVX_K8TQ = 5, KVX_TQ = 6, KVX_N = 7 };
 static const char * const KVX_WORD[KVX_N] = { "f16", "k8v8", "k4v4", "ram", "k8v4", "k8tq", "tq" };
 static const char * const KVX_NAME[KVX_N] = { "f16", "q8_0/q8_0", "q4_0/q4_0", "RAM", "q8_0/q4_0", "q8_0/tbq3_0", "tbq3_0/tbq3_0" };
@@ -74,10 +74,10 @@ template <class C> static int kvx_select(const C & cp, const std::vector<int> & 
 }
 
 // What a call does when the KV refuses it. holds: by the estimate the format in force holds the request, so the slot refused for this pass or the estimate is wrong. In order:
-// a smaller pass; the next lower format the list allows (q8_0, q4_0); a dense model's layer to RAM; the KV in RAM; stop (user 2026-12-26: "layer eviction after q4 downquant
-// as default now prior going to ram as last option"; from 2026-12-23 until then the layers left before q4_0: --moe kv-fallback=f16,k8v8 gives that order).
+// a smaller pass; the next lower format the list allows (q8_0, q4_0); a dense model's layer to RAM; the KV in RAM; stop
+// (until then the layers left before q4_0: --moe kv-fallback=f16,k8v8 gives that order).
 // A call longer than the least pass stops instead of changing the format when the estimate holds it: the server sends it again in smaller calls.
-// Glimmer 30B on 8 GB (2026-12-23) stopped at a 64-token pass with 19 layers still on the card: HTTP 500
+// Glimmer 30B on 8 GB stopped at a 64-token pass with 19 layers still on the card: HTTP 500
 enum kvx_step { KVX_STEP_PASS, KVX_STEP_FORMAT, KVX_STEP_LAYER, KVX_STEP_STOP };
 static inline kvx_step kvx_refused_step(bool holds, uint32_t n_call, uint32_t pass, uint32_t least, int next_tier, bool layer_left) {
     if (holds && pass > least) { return KVX_STEP_PASS; }
@@ -108,7 +108,7 @@ static inline int kvx_last_in_place(const std::vector<int> & allowed, int tier) 
 // a layer left: the format in force stays when it holds the request now. Without this the next lower format was asked for again: all 19 layers left and the KV went to q4_0
 static inline bool kvx_keeps_format(int kv_tier, int min_tier, size_t n_tokens, size_t cap) { return (min_tier < 0 || kvx_rank(kv_tier) >= kvx_rank(min_tier)) && n_tokens <= cap; }
 
-// The same with the layers ahead kept (user 2026-11-11: f16, q8_0, q4_0 in place, THEN shrink the layers held ahead, RAM last): cw holds each tier's tokens beside a
+// The same with the layers ahead kept (f16, q8_0, q4_0 in place, THEN shrink the layers held ahead, RAM last): cw holds each tier's tokens beside a
 // prompt pass of the wanted size, cp beside the least pass. The lowest in-place tier that holds the request beside the wanted pass; none: the passes shrink, at the
 // smallest KV the list allows in place (the last in-place tier that holds it at all); then RAM. With cp alone f16 was kept until not even a 64-token pass fitted
 // (Qwen3.6 128k at 4.5 GiB a card: 485 passes of 64 tokens, 293 prompt tokens/s against 2194 with the KV at q8_0).
@@ -148,7 +148,7 @@ template <class C, class F> static int kvx_select_pass_fewest(const C & cw, cons
 }
 
 // A sliding-window KV is a ring of the window plus one micro-batch (llama_kv_cache_iswa). The first reserve may cut the micro-batch to the card's free VRAM after the
-// ring was made: the ring then keeps the cut's tokens as cells no pass reaches. Gemma 4 31B on one 24 GB card (2026-12-24): made for 4096 tokens, 5120 cells, 4000 MiB
+// ring was made: the ring then keeps the cut's tokens as cells no pass reaches. Gemma 4 31B on one 24 GB card: made for 4096 tokens, 5120 cells, 4000 MiB
 // in f16; its passes are 2752 tokens: 3840 cells, 3000 MiB. With the larger ring f16 held 14592 tokens, a 15.9k request went to q8_0 and answered at 55 tokens/s
 // against stock's 69. True: the ring, still empty and in no pool, is made again for the micro-batch that runs, which is then the context's largest.
 // shortcut: only a model without experts. An expert model's pass may go back up once its pools exist (ub_up_fork), which a smaller ring would stop; upgrade when
@@ -157,8 +157,8 @@ static inline bool kvx_ring_remake(uint32_t n_expert, uint32_t n_swa, bool swa, 
     return n_expert == 0 && swa && n_swa > 0 && ub_runs < ub_made;
 }
 
-// The KV's start tier (user 2026-12-04: "one rule to decide f16 or q8 on model start could be how much % of vram say 1/4 of max ctx would take ... if more than 25%
-// then q8 from start, as no ppl lost and many gb saved"): 1 (q8_0 K and V from the first request on) when the KV of a quarter of the context, as the records
+// The KV's start tier:
+// 1 (q8_0 K and V from the first request on) when the KV of a quarter of the context, as the records
 // were created, takes more than a quarter of the card's memory; else 0 (the request's size picks the tier, kvx_select). kv: bytes of that quarter; total: the card's.
 static inline int kvx_start_tier(size_t kv, size_t total) { return total > 0 && kv > total / 4 ? 1 : 0; }
 
@@ -190,21 +190,21 @@ static inline int kvx_start_allowed(int st, const std::vector<int> & allowed) {
 }
 
 // --moe kv-keep-experts (default on, =0 off): f16 only while its rows take no more expert blocks than q8_0's would; else q8_0 when q8_0 holds the request. f16 on
-// request 2 took 290 blocks from the experts on an 8 GB card (W10 RTX 4060, Inkling 2 Mini 12k: KV 0.95 -> 1.9 GB, decode 5616 -> 6642 ms a 128 steps, 2026-11-30).
+// request 2 took 290 blocks from the experts on an 8 GB card (the 8 GB laptop RTX 4060, Inkling 2 Mini 12k: KV 0.95 -> 1.9 GB, decode 5616 -> 6642 ms a 128 steps).
 // evict_f16, evict_q8: expert bytes the tier's KV takes beyond the zone and the free blocks now.
 static inline int kvx_keep_experts(int tier, size_t evict_f16, size_t evict_q8, bool q8_holds) {
     return tier == 0 && q8_holds && evict_f16 > evict_q8 ? 1 : tier;
 }
 
 // No time estimate (the layout has no attention probe, or no cached blocks or link rate are known): the format in force stays. The byte rule above decided there
-// until 2026-12-25: it has no magnitude, and what it reads is the cards' free blocks at one instant. GLM 5.3 Flash (MLA: no probe) on two 24 GB cards took q8_0
+// earlier: it has no magnitude, and what it reads is the cards' free blocks at one instant. GLM 5.3 Flash (MLA: no probe) on two 24 GB cards took q8_0
 // for 27 MiB of 37 GiB of experts once CUDA's room was still lent at the decision: answers 23.90, 23.72 -> 23.10, 23.25 o/s, and q8_0's quality loss (rows
 // 56381-56384). byte_rule: --moe kv-byte-rule=1, the rule as before
 static inline int kvx_keep_no_estimate(int tier, size_t evict_f16, size_t evict_q8, bool q8_holds, bool byte_rule) {
     return byte_rule ? kvx_keep_experts(tier, evict_f16, evict_q8, q8_holds) : tier;
 }
 
-// --moe kv-keep-experts by time (user 2026-11-30: "estimators decide, measurement corrects"). The byte rule above took q8_0 on PC1 Qwen3.8 12k for 65 MiB of the
+// --moe kv-keep-experts by time. The byte rule above took q8_0 on the two-card machine Qwen3.8 12k for 65 MiB of the
 // coldest experts of 40 GiB and cost 17% of the prompt speed: q8_0's attention is slower, the misses of those blocks cost milliseconds.
 // One cached expert block: its ask rate per token (uses per step / steps), its bytes, its service time per byte when it misses (us/byte: upload, RAM pool or SSD).
 struct kvx_blk { double p, bytes, us_b; };
@@ -228,7 +228,7 @@ static inline size_t kvx_miss_ms(std::vector<kvx_blk> & blk, double evict, doubl
     return n;
 }
 // The service time of one missed expert (us): a decode step's misses are computed on the CPU at the rate its own expert phases measured (cpu, GB/s), or uploaded over
-// the link when the CPU computes none (cpu 0); mapped bytes come at the drive's rate when that is slower. W10, 2026-12-22: the link's 13.4 GB/s priced misses the CPU served
+// the link when the CPU computes none (cpu 0); mapped bytes come at the drive's rate when that is slower. the 8 GB laptop: the link's 13.4 GB/s priced misses the CPU served
 static inline double kvx_miss_us(double bytes, double link, double cpu, double mapped, double ssd) {
     return std::max(bytes / ((cpu > 0.0 ? cpu : link) * 1e3), ssd > 0.0 ? mapped / (ssd * 1e3) : 0.0);
 }
@@ -291,7 +291,7 @@ static inline int kvx_keep_by_time(int tier, bool q8_holds, double f16_ms, doubl
     return tier == 0 && q8_holds && f16_ms > q8_ms ? 1 : tier;
 }
 
-// The workload of the last requests (user 2026-11-30): the real prompt and answer tokens of each (the server's prompt_n and predicted_n), not max_tokens, which is a cap.
+// The workload of the last requests: the real prompt and answer tokens of each (the server's prompt_n and predicted_n), not max_tokens, which is a cap.
 // Many big documents with short answers weigh the prompt; generation weighs the answer. An empty ring: the request's own prompt and max_tokens.
 struct kvx_ring { static constexpr int N = 10; double p[N] = {}, a[N] = {}; int n = 0, at = 0; };
 static inline void kvx_ring_add(kvx_ring & r, double prompt, double answer) {
@@ -386,7 +386,7 @@ static inline size_t kvx_host_cells(size_t budget, size_t n_seg, size_t r_all, s
     return r_all && budget > slack ? std::min(cmax, (budget - slack) / r_all) : 0;
 }
 // the cells the host buffer is sized for when n cells are needed: the next power of two (a later longer request regrows it, each regrow at least doubles), at least
-// 4096. Never the record's whole context: a 10M-cell model pinned 67.5 GB of RAM for a 1085-cell request (Llama 4 Scout, 2026-12-19)
+// 4096. Never the record's whole context: a 10M-cell model pinned 67.5 GB of RAM for a 1085-cell request (Llama 4 Scout)
 static inline size_t kvx_host_grow(size_t n) {
     size_t c = 4096;
     while (c < n) { c *= 2; }
@@ -404,14 +404,14 @@ static inline size_t need_drop_estimates(TokMap & tok, CellMap & cells, EstSet &
     return n;
 }
 // the graph bytes at u tokens on the line through two probes (u0, s0) and (u1, s1), u0 < u1; a falling line is held flat at s1. One size probed twice (with and without
-// token pieces): through the origin, or every smaller size looks as large as that one (DeepSeek V4.1, two users: 512 tokens "predicted at 100595 MiB", no start, 2026-12-29)
+// token pieces): through the origin, or every smaller size looks as large as that one (DeepSeek V4.1, two users: 512 tokens "predicted at 100595 MiB", no start)
 static inline double probe_predict_fork(uint32_t u0, size_t s0, uint32_t u1, size_t s1, uint32_t u) {
     if (u1 <= u0) { return (double) s1 * u / u1; }
     const double b = s1 > s0 ? (double) (s1 - s0) / (double) (u1 - u0) : 0.0;
     return (double) s1 + b * ((double) u - (double) u1);
 }
 // the pass length a memory with recurrent snapshots splits a call by: longer than the tokens it keeps together at a sequence's end (n_rs_seq + 1, split_equal asserts it).
-// A call of one token on every card's parts named itself as the length: Qwen3.8 27B with draft, copying and two users aborted at the start (2026-12-29)
+// A call of one token on every card's parts named itself as the length: Qwen3.8 27B with draft, copying and two users aborted at the start
 static inline uint32_t rs_pass_least_fork(uint32_t pass, uint32_t n_rs_seq, uint32_t most) {
     return n_rs_seq == 0 ? pass : std::max(pass, std::min(most, n_rs_seq + 2));
 }
@@ -476,7 +476,7 @@ static inline std::vector<std::pair<int, int>> kvx_fa_dims(const std::vector<std
 
 // The flash-attention instances a run can call, for the CUDA tail area (ggml-cuda/fa-set-fork.h: "dk:dv:tk:tv;..."): the head sizes of the model's attention
 // layers (dims; empty: any, as MLA, whose graph reads other sizes than its heads) against the K/V type pairs of its caches (types) and of every tier the run
-// may convert them to (tiers, kvx_allowed), f16 always (the quantized K/V that a kernel converts first, and the f16 start). 2026-12-11: every instance loaded
+// may convert them to (tiers, kvx_allowed), f16 always (the quantized K/V that a kernel converts first, and the f16 start).: every instance loaded
 // took 1982 MiB of a 3090 where Qwen3.8's 256/256 with f16, q8_0, q4_0 took 114.
 static inline std::string kvx_fa_spec(const std::vector<std::pair<int, int>> & dims, std::vector<std::pair<int, int>> types, const std::vector<int> & tiers) {
     types.push_back({ GGML_TYPE_F16, GGML_TYPE_F16 });

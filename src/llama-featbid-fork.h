@@ -1,23 +1,17 @@
 #pragma once
-// fork: which of the switchable features run, decided before the first request from what was measured (user 2026-12-21: "we added many perks that never
-// got turned on and measured", "constraints or triggers per feature", "write estimators for all such switches and the planner just asks all ... a
-// bidding bus for token time, like an auction", "keep track for each bidder of its last n claims and deliveries ... bake that ratio into the ini").
-//
+// fork: which of the switchable features run, decided before the first request from what was measured.
 // Every feature has a row: its estimator, and what it may not run beside. An estimator bids: what a time part of a prompt token or of an output token
 // costs with the feature on, the parameters of its own it needs for that (a kernel variant, a thread count, a column minimum), and what it takes of the
 // resources features share (threads, RAM and link bandwidth, card memory). The planner asks every one, takes the bid that saves the most of a request's
 // time, lowers the parts that bid changes, and asks the rest again: two features that work on the same part cannot both claim it, and a part that is
 // zero on this model and machine draws no bid, so nothing has to say which hardware a feature is for.
-//
 // What an estimator may decide: only parameters no other mechanism reads. A parameter features share (the pass size, the decode team's threads, one
 // card or two, the card memory's split) stays with the planner; a feature states what it uses of it and the sum is held against what was measured.
-//
 // A bid is one mechanism timed alone, and such timings are wrong in known ways (a matrix in cache against one from RAM, alone against beside
 // uploads). So each bidder's claims are held against what the request times then showed: its bid counts for claim x delivered / claimed over its last
 // pairs, a bidder without enough pairs is on trial, and one time part carries one bidder on trial at a time, so what it delivered can be told from
 // the others. The pairs are stored per bidder and estimator version (the list of estimators to fix); a fixed estimator gets a new version and an empty
 // history.
-//
 // Nothing here turns a feature on that has no measured on/off pair behind its estimator: a row without one draws no bid and says which pair it waits for.
 // Pure, no model, no card: tests/test-featbid-fork.cpp.
 

@@ -1,6 +1,6 @@
 // src/llama-kq-avx2-fork.h against ggml's own Q2_K, Q3_K and Q4_K x Q8_K dot products (the CPU backend's vec_dot), bit for bit (memcmp of the float).
 // Loads only the CPU backend variant (ggml_backend_load_all_from_path would start CUDA too). Single-threaded. From the repo root:
-//   B=/p/bw/rels/devbuilds/defaults_on OUT=/tmp/test-kq-avx2-fork
+//   B=/path/to/builds/defaults_on OUT=/tmp/test-kq-avx2-fork
 //   clang++ -std=c++17 -O2 -mavx2 -mfma -mf16c -I src -I ggml/include -I ggml/src tests/test-kq-avx2-fork.cpp -o $OUT -L $B -lggml -lggml-base -Wl,-rpath,$B
 //   $OUT [build dir, default $B] [cpu variant, default haswell]
 #include "llama-kq-avx2-fork.h"
@@ -139,7 +139,7 @@ static int run_type() {
 
 int main(int argc, char ** argv) {
     setenv("OMP_NUM_THREADS", "1", 1);
-    const std::string dir = argc > 1 ? argv[1] : "/p/bw/rels/devbuilds/defaults_on";
+    const std::string dir = argc > 1 ? argv[1] : "build/bin";
     const std::string lib = dir + "/libggml-cpu-" + (argc > 2 ? argv[2] : "haswell") + ".so";
     ggml_backend_reg_t reg = ggml_backend_load(lib.c_str());
     auto traits = reg ? (const ggml_type_traits_cpu * (*)(ggml_type)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_get_type_traits") : nullptr;

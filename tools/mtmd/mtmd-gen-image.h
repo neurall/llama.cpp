@@ -781,7 +781,7 @@ private:
     std::unique_ptr<mtmd_pool_lease> placed;
     std::string   placed_as;
     ggml_cgraph * placed_gf = nullptr;
-    const void *  text_lies = nullptr; // the text in placed_gf, of the request that runs. Not only that one lies there: the passes of a clip run in the same graph (both had the first one's text until 2026-12-28)
+    const void *  text_lies = nullptr; // the text in placed_gf, of the request that runs. Not only that one lies there: the passes of a clip run in the same graph (both had the first one's text earlier)
     const void *  text_now  = nullptr; // of the pass that is computed
     void unplace() { placed.reset(); placed_as.clear(); text_lies = nullptr; }
     ggml_cgraph * inputs_on_card(ggml_cgraph * gf);

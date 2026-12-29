@@ -11,12 +11,12 @@
 // A graph's bytes as a + b x tokens from the sizes measured so far (tokens, bytes, all at one cell count). ONE rule for the pass cap (pp_cap_to_pool), find_slot's
 // limit (llama_moe_cache_kv_tail_cap_n_fork) and the least lend (kv_prompt_lend0), so they cannot disagree. The least-squares line through every size; a graph's
 // fixed part is never negative, so the slope never exceeds the least bytes per token measured: clamped there, a refit. Two passes of nearly one size give a slope of
-// noise (GLM 3.0, 6552 and 6554 tokens: 124.8 MB per token where the graphs measured 1.4). Until 2026-11-12 the two limits took the line through the two largest
+// noise (GLM 3.0, 6552 and 6554 tokens: 124.8 MB per token where the graphs measured 1.4). Earlier the two limits took the line through the two largest
 // sizes and cut a negative fixed part to 0 while keeping the slope: Qwen3.8 --moe staging=0 had run 6656 and 6860 tokens (0.60 MiB per token between them, the graphs
 // measure 0.42), a 7064-token pass was sized 4.2 GiB instead of 2.9 and find_slot refused it ("n_tokens = 7064 > size = 0"), the call ran as two passes, 25% slower.
 // One size, or no rising line: the most bytes per token (not below the real slope). False: no size.
 // A graph's own bytes, as every pass fit takes them: what it borrows from the start of the pool (stage_off) less what lies in front of it (base_off: the dense
-// split's copies when the graph splits). The fits charge those copies once, as mirror_b; a point with them inside counted them twice (2026-12-15, Qwen3.6 squeezed
+// split's copies when the graph splits). The fits charge those copies once, as mirror_b; a point with them inside counted them twice (Qwen3.6 squeezed
 // pf60k: the cap fell to 64 tokens, 531 passes, 337 s against 17.8 s).
 // What follows when the room lent to a graph moved something. moved: the KV or a weight has another address than the one the graph was built with, so it must never run. Each
 // round moves one of them at least, so it settles within that many rounds, else the pass is refused. wish: the graph would run, another one would be better
@@ -120,7 +120,7 @@ static inline double ppx_rate_known(double own, const std::vector<double> & othe
 // load); -1 when none is (never 0: a call priced with no compute is a different model from every later call, bughotspots.md item 4).
 // The pass after the pool refused one of n tokens: the pool's own ratio room / need when the refusal carries it, else the pass-fit estimate at these cells
 // (fit), and when that estimate still admits the refused size a bisection (n / 2); always at least one step smaller, on the step, never under the least pass.
-// Until 2026-12-15 the context took 0.75 of the pass when the refusal had no numbers and never more than 0.9 of it, neither derived.
+// Earlier the context took 0.75 of the pass when the refusal had no numbers and never more than 0.9 of it, neither derived.
 static inline uint32_t ppx_refused_pass(uint32_t n, size_t need, size_t room, uint32_t fit, uint32_t least, uint32_t step) {
     uint32_t u = room > 0 && room < need ? (uint32_t) ((double) n * (double) room / (double) need) : fit > 0 && fit < n ? fit : n / 2;
     u = n > step ? std::min(u, n - step) : u;
@@ -128,7 +128,7 @@ static inline uint32_t ppx_refused_pass(uint32_t n, size_t need, size_t room, ui
 }
 // The stream pass cap with a layer cut into several chunks: each further entry keeps one [n_embd, tokens] f32 until the layer's sum, so the pool cap c (own
 // bytes b a token) shrinks to c x b / (b + extra x embd x 4), on the 32-token step (open: not derived, constants audit). Under the least pass this chunk count
-// cannot run: 0 (cs_cap until 2026-12-15 returned min(c, 64), a pass the pool was not shown to hold). No further entries, no bytes known, or c 0: c as it is.
+// cannot run: 0 (cs_cap earlier returned min(c, 64), a pass the pool was not shown to hold). No further entries, no bytes known, or c 0: c as it is.
 static inline uint32_t ppx_cap_with_entries(uint32_t c, double b, int extra, double embd, uint32_t least) {
     if (c == 0 || extra <= 0 || b <= 0.0) { return c; }
     const uint32_t r = (uint32_t) ((double) c * b / (b + (double) extra * embd * (double) sizeof(float))) / 32 * 32;
@@ -143,7 +143,7 @@ static inline double ppx_compute_known(double stream_us, double chain_us, double
 static inline double ppx_dec_fixed_known(double learned_us, double graph_us) {
     return learned_us >= 0.0 ? learned_us : std::max(0.0, graph_us);
 }
-// A floor that can rise (bughotspots.md, design 2026-12-15): the lower envelope of samples that are the true value plus a one-sided excess (contention, an
+// A floor that can rise (bughotspots.md): the lower envelope of samples that are the true value plus a one-sided excess (contention, an
 // upload running past its estimate). The least sample is the estimate while the machine stays the same; when it gets slower every new sample is above the
 // old floor, and a floor that only falls stays optimistic for good. Here it rises when a run of samples above the usual excess is too long to be chance:
 // a sample is far when its excess over the floor is above the mean excess d; far samples come with p = (f + 1) / (n + 2) (Laplace); a run of L in a row
@@ -179,7 +179,7 @@ static inline void ppx_floor_add(ppx_floor & s, double y) {
     if (s.run >= ppx_floor_run_needed(s)) {   // too long for chance: the machine changed; the floor goes to the run's least sample
         // the noise statistics (d, n, f) stay: they describe the machine's spread, not the floor's level. Reset with the floor, every sample of a slower machine
         // was "above" the fresh mean, p went towards 1 and the run needed grew faster than any run: a floor that rose once to a sample from before the change
-        // (1100 of a 1000 -> 1600 step) stayed there for good (test_rising_floor, first run by the extended pre-commit gate 2026-12-15)
+        // (1100 of a 1000 -> 1600 step) stayed there for good (test_rising_floor, first run by the extended pre-commit gate)
         s.m = s.run_min;
         s.run = 0;
     }
@@ -198,7 +198,7 @@ static inline int ppx_stage_slots(size_t slot_b, size_t cap_b, size_t stage_off,
 }
 
 // places of a scheduler's staging ring: the experts' number `n`, and for a model without experts what its dense weights use (--moe dense-prefetch). The start sets n to 0 for
-// every model (--moe staging=0 is the default and speaks of experts only), so the dense weights of build 24 never got a place (2026-12-27)
+// every model (--moe staging=0 is the default and speaks of experts only), so the dense weights of build 24 never got a place
 static inline int ppx_ring_slots(int n, bool dense_pf) { return dense_pf ? std::max(n, 3) : n; }
 
 // The fallback pass size of a prompt of n tokens with micro-batch ub_max when the cache path (max batch mb) takes the tail: full passes of ub_max when the tail fits the cache
@@ -210,7 +210,7 @@ static inline uint32_t ppx_equal_pass(uint32_t n, uint32_t ub_max, uint32_t mb) 
     return (n + passes - 1) / passes;
 }
 
-// A picked pass in whole steps (user 2026-12-25: grow by 128 tokens or round to multiples of it). The matmul's tiles fill the card only at multiples of 128 tokens (q4_K on an
+// A picked pass in whole steps (grow by 128 tokens or round to multiples of it). The matmul's tiles fill the card only at multiples of 128 tokens (q4_K on an
 // RTX 3090, us a token: 640 tokens 2.33, 675 2.60, stock's matmul the same). Never a pass more than the pick makes (each one sends its experts again): the multiple above when it
 // fits, the one below when the count stays; the last pass takes the rest. A prompt of one pass, or a pick under one step (a small pool), stays as it is
 static inline uint32_t ppx_step_pass(uint32_t n, uint32_t pick, uint32_t fit, uint32_t step) {
@@ -255,7 +255,7 @@ static inline int ppx_extra_entries(int chunks, double share) { return std::max(
 // fewer cells, so they hold at least what the last one holds). Only where that costs a pass does it move down (a longer last pass, if one pass still holds it).
 // The last pass runs at the most cells, where the cap measured after the first passes can be lower than the estimate the plan was made with: Kimi K3.1, 12558
 // tokens, cap estimated 4416, measured 4160: the old rule made the last pass 4366 (the cut down to 8192), it ran as 2048 + 2318, four passes where three fit, every
-// pass streaming the experts from the SSD again (2026-11-20). Returns 0 when there is no plan.
+// pass streaming the experts from the SSD again. Returns 0 when there is no plan.
 template <class Passes>
 static inline uint32_t ppx_cut_last(uint32_t n, uint32_t end, uint32_t align, Passes passes) {
     const uint32_t k = n > 0 ? passes(n) : 0;
@@ -271,7 +271,7 @@ static inline uint32_t ppx_cut_last(uint32_t n, uint32_t end, uint32_t align, Pa
 
 // A stream pass's fixed part (us): it uploads every expert over the link (up_us) and reads those only the SSD has (ssd_b bytes at ssd_gbs) side by side, so the
 // slower of the two. The SSD part is the call planner's Ts as well (llama_moe_cache_pp_decide_fork). Without it a pass of Kimi K3.1 was priced at its 20.5 s
-// upload while it streamed 290 GiB from the drives in 46-50 s: the chunk count of 4 passes (88 s) beat that of 3 (124 s), the prompt took 4 passes of ~48 s (2026-11-20).
+// upload while it streamed 290 GiB from the drives in 46-50 s: the chunk count of 4 passes (88 s) beat that of 3 (124 s), the prompt took 4 passes of ~48 s.
 static inline double ppx_stream_pass_us(double up_us, double ssd_b, double ssd_gbs) {
     return ssd_gbs > 0.0 && ssd_b > 0.0 ? std::max(up_us, ssd_b / (ssd_gbs * 1e3)) : up_us;
 }
@@ -286,12 +286,12 @@ static inline double ppx_stream_us(uint32_t n, uint32_t cap, double up_us, doubl
     return (double) k * (std::max(up_us, comp_us_tok * (double) p) + wait * std::min(up_us, comp_us_tok * (double) p));
 }
 // Does an entry's upload wait for the kernels of the one before it? The next entry is placed as a whole while this one computes, so a card needs room for two behind the
-// graph (free_b bytes; entry_b: one entry's blocks). GLM 5.3 on 8 GB, 3178 tokens, 2026-12-23: 2 chunks, 3 passes priced 13.6 s with the upload hidden, took 27.0 s;
+// graph (free_b bytes; entry_b: one entry's blocks). GLM 5.3 on 8 GB, 3178 tokens: 2 chunks, 3 passes priced 13.6 s with the upload hidden, took 27.0 s;
 // 6 chunks, 1 pass priced 18.5 s, took 18.9 s: the 2 chunks were picked
 static inline bool ppx_upload_waits(double free_b, double entry_b) { return free_b < 2.0 * entry_b; }
 
 // What calls of about this size (3 %) really took, by chunks a layer and passes: the time measured stands in for the estimate. miss[i]: candidate i's measured time over its
-// estimate est[i]; one that never ran takes the miss of the last run with as many passes, else 1. GLM 5.3 on 8 GB, 3178 tokens, 2026-12-23: 6 chunks in 1 pass 18.9 s (priced
+// estimate est[i]; one that never ran takes the miss of the last run with as many passes, else 1. GLM 5.3 on 8 GB, 3178 tokens: 6 chunks in 1 pass 18.9 s (priced
 // 18.8), 3 chunks in 2 passes 24.2 s and 32.5 s (priced 16.0 and 18.9): without this every later request took the 2 passes.
 // A pass count with no run at this size takes the miss of its last run at up to twice or half the size, that run priced by today's figures (c): prompts are
 // rarely of one size, and each new size tried the slow 2 passes again (rows 54955, 54956: 164 and 136 i/s)
@@ -329,7 +329,7 @@ static inline void ppx_run_miss(const std::vector<ppx_run> & runs, uint32_t n, c
             }
         }
     }
-    // carry: a pass count that never ran is priced at least as wrong as the best known of those that did. GLM 5.3 on 8 GB, 11457 tokens, 2026-12-25: 2 passes ran at
+    // carry: a pass count that never ran is priced at least as wrong as the best known of those that did. GLM 5.3 on 8 GB, 11457 tokens: 2 passes ran at
     // x1.50 of their estimate (16.1 s), the untried 3 passes kept their bare 13.4 s, were picked and took 23.1 s
     if (!carry) { return; }
     double least = 0.0;
@@ -342,7 +342,7 @@ static inline void ppx_run_miss(const std::vector<ppx_run> & runs, uint32_t n, c
 // time: the fewest passes (the upload a pass really takes is what the links' rates promise or more, never less), then the fewest chunks. us[i] (if given): each
 // candidate's time, < 0 where it cannot run. -1: none can run.
 // cap_err[i] (nullptr: none): how much too high candidate i's cap came out when it was estimated before any pass measured its graph (ppx_cap_err); an estimated cap
-// counts that much less, so a candidate whose passes fill its estimate is priced with the pass it may need. Kimi K3.1, 2026-11-20: 6 chunks estimated 4416,
+// counts that much less, so a candidate whose passes fill its estimate is priced with the pass it may need. Kimi K3.1: 6 chunks estimated 4416,
 // measured 4160, 8 chunks 4544 and 4352; both planned 3 passes of 4186 at one time, the 6 picked ran 4. Not for caps from measured graphs.
 static inline int ppx_pick_chunks(uint32_t n, const uint32_t * cap_in, const int * extra, int n_cand, double up_us, double comp_us_tok, double entry_us_tok, double * us = nullptr,
                                   const double * cap_err = nullptr, const double * wait = nullptr, const double * miss = nullptr) {   // wait[i]: ppx_stream_us' (nullptr: every upload is hidden); miss[i]: ppx_run_miss
@@ -407,7 +407,7 @@ static inline bool ppx_ring_floor(const std::vector<R> & rcls, const std::vector
 
 // A pass the pool refused (its graph did not fit the lend): the call goes on in smaller passes from this token of the call,  whose outputs sit on
 // the last token only keeps what ran before the refused pass and goes on from there; a call with logits on earlier tokens (llama-perplexity: every token) has the outputs
-// of the passes before it in the output buffer, which a sub-call would overwrite, so the whole call is taken back and runs again from token 0 (Inkling 2 PPL, 2026-11-28:
+// of the passes before it in the output buffer, which a sub-call would overwrite, so the whole call is taken back and runs again from token 0 (Inkling 2 PPL:
 // "graph needs 4226 MiB, the external buffer holds 3717 MiB" at the second chunk; the run ended with no PPL).
 static inline int64_t ppx_refused_rerun_from(bool outputs_on_last_only, int64_t n_tokens_prev) {
     return outputs_on_last_only ? n_tokens_prev : 0;
@@ -423,7 +423,7 @@ static inline double ppx_need_for_outputs(double measured, double measured_out, 
 
 // what lies in front of a call's prompt graphs: the dense split's copies and the draft's area (what it keeps while its weights are out). Without the draft's 14.4 MiB
 // the first pass of a call lent 721.7 MiB on card 2 where the last one took 725.8, and both cards were waited for between two passes of the pipeline: 173 ms of
-// request 1 and 125 of request 2 (NemoChonk Nano + MTP, 2026-12-23)
+// request 1 and 125 of request 2 (NemoChonk Nano + MTP)
 static inline size_t ppx_call_front(size_t copies, size_t draft) { return copies + draft; }
 
 // The lend a call starts with. alias_release keeps what the last graph needed, so a call starts with the lend of the call before it, and a stream pass of the new call
@@ -436,21 +436,21 @@ static inline size_t ppx_call_lend_keep(size_t kept, size_t est_pass, size_t dec
 }
 
 // The SSD rate a stream call measured: every pass of the call reads its pass's mapped bytes again (each pass streams the experts no card holds), so the call's
-// bytes are pass_bytes x passes over the call's time. Until 2026-11-28 one pass's bytes went over the whole call's time: a 5-pass call read a fifth of the rate
-// (W10 Qwen3.8 14k: 50 GB a pass, 5 passes in 146.4 s measured 0.34 GB/s against the pool readers' 1.75).
+// bytes are pass_bytes x passes over the call's time. Earlier one pass's bytes went over the whole call's time: a 5-pass call read a fifth of the rate
+// (the 8 GB laptop Qwen3.8 14k: 50 GB a pass, 5 passes in 146.4 s measured 0.34 GB/s against the pool readers' 1.75).
 static inline double ppx_ssd_rate_gbs(double pass_bytes, double passes, double call_us) {
     if (call_us <= 0.0 || pass_bytes <= 0.0) { return 0.0; }
     return pass_bytes * std::max(1.0, passes) / (call_us * 1e3);
 }
 
-// ---- The pass size of a prompt call, calculated (user 2026-12-24: "replace all static ubatch sizes by func that proposes based on attn type", "and prompt pos"; "i want
-// estimator to have in equation blocks that can be turned on ... and off and terms filled for each model") ----
+// ---- The pass size of a prompt call, calculated
+// ----
 // time(k passes of p tokens) = k x fixed_us + p x back_us_tok + the sum over the passes of p x (us_cell x cells read) over the attention kinds.
 //   fixed_us:    what every pass pays whatever its tokens: the weights that wait in RAM go over the link again. 0: the model is whole on the card
 //   back_us_tok: once a call, per token of its largest pass: the weights that pass's graph pushed off the card come back for the answer
 //   a kind:      the attention layers of one sort, all together. A layer that sees the whole context reads every cell before the pass, and of the pass itself all cells
-//                (the masked ones too) or, from `skip` queries on, about half of them: the kernel leaves out the tiles behind each query. Measured on the CUDA cards
-//                (2026-12-26), the share of all cells up to the pass's end that is read:
+//                (the masked ones too) or, from `skip` queries on, about half of them: the kernel leaves out the tiles behind each query. Measured on the CUDA cards,
+// the share of all cells up to the pass's end that is read:
 //                    queries                  512    1024       2048       4096   8192
 //                    empty context            1.00   0.72-0.75  0.62-0.63  0.56   0.53     (the rule below: 0.750, 0.625, 0.563, 0.531)
 //                    behind 12288 cells       1.00   0.97       ...        ...    0.81     (0.981, 0.813)
@@ -458,7 +458,7 @@ static inline double ppx_ssd_rate_gbs(double pass_bytes, double passes, double c
 //                passes. A sliding window's layer reads its window and its block of queries whatever the cells (only cells behind a query are left out, none
 //                before a window); a sparse selection reads what is there up to its gate; a recurrent layer reads none (no kind)
 // Fewer passes save fixed parts, smaller passes save attention: the equal passes with the least sum, none larger than what fits. A token's other compute is the same
-// for every size and left out. Whole calls measured (PC1 RTX 3090, Qwen3.8 27B, 13.7k tokens, 2026-12-24): on a simulated 8 GB card (8 GiB of weights in RAM, 0.34 s
+// for every size and left out. Whole calls measured (the two-card machine RTX 3090, Qwen3.8 27B, 13.7k tokens): on a simulated 8 GB card (8 GiB of weights in RAM, 0.34 s
 // a pass) passes of 512 took 20.0 s, of 2016 12.0 s, of 3520 10.9 s; whole on the card passes of 512 took 9.6 s, of 3520 9.4 s. A single pass's time inside a call
 // misleads: the card still works on it while the next pass is counted.
 struct ppx_att_kind {
@@ -535,8 +535,8 @@ static inline ppx_pick ppx_pass_pick(uint32_t n, double cells0, uint32_t fit, do
     }
     return best;
 }
-// The whole plan of a prompt call: every pass's length, first to last (user 2026-12-24: "ask passplanner and it shall return all passes lengths", "so prefetch is
-// informed too"). sum (if asked): the plan's time and its parts.
+// The whole plan of a prompt call: every pass's length, first to last.
+// sum (if asked): the plan's time and its parts.
 // shortcut: equal lengths (ppx_pass_pick): the least sum for layers that see the whole context, wherever the prompt stands, and for flat ones. A model whose cost stops
 // growing at a sparse gate wants smaller passes before the gate and the largest after it: a length per territory once a pool with such a model asks here (none does:
 // the experts' pools keep their own rule), with the server's call cut at each change of length (a call runs one length)
@@ -550,7 +550,7 @@ static inline std::vector<uint32_t> ppx_pass_plan(uint32_t n, double cells0, uin
 }
 
 // ---- What each further pass of an expert model costs beside its compute ----
-// The price of a pass takes a layer's upload as hidden wherever its compute is longer, so a pass more looked free. GLM 5.3 Flash, 11457 tokens, second card at 100 W, 2026-12-26:
+// The price of a pass takes a layer's upload as hidden wherever its compute is longer, so a pass more looked free. GLM 5.3 Flash, 11457 tokens, second card at 100 W:
 // a pass brings 93-99 GB of experts; one pass took 11.89 s, passes of 3456 + 3228 + 4773 tokens 4.31 + 4.48 + 5.88 = 14.67 s with the first card's kernels at 7.85 and 8.15 s: the rest is waiting.
 // The time a pass's cards stood without a kernel (us): its wall time less the kernels. together: the cards worked side by side (a split pass), the busiest one counts; else one after the other
 static inline double ppx_card_wait_us(double wall_us, const double * kern_us, int n, bool together) {
@@ -599,7 +599,7 @@ static inline std::vector<uint32_t> ppx_prompt_run_faster(const std::vector<ppx_
 //   elements: what a token computes against a cell (query heads x key and value length, the kind's layers together): e_whole in the layers that see the whole
 //             context (all cells up to the pass's end), e_win in the sliding-window layers, which read their window and the RESERVED pass whatever the pass
 //             that runs (the ring holds both): Gemma 4 31B, a reserve of 4096 with passes of 2048 ran 4 % slower
-// Measured (two RTX 3090, Gemma 4 31B, passes of 2048 tokens, 2026-12-25): fixed about 52 ms (host 29 + a one-token pass 23), 0.43-0.49 ms a token, about 7 ns a
+// Measured (two RTX 3090, Gemma 4 31B, passes of 2048 tokens): fixed about 52 ms (host 29 + a one-token pass 23), 0.43-0.49 ms a token, about 7 ns a
 // token and cell in the 10 whole-context layers (29 ms more a pass every 2048 cells), 12.5 ns in the 50 window layers by the reserve of 4096 against 2048.
 struct ppx_cut_model { double fixed_us = 0.0, tok_us = 0.0, elem_us = 0.0; bool ok = false; };
 struct ppx_cut_pass  { uint32_t p = 0; double elems = 0.0, us = 0.0; };   // a pass that ran: tokens, the elements a token read, its time
@@ -617,7 +617,7 @@ static inline ppx_cut_model ppx_cut_fit(const std::vector<ppx_cut_pass> & v, dou
         lo = n > 0.0 ? std::min(lo, x) : x; hi = std::max(hi, x);
         n += 1.0; sx += x; sy += y; sxx += x * x; sxy += x * y;
     }
-    // no fixed cost measured is no model: taken as zero, the smallest passes look best (65 to 72 tokens on a pair of two backends, whose cards report no times, 2026-12-25)
+    // no fixed cost measured is no model: taken as zero, the smallest passes look best (65 to 72 tokens on a pair of two backends, whose cards report no times)
     if (n < 2.0 || !(fixed_us > 0.0)) { return m; }
     const double den = n * sxx - sx * sx;
     if (hi > 0.0 && hi - lo > 0.05 * hi && den > 0.0) { m.elem_us = std::max(0.0, (n * sxy - sx * sy) / den); }
@@ -658,8 +658,7 @@ static inline bool msplit_pays(double tokens, double whole_us, double parts_us, 
     return !(tokens > 0.0 && whole_us > 0.0 && parts_us > 0.0 && both_ways_us > 0.0) || tokens * (whole_us - parts_us) > both_ways_us;
 }
 // The start's time of an answer's token, from tokens run one after the other: the mean over the last half of their time. A card at its power limit lowers its clock only some tenths of a
-// second after the load begins. The fastest of four tokens, taken before, called the parts 3 % faster and the answer ran 2 % slower on them (Muse Glimmer 30B, cards at 280 and 100 W,
-// 2026-12-26)
+// second after the load begins. The fastest of four tokens, taken before, called the parts 3 % faster and the answer ran 2 % slower on them (Muse Glimmer 30B, cards at 280 and 100 W)
 static inline double settled_token_us(const std::vector<double> & us) {
     double all = 0.0, late = 0.0;
     int n = 0;

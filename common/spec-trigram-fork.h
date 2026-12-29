@@ -2,9 +2,9 @@
 // fork: should the lookup draft (ngram) run? Each generated token is scored for free: had the lookup guessed it from the trigram before it (the token
 // that followed that trigram last time in the text, prompt included)? The planner turns the lookup on only when the share of right guesses over a
 // full window of generated tokens clears what the spec path costs with a margin, and turns it off again when the share falls under the cost. A bare
-// repeat of the trigram is not enough: answers with many repeated trigrams but other continuations lost (2026-12-18 gainers, word trigrams: wins at
-// 0.61-0.72 right guesses, losses at 0.35 and under) (user 2026-12-18: "monitor recurrence of token triplets, if frequent planner enable"; "enable only when
-// the estimator test is cheap and we are super sure it gains"). Pure rules, no model or GPU: tests/test-spec-trigram-fork.cpp.
+// repeat of the trigram is not enough: answers with many repeated trigrams but other continuations lost (gainers, word trigrams: wins at
+// 0.61-0.72 right guesses, losses at 0.35 and under).
+// Pure rules, no model or GPU: tests/test-spec-trigram-fork.cpp.
 #include <algorithm>
 #include <cstdint>
 #include <vector>
@@ -23,8 +23,8 @@ struct spec_trigram_fork {
     bool   last_hit() const { return last; }   // had the lookup guessed the last scored token?
     double rate() const { return (int) hits.size() < window ? -1.0 : (double) n_hit / window; }
 
-    // the decision, with hysteresis: on at margin x cost; off under cost (so at the latest when no guess was right in the last `window` tokens,
-    // user: "nothing repeats 100 tokens then off"); on again when repeats come back
+    // the decision, with hysteresis: on at margin x cost; off under cost (so at the latest when no guess was right in the last `window` tokens);
+    // on again when repeats come back
     bool on() {
         const double r = rate();
         if (r < 0) { return live = false; }
@@ -63,12 +63,12 @@ private:
     }
 };
 
-// fork: copying rests while the text repeats nothing (user 2026-12-27: "start with copying on and if no 100 tokens win turn off but still monitor triplets"). It
+// fork: copying rests while the text repeats nothing. It
 // starts awake. After a full window of answer tokens of which the free guess above had fewer than `rest_under` right it rests: no proposal is made, nothing is
 // verified. `wake` right guesses in a row wake it, and it stays awake for a full window from there. Replayed on 37 stored answers: right guesses in describing
 // 5 of 100 tokens, code edits 26, drawing SVG 56; it rests in 33 % of describing, 0 % of drawing, 13 % of code edits.
 // watch: the answer starts at rest and copies after the first `wake` right guesses in a row. The first copy of each size in a request pays for its plan (about 20 ms),
-// and the first ones of a code edit of 232 tokens mostly missed: 11 % slower than without copies (Qwen4, 2026-12-27).
+// and the first ones of a code edit of 232 tokens mostly missed: 11 % slower than without copies (Qwen4).
 struct spec_copy_rest_fork {
     explicit spec_copy_rest_fork(bool watch = false, double rest_under = 0.10, int wake = 2, int window = 100) : resting(watch), rest_under(rest_under), wake(wake), window(window) {}
     // one answer token: did the free guess hold, and the share of right ones over the last window (-1: not a full one yet)
@@ -79,7 +79,7 @@ struct spec_copy_rest_fork {
         else if (since >= window && rate >= 0.0 && rate < rest_under) { resting = true; }
     }
     // a copy round of which n tokens held: `wake` of them in a row keep it awake for a full window, as they would wake it. The free guess knows only the last place of
-    // three tokens; a copy goes on from the longest match, right every time where the guess was right 4 of 100 (records written out again, DeepSeek V4.1, 2026-12-29)
+    // three tokens; a copy goes on from the longest match, right every time where the guess was right 4 of 100 (records written out again, DeepSeek V4.1)
     void held(int n) { if (n >= wake) { since = 0; } }
     bool resting;
     int  rested  = 0;    // answer tokens without copying so far
@@ -88,12 +88,12 @@ private:
     int run = 0, since = 0;
 };
 
-// fork: how many tokens a model draft (MTP head) offers this round, from the repetition of the text (user 2026-12-22: "keep track of repeated triplets last
-// n tokens and rise on each encountered with decay"): every token that ends a triplet seen within the last `window` tokens lifts the level by 1 / `reps`
+// fork: how many tokens a model draft (MTP head) offers this round, from the repetition of the text:
+// every token that ends a triplet seen within the last `window` tokens lifts the level by 1 / `reps`
 // (`reps` repeats for one more draft), every other token multiplies it by `decay`. The depth is d_min plus the whole part of the level: more with each
 // repeat, back down when repeats stop. The defaults follow a text whose
 // share of repeated triplets climbs from 0 to 0.9 and falls back over 1000 and 4000 tokens: mean distance to the wanted length 0.35 drafts on streams they
-// were not tuned on, 0.71 with one repeat a draft and decay 0.5 (2026-12-22).
+// were not tuned on, 0.71 with one repeat a draft and decay 0.5.
 struct spec_repeat_fork {
     explicit spec_repeat_fork(int window = 8192, double decay = 0.97, int d_max = 5, double reps = 8.0, int d_min = 0)
         : window(window), decay(decay), d_max(d_max), rise(1.0 / std::max(reps, 0.01)), d_min(d_min) {}

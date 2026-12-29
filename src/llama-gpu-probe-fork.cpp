@@ -110,8 +110,8 @@ double median(std::vector<double> v) {
 }
 
 // `copies` uploads of n bytes the way the expert stream makes them: asynchronous from pinned memory, then one wait. A synchronous ggml_backend_tensor_set is
-// another path on some backends: Vulkan writes host-visible VRAM (resizable BAR) with the CPU, 15 GB/s on PCIe 4.0 x16 where the DMA does 26.7 (2x RTX 3090,
-// 2026-11-17), and every upload rate the planner calculated with came from it. be == nullptr: synchronous copies.
+// another path on some backends: Vulkan writes host-visible VRAM (resizable BAR) with the CPU, 15 GB/s on PCIe 4.0 x16 where the DMA does 26.7 (2x RTX 3090),
+// and every upload rate the planner calculated with came from it. be == nullptr: synchronous copies.
 void upload(ggml_backend_t be, ggml_tensor * t, const void * src, size_t n, int copies = 1) {
     for (int k = 0; k < copies; ++k) {
         if (be) { ggml_backend_tensor_set_async(be, t, src, 0, n); } else { ggml_backend_tensor_set(t, src, 0, n); }
@@ -140,8 +140,8 @@ double bulk_gbs(ggml_tensor * t, const void * src, int reps) {
     return best;
 }
 
-// the most a card's link takes (user 2026-12-16: "measure on load that maximizes bw", "we are finding what theoretical maximum is"): copy sizes of 1, 2, 8 and
-// 32 MB, 1, 4 or 16 in flight before one wait, each the best of 3; the best of all (single copies saturate at 16-32 MiB, 26.7 GB/s on PC1; small ones
+// the most a card's link takes: copy sizes of 1, 2, 8 and
+// 32 MB, 1, 4 or 16 in flight before one wait, each the best of 3; the best of all (single copies saturate at 16-32 MiB, 26.7 GB/s on the two-card machine; small ones
 // queued deep may reach it too: the sweep decides). A copy's launch and wait cost a few us, so a small copy or one wait per copy
 // reads below the link; another program's traffic only lowers a reading. *chunk / *depth: the load that reached it (the all-cards window uses it)
 double max_gbs(ggml_tensor * t, const void * src, size_t * chunk = nullptr, int * depth = nullptr) {
@@ -382,7 +382,7 @@ bool llama_gpu_layer_curve_fork(const std::vector<ggml_backend_dev_t> & devs, gg
 }
 
 // us of n_mat products on dev at each pass length (llama_pipe_curve_by_matrices): every shape timed alone, times how often a pass runs it. 6.3 s of the start for the 32 lengths
-// of Qwen3.8 27B on two cards (user 2026-12-26: a few seconds of a load are nothing where they are useful). false: a product could not run
+// of Qwen3.8 27B on two cards (a few seconds of a load are nothing where they are useful). false: a product could not run
 bool llama_gpu_matrices_us_fork(ggml_backend_dev_t dev, const llama_mat_shape_fork * m, int n_mat, const std::vector<int> & toks, std::vector<double> & us) {
     ggml_backend_t be = ggml_backend_dev_init(dev, nullptr);
     if (!be) { return false; }
@@ -458,7 +458,7 @@ static std::map<ggml_backend_dev_t, early_rate> g_early_rate;   // llama_gpu_rat
 std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<ggml_backend_dev_t> & gpus, std::vector<std::vector<double>> * conc) {
     std::vector<llama_gpu_probe_fork_result> out(gpus.size());
     static std::vector<ggml_backend_dev_t> probed;   // the cards of the results kept (g_results, g_conc: its masks count in this order)
-    {   // once a process: a start loads the model 3-4 times (dry runs), each measured both cards again, 6 s a load at the night's 100 W (GLM 3.0 ready after 96 s against 49, 2026-12-22)
+    {   // once a process: a start loads the model 3-4 times (dry runs), each measured both cards again, 6 s a load at the night's 100 W (GLM 3.0 ready after 96 s against 49)
         std::lock_guard<std::mutex> lk(g_mu);
         if (!gpus.empty() && probed == gpus) {
             for (size_t i = 0; i < gpus.size(); ++i) { out[i] = g_results[gpus[i]]; }
@@ -483,7 +483,7 @@ std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<
         }
     }
     // compute: the portable graph on every card, through the backend's own matmul kernels (see graph_compute); same unit for all cards. Measured at every start,
-    // never stored (user 2026-12-16: "if cost is low ie few secs on server load and no cost during run then dont store at all"): it was kept per card and read
+    // never stored: it was kept per card and read
     // at every later start, and a probe taken at the night's 100 W limit (CUDA0 2.23e12 against the day's 1.29e13) would have set every day run's split shares
     for (size_t i = 0; i < gpus.size(); ++i) {
         const auto early = g_early_rate.find(gpus[i]);   // measured by llama_gpu_rate_fork before the model loaded: not twice
@@ -492,7 +492,7 @@ std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<
     }
     // a card measured under 1/4 of the fastest is left out of the dense split (dsplit_card): contention or a card still at its idle clock only lowers a
     // probe, so such a card is measured again (3 times, the fastest counts) before it is believed. One contended probe cost GLM 3.5 its split, 12k prompt
-    // 226 -> 170 t/s (relgate1k 2026-12-19, CUDA0 0.91 vs CUDA1 8.48 TFLOP/s), as it cost Ergo on 2026-12-05
+    // 226 -> 170 t/s (relgate1k, CUDA0 0.91 vs CUDA1 8.48 TFLOP/s), as it cost Ergo
     {
         double top = 0.0;
         for (const auto & r : out) { top = std::max(top, r.compute); }
@@ -513,8 +513,8 @@ std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<
     if (conc) { conc->assign((size_t) 1 << n, std::vector<double>(n, 0.0)); }
     for (unsigned mask = 1; mask < ((unsigned) 1 << n); ++mask) {
         // CONC_ROUNDS rounds; in each, every member uploads copy after copy from a common start until the window closes, so the cards overlap for the whole
-        // window (one timed shot each let a card that finished first leave the others uploading alone, read as their shared rate: 113% of a reference,
-        // 2026-12-16). The round with the highest sum counts: other traffic only lowers it
+        // window (one timed shot each let a card that finished first leave the others uploading alone, read as their shared rate: 113% of a reference).
+        // The round with the highest sum counts: other traffic only lowers it
         constexpr int CONC_ROUNDS = 3;
         constexpr int64_t CONC_WINDOW_US = 25000;
         std::vector<double> rate(n, 0.0), cur(n, 0.0);
@@ -915,7 +915,7 @@ LLAMA_API double llama_gpu_rate_fork(ggml_backend_dev_t dev) {
 
 // Every card's speed under a prompt's load (weight bytes x tokens a second), all cards at once, for the division of a model's layers over them (llama_pipe_layers). The probe above multiplies
 // constant values: they switch few bits, so the card stays at its top clock and below its power limit. Two RTX 3090 at 280 W came out equal there (1785 MHz, 219 and 213 W) while the same
-// layers of a prompt ran 4-7 % apart on them (1590 and 1638 MHz at the limit; Qwen3.8 27B, Glimmer, Gemma 4, 2026-12-26). Here: random values, and work queued ahead so the card never
+// layers of a prompt ran 4-7 % apart on them (1590 and 1638 MHz at the limit; Qwen3.8 27B, Glimmer, Gemma 4). Here: random values, and work queued ahead so the card never
 // waits for the host. The rate of the last second, when the clocks have settled; once a process, so a dry run and the load get the same layers. Empty: a card could not run it
 std::vector<double> llama_gpu_load_rates_fork(const std::vector<ggml_backend_dev_t> & devs) {
     static std::mutex mu;

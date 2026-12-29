@@ -27,7 +27,7 @@ static inline bool llama_mtp_head_reads_target_fork(const char * name) {
     return false;
 }
 
-// --moe draft-type (user 2026-12-23: "maybe if doesnt fit and q8 requant to q3", "requants on the fly"): a draft bigger than its share of the pool is made smaller while
+// --moe draft-type: a draft bigger than its share of the pool is made smaller while
 // its weights sit in host memory, from any type to any smaller one ("q8 and q2 were just examples"). least: matrices below this many bits a weight stay (a second rounding costs
 // guesses, and a draft with experts can leave its cold ones in RAM instead). K types need no importance matrix.
 // The type a weight gets for the picked one, COUNT: it stays as it is. The output layer and ffn_down keep 4 bits, as the Q3_K_M files do

@@ -2422,8 +2422,8 @@ static bool ggml_vk_amd_large_tile_supported(const vk_device& device, ggml_type 
     return !ggml_vk_amd_proprietary_driver_older_than(device, 416);
 }
 
-// fork: every card compiles, in the background while the model loads, the pipelines earlier starts of this model used on it (user 2026-11-17: "compile only
-// the used vulkan pipelines, not all": VRAM holds each compiled pipeline's code). It starts once both the card (ggml_vk_get_device) and the model
+// fork: every card compiles, in the background while the model loads, the pipelines earlier starts of this model used on it
+// (VRAM holds each compiled pipeline's code). It starts once both the card (ggml_vk_get_device) and the model
 // (ggml_backend_fork_prepare_fork, from the engine before the tensors load) are known; a context waits for it right after it made its backends
 // (ggml_backend_fork_ready_fork), before the KV and the pool read the free VRAM and before any request ("dont start serving untill all compiled"). A
 // pipeline compiled at its first use is added to the model's list for the next start. At exit the workers stop after the pipeline in hand.
@@ -2450,8 +2450,7 @@ static void ggml_vk_precompile_wait(size_t idx) {
 
 // fork: what a start compiled is kept for the next one, in the engine's cache directory (as the expert profiles), per GPU model and driver: the pipelines
 // themselves (a VkPipelineCache's data: the driver's result, loaded back so the start-up compile only looks it up) and the flash attention keys seen
-// (made per graph shape at first use, compiled with the others at the next start). User 2026-11-17: "can compiled shaders be stored cached and loaded
-// on next start? incl fa ones?"
+// (made per graph shape at first use, compiled with the others at the next start).
 static std::string ggml_vk_cache_path(const vk_device & device, const char * what, bool per_driver = true) {
 #ifdef _WIN32
     const char * base = getenv("LOCALAPPDATA");
@@ -6241,7 +6240,7 @@ vk_device ggml_vk_get_device(size_t idx) {
             device->suballocation_block_size = std::stoull(GGML_VK_SUBALLOCATION_BLOCK_SIZE);
         } else {
             // fork: the device's largest buffer, not upstream's 1 GiB: this block is the buffer types' limit (get_max_size), and at 1 GiB ggml-alloc cut graphs and
-            // weights into 1 GiB buffers while the RTX 3090's driver takes 1 TiB in one (a 1.6 GiB graph in one lent pool region was refused, 2026-11-17)
+            // weights into 1 GiB buffers while the RTX 3090's driver takes 1 TiB in one (a 1.6 GiB graph in one lent pool region was refused)
             device->suballocation_block_size = device->max_buffer_size;
         }
         device->suballocation_block_size = std::min(device->suballocation_block_size, device->max_memory_allocation_size);
@@ -8008,7 +8007,7 @@ vk_subbuffer ggml_vk_tensor_subbuffer(
     size += misalign_bytes;
     // fork: a view may describe more than its buffer holds (the KV cache's set_rows dst over the pool's kv-tail zone: 2^20 cells of 32 KiB,
     // 32 GiB, on a 6 GB pool buffer); a descriptor range past the buffer end is invalid (VUID-VkDescriptorBufferInfo-range-00342) and crashed
-    // NVIDIA's Windows driver (nvoglv64.dll, W10 RTX 4060). The shader touches only the rows it writes, all inside the buffer
+    // NVIDIA's Windows driver (nvoglv64.dll, the 8 GB laptop RTX 4060). The shader touches only the rows it writes, all inside the buffer
     size = std::min<size_t>(size, ggml_vk_get_max_buffer_range(ctx, buffer, offset));
 
     return vk_subbuffer{buffer, offset, size};
@@ -10627,7 +10626,7 @@ static bool ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& 
 
     // fork: an expert matrix past the storage range (an expert pool's class view) runs in chunks of experts whose bytes fit it, each with its own A
     // subbuffer and the 32-bit pipeline. The 64-bit indexing variant of the coopmat shaders hung the GPU (coopmat2, Xid 109 CTX SWITCH TIMEOUT) or
-    // computed garbage (coopmat1) over a 5468-block view (about 18 GB) on RTX 3090s, driver 595.104 (2026-11-16); its scalar shader was right.
+    // computed garbage (coopmat1) over a 5468-block view (about 18 GB) on RTX 3090s, driver 595.104; its scalar shader was right.
     const uint64_t x_range_max = ctx->device->properties.limits.maxStorageBufferRange;
     const uint64_t x_align     = ctx->device->properties.limits.minStorageBufferOffsetAlignment;
     uint64_t x_chunk = n_as;
@@ -21108,7 +21107,7 @@ static void ggml_backend_vk_event_wait(ggml_backend_t backend, ggml_backend_even
     // read here always belongs to a record already submitted (event_record publishes it after its submit), so a wait never depends on a later submission.
     // A vkCmdWaitEvents (upstream) is valid only for a set submitted earlier on the same queue of the same device, and a wait on the host blocks the
     // thread whose later submissions the recording workers wait for: two RTX 3090s hung with idle GPUs at the first graph that crossed cards, then in the
-    // first prompt inside the expert cache's split hook (PC1 2026-11-16, vkdev rows).
+    // first prompt inside the expert cache's split hook (the two-card machine, vkdev rows).
     if (!vkev->has_event) {
         return;
     }
@@ -21857,7 +21856,7 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                     return false;
                 }
                 // fork: the shader takes no offset: a source view that starts off the storage-buffer alignment aborted in ggml_vk_tensor_subbuffer
-                // (Inkling 2 + DSpark draft on one Vulkan card, 2026-11-26); such a view runs elsewhere
+                // (Inkling 2 + DSpark draft on one Vulkan card); such a view runs elsewhere
                 if (op->src[0]->view_src && op->src[0]->view_offs % device->properties.limits.minStorageBufferOffsetAlignment != 0) {
                     return false;
                 }
@@ -22261,7 +22260,7 @@ static void ggml_backend_vk_device_event_synchronize(ggml_backend_dev_t dev, ggm
         VK_CHECK(device->device.waitSemaphores(swi, UINT64_MAX), "event_synchronize", device);
         if (ggml_vk_event_log_on()) { GGML_LOG_WARN("vk-ev: synchronized %p thread %u\n", (void *) event, ggml_vk_tid()); }
 
-        // fork: two threads may synchronize one event at once (W10 RTX 4060: the server thread and a moe-cache worker, same microsecond); both ran
+        // fork: two threads may synchronize one event at once (the 8 GB laptop RTX 4060: the server thread and a moe-cache worker, same microsecond); both ran
         // the reset below, reset its VkEvents and command buffer twice and put the events on the free list twice (validation:
         // UNASSIGNED-Threading-MultipleThreads-Write on vkResetEvent / vkResetCommandBuffer), then NVIDIA's driver crashed. The second one finds
         // nothing left to reset

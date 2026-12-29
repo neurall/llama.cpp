@@ -1,6 +1,6 @@
 // fork: a sequence's KV state saved to a file and loaded back costs about what the same state costs in memory (llama_state_seq_get_data / set_data) plus the
 // file's bytes. In the token-major KV layout (--moe kv-token-major=1, the default whenever the experts stream from RAM) a state is one entry per cell, layer and
-// K/V; the file writer and reader moved each entry with a blocking ggml_backend_tensor_get / set of its own, on every backend (2026-11-17), while the in-memory
+// K/V; the file writer and reader moved each entry with a blocking ggml_backend_tensor_get / set of its own, on every backend, while the in-memory
 // path batches them (ggml_backend_tensor_get_n / set_n). Needs a model, so it is built but not run by ctest:
 //   test-state-file-fork MODEL.gguf [DEVICE] [N_TOKENS]      OLMoE-1B-7B: 16 layers, 4096 tokens = 131072 entries; DEVICE e.g. CUDA0 or Vulkan0
 #include "llama.h"
@@ -110,7 +110,7 @@ int main(int argc, char ** argv) {
     remove(path);
 
     // the device's own rate: one contiguous tensor of the state's size read and written in one piece. The state in memory is the same bytes in strided runs
-    // (one per layer and K/V); CUDA moved them one cudaMemcpyAsync per entry (set) or through its gather kernel (get) at 1.8-2.3 GB/s (2026-11-17)
+    // (one per layer and K/V); CUDA moved them one cudaMemcpyAsync per entry (set) or through its gather kernel (get) at 1.8-2.3 GB/s
     ggml_backend_dev_t dev = devs[0] ? devs[0] : ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
     ggml_init_params ip = { ggml_tensor_overhead(), nullptr, true };
     ggml_context * gctx = ggml_init(ip);

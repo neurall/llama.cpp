@@ -1,5 +1,5 @@
 // fork: common_speculative_types_from_gguf on a gguf without <arch>.block_count (an mmproj beside the model, arch clip): no type, no abort.
-// The draft auto-pick reads every .gguf in the model's folder; reading key -1 aborted the server at start (Qwen3.6 UD + mmproj-F16.gguf, 2026-12-18).
+// The draft auto-pick reads every .gguf in the model's folder; reading key -1 aborted the server at start (Qwen3.6 UD + mmproj-F16.gguf).
 #include "speculative.h"
 #include "gguf.h"
 

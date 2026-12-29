@@ -13,7 +13,7 @@
 // !!! Internal header, to be used by mtmd only !!!
 
 // the operations of the cards take turns in the graph, one matmul or convolution each. The scheduler starts them in the order of the graph and waits when a card's places for weights that go
-// ahead are taken: with a whole layer of one card before the next card's, that one had nothing to do meanwhile (2026-12-27: 421 ms a step for 2 x 210).
+// ahead are taken: with a whole layer of one card before the next card's, that one had nothing to do meanwhile (421 ms a step for 2 x 210).
 // A turn starts with its matmul: only the first operation of a piece gets its weight ahead (ggml_backend_sched_prefetch_target).
 // card_of: -1 for an operation without a place, it goes with the next one that has a place
 static constexpr int MTMD_SCHED_OPS = 65536; // places for operations in the scheduler of a picture or video graph, for each card
@@ -63,7 +63,7 @@ struct mtmd_lane_cards {
     size_t front() const;
 
     // the graph in the pools of the cards; nullptr: no room. It stays there until done() or a graph of another name; one of the same name (not empty) is not built again: a new graph for
-    // each step was recorded anew by CUDA each time, until the card had no memory left for the decoder (2026-12-27)
+    // each step was recorded anew by CUDA each time, until the card had no memory left for the decoder
     ggml_cgraph * alloc(const build_t & build, const std::string & as);
     // computes gf: seconds that each card worked, from the stamps in its stream, one card alone: all of the time. 0: this make of card has no stamps. Empty: it failed
     std::vector<double> time(ggml_cgraph * gf) const;

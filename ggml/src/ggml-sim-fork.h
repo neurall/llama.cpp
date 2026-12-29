@@ -1,7 +1,7 @@
 #pragma once
 
 // fork: --moe sim-vram / sim-ram with several runs on one machine (GGML_SIM_SHARED=1, run.py slots: 3 simulated 8 GB cards on one 24 GB card, 6 simulated
-// 32 GB machines in one 256 GB box, user 2026-12-03). The plain sim fixes the gap at the first reading (simulated free = real free - gap), so every sibling's
+// 32 GB machines in one 256 GB box). The plain sim fixes the gap at the first reading (simulated free = real free - gap), so every sibling's
 // later allocation came off this process's simulated card and RAM too: its pool, the out-of-memory fit and the layer-major default then planned for less than the
 // simulated machine has. Shared: the simulated free memory is what was given at the first reading less what THIS process took since (its own bytes: NVML's
 // per-process VRAM, its own resident set for the RAM, pinned pages included), never more than the real free memory.
@@ -22,7 +22,7 @@ static inline size_t ggml_sim_shared_free_fork(size_t keep, size_t own0, size_t 
     return f < real_free ? f : real_free;
 }
 
-// this process's resident bytes (pinned host memory counts: cudaMallocHost and cudaHostRegister pages, checked 2026-12-03); 0 when unknown
+// this process's resident bytes (pinned host memory counts: cudaMallocHost and cudaHostRegister pages); 0 when unknown
 static inline size_t ggml_sim_own_rss_fork() {
 #if defined(__linux__)
     FILE * f = fopen("/proc/self/status", "r");
@@ -35,7 +35,7 @@ static inline size_t ggml_sim_own_rss_fork() {
     fclose(f);
     return kb << 10;
 #else
-    return 0;   // shortcut: shared sim is Linux only (the slots run on PC1); other systems keep the plain sim
+    return 0;   // shortcut: shared sim is Linux only (the slots run on the two-card machine); other systems keep the plain sim
 #endif
 }
 

@@ -1,5 +1,5 @@
 #pragma once
-// fork: the planner's high-level pick (user 2026-12-27: "a highlevel picker and strategy specific estimation is kept per strategy in its estimatorfunc"). Every strategy has an
+// fork: the planner's high-level pick. Every strategy has an
 // estimator of its own that claims a time from what this PC measured; this function only compares the claims, for text (src/llama-estimate-fork.h, estimate_dense_*) and for
 // pictures and video (tools/mtmd/mtmd-split-plan.h) alike. INFINITY: no claim, the way cannot run here or a number it rests on was not measured.
 

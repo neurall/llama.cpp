@@ -256,7 +256,7 @@ int main() {
         }
     }
     {   // GLM 5.3 Flash and DeepSeek 4.1 clamp their SwiGLU (ggml_swiglu_clamp): min(gate, limit) and clamp(up, -limit, limit) before the silu product, bit
-        // for bit as ggml_compute_forward_swiglu_clamp_f32. Without it the pool refused their chains and every missed expert ran the CPU graph (2026-11-20)
+        // for bit as ggml_compute_forward_swiglu_clamp_f32. Without it the pool refused their chains and every missed expert ran the CPU graph
         const int n_embd = 32, n_ff = 24;
         std::mt19937 rng(21);
         std::uniform_real_distribution<float> U(-1.0f, 1.0f);
@@ -349,7 +349,7 @@ int main() {
         }
     }
     {   // an exchange of several tokens (an MTP verify call): each missing pick reads its own token's input; two tokens may miss the same expert. Until
-        // 2026-11-28 the pool took one token's input and such a call ran the CPU graph: the card waited 221 us a layer against 47 (Qwen3.8 Flash Next, 2 tokens)
+        // the pool took one token's input and such a call ran the CPU graph: the card waited 221 us a layer against 47 (Qwen3.8 Flash Next, 2 tokens)
         const int n_embd = 80, n_ff = 56, n_tok = 3;
         std::mt19937 rng(31);
         std::uniform_real_distribution<float> U(-1.0f, 1.0f);

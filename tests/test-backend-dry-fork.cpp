@@ -1,5 +1,5 @@
 // fork: the preheat's dry switch (ggml_backend_dry_set_fork, ggml-backend.cpp). While on, a CPU backend computes nothing: the preheat's calls leave no data
-// behind (real calls left qni4 12k 37% slower on every later request, 2026-12-15). Off again, the same graph computes as before.
+// behind (real calls left qni4 12k 37% slower on every later request). Off again, the same graph computes as before.
 #include "ggml.h"
 #include "ggml-backend.h"
 #include "ggml-cpu.h"

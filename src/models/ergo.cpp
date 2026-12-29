@@ -152,7 +152,7 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
 
     // fork (dense split): the FFN half of layer il over the token ranges ds_r (ds_plan), each range's rows ffn_inp[r] on its card with that card's copies of the
     // dense weights; the routed experts run for all tokens on range xr's card (the full split: the expert card; the layer-major split: the layer's home card, where
-    // the walk holds the layer). One code for both paths (user 2026-12-05: the layer-major dense split variant). Returns each range's l_out rows.
+    // the walk holds the layer). One code for both paths (the layer-major dense split variant). Returns each range's l_out rows.
     auto ds_ffn = [&](const std::vector<ggml_tensor *> & ffn_inp, int il, size_t xr) {
         const size_t NR = ds_r.size();
         std::vector<llama_layer> L;
@@ -210,7 +210,7 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
     if (lm_phase == 2) {
         const int il = lm_lo;
         GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
-        // --moe lm-split=1 (research, user 2026-12-05): the layer's FFN half over both cards: each card a token range of the super-chunk (its dense weights'
+        // --moe lm-split=1 (research): the layer's FFN half over both cards: each card a token range of the super-chunk (its dense weights'
         // copies), the routed experts on the layer's home card for all tokens (the walk holds the layer there: no second upload). No sub-chunks here: the
         // ranges split the super-chunk instead
         if (llama_lm_split_fork() && ds_plan(64)) {

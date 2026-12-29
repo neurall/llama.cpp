@@ -1,5 +1,5 @@
 // Unit test of the fork fusions that read inputs of the nodes they skip (ggml/src/ggml-cuda/mix-match-fork.h, ctrl-match-fork.h, fuse-apart-fork.h).
-// No GPU. Inkling 2's depth mix with experts on the CPU (2026-11-27, decode PPL 1.60-1.63, different every run): the layer state cur is the
+// No GPU. Inkling 2's depth mix with experts on the CPU (decode PPL 1.60-1.63, different every run): the layer state cur is the
 // scheduler's copy of the CPU split's output, whose only reader is the concat, so in the unfused order it dies there and the allocator may lay the
 // mix's output (the last matmul) over it while the fused kernel still reads it. The rule: graph_optimize keeps every tensor the fused kernels read
 // alive until the group's last node (ggml_mix_keep_fork / ggml_ctrl_keep_fork); the byte check stays as a tripwire.

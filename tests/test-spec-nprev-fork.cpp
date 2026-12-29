@@ -325,7 +325,7 @@ int main() {
         assert(kg == 0 && kn == 4 && out[0] == 200107 && m == 7 && ms < 60.0);
     }
     {   // one server, many requests: the same prompt, each time another answer. What an answer leaves in the index when it is taken out counts as full: the
-        // fifth request searched a free slot for ever (Inkling, 2026-12-23)
+        // fifth request searched a free slot for ever (Inkling)
         spec_nprev_fork s;
         std::vector<int32_t> u;
         for (int i = 0; i < 4400; ++i) { u.push_back((int32_t) (rng() % 100000)); }

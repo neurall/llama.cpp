@@ -2,7 +2,7 @@
 // fork: a per-expert scale (NVFP4's second scale, llama_model::w_scales; F32 [1], [n_expert] or [n_out, n_expert]) on the products m [n, n_used, n_tokens] of an expert matmul,
 // gathered by the picks' EXPERT ids [n_used, n_tokens]: the ops of build_lora_mm_id. The chains over the expert cache's blocks read the blocks by slot ids,
 // and a slot says only where a block is, so each of them applies this to its up, gate and down products. The stream's part chain (build_moe_ffn, cs_chain)
-// did not: Inkling 2 Mini at 8 GB read every 12k prompt as garbage, its experts' products about 1e4 too large in every stream pass (2026-11-26).
+// did not: Inkling 2 Mini at 8 GB read every 12k prompt as garbage, its experts' products about 1e4 too large in every stream pass.
 // pin: the placement of each new op (the stream's parts pin every op to their card). test: tests/test-moe-scale-fork.cpp
 #include "ggml.h"
 
@@ -41,7 +41,7 @@ static inline ggml_tensor * moe_expert_scale_fork(ggml_context * ctx, ggml_tenso
 // the expert product under such a scale (this file's multiply, or build_lora_mm_id's: mul(mm, get_rows(...))), else t: the node the expert cache's host
 // fields belong on (the skip table with its cache-absent slot, the predictor, the router probabilities: GGML_FORK_MMID_SRC_*, the CPU placement). Set on the scale's
 // multiply, the host product of Inkling 2's NVFP4 layers had no table: the CPU computed every pick, the card's picks too, and the merge with the card's
-// chain counted those twice (the decode chain: small prompt calls such as a 12k prompt's last 4 tokens, decode with --moe bell=0; 2026-11-26).
+// chain counted those twice (the decode chain: small prompt calls such as a 12k prompt's last 4 tokens, decode with --moe bell=0).
 // test: tests/test-moe-scale-fork.cpp
 static inline ggml_tensor * moe_scaled_product_fork(ggml_tensor * t) {
     const ggml_tensor * f = t && t->op == GGML_OP_MUL && t->src[0] && t->src[0]->op == GGML_OP_MUL_MAT_ID ? t->src[1] : nullptr;

@@ -1,7 +1,7 @@
 #pragma once
 // fork: the stock micro-batch pipeline on the expert cache path. On two or more cards the static split overlaps the cards over a call's passes (Qwen3.6 12k,
-// two RTX 3090: 8232 / 8836 prompt i/s), the cache path ran them in turns (one card's 6833 / 7053, 2026-11-26), and the cache path is the default for every
-// MoE model (owner 2026-11-26: a loss to the static split is a bug). The pipeline keeps four copies of every card's inputs and never waits between passes, so
+// two RTX 3090: 8232 / 8836 prompt i/s), the cache path ran them in turns (one card's 6833 / 7053), and the cache path is the default for every
+// MoE model (owner: a loss to the static split is a bug). The pipeline keeps four copies of every card's inputs and never waits between passes, so
 // nothing may move under a pass in flight: it runs while the cache holds every expert of its cached layers on the layer's own card (no stream into the blocks,
 // no copy to another card) and each card's pool holds, beside those experts, the KV of the whole context and the lend of a full pass at the context's end
 // (no eviction later). --moe pipe-stock: unset = this rule, 0 = off, 1 = on whatever the cache holds (research).
@@ -26,7 +26,7 @@ struct llama_pipe_in {
 static inline std::string llama_pipe_why_off(const llama_pipe_in & p) {
     if (!p.stock_ok) { return "the stock conditions do not hold (one card, a layer off the GPUs, row split, KV in RAM or no async events)"; }
     // the pipeline needs a scheduler with more copies, and one whose compute buffers a draft shares may not be replaced (GGML_ASSERT in sched_new:
-    // Qwen4 + MTP draft with LLAMA_SHARE_COMPUTE_BUFFERS=1 aborted at its first decode, 2026-12-19); this holds for --moe pipe-stock=1 as well
+    // Qwen4 + MTP draft with LLAMA_SHARE_COMPUTE_BUFFERS=1 aborted at its first decode); this holds for --moe pipe-stock=1 as well
     if (p.shared_bufs) { return "a draft shares the compute buffers (LLAMA_SHARE_COMPUTE_BUFFERS=1): the scheduler cannot take the pipeline's copies"; }
     if (p.opt == 0)  { return "--moe pipe-stock=0"; }
     if (p.opt > 0)   { return ""; }
@@ -49,15 +49,15 @@ static inline bool llama_pipe_on(const llama_pipe_in & p) { return llama_pipe_wh
 // pass at most, so there is nothing to overlap over micro-batches, and it keeps one scheduler per call shape (draft_park) whose graphs all sit in the same
 // area of the target's pool. Under the pipeline a scheduler copies its inputs on the host's stream after a wait for its OWN events only, so the next shape's
 // copies overwrote bytes the previous shape's graph still read on the card: Qwen3.8 + MTP draft on 2 x 3090 at 100 W, the catch-up's KV row write read f32
-// data as its row index (k_set_rows "Out of range Address" on card 1, 2026-12-02; per-shape schedulers since 11-29). Without the pipeline a scheduler's
+// data as its row index (k_set_rows "Out of range Address" on card 1; per-shape schedulers now). Without the pipeline a scheduler's
 // inputs go up on the card's own stream, behind every graph queued there before.
 // --moe draft-pipe=1 (research): a draft takes the stock answer again, to test the scheduler's fence ledger (ggml-fence-ledger-fork.h) on the old trigger
 static inline bool llama_pipe_ctx_on(bool stock_on, bool draft_ctx, int draft_opt = -1) { return stock_on && (!draft_ctx || draft_opt == 1); }
 
 // The prompt paths while the pipeline runs: layer parallel computes each layer's experts on the layer's own card from its blocks, with no host step. The other
 // paths copy layers to another card (the stream, the mix, the predictions' arms) or read each layer's picks back to the host (the prompt chain's uploads, the
-// decode chain's CPU side), and a host wait per layer stops the host from queueing the next passes: the cards run in turns (Qwen3.6 12k, two RTX 3090,
-// 2026-11-26: the planner took the prompt chain for a call under the pipeline, 78 waits of ~42 ms on its routers' ids). True: every other path sits out the call.
+// decode chain's CPU side), and a host wait per layer stops the host from queueing the next passes: the cards run in turns (Qwen3.6 12k, two RTX 3090:
+// the planner took the prompt chain for a call under the pipeline, 78 waits of ~42 ms on its routers' ids). True: every other path sits out the call.
 static inline bool llama_pipe_lp_only(bool pipe_runs, bool lp_ok) { return pipe_runs && lp_ok; }
 
 // The room rule on one card's pool, in bytes: the pipeline never evicts under a pass in flight, so the pool must hold the experts it holds, the KV of the whole context, the draft
@@ -75,7 +75,7 @@ static inline uint32_t llama_pipe_max_pass(double pool, double held, double kv, 
 
 // A dense model over several cards: each card its own layers, the passes of a prompt overlap (the pipeline). The split of every pass by tokens has the same balance but copies the weights,
 // refills them and cuts the graph into some 500 pieces a pass: Gemma 4 31B, 15795 tokens, two equal cards, 1431.5 against 1733.5 i/s, Glimmer 1.5 30B 2105.5 against 2439.7
-// (rows 56558-56571, 2026-12-25). split_opt: --moe dense-split, "1" asks for the split.
+// (rows 56558-56571). split_opt: --moe dense-split, "1" asks for the split.
 static inline bool llama_pipe_dense(bool pipe_on, bool dense, const char * split_opt) {
     return pipe_on && dense && !(split_opt && std::string(split_opt) == "1");
 }
@@ -89,7 +89,7 @@ static inline uint32_t llama_pipe_step(const std::vector<int> & toks, const std:
 struct llama_mat_shape_fork { int type; int64_t cols, rows; int count; };   // count products of a matrix of this shape in one pass (llama_gpu_matrices_us_fork)
 // The curve at every length the model's own matrices were timed at: the measured whole passes give the line, the matrices give what a length costs beside its line. The kernel cuts
 // a product into tiles of 128 rows x 128 tokens; where the tiles do not fill the card's units evenly it splits them, 7 to 10 % slower a token (3090, 82 units: a matrix of 5120
-// rows is 40 tiles a column, so 640, 896 and 1152 tokens lose and 512, 768, 1024, 1280 do not; Qwen3.8 27B, 2026-12-26). It depends on the matrices' heights, their types
+// rows is 40 tiles a column, so 640, 896 and 1152 tokens lose and 512, 768, 1024, 1280 do not; Qwen3.8 27B). It depends on the matrices' heights, their types
 // and the card, so it is measured, not a fixed step. toks, us: the measured passes, unchanged in the result; mm_toks, mm_us: the matrices' time in one pass, the same unit
 static inline void llama_pipe_curve_by_matrices(std::vector<int> & toks, std::vector<double> & us, const std::vector<int> & mm_toks, const std::vector<double> & mm_us) {
     if (toks.size() < 2 || us.size() != toks.size() || mm_toks.size() < 2 || mm_us.size() != mm_toks.size()) { return; }
@@ -178,7 +178,7 @@ static inline uint32_t llama_pipe_save_at(const std::vector<uint32_t> & lens) {
 }
 // The end of a prompt that is cut off as its own call, so that the server can save a checkpoint before it: one pass of the prompt's own calculated size, the cut on a multiple of
 // `align` cells (the KV's pads). The pipeline runs empty at the cut, so the tokens behind it pay the cards' waiting a second time: the end was the largest pass that fits
-// (Gemma 4 31B, 15795 tokens: 2632 of them took 1.85 s of 8.97, 1420 i/s against 1880 before the cut; 2026-12-25). n tokens end at `end` cells. 0: nothing measured
+// (Gemma 4 31B, 15795 tokens: 2632 of them took 1.85 s of 8.97, 1420 i/s against 1880 before the cut). n tokens end at `end` cells. 0: nothing measured
 static inline uint32_t llama_pipe_last_call(uint32_t n, uint32_t end, uint32_t align, uint32_t p) {   // p: the planner's pass for these n tokens
     if (p == 0 || align == 0 || end < n) { return p; }
     return std::min(n, p + (end - p) % align);
@@ -189,16 +189,16 @@ static inline uint32_t llama_pipe_last_call(uint32_t n, uint32_t end, uint32_t a
 
 // How many of a model's layers each card of the pipeline holds, in the cards' order: a prompt's passes follow each other at the pace of the slowest card, so the layers go
 // where the largest (work / rate) is least. The split by free memory counts the output matrix as a layer and every card as equally fast (Gemma 4 31B, two equal cards: 31 and 29
-// layers, 345 and 314 ms a pass, 11 % of the second card's time waiting, 2026-12-25; Qwen3.8 27B with the second card at 100 W: 33 and 31 layers, the first card waited 6.9 s of
-// 11.9; 47 and 18: 1787 i/s and 34.3 o/s against 1081 and 29.7, 2026-12-26). need: each layer's bytes with its KV, out_b: the output's on the last card. A card that cannot hold as
+// layers, 345 and 314 ms a pass, 11 % of the second card's time waiting; Qwen3.8 27B with the second card at 100 W: 33 and 31 layers, the first card waited 6.9 s of
+// 11.9; 47 and 18: 1787 i/s and 34.3 o/s against 1081 and 29.7). need: each layer's bytes with its KV, out_b: the output's on the last card. A card that cannot hold as
 // many takes what fits, the others the rest. Empty: the cards do not hold the model together, the split by memory stays. rate: 0 or empty where nothing is measured = equal cards.
 // work: what a pass costs in each layer, any unit; empty = every layer the same. A draft layer behind the model's own layers costs a prompt nothing: counted as one, Qwen3.8 27B got
-// 33 and 32 of its 65 layers, 33 and 31 of the 64 a prompt computes, and the second card stood still 17 % of the prompt (2026-12-26)
+// 33 and 32 of its 65 layers, 33 and 31 of the 64 a prompt computes, and the second card stood still 17 % of the prompt
 static inline std::vector<int> llama_pipe_layers(const std::vector<double> & need, double out_b, const std::vector<double> & free_b, std::vector<double> rate, std::vector<double> work = {}) {
     const size_t n = free_b.size(), L = need.size();
     if (n < 2 || L < n) { return {}; }
     if (rate.size() != n || std::any_of(rate.begin(), rate.end(), [](double r) { return !(r > 0.0); })) { rate.assign(n, 1.0); }
-    // no weight sizes known (a model made in memory): with no work anywhere every layer went to the last card, and the tests of two cards ran on one (2026-12-26)
+    // no weight sizes known (a model made in memory): with no work anywhere every layer went to the last card, and the tests of two cards ran on one
     if (work.size() != L || std::none_of(work.begin(), work.end(), [](double w) { return w > 0.0; })) { work.assign(L, 1.0); }
     std::vector<double> nb(L + 1, 0.0), wk(L + 1, 0.0);
     for (size_t l = 0; l < L; ++l) { nb[l + 1] = nb[l] + need[l]; wk[l + 1] = wk[l] + work[l]; }

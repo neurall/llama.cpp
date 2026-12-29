@@ -38,7 +38,7 @@ struct spec_nprev_fork {
     std::vector<slot6> table6;   // (the vote only) more places where six tokens in a row ended: in code, three-token runs (indentation, braces) repeat so often that their
                                 // WAYS places fill with short recent copies and miss the long one; six tokens find it first
     // places where 24, 12 and six tokens in a row ended, the longer asked first: with them the longest earlier copy is found in 99.4 % of the places, as a
-    // suffix tree over the whole text finds it (13 recorded answers, 2026-12-22; three and six tokens alone: 91 %)
+    // suffix tree over the whole text finds it (13 recorded answers; three and six tokens alone: 91 %)
     static constexpr int N_LONG = 3;
     static constexpr int LONG[N_LONG] = { 24, 12, 6 };
     std::vector<slot> tlong[N_LONG];
@@ -78,7 +78,7 @@ struct spec_nprev_fork {
 
     // text of earlier requests (the shared store, `past`): a piece goes behind the others, a token no text has between them so that no copy runs from one
     // into the next. The store has two halves: a full one becomes `older` and the half before it is dropped, so no index is built again for it
-    static constexpr size_t KEEP = 1 << 20;   // tokens of earlier requests (user 2026-12-22), in two halves
+    static constexpr size_t KEEP = 1 << 20;   // tokens of earlier requests, in two halves
     spec_nprev_fork * past = nullptr;               // where text cut from this history goes
     std::vector<const spec_nprev_fork *> others;    // the shared store and the other slots: searched for a longer copy than this history has
     spec_nprev_fork * older = nullptr;

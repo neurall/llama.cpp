@@ -1,8 +1,7 @@
-// Unit tests of the span copy of a batch of tensor parts (ggml/src/ggml-span-fork.h, ggml_backend_tensor_get_n / set_n), from the Inkling 2 Mini prompt save
-// of 2026-11-30: 534 cells x 48 layers x (K, V) = 51264 parts of 2048 B in two kv-tail records (8 full-attention layers, 32768 B a row, 1048576 rows; 40
+// Unit tests of the span copy of a batch of tensor parts (ggml/src/ggml-span-fork.h, ggml_backend_tensor_get_n / set_n), from the Inkling 2 Mini prompt save:
+// 534 cells x 48 layers x (K, V) = 51264 parts of 2048 B in two kv-tail records (8 full-attention layers, 32768 B a row, 1048576 rows; 40
 // sliding-window layers, 163840 B a row, 17408 rows), cell c in row size-1-c. Part by part it took 97.0 ms.
 // Run with the argument "old" to check the old rule (every part its own copy): the case then fails.
-//
 // build: c++ -std=c++17 -O2 -Iggml/include -Iggml/src tests/test-span-fork.cpp -o test-span-fork;  run: test-span-fork [old]
 #include "../ggml/src/ggml-span-fork.h"
 

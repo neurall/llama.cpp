@@ -1,7 +1,7 @@
 #pragma once
 // test: tests/test-cacheskip-fork.cpp (no GPU)
 // fork: why the expert cache leaves a layer out (llama_moe_cache_init_fork), and the line it logs when that leaves it no layer at all. The cache going
-// off was an INFO line nobody saw: Inkling 2 (fused ffn_gate_up_exps) ran its 8 GB prompts on the CPU with the cache "on" (2026-11-28).
+// off was an INFO line nobody saw: Inkling 2 (fused ffn_gate_up_exps) ran its 8 GB prompts on the CPU with the cache "on".
 
 #include <cstdio>
 #include <string>
@@ -18,7 +18,7 @@ enum llama_cache_skip_fork {
 };
 
 // split: a fused gate_up tensor (gate_up without up and gate) can be split in place into gate and up halves (llama-moecache-fork.cpp gate_up_can_split);
-// read only for a fused layer. A fused layer is cacheable since the cache splits it at its start (Inkling 2, 2026-11-26).
+// read only for a fused layer. A fused layer is cacheable since the cache splits it at its start (Inkling 2).
 // n_slices: the layer's expert tensors (any count, any roles: Ergo has up and down only); fused: its one tensor is a fused gate_up the cache splits
 static inline llama_cache_skip_fork llama_cache_skip_of_fork(int n_slices, bool fused, bool router, bool loaded, bool on_cpu,
                                                              bool router_dev, bool quant, bool split) {

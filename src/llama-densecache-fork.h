@@ -22,7 +22,7 @@ static inline std::string llama_dense_cache_name_fork(const std::string & dir, c
 
 // the tensor as the cache file stores it: the model tensor's name, type and bytes in the model FILE's shape (file_t; nullptr or another element count:
 // the model's own), strides recomputed for that shape. A tensor the model reshapes on load (ERNIE 5.5 attn_output_a: file [4096, 8192], model [4096, 1024, 8])
-// was written in the model's shape and the next start refused the cache (the side-file check compares with the file's shape), 2026-11-30.
+// was written in the model's shape and the next start refused the cache (the side-file check compares with the file's shape).
 static inline ggml_tensor llama_dense_cache_file_shape_fork(const ggml_tensor & model_t, const ggml_tensor * file_t) {
     ggml_tensor t = model_t;
     if (file_t && ggml_nelements(file_t) == ggml_nelements(&model_t)) {

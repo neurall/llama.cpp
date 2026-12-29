@@ -6,7 +6,7 @@
 #include <string>
 
 // This start's estimate decides (place_estimate, from what this start reads: the weights the fitter leaves in RAM for the split, the RAM read and
-// upload probes, the split's passes); a tie keeps the stock layer split. Nothing earlier starts measured is read. Until 2026-11-26 per-request records
+// upload probes, the split's passes); a tie keeps the stock layer split. Nothing earlier starts measured is read. Earlier per-request records
 // in the state file ([place <model>] .one / .split) decided once both arms had one (place_one_card_pick): Inkling 2 Mini's were written at a 100 W
 // night power cap (runs.db 34395, 34403: 12.6 and 12.8 o/s), the split won on them by 0.7-5% and the release ran it at 41 o/s, one card runs 69.
 struct place_start { bool one; std::string label, why; };

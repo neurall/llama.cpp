@@ -489,7 +489,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
                 const auto * mctx_msa_l = static_cast<const llama_kv_cache_msa_context *>(mctx);
                 const auto * mctx_cur = mctx_msa_l->get_base();
                 const auto * mctx_idx = mctx_msa_l->get_idx();
-                build_attn_k_rotate(mctx_idx, &iq, &ik, il);   // fork: a quantized indexer cache stores rotated rows (both were plain, rotation trace 2026-12-19)
+                build_attn_k_rotate(mctx_idx, &iq, &ik, il);   // fork: a quantized indexer cache stores rotated rows (both were plain, rotation trace)
                 ggml_build_forward_expand(gf, mctx_idx->cpy_k(ctx0, ik, inp_attn->get_k_idxs_idx(), il));
                 ggml_tensor * ik_kv = mctx_idx->get_k(ctx0, il);
 
@@ -558,7 +558,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
 
                     // the K/V of a cell are one row (its heads side by side) and the stride between cells is the cache's own (nb[2]): a cache whose cells
                     // are strided rows (the growing record of --moe kv-tail) has no one stride over (head, cell), so a view merging the two read the wrong
-                    // rows (MiniMax M3.1 2026-12-01: garbage with kv-token-major). The gather takes whole cells, then each group's own head of them.
+                    // rows (MiniMax M3.1: garbage with kv-token-major). The gather takes whole cells, then each group's own head of them.
                     ggml_tensor * tokc = ggml_cast(ctx0, ggml_reshape_2d(ctx0, cs, (int64_t) blk*K*Hd, ns), GGML_TYPE_I32);
                     auto gather_group_heads = [&](ggml_tensor * c) { return llama_msa_gather_group_heads_fork(ctx0, c, D, HKV, n_kv, ns, tokc, (int64_t) blk*K, Hd); };
                     ggml_tensor * mp = ggml_reshape_3d(ctx0, msa->pos_mask, 1, n_ps, ns);

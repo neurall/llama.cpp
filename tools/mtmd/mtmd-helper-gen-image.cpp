@@ -251,7 +251,7 @@ bool encode_prompt_layers(llama_context * lctx, llama_seq_id seq_id, const layer
 
 bool mtmd_helper_gen_image_settle(mtmd_context * ctx, llama_context * lctx, llama_seq_id seq_id, const mtmd_gen_image_params * params) {
     // one word through the text encoder: its work memory has its last size and its kernels are loaded before the picture model takes all the room that is left.
-    // Its hidden states stay on: switching them in each request reserved that memory anew, when none was left (Qwen-Image-2.1, 2026-12-28)
+    // Its hidden states stay on: switching them in each request reserved that memory anew, when none was left (Qwen-Image-2.1)
     bool ok = false;
     if (mtmd_gen_image_has_text_encoder(ctx)) {
         ok = true; // no text model

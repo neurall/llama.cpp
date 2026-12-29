@@ -1,5 +1,5 @@
 // A state saved between two passes of a running prompt (src/llama-io-queued-fork.h): a tensor's rows at one distance go as one copy, and every byte lands where a copy per
-// row put it. Muse Glimmer 30B, 2026-12-26: 78 tensors x 2047 window cells of the pool's record (all layers' rows of a cell side by side) were 159666 copies, 33.5 s of the
+// row put it. Muse Glimmer 30B: 78 tensors x 2047 window cells of the pool's record (all layers' rows of a cell side by side) were 159666 copies, 33.5 s of the
 // host while both cards stood still. No GPU.
 #include "../src/llama-io-queued-fork.h"
 #include "ggml.h"

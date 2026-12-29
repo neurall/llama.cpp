@@ -2,9 +2,8 @@
 // The scheduler copies a tensor from one card to the other. With no copy events (one input copy, as with experts in host memory) the fork orders that copy on
 // the GPUs: the source card's stream waits for an event at the tail of the destination's stream (ggml_backend_sched_copy_input). An event belongs to its
 // backend; a CUDA stream cannot wait on a Vulkan event.
-// The failure it guards (fork/docs/bug-log.md, PC1 2026-11-18, b15807): OLMoE perplexity with CUDA_VISIBLE_DEVICES=1 on the one binary got the hidden card
+// The failure it guards (fork/docs/bug-log.md, the two-card machine, b15807): OLMoE perplexity with CUDA_VISIBLE_DEVICES=1 on the one binary got the hidden card
 // through Vulkan, split CUDA0 + Vulkan0 and aborted: "CUDA error: invalid device context" in ggml_backend_cuda_event_wait.
-//
 // usage: test-sched-mixed-fork [BACKEND_DIR]
 //   BACKEND_DIR loads the backends of that build directory (one with both the CUDA and the Vulkan module); no two GPUs of different backends: skipped
 #include "ggml.h"

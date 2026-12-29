@@ -1,7 +1,6 @@
 #pragma once
-// fork: the draft a start uses, picked by measurement (user 2026-12-07: "make draft use an automatic measured planner decision if compatible draft files
-// are found in the same dir on start"). Pure rules, no file or GPU access: tests/test-spec-auto-fork.cpp.
-//
+// fork: the draft a start uses, picked by measurement.
+// Pure rules, no file or GPU access: tests/test-spec-auto-fork.cpp.
 // Candidates: every GGUF beside the target that is a draft for it (spec_auto_compatible), the target's own MTP layers ("mtp"), and no draft ("none").
 // Each start runs one candidate and records its decode time per token at the end of each request (the state file, one key per target, GPU set and
 // candidate). The pick: a candidate never measured first (in the order given: "none" first, it measures the KV room spec_auto_room_ok reads, then the
@@ -31,7 +30,7 @@ struct spec_auto_meta {
 };
 
 // A model with a looped core runs its layers [start, end) n_pass times, and a draft counts every visit: Inkling 2 Mini has 24 layers in the file, 48 in a
-// pass, and its DSpark draft, which reads layer 48, was refused as another model's (laptop 2026-12-23: "no draft file beside the model")
+// pass, and its DSpark draft, which reads layer 48, was refused as another model's (laptop: "no draft file beside the model")
 static inline int64_t spec_auto_layers(int64_t n_layer, int64_t start, int64_t end, int64_t n_pass) {
     return n_layer > 0 && n_pass > 1 && start >= 0 && end > start && end <= n_layer ? n_layer + (n_pass - 1) * (end - start) : n_layer;
 }
@@ -72,11 +71,11 @@ static inline spec_auto_rec spec_auto_rec_add(spec_auto_rec r, double ms_tok) {
 
 // the pick: index into names. recs[i]: the record of names[i] (n == 0: never measured). free[i]: names[i] adds no bytes (the target's own MTP layers).
 // A free draft never measured is picked before an unmeasured "none" (names[0]): its start drafts per request (spec_req_*), the first request runs without
-// it and is recorded as none, the second with it. Was: none first, so a first start never drafted (W10 Qwen4 harness 2026-12-18: two requests 57.3 o/s
+// it and is recorded as none, the second with it. Was: none first, so a first start never drafted (the 8 GB laptop Qwen4 harness: two requests 57.3 o/s
 // each, the hand-run pair with a stored none record 63 o/s on request 2)
 // checked: this start measures the draft against no draft before the first request and unloads a loser (server-context.cpp spec_start_check_fork), and so do
 // the answers: a draft is then picked whenever there is one, a never measured one first, then the fastest. Was: the first start of every model ran
-// without the draft beside it, and only the later ones tried it (user 2026-12-23: "make sure our server autofinds and uses auto draft")
+// without the draft beside it, and only the later ones tried it
 static inline size_t spec_auto_pick(const std::vector<std::string> & names, const std::vector<spec_auto_rec> & recs, const std::vector<bool> & free = {}, bool checked = false) {
     if (checked && names.size() > 1 && recs.size() == names.size()) {
         for (size_t i = 1; i < names.size(); ++i) { if (recs[i].n == 0) { return i; } }
@@ -93,7 +92,7 @@ static inline size_t spec_auto_pick(const std::vector<std::string> & names, cons
     return best;
 }
 
-// KV room (user 2026-12-07: "KV room check"): a draft is a speed option, it must not shrink the largest request the server accepts. The capacity a start
+// KV room: a draft is a speed option, it must not shrink the largest request the server accepts. The capacity a start
 // without a draft measured (the KV tiers with the expert cache at its floor, recorded at its first prompt) against the same less the draft's weights at
 // the q4_0 tier's bytes per token, both capped at the model's context. A draft that leaves the capped capacity unchanged may run. Was: no check, the 1.8 GiB
 // MTP head beside Qwen3.8 on an 8 GB card left room for 8960 tokens and a 14810-token request was refused (bug-log 31).
@@ -115,7 +114,7 @@ static inline uint64_t spec_auto_room_lost(const spec_auto_cap & none, uint64_t 
     return (uint64_t) ((double) draft_bytes / row_k4 + 0.5);
 }
 // true: the draft fits. With it the KV at q4_0 still holds every request the cards hold at f16 without it (capped at the model's context): the draft may
-// cost a long request a KV precision tier, never a request served at full precision. Not judged against the model maximum (user 2026-12-07: Inkling 2
+// cost a long request a KV precision tier, never a request served at full precision. Not judged against the model maximum (Inkling 2
 // Mini on 8 GB lost DSpark's +15% decode for 37k of 428k tokens under "no loss up to 1M"; Qwen3.8's 1.8 GiB head on 8 GB, 130816 -> 10650, stays out).
 // none not measured: false for a draft with bytes (the start without a draft measures first)
 static inline bool spec_auto_room_ok(const spec_auto_cap & none, uint64_t draft_bytes, int64_t n_ctx_train) {
@@ -137,7 +136,7 @@ static inline bool spec_auto_room_after(const spec_auto_cap & cap, uint64_t draf
     return need <= cap.k4 + back;
 }
 
-// ---- drafting per request (user 2026-12-07) -------------------------------------------------------------------------------------------------------------
+// ---- drafting per request -------------------------------------------------------------------------------------------------------------
 // "keep last 10 winning and last 10 losing decisions; losing = we used the draft and were slower than the median for that in/out ratio + context length
 // bracket", "keep last 10 fastest without too", "ie 12k1k 10% faster than nondraft median". Memory only, nothing stored.
 // A request's bracket: the octave of its context length (prompt + answer asked) and the octave of its in/out ratio (12k in / 1k out is one bracket).
@@ -236,7 +235,7 @@ static inline bool spec_req_decide(const spec_req_ring & g, uint32_t n_in, uint3
 }
 
 // the drafting source of each generated token of a request (lookup, MTP head, draft model, or off), as runs of token positions; the server logs
-// each change and the runs at the request's end (user 2026-12-20: "log if ngram or mtp or draft or all off was used and in what token pos")
+// each change and the runs at the request's end
 struct spec_src_track {
     std::string cur;    // the source of the open run ("" before the first token)
     int from = 0;       // its first token position

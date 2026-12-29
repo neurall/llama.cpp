@@ -20,7 +20,7 @@ int main() {
     assert(!llama_hcq8_wanted_fork(true, "blk.7.hc_attn_norm.weight", true, 2560, false));
     assert(!llama_hcq8_wanted_fork(true, "blk.7.xhc_attn_up.weight", true, 320, false));   // a longer name ending the same
     assert(!llama_hcq8_wanted_fork(true, "blk.7.ffn_gate_inp.weight", true, 2560, false));
-    // --moe dense-q8 (2026-11-29): ERNIE 5.5's dense BF16 matrices; the hc rule alone took none of them
+    // --moe dense-q8: ERNIE 5.5's dense BF16 matrices; the hc rule alone took none of them
     assert(!llama_hcq8_wanted_fork(true, "blk.3.attn_q_b.weight", true, 1024, false));
     assert(llama_denseq8_wanted_fork(true, "blk.3.attn_q_b.weight", true, 1024, false));
     assert(llama_denseq8_wanted_fork(true, "blk.3.attn_output_a.weight", true, 4096, false));
@@ -35,7 +35,7 @@ int main() {
     assert(!llama_denseq8_wanted_fork(true, "blk.3.attn_q_b.weight", true, 1024, true));            // host buffer
     assert(!llama_denseq8_wanted_fork(false, "blk.3.attn_q_b.weight", true, 1024, false));          // switch off
     assert(!llama_denseq8_wanted_fork(true, "blk.3.attn_q_b.weight", false, 1024, false));          // not BF16
-    // --moe dense-type (2026-11-29): Q6_K by default (ERNIE: PPL 1.5987 vs BF16 1.6024, Q8_0 1.6078); the rule before gave Q8_0 always
+    // --moe dense-type: Q6_K by default (ERNIE: PPL 1.5987 vs BF16 1.6024, Q8_0 1.6078); the rule before gave Q8_0 always
     assert(llama_dense_type_fork(nullptr, 1024) == GGML_TYPE_Q6_K);
     assert(llama_dense_type_fork("q8_0", 1024) == GGML_TYPE_Q8_0);
     assert(llama_dense_type_fork("Q4_K", 4096) == GGML_TYPE_Q4_K);
@@ -45,7 +45,7 @@ int main() {
     assert(llama_dense_threads_fork(64, 1024) == 64);   // rows / 64 gave 16
     assert(llama_dense_threads_fork(64, 7) == 7);
     assert(llama_dense_threads_fork(0, 1024) == 1);
-    // BF16 vectors become F32 (Ergo's DSpark draft, 2026-12-23), matrices and other types stay, and bytes mapped in place are never reinterpreted
+    // BF16 vectors become F32 (Ergo's DSpark draft), matrices and other types stay, and bytes mapped in place are never reinterpreted
     ggml_tensor v {}; v.type = GGML_TYPE_BF16; v.ne[0] = 8192; v.ne[1] = v.ne[2] = v.ne[3] = 1;
     assert(llama_bf16_vector_wanted_fork(&v, false, true));
     assert(llama_bf16_vector_wanted_fork(&v, true, false));
@@ -54,7 +54,7 @@ int main() {
     assert(!llama_bf16_vector_wanted_fork(&v, false, false));
     v.ne[1] = 1; v.type = GGML_TYPE_F16;
     assert(!llama_bf16_vector_wanted_fork(&v, false, false));
-    // --moe draft-type (2026-12-23): a draft over its share of the pool gets smaller weights at load
+    // --moe draft-type: a draft over its share of the pool gets smaller weights at load
     const auto mat = [](ggml_type ty, int64_t ne0, int64_t ne1) {
         ggml_tensor m {}; m.type = ty; m.ne[0] = ne0; m.ne[1] = ne1; m.ne[2] = m.ne[3] = 1;
         m.nb[0] = ggml_type_size(ty); m.nb[1] = ggml_row_size(ty, ne0); m.nb[2] = m.nb[3] = m.nb[1] * ne1;

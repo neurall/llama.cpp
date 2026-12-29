@@ -1072,7 +1072,7 @@ llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph
     if (lm_phase == 2) {
         const int il = lm_lo;
         GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
-        // --moe lm-split (user 2026-12-05): the FFN half over both cards, each a token range of the super-chunk with its copies of the dense weights (hc mix,
+        // --moe lm-split: the FFN half over both cards, each a token range of the super-chunk with its copies of the dense weights (hc mix,
         // norms, router, latent down / up, shared expert, dense-lead FFN, hc merge); the routed experts for all tokens on the layer's home card (the walk holds it)
         if (llama_lm_split_fork() && ds_plan(64)) {
             ggml_tensor * h = lm_rows_input_fork(*this, hc_w);

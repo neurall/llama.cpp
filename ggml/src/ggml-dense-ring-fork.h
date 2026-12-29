@@ -1,7 +1,7 @@
 #pragma once
 // fork: the buffer for the dense weights that wait in RAM (--moe dense-prefetch): how long it is, where each weight of a pass goes in it, and when. The order of a pass is known before it
 // starts, so all of that is computed then. A weight stays until the last split that reads it is done, and the bytes that are free the longest are taken first. The buffer is as long as it
-// takes that the card does not wait for an upload and no longer, because its bytes push other weights off the card (user 2026-12-28: "how many to keep and when to evict what").
+// takes that the card does not wait for an upload and no longer, because its bytes push other weights off the card.
 // Pure, no ggml types. Splits are numbered as in the scheduler; those of other cards and of the CPU count as splits without work.
 #include <algorithm>
 #include <cmath>
@@ -10,7 +10,7 @@
 #include <vector>
 
 // A pass of the graph as the card's own clock saw it. The buffer is planned with the seconds that every split really took: attention, sums and the wait for another card hide an upload as a
-// product does, and no formula has to know the model (user 2026-12-28: the planner asks, the estimator answers)
+// product does, and no formula has to know the model (the planner asks, the estimator answers)
 struct dense_clock {
     struct mark { int64_t from = 0, to = 0, end = 0; };   // us: in front of and behind the wait for the split's weight, or its upload in the card's own queue; behind the split's kernels
     int64_t start = 0;
@@ -71,7 +71,7 @@ struct dense_ring {
             if (best.after < 0 || (best.after < x.first && t[x.first] > t[best.after + 1])) { p[i] = best; }   // else its place is free only when it is needed: nothing hides its upload, the next one gets the place
             if (link <= 0.0) { continue; }
             // a card's uploads run one after the other: a weight that starts just before the rows of another card are ready holds them up, and with them both cards. It goes behind them unless its own
-            // reader would wait longer for it (FLUX.2 on two RTX 3090, 2026-12-28: 3 ms in every layer, a quarter of the step)
+            // reader would wait longer for it (FLUX.2 on two RTX 3090: 3 ms in every layer, a quarter of the step)
             for (int k = p[i].after + 1; k < x.first && ahead(p, i); k++) {
                 if (rows(k) <= 0.0) { continue; }
                 const double held = std::max(line, t[p[i].after + (p[i].rows ? 0 : 1)]) + x.b / link - t[k];

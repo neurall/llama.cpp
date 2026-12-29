@@ -3,7 +3,7 @@
 // every ggml_backend_cuda_* function that takes a ggml_backend_t and touches its stream or a CUDA stream/event/copy call makes the card current first
 // (ggml_cuda_set_device before the first such use). argv[1]: another ggml-cuda.cu to check (the test is shown failing on the old source).
 // Second rule, on all sources beside it: no copy reads a row of zeros on a kernel's stack through a pointer that may also be VRAM. nvcc 13.4 drops the writes to that row
-// (the attention's rows behind the end of K/V, NaN in Qwen4 Exp and NemoChonk, 2026-12-28): zeros are written where they are needed.
+// (the attention's rows behind the end of K/V, NaN in Qwen4 Exp and NemoChonk): zeros are written where they are needed.
 #include <cstdio>
 #include <filesystem>
 #include <regex>

@@ -107,7 +107,7 @@ int main() {
     CHECK(et < 0.055 && et < ut, "Student-t MSE %.4f (uniform %.4f)", et, ut);   // per 32: 0.0381, per 64: 0.0468, per 128: 0.0523
 
     // the block rule equals the reference scan with one scale per QK_TBQ3 values (f32 scale here, no f16 rounding); per 64 against the old per 32:
-    // MSE +14 % (0.0258 -> 0.0294, measured 2026-12-09), the price of 3.25 bits instead of 3.5
+    // MSE +14 % (0.0258 -> 0.0294), the price of 3.25 bits instead of 3.5
     const double e32 = mse_scale_per(xg, 32), e64 = mse_scale_per(xg, 64), eq = mse_scale_per(xg, QK_TBQ3);
     printf("Gaussian: scale per 32 MSE %.5f, per 64 %.5f (%+.1f %%), block %d %.5f\n", e32, e64, 100.0*(e64/e32 - 1.0), QK_TBQ3, eg);
     CHECK(e64 < 1.16*e32, "scale per 64 MSE %.5f vs per 32 %.5f", e64, e32);

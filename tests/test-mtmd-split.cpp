@@ -648,7 +648,7 @@ int main(int argc, char ** argv) {
         t.assert_true("it cannot run", mtmd_time_by_length(40, [](int) { return std::vector<double>(); }).empty());
         t.assert_true("no stamps: asked once", mtmd_time_by_length(40, [&](int) { n_runs++; return std::vector<double>{ 0.0, 0.0 }; }) == std::vector<double>({ 0.0, 0.0 }));
     });
-    // GB and seconds; the first ones are the 6 GB picture network on 2 GB GPUs as measured on 2026-12-27: 0.26 s a pass with all weights there, 1.3 GB of room
+    // GB and seconds; the first ones are the 6 GB picture network on 2 GB GPUs as measured: 0.26 s a pass with all weights there, 1.3 GB of room
     t.test("what each way to share a step costs a GPU", [](testing & t) {
         static constexpr double weights = 6.27;
         const std::vector<gpu_now> tiny(2, { "", 26.7, 1.3 }), slow_beside_fast = { { "", 26.0, 1.3 }, { "", 6.0, 5.0 } };
@@ -748,7 +748,7 @@ int main(int argc, char ** argv) {
 
         t.assert_true("... a GPU that takes no part has no border", mtmd_neighbours({ true, false, true }, 0) == 1 && mtmd_neighbours({ false, false, true }, 2) == 0 && mtmd_neighbours({ true, true, true }, 1) == 2);
     });
-    t.test("a model goes, then the pool of a second card is opened", [&](testing & t) { // the text encoder went, then the network asked for the other card: a null weight was read (2026-12-27)
+    t.test("a model goes, then the pool of a second card is opened", [&](testing & t) { // the text encoder went, then the network asked for the other card: a null weight was read
         if (argc <= 1 || cards.size() < 3) {
             return; // needs two real cards
         }

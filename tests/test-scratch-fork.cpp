@@ -1,8 +1,7 @@
 // GPU test of the CUDA scratch the expert pool lends a graph (ggml_backend_cuda_node_scratch_fork: ggml-cuda.cu, mmq.cu, fattn-common.cuh, top-k.cu, argsort.cu).
 // The pool computes what a graph's ops take from the scratch region BEFORE the graph runs and lends exactly that; a wrong number is either an out-of-memory in the first pass (too small: the rest comes
-// from the device pool beside the pool, DeepSeek 4.1 edit cell, 2026-10-27) or lent blocks that experts could hold (too big: the dense split lent cuda0x4 the
+// from the device pool beside the pool, DeepSeek 4.1 edit cell) or lent blocks that experts could hold (too big: the dense split lent cuda0x4 the
 // scratch of the whole batch).
-//
 // This test RUNS the real ops on every CUDA card with the scratch region set and compares the high-water mark the backend reports (what the op really took, in its
 // order, with the 256-byte start of every allocation) with what the function computes from the node alone. They must be EQUAL: used = required.
 //  - MUL_MAT_ID: every weight type, a range of shapes and token counts (every path: MMVQ, MMQ, MMF, the sorting path). The sorting path multiplies one expert at a
@@ -12,7 +11,6 @@
 //  - FLASH_ATTN_EXT (the kernel choice and its launch run in plan mode: parallel blocks, stream-k fixup, mask scan, sparse gather), TOP_K and ARGSORT (CUB's own
 //    size queries).
 // Whoever changes an op's allocations without its mirror fails here, on the first GPU run.
-//
 // build: cmake --build <dir> --target test-scratch-fork;  run: ctest -R test-scratch-fork   or   test-scratch-fork [card]   (no CUDA card: skipped, exit 0)
 #include "ggml.h"
 #include "ggml-alloc.h"
@@ -84,7 +82,7 @@ static bool run_op(ggml_backend_t be, int d, ggml_backend_buffer_t region, size_
     return true;
 }
 
-// the norm's rows have the bits of the CPU's: the approximate divide and square root made Gemma 4 31B's perplexity 2.9 % worse for a day of builds (2026-12-28)
+// the norm's rows have the bits of the CPU's: the approximate divide and square root made Gemma 4 31B's perplexity 2.9 % worse for a day of builds
 static int norm_rows_differ(ggml_backend_t be) {
     const int64_t n = 5376, rows = 64;
     std::vector<float> x((size_t) (n * rows)), y[2];
@@ -138,7 +136,7 @@ int main(int argc, char ** argv) {
     const int64_t tokens[] = { 1, 2, 4, 8, 17, 64, 130, 512, 2049 };   // decode batches to a prompt pass: every MUL_MAT_ID path
     const int64_t cols[]   = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 256, 512, 1000, 2049 };   // around every dense kernel switch
 
-    // every card in its own thread: the ops wait on the card, so one after the other the test took minutes at half a core (user 2026-12-18)
+    // every card in its own thread: the ops wait on the card, so one after the other the test took minutes at half a core
     std::vector<std::thread> card_threads;
     for (size_t d = 0; d < ggml_backend_reg_dev_count(reg); ++d) {
         if (only >= 0 && (int) d != only) { continue; }
@@ -157,9 +155,9 @@ int main(int argc, char ** argv) {
         char what[256];
         auto check = [&](size_t asked, size_t computed, bool equal) {
             n_run++;
-            // too small is always an error. The most any routing takes was reached exactly until the upstream merge of 2026-12-19 split MUL_MAT_ID's work anew: since
+            // too small is always an error. The most any routing takes was reached exactly until the upstream merge split MUL_MAT_ID's work anew: since
             // then the op takes up to 328 KiB less in 330 of 7419 cases (17 tokens through MMQ, the float types' sorting path). shortcut: such a surplus passes up to
-            // 512 KiB (less than one expert block); the function has to follow the new split before this goes back to equal (bug-log, 2026-12-22, OPEN)
+            // 512 KiB (less than one expert block); the function has to follow the new split before this goes back to equal (bug-log, OPEN)
             if (asked <= computed && (!equal || computed - asked <= (size_t) 512 << 10)) { return; }
             n_failed++;
             bad_card++;   // every failure prints: a cap hid whole classes behind the first type's rows
@@ -244,7 +242,7 @@ int main(int argc, char ** argv) {
             }
         }
         // the region serves only the context it is lent to: another context on the same card (a DSpark draft between two target steps) takes its scratch from
-        // the device pool and adds nothing to the region's mark (2026-10-27: the draft's asks were taken from, and counted against, the target's lend)
+        // the device pool and adds nothing to the region's mark (the draft's asks were taken from, and counted against, the target's lend)
         if (ggml_backend_t other = ggml_backend_dev_init(dev, nullptr)) {
             size_t asked = 0, computed = 0;
             g_owner = other;
@@ -425,7 +423,7 @@ int main(int argc, char ** argv) {
                 check(asked, computed, true);
             }
         }
-        // CONV_2D and CONV_3D: the padded F16 input, an F32 kernel as F16, and one more output per part of a split sum (small maps). Until 2026-12-27 they were
+        // CONV_2D and CONV_3D: the padded F16 input, an F32 kernel as F16, and one more output per part of a split sum (small maps). Earlier they were
         // not counted: a picture decoder on a small card asked for up to 72 MiB beside its work memory and went to smaller tiles, once to the CPU
         for (ggml_type ktype : { GGML_TYPE_F16, GGML_TYPE_F32 }) {
             for (int64_t k : { 1, 3 }) {

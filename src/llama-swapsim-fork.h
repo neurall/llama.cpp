@@ -1,8 +1,7 @@
-// The decode cache's swap rules as a model that replays recorded expert picks (user 2026-11-18: SWAP_LEAD took about 1.9k tokens to decide by a live A/B, "thats
+// The decode cache's swap rules as a model that replays recorded expert picks (SWAP_LEAD took about 1.9k tokens to decide by a live A/B, "thats
 // abnormal cant it be faster"; "for sure do d", "way faster and cheaper during run so nobrainer"). A thread count acts within one token, so two counts alternate token
 // by token; the pay-back margin changes which experts the cache holds, so a live trial has to wait for the cache to turn over under each value (320-token slices, 96
 // dropped, 3 a value). Replayed on the same picks from the same starting cache, two margins differ by nothing but the rule: no noise, no token spent on the worse one.
-//
 // What is mirrored (src/llama-moecache-fork.cpp, decode, the default policy "add"):
 //   score        uses in the last `window` tokens + gweight x lifetime share (of the layer's busiest expert; of the pool's busiest when layers compete for a block)
 //   in the token a layer's misses, dearest on the CPU first, go to the CPU or to an upload by the time model T(k) = max(k uploads at the link rate, the rest at the

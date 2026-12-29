@@ -1,6 +1,6 @@
 #pragma once
-// fork: options inside a chat message, .. -m other.gguf --lora style .. (-ssep names another separator; user 2026-12-29: "so we can send them via llama ui or any openai chat api ... without them
-// needing to add support"). On with -sint only. A chat program sends its whole history with each request, so the commands of the earlier messages are read again:
+// fork: options inside a chat message, .. -m other.gguf --lora style .. (-ssep names another separator).
+// On with -sint only. A chat program sends its whole history with each request, so the commands of the earlier messages are read again:
 // what a chat has set stays for that chat and nothing is kept on the server. The model never sees them. The request field "params" is read as a last command
 
 #include "server-common.h"
@@ -359,7 +359,7 @@ inline std::vector<std::pair<std::string, std::string>> chat_commands_in(const s
         if (const size_t at = line.find_first_not_of(" \t"); at != std::string::npos && line.compare(at, 3, "```") == 0) { fence = !fence; continue; }
         if (fence) { continue; }
         string_replace_all(line, "**", ""); // bold
-        // a model forgets the first separator at times: "sd-v1 .. a red fox" (Qwen3.6, 2026-12-29). A line that begins with the name of a model is meant
+        // a model forgets the first separator at times: "sd-v1 .. a red fox" (Qwen3.6). A line that begins with the name of a model is meant
         if (const size_t at = line.find_first_not_of(" \t"), end = line.find_first_of(" \t", at); end != std::string::npos) {
             const size_t next = line.find_first_not_of(" \t", end);
             if (next != std::string::npos && line.compare(next, sep.size(), sep) == 0 && named(line.substr(at, end - at)) != 0) { line.insert(at, sep + " "); }

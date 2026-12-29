@@ -1003,7 +1003,7 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
         return found->second;
     }
     // The planner's memory is a leaf wherever it lies: a tensor of its own, or a layer's view of the rows the pool's layers share (it is its own base). As a view it was none, and where its card's
-    // part was "nothing, it lies whole on another card" it was asked for as its own base without end (the sparse index's keys of Qwen4 35B, 2026-12-26)
+    // part was "nothing, it lies whole on another card" it was asked for as its own base without end (the sparse index's keys of Qwen4 35B)
     const ggml_tensor * base = msplit_base(m.R, tensor);
     const bool leaf      = base == tensor || (tensor->op == GGML_OP_NONE && tensor->view_src == nullptr);
     const bool host_made = m.R.host.count(tensor) != 0;
@@ -1158,7 +1158,7 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
         }
     }
     // no operation at all where the result has no elements on this card: a backend picks its kernels from the sizes before it looks at the flag
-    // (CUDA's attention divided by the 0 KV heads, 2026-12-25)
+    // (CUDA's attention divided by the 0 KV heads)
     if ((t->flags & GGML_TENSOR_FLAG_COMPUTE) == 0 && t->view_src == nullptr && ggml_nelements(t) == 0) {
         t->op = GGML_OP_NONE;
         std::fill(t->src, t->src + GGML_MAX_SRC, nullptr);
@@ -1347,7 +1347,7 @@ size_t ggml_msplit_scratch(const struct ggml_msplit * m, size_t card) {
     const auto fn = (size_t (*)(int, const ggml_tensor * const *, int)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_fork_nodes_scratch_fork");
     int index = 0;
     while (fn && ggml_backend_reg_dev_get(reg, index) != dev) { index++; }
-    size_t most = 0;   // of the pieces, each for itself: a kernel's side streams are planned for the graph that runs. All nodes of the card together gave too little (2026-12-26)
+    size_t most = 0;   // of the pieces, each for itself: a kernel's side streams are planned for the graph that runs. All nodes of the card together gave too little
     for (const ggml_cgraph * g : m->piece[card]) {
         if (fn && g->n_nodes > 0) { most = std::max(most, fn(index, g->nodes, g->n_nodes)); }
     }

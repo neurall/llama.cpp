@@ -1,5 +1,5 @@
 // A context keeps several graphs and one sampler serves them all: a graph that runs again must get the sampler's random number in its own input tensor, not in the
-// one of the graph built last (found by reading, 2026-12-29)
+// one of the graph built last (found by reading)
 #include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"

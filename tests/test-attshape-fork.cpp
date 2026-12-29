@@ -24,7 +24,7 @@ int main(int argc, char ** argv) {
         for (int i = 0; i < 60; ++i) { L.push_back(i % 6 == 5 ? full(512, i < 31 ? 0 : 1) : swa(256, i < 31 ? 0 : 1)); }
         std::vector<int> of;
         {   // --moe att-shapes=0, the old rule: one shape, the first full layer's, for all 60 layers; the KV probe's record of card 0 is 31 layers of 512-wide heads,
-            // 507904 B a cell in f16, and holds one cell count under 1.5 GiB: no curve (the two-card log of 2026-12-24: four lines at 2048 cells, no result)
+            // 507904 B a cell in f16, and holds one cell count under 1.5 GiB: no curve (the two-card log: four lines at 2048 cells, no result)
             std::vector<int> of0;
             const std::vector<att_shape> o = att_shapes(L, &of0, false);
             CHECK(o.size() == 1 && o[0].head_k == 512 && o[0].layer() == 5 && o[0].n_full == 10 && o[0].n_swa == 50 && o[0].on_card[0] == 31 && o[0].on_card[1] == 29);

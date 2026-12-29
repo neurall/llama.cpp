@@ -1,7 +1,6 @@
 // The scheduler's per-tensor tables between two graphs (ggml_backend_sched_reset). Pure, tested by tests/test-sched-reset-fork.cpp.
-//
 // The tables are sized for the largest graph a context may build (1.5 million slots for a 16384-token micro-batch) and were cleared whole before every
-// graph: 11 ms of memset for a decode graph that fills about ten thousand slots (perf of the decode thread, Qwen3.8, 2026-11-19: once per rebuilt graph, the
+// graph: 11 ms of memset for a decode graph that fills about ten thousand slots (perf of the decode thread, Qwen3.8: once per rebuilt graph, the
 // card idle meanwhile). Every table entry is reached through the hash set (hash_id marks its slot used), so only the marked slots can hold anything.
 #pragma once
 #include <stdbool.h>

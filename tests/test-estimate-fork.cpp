@@ -69,7 +69,7 @@ int main() {
     const double Uk[2] = { 800.0, 1600.0 }, Mk[2] = { 4e6, 1e6 };
     m.Uk = Uk; m.Mk = Mk;
 
-    {   // layer parallel streams its card's layers in bulk: the link's probed rate, not the per-expert average of decode's uploads (Vulkan 2026-11-17: 2 against
+    {   // layer parallel streams its card's layers in bulk: the link's probed rate, not the per-expert average of decode's uploads (Vulkan: 2 against
         // 22 GB/s, layer parallel priced at 39.6 s for an 11.07 s pass, and its x0.28 miss made the never-run plain stream look like 4.2 s: it took 14.5)
         pp_sums s(0, 2);
         pp_sums_add(s, 100.0, 22e3, 0.0, false, false, 0.5, 22e3, 2e3, 22e3, 1e3, 1);   // 22 kB: bulk 22e3 bytes/us, one expert at a time 2e3
@@ -198,7 +198,7 @@ int main() {
         prev = x;
     }
 
-    // ---- estimate against measured (PC1, 2026-11-10 rows; printed, not asserted: where the estimators are off is the planner's weakness list) ----
+    // ---- estimate against measured (the two-card machine rows; printed, not asserted: where the estimators are off is the planner's weakness list) ----
     {
         pp_machine pc1 = pc; pc1.vram_gb = { 1.2, 1.2 };   // a first request: 6% of the cache blocks hold an expert
         pp_model dsk = ds; dsk.heat_skew = 1.0;
@@ -217,7 +217,7 @@ int main() {
         }
     }
 
-    // ---- router or full stream (pp_switch_pick): the arm the planner strikes out. Qwen3.8 IQ3_S, 2442-token calls, 2 x 3090, build chain_grid_claims, 2026-11-14 ----
+    // ---- router or full stream (pp_switch_pick): the arm the planner strikes out. Qwen3.8 IQ3_S, 2442-token calls, 2 x 3090, build chain_grid_claims ----
     {
         pp_metrics q; q.n = 2442.0; q.comp_us_tok = 78.0; q.up = 149e3; q.wait_us = 0.0; q.U = 1334e3;   // first request: compute calculated, no router wait known
         // the router 339 ms against the stream's 1334 struck the stream; the chain took 2449 ms, the release's stream and mix 1767
@@ -233,7 +233,7 @@ int main() {
         check("a measured time decides without other measured inputs", pp_switch_pick(r, 5e3 * 512.0, 0.0, false) == PP_SWITCH_ROUTER_OUT);
         check("a tie goes to the stream", pp_switch_pick(r, 1e6, 1e6, true) == PP_SWITCH_ROUTER_OUT);
     }
-    // a refused pass (Kimi K3.1 k3onepass, 2026-11-15): layer parallel's 4588-token pass at 4588 cells, its CUDA1 graph 5329.6 MiB beside the KV in a 6206.6 MiB pool
+    // a refused pass (Kimi K3.1 k3onepass): layer parallel's 4588-token pass at 4588 cells, its CUDA1 graph 5329.6 MiB beside the KV in a 6206.6 MiB pool
     {
         const uint32_t n = 4588; const uint64_t cells = 4588;
         const pp_refusal lp = pp_refusal_of(true, n, cells, 0.88, 2304);
@@ -295,11 +295,11 @@ int main() {
         printf("ab_tune noise: 2000 tokens flat cost +-5%%: multiplier %.4g\n", nz.base);
     }
 
-    // the decode thread search (thread_search) on made-up answers of 100 tokens (user 2026-11-18: answers of 64-100 tokens, "we need quick in max 12t solution").
+    // the decode thread search (thread_search) on made-up answers of 100 tokens (answers of 64-100 tokens, "we need quick in max 12t solution").
     // A token's time: a base, its upload MiB at 0.012 ms each, its CPU work (half fixed, half by its CPU MiB) at the shape's speed for that thread count, 4%
     // unexplained and a slow token in 30. CPU MiB scatter 35% around 180; uploads mostly about 40 MiB, one token in 7 about 400, and 6x more on an answer's first
     // tokens (the cache refills after the prompt): raw times scatter 10-15% as after the sane cells' long prompts, and the bytes explain most of it as they did in
-    // those cells' TOK lines. The search starts at the computed count (GPUs: the true cores, 32 on PC1; CPU only: all 64 threads) and compares the count in use
+    // those cells' TOK lines. The search starts at the computed count (GPUs: the true cores, 32 on the two-card machine; CPU only: all 64 threads) and compares the count in use
     // with its half; an answer samples 2 warm-up tokens and at most 5 pairs, a clear win walks on at the next answer. 200 seeds per shape, 30 answers each: 95%
     // must land within the shape's tolerance of the best count's time, and no answer may spend more than 12 tokens searching.
     {
@@ -311,7 +311,7 @@ int main() {
             { "contention, best near 16 (Vulkan), GPUs",                   20.0, [](int n) { return 80.0 / n + 0.3 * n; }, true, 1.05, 32 },
             { "compute-bound, SMT helps, best at 64, CPU only",            20.0, [](int n) { return 400.0 / (std::min(n, 32) + 0.3 * std::max(0, n - 32)); }, true, 1.05, 64 },
             { "no expert cache (no byte counters), best at 32, GPUs",      28.9, mem, false, 1.05, 32 },
-            // MiMo V2.6 12k/1k measured at fixed counts (2026-11-15, search off, tokens 200-999 of both runs): 16 threads 26.8 ms a token, 24 25.6, 31 25.8. 16 is 4.7%
+            // MiMo V2.6 12k/1k measured at fixed counts (search off, tokens 200-999 of both runs): 16 threads 26.8 ms a token, 24 25.6, 31 25.8. 16 is 4.7%
             // slower, inside 5%, so this shape asks for 2%
             { "flat top at 24-31, 16 4.7% slower (MiMo measured), GPUs",   23.2, [](int n) { return 57.6 / n + 0.1 * std::max(0, n - 24); }, true, 1.02, 32 },
             // the walk's neighbour checks (thread_plan; the old search settled 32 on 3 servers, 40 on one, 48 on two): a best between the start and its half, and one above the start
@@ -384,7 +384,7 @@ int main() {
     }
 
     // the drift watch beside the settled thread search (drift_watch). MiMo's decode after a 60k prompt runs in phases of about 320 tokens with and without expert uploads
-    // (2026-11-15 TOK lines: 26-28 ms at about 520 MiB of CPU + upload work a token, 30-33 ms at about 850 MiB): the box did not change, so no search again. The old rule
+    // (TOK lines: 26-28 ms at about 520 MiB of CPU + upload work a token, 30-33 ms at about 850 MiB): the box did not change, so no search again. The old rule
     // (time alone, a 64-token window 10% over the best twice) restarted the search from 64 threads once a cell. A box 20% slower at the same work must still be seen, as must
     // one without byte counters (work 0).
     {
@@ -418,8 +418,8 @@ int main() {
         dw.reset(); for (int i = 0; i < 64; ++i) { dw.feed(40.0, 520.0); }   // a new request: a 128k context runs slower; its own first window is its baseline
         bool again = false; for (int i = 0; i < 256; ++i) { again |= dw.feed(40.0, 520.0); }
         check("drift watch: a new request starts its own baseline", !again);
-        // the refill a prompt leaves behind (the expert cache's background uploads) slows a request's first windows at comparable work: GLM two-card Vulkan
-        // 2026-11-17, "64 tokens at 90.58 ms/token against 73.83 settled" restarted the search from 64 threads in every slow run 2 (11-14 t/s against 17-18)
+        // the refill a prompt leaves behind (the expert cache's background uploads) slows a request's first windows at comparable work: GLM two-card Vulkan,
+        // "64 tokens at 90.58 ms/token against 73.83 settled" restarted the search from 64 threads in every slow run 2 (11-14 t/s against 17-18)
         auto refill_run = [](bool gate) {
             drift_watch w; int fired = -1;
             for (int i = 0; i < 64 * 12; ++i) {
@@ -437,7 +437,7 @@ int main() {
         for (int i = 0; i < 64 * 3; ++i) { seen2 |= w2.feed(90.0, 520.0); } // other load on the box
         check("drift watch: a slower box after the refill is still seen", seen2);
     }
-    {   // the self-tuner's knob order (self_tune's list without the predictor): GLM two-card Vulkan 2026-11-18, SWAP_LEAD (320-token slices) first left
+    {   // the self-tuner's knob order (self_tune's list without the predictor): GLM two-card Vulkan, SWAP_LEAD (320-token slices) first left
         // UPLOAD_WAIT untried over both 1k answers in 3 of 6 cells; gate 3 stayed on, 11-14 t/s against 18 with gate 0
         struct knob { const char * name; bool slow; };
         std::vector<knob> k = { { "SWAP_LEAD", true }, { "UPLOAD_WAIT", false }, { "UPLOAD_SHARE", true }, { "WAIT_SWAPS", false } };
@@ -464,7 +464,7 @@ int main() {
         v = tune_decide(s, 0, 3, 8);
         check("self-tune verdict: at the slice limit an unsure alternative leaves the value in use", v.done && !v.sure && v.pick == 0);
     }
-    {   // the decode tuners take turns (tune_slice_counts, tune_drift_held). MiMo CUDA 12k/4k 2026-11-18: the self-tuner's slices ran inside the thread search,
+    {   // the decode tuners take turns (tune_slice_counts, tune_drift_held). MiMo CUDA 12k/4k: the self-tuner's slices ran inside the thread search,
         // then a drift restart ran inside SWAP_LEAD's slices; SWAP_LEAD -2 (a clear 10% win on b15807) stayed 0, decode 34.5/33.6 t/s against 37.9/38.5
         thread_search s;
         s.start(64);
@@ -489,7 +489,7 @@ int main() {
         check("decode tuners take turns: with no cycle open a box 12% slower still restarts it", fired_closed > 0);
     }
 
-    {   // the self-tuner's stored verdicts (tune_history_push, tune_history_pick; user 2026-11-18: resume where the last server left off). MiMo CUDA 12k/4k: SWAP_LEAD -2
+    {   // the self-tuner's stored verdicts (tune_history_push, tune_history_pick: resume where the last server left off). MiMo CUDA 12k/4k: SWAP_LEAD -2
         // won 10% on b15807, yet every server tuned from the defaults and the b15828 candidate never reached it in 4096 tokens. A knob keeps its last 8 clear verdicts;
         // the next server starts it at the most frequent one, the newest on a tie
         std::string h;
@@ -504,9 +504,9 @@ int main() {
         check("tune history: a damaged entry picks nothing", !tune_history_pick(std::string("x,,y"), v));
     }
 
-    {   // the refill after a prompt is a phase of its own (upload_gate_for, user 2026-11-18). The DDR gate (UPLOAD_WAIT 3, on by default) held every upload while
+    {   // the refill after a prompt is a phase of its own (upload_gate_for). The DDR gate (UPLOAD_WAIT 3, on by default) held every upload while
         // the CPU computed uncached experts, the refill's too: after 12k prompts the refill of the blocks the prompt borrowed (8-17 GB on two cards) ran at 15-30
-        // GB/s of the links' 53 (MiMo and GLM CUDA logs 2026-11-17/18), and its decode tokens took 1.2-2.6x the steady ones
+        // GB/s of the links' 53 (MiMo and GLM CUDA logs), and its decode tokens took 1.2-2.6x the steady ones
         {   // the self-tuner's slice order cancels a trend: two equal values on a token time that falls 0.05% a token (36-token slices, 8 each)
             auto trial = [](bool mirrored, size_t inc) {
                 double sum[2] = { 0, 0 }; size_t tok = 0;
@@ -528,8 +528,8 @@ int main() {
         check("refill phase: --moe refill-gate=1 keeps the gate on refill uploads (the A/B arm)", upload_gate_for(3, true, true) == 3 && upload_gate_for(0, true, true) == 0 && upload_gate_for(3, false, true) == 3);
     }
 
-    // the CPUs this process may use cut the topology (common_cpu_groups_masked_fork). PC1's 3975WX: 8 L3 groups of 4 cores, CPU c and c+32 are siblings. Under taskset to the
-    // first chiplet (0-7,32-39, run.py simjoe: an 8-core desktop) 2 groups of 8 CPUs and 8 cores are left; until 2026-11-15 the probe and the default thread counts took all 64
+    // the CPUs this process may use cut the topology (common_cpu_groups_masked_fork). the two-card machine's 3975WX: 8 L3 groups of 4 cores, CPU c and c+32 are siblings. Under taskset to the
+    // first chiplet (0-7,32-39, run.py simjoe: an 8-core desktop) 2 groups of 8 CPUs and 8 cores are left; earlier the probe and the default thread counts took all 64
     {
         std::vector<std::vector<int>> l3, cores;
         for (int g3 = 0; g3 < 8; ++g3) { std::vector<int> m; for (int c = 4 * g3; c < 4 * g3 + 4; ++c) { m.push_back(c); } for (int c = 4 * g3; c < 4 * g3 + 4; ++c) { m.push_back(c + 32); } l3.push_back(m); }
@@ -542,14 +542,14 @@ int main() {
         check("cpu mask: no mask keeps every group", common_cpu_groups_masked_fork(l3, {}).size() == 8);
     }
 
-    {   // the decode thread search's start (common_thread_start_fork, user 2026-11-18): with GPUs the true cores (PC1 CUDA: 32 of 64 threads within 1% of the best,
+    {   // the decode thread search's start (common_thread_start_fork): with GPUs the true cores (the two-card machine CUDA: 32 of 64 threads within 1% of the best,
         // 64 22-30% slower), CPU only every thread the process may use; under run.py simjoe (one chiplet: 8 cores, 16 CPUs) the same rule on the mask
         check("thread start: the true cores, with and without a card", common_thread_start_fork(32, 64) == 32);
         check("thread start: a masked process counts its own cores", common_thread_start_fork(8, 16) == 8 && common_thread_start_fork(16, 16) == 16);
         check("thread start: no core count found keeps every thread", common_thread_start_fork(0, 64) == 64);
     }
 
-    {   // a model that fits one card runs on it (Inkling 2 Mini UD-IQ4_XS 14.6 GiB, two 3090s, 12k chat prompt 2026-11-23: two cards by layers 1074 i/s
+    {   // a model that fits one card runs on it (Inkling 2 Mini UD-IQ4_XS 14.6 GiB, two 3090s, 12k chat prompt: two cards by layers 1074 i/s
         // prompt, 33.9 o/s decode, one card 1372 i/s, 56.9 o/s: the split's host-bounced copies of the attention-residual blocks, 193 a token)
         const size_t G = (size_t) 1 << 30;
         const size_t two[2] = { 23 * G, 23 * G }, uneven[2] = { 10 * G, 22 * G };
@@ -558,7 +558,7 @@ int main() {
         if (fits_one_card_pick(23 * G, G, two, 2) != -1)   { printf("FAIL one card: 23 GiB + 1 reserve on 2x23 does not fit one card\n"); g_fail++; }
         if (fits_one_card_pick(5 * G, G, two, 1) != -1)    { printf("FAIL one card: a single card needs no pick\n"); g_fail++; }
         // of the cards with the room the fastest: the second 3090 limited to 100 W at night, with 80 MiB more free, took Qwen3.6 35B (2958 i/s, 83 o/s
-        // against 6931 i/s, 165 o/s on the first, 2026-12-26)
+        // against 6931 i/s, 165 o/s on the first)
         const size_t night[2] = { 23800 * (G / 1024), 23880 * (G / 1024) }, small_fast[2] = { 8 * G, 24 * G }, three[3] = { 20 * G, 21 * G, 22 * G };
         const double limited[2] = { 1.3e13, 0.7e13 }, equal[2] = { 1.30e13, 1.27e13 }, one_unknown[2] = { 1.3e13, 0.0 }, close[3] = { 1.04e13, 1.02e13, 1.00e13 };
         check("one card: the unlimited card, though the limited one has more free", fits_one_card_pick(12 * G, G, night, 2, limited) == 0);
@@ -568,7 +568,7 @@ int main() {
         check("one card: the fast small card holds it", fits_one_card_pick(6 * G, G, small_fast, 2, limited) == 0);
         check("one card: 3 % from the fastest, not from card to card", fits_one_card_pick(12 * G, G, three, 3, close) == 1);
     }
-    {   // --moe mode=cache only where the cache can hold a layer (Inkling 2 Mini, merged ffn_gate_up_exps, one card 2026-11-25, before the cache split it in
+    {   // --moe mode=cache only where the cache can hold a layer (Inkling 2 Mini, merged ffn_gate_up_exps, one card, before the cache split it in
         // place: the forced cache left every expert in RAM with 0 cache slots, decode 31.5 o/s against 79 without it)
         if (!moe_cache_holds_tensor("blk.0.ffn_gate_exps.weight"))    { printf("FAIL cacheable: a separate gate tensor is held\n"); g_fail++; }
         if (!moe_cache_holds_tensor("blk.3.ffn_up_exps.weight"))      { printf("FAIL cacheable: a gateless FFN's up tensor is held (Ergo)\n"); g_fail++; }
@@ -578,14 +578,14 @@ int main() {
         if (!moe_mode_cache_forced("cache", 1 << 30))                 { printf("FAIL forced cache: a cacheable model keeps --moe mode=cache\n"); g_fail++; }
         if (moe_mode_cache_forced(nullptr, 1 << 30) || moe_mode_cache_forced("stock", 1 << 30)) { printf("FAIL forced cache: no mode=cache, nothing forced\n"); g_fail++; }
     }
-    {   // moe place: the pool always (owner 2026-11-26, "static ctx is nonsense"). Release b16903 ran Qwen3.6 35B-A3B (11.4 GiB, 46.6 GiB free on two 3090s)
+    {   // moe place: the pool always (owner, "static ctx is nonsense"). Release b16903 ran Qwen3.6 35B-A3B (11.4 GiB, 46.6 GiB free on two 3090s)
         // and Inkling 2 Mini as "fits VRAM (stock)", and a model within 1.25x of the free VRAM ran stock too. Stock now only: no GPU, shared RAM, --moe off, no
         // layer the cache holds (no gate expert tensor; Inkling 2's merged ffn_gate_up_exps is held), no room for the cache (GLM 3.0-bit on one 3090 with 10.9
         // GiB free: out of memory)
         const double G = 1073741824.0, free2 = 46.6 * G;
         auto need = [&](double model, double experts, int n_gpu) { return model - experts + 1.5 * G + 0.25 * G * n_gpu; };   // cache_need as common.cpp counts it
         auto check = [&](const char * what, bool ok) { if (!ok) { printf("FAIL moe place: %s\n", what); g_fail++; } };
-        // a dense model in the pool: --fork off is pure stock whatever --moe says (user 2026-12-23), no GPU no pool
+        // a dense model in the pool: --fork off is pure stock whatever --moe says, no GPU no pool
         check("dense pool: --fork off wins over --moe dense-pool=1", !dense_pool_on(true, 1, "1", true, false));
         check("dense pool: no GPU", !dense_pool_on(false, 0, "1", true, false));
         check("dense pool: set by hand", dense_pool_on(false, 1, "1", false, false) && !dense_pool_on(false, 1, "0", true, false));
@@ -601,7 +601,7 @@ int main() {
               one_pass_card(8e8, { 5e8, 23e9 }, { 3.0, 1.0 }) == 1 && one_pass_card(8e8, { 23e9, 23e9, 23e9 }, { 1.0, 2.0, 1.5 }) == 1 && one_pass_card(8e8, { 23e9, 23e9 }, { 0.0, 0.0 }) == 0);
         check("one card for one-pass requests: no card holds it, one card, no size known: no pick",
               one_pass_card(8e8, { 5e8, 6e8 }, { 1.0, 1.0 }) == -1 && one_pass_card(8e8, { 23e9 }, { 1.0 }) == -1 && one_pass_card(0.0, { 23e9, 23e9 }, { 1.0, 1.0 }) == -1);
-        {   // one card for a whole dense model unless several are 3 % faster. us of one layer of Qwen3-ASR 0.6B, the log of 2026-12-28: two RTX 3090, the second at 100 W
+        {   // one card for a whole dense model unless several are 3 % faster. us of one layer of Qwen3-ASR 0.6B, the log: two RTX 3090, the second at 100 W
             const cut_in night { 28, { 1, 256, 512, 1024, 2048 }, { { 56, 359, 582, 1009, 1844 }, { 106, 858, 1390, 2410, 4494 } }, {}, {} };
             cut_in day = night, far = night;
             day.card[1] = day.card[0];
@@ -616,7 +616,7 @@ int main() {
             check("one card: 2 % faster on several cards is not enough, 4 % is", one_card_pick(day, 200, 20, 0.98 * c.one_ms, 1e9, both).card == 0 && one_card_pick(day, 200, 20, 0.96 * c.one_ms, 1e9, both).card == -1);
             check("one card: no card holds model and context, or nothing timed: several", one_card_pick(night, 6000, 600, 0, 24e9, both).card == -1 && one_card_pick(cut_in(), 6000, 600, 0, 1e9, both).card == -1);
         }
-        {   // two cards, a dense model: whole layers per card or every matrix halved over both. us of one layer from the measured rows of 2026-12-25 (two RTX 3090, 1024-token
+        {   // two cards, a dense model: whole layers per card or every matrix halved over both. us of one layer from the measured rows (two RTX 3090, 1024-token
             // answers, no draft): an answer's token whole = 1e6 / (o/s) / layers, halved the same; a prompt token whole on one card from the one-card rows (i/s)
             struct row { const char * name; int layers; double one_ps, half_ps, whole_os, half_os; };   // i/s on one card, i/s halved, o/s with whole layers, o/s halved
             const row gemma = { "Gemma 4 31B", 60, 1034.7, 1489.6, 34.05, 48.53 }, glim = { "Glimmer 1.5 30B", 52, 1430.1, 1804.3, 47.70, 65.61 };
@@ -651,7 +651,7 @@ int main() {
             const halves_est t3 = cut_pick(three, 6000, 600);
             check("cut: three unequal cards, layers by their speeds (24, 24, 12): 6000 / 600 costs 11.7 + 2 passes of 144 ms and 600 tokens of 28.8 ms (20 layers each: 32 ms)",
                   fabs(t3.layers_ms - ((6000.0 / 512 + 2) * 144.0 + 600.0 * 28.8)) < 1e-6 && t3.halve);
-            // Qwen3.8 27B with the second card at 100 W (row 56980, 2026-12-26: 47 and 18 layers, 13746 prompt tokens in 7.7 s, 34.3 o/s; 33 and 31 layers: 12.7 s, 29.7 o/s)
+            // Qwen3.8 27B with the second card at 100 W (row 56980: 47 and 18 layers, 13746 prompt tokens in 7.7 s, 34.3 o/s; 33 and 31 layers: 12.7 s, 29.7 o/s)
             const cut_in nq = { 64, { 1, 384 }, { { 337, 4270 }, { 730, 11760 } }, { 420, 9999.0 } };
             const halves_est ne = cut_pick(nq, 13746, 1024), nb = cut_pick(nq, 13746, 1024, 300.0);
             check("cut: a card 2.75 times slower: whole layers by speed within 7 % of the measured 37.6 s", fabs(ne.layers_ms / 37600 - 1) < 0.07);
@@ -663,7 +663,7 @@ int main() {
             const halves_est nm = cut_pick(np, 13746, 1024, 300.0);
             check("cut: layers placed evenly for their memory: all of them cut (26.9 ms a token), the prompt waits for the slow card", fabs(nm.halves_ms - (13746.0 / 384 * 32 * 11.76 + 32 * 4.27 +
                   1024 * 64 * 0.42 + 300.0)) < 1 && nm.layers_ms == ne.layers_ms);
-            // the prompt on whole layers, the answer cut (Gemma 4 31B, rows 56789-56807, 2026-12-25: 30.1 s, KV moves 0.3 s): never slower than whole layers by more than the moves
+            // the prompt on whole layers, the answer cut (Gemma 4 31B, rows 56789-56807: 30.1 s, KV moves 0.3 s): never slower than whole layers by more than the moves
             const cut_in gc = { 60, { 1, 512 }, { { 489.5, 494800 / 1000.0 * 15.0 }, { 489.5, 494800 / 1000.0 * 15.0 } }, { 1e6 / 48.8 / 60, 9999.0 } };
             const halves_est gl = cut_pick(gc, 15795, 1024, 300.0), gz = cut_pick(gc, 100000, 1, 300.0);
             check("cut: prompt on whole layers, answer cut: the prompt costs what whole layers cost, plus the KV's moves",
@@ -689,7 +689,7 @@ int main() {
             check("cut memory: a card that does not hold its own graphs: no cut", cut_room_ctx(rm, 262144) == 0);
             rm.room = { 8.0 * 1073741824.0, 8.0 * 1073741824.0 };
             check("cut memory: two 8 GB cards do not hold an 18 GiB model: no cut", cut_room_ctx(rm, 262144) == 0);
-            // the logged start (Gemma 4 31B on two cards with 22.25 GiB free each, 2026-12-25): 20.5 GiB cut by the parts and 0.7 GiB of graphs a card at 8192
+            // the logged start (Gemma 4 31B on two cards with 22.25 GiB free each): 20.5 GiB cut by the parts and 0.7 GiB of graphs a card at 8192
             // tokens, 21.5 GiB of KV at the model's 262144. The start took all 262144 tokens for itself and did not check given parts: 60/40 asked card 0 for
             // 0.6 x 41.3 GiB and the server stopped at "cudaMalloc failed: out of memory" (runs.db 56658, 75/25 56659)
             const double G = 1073741824.0, kv = 21.5 * G / 262144;
@@ -709,7 +709,7 @@ int main() {
             const uint32_t g55 = cut_room_ctx_parts(lg, { 0.5, 0.5 }, 262144), g64 = cut_room_ctx_parts(lg, { 0.6, 0.4 }, 262144), g71 = cut_room_ctx_parts(lg, { 0.75, 0.25 }, 262144);
             check("cut growth: equal parts reach the model's maximum, 60/40 stops where card 0 is full (about 196k tokens), 75/25 sooner (about 108k)",
                   g55 == 262144 && g64 > 190000 && g64 < 200000 && g64 % 256 == 0 && g71 > 104000 && g71 < 112000 && g71 < g64);
-            // whole layers per card with the answer's parts in their memory: the same start, 30 layers on each card, the output's 0.9 GiB on the second. Until 2026-12-26 the parts lay
+            // whole layers per card with the answer's parts in their memory: the same start, 30 layers on each card, the output's 0.9 GiB on the second. Earlier the parts lay
             // beside the layers: everything twice
             for (int i : { 0, 1 }) { lg.card[i] = { 9.8 * G + 0.7 * G + i * (32768 - 8192) * kv / 2, 10.7 * G + 0.7 * G + i * (32768 - 8192) * kv / 2 }; }
             const uint32_t g_cut = cut_room_ctx_layers(lg, (0.9 + 0.284) * G / 2, 262144);
@@ -797,7 +797,7 @@ int main() {
             uint64_t old_sum = 0, sum = 0, plain = 0, swa = 0, gpu = 0;
             for (int il = 0; il < 64; ++il) {
                 const bool recurrent = (il + 1) % 4 != 0;
-                old_sum += row;   // the rule before 2026-12-24: has_kv, no sliding window, not on a GPU
+                old_sum += row;   // the rule before: has_kv, no sliding window, not on a GPU
                 sum     += kv_layer_grows_in_ram(true, false, recurrent, false) ? row : 0;
                 plain   += kv_layer_grows_in_ram(true, false, false, false) ? row : 0;
                 swa     += kv_layer_grows_in_ram(true, true, false, false) ? row : 0;
@@ -816,7 +816,7 @@ int main() {
         check("a dense model on several cards takes the pipeline, the split by tokens only when asked for; an expert model keeps its own rule", llama_pipe_dense(true, true, nullptr) && llama_pipe_dense(true, true, "auto")
                 && !llama_pipe_dense(true, true, "1") && llama_pipe_dense(true, true, "pipe") && !llama_pipe_dense(false, true, "pipe") && !llama_pipe_dense(true, false, "pipe"));
         {   // the pipeline's pass, calculated. A layer whose time is 1.2 ms a pass and 14.3 us a token (Gemma 4 31B, 60 layers on two cards: 37 ms and 0.43 ms a token for a card's half, the fit
-            // over the pass sweep of 2026-12-24)
+            // over the pass sweep)
             const std::vector<int> toks = { 1, 512, 2048 };
             std::vector<double> us;
             for (int t : toks) { us.push_back(1233.0 + 14.3 * t); }
@@ -836,7 +836,7 @@ int main() {
                 check("pipeline: cards that do not hold the model together: the split by memory stays", llama_pipe_layers(l, 1.1e9, { 9e9, 9e9 }, {}).empty() && llama_pipe_layers(l, 1.1e9, { 23e9, 0.5e9, 1e9 }, {}).empty());
                 check("pipeline: no work known in any layer: half of them a card, not all on the last", llama_pipe_layers(std::vector<double>(8, 0.0), 0.0, { 23e9, 23e9 }, {}, std::vector<double>(8, 0.0)) == std::vector<int>({ 4, 4 }));
                 check("pipeline: a third card with room for one layer takes one", llama_pipe_layers(l, 1.1e9, { 23e9, 0.5e9, 9e9 }, {}) == std::vector<int>({ 33, 1, 26 }));
-                {   // Qwen3.8 27B, 64 layers of 0.24 GB, one card at 100 W: 2.76 times slower (2026-12-26)
+                {   // Qwen3.8 27B, 64 layers of 0.24 GB, one card at 100 W: 2.76 times slower
                     const std::vector<double> q(64, 0.24e9);
                     check("pipeline: a card 2.76 times slower takes 17 of 64 layers", llama_pipe_layers(q, 0.5e9, { 23e9, 23e9 }, { 2.76, 1.0 }) == std::vector<int>({ 47, 17 }));
                     // its file has a draft layer behind them, which no prompt runs: counted as work it left 33 and 31 real layers, the first card worked 12 % longer than the second
@@ -845,7 +845,7 @@ int main() {
                     check("pipeline: a draft layer is memory, no work: 32 and 32 of the 64 layers a prompt runs", llama_pipe_layers(all, 0.5e9, { 23e9, 23e9 }, {}, work) == std::vector<int>({ 32, 33 }));
                     check("pipeline: the first card 5 % slower: 31 and 33 of them", llama_pipe_layers(all, 0.5e9, { 23e9, 23e9 }, { 1.0, 1.05 }, work) == std::vector<int>({ 31, 34 }));
                 }
-                {   // an expert model that lies wholly on the cards: whole passes of Qwen4 35B at an empty context, two RTX 3090 (ms, 2026-12-26). The measured calls: 12288 tokens in passes of
+                {   // an expert model that lies wholly on the cards: whole passes of Qwen4 35B at an empty context, two RTX 3090 (ms). The measured calls: 12288 tokens in passes of
                     // 512 1925 ms, 1024 1580, 1536 1447, 2048 1443. The stock tuner's rule never took more than 2048, whatever the prompt
                     const std::vector<int> t = { 128, 256, 512, 1024, 2048 };
                     const std::vector<double> u = { 75.7e3, 105.1e3, 146.4e3, 227.4e3, 376.2e3 };
@@ -863,7 +863,7 @@ int main() {
                 check("pipeline: that end takes less time in all than the largest that fits", best(15791 - q) + best(q) < best(15791 - 2632) + best(2632));
                 check("pipeline: nothing measured: no last call; never more than the prompt", llama_pipe_last_call(15791, 15791, 256, 2, {}, {}, 2675) == 0 && llama_pipe_last_call(300, 1300, 256, 2, t2, u2, 2675) <= 300);
             }
-            {   // the end is cut off once a request: Qwen3.8 27B, 13742 tokens before the 4-token tail, the start's pass times of row 56980 (2026-12-26)
+            {   // the end is cut off once a request: Qwen3.8 27B, 13742 tokens before the 4-token tail, the start's pass times of row 56980
                 const std::vector<int> t = { 128, 256, 1024 };
                 const std::vector<double> u = { 137.0, 234.0, 892.5 };
                 auto calls = [&](bool whole) {   // the server asks for the end's size at every call: from the request's tokens, or as before from the tokens left
@@ -876,14 +876,14 @@ int main() {
                 };
                 check("pipeline: the end of a prompt is one call; planned from the tokens left it was cut again at every call", calls(true).size() == 2 && calls(false).size() > 2);
             }
-            {   // Qwen3.8 27B, 11008 tokens on two RTX 3090 (2026-12-25): the probe layer (norms and matrices, 32 layers a card) against the passes the prompt really ran, ms at 304 and 612 tokens
+            {   // Qwen3.8 27B, 11008 tokens on two RTX 3090: the probe layer (norms and matrices, 32 layers a card) against the passes the prompt really ran, ms at 304 and 612 tokens
                 const std::vector<int> probe = { 512, 2048 }, real = { 304, 612 };
                 const uint32_t small = llama_pipe_best_pass(11008, 2, probe, { 4579.0, 17512.0 }, 2979), right = llama_pipe_best_pass(11008, 2, real, { 136.0, 213.0 }, 2979);
                 auto ms = [&](uint32_t p) { const uint32_t k = (11008 + p - 1) / p; return (k + 1) * (136.0 + (213.0 - 136.0) * ((double) p - 304.0) / 308.0); };
                 check("pipeline pass: from whole passes of the real graph the passes are larger than from the probe layer, which misses a pass's fixed part, and the prompt takes 3 % less time",
                       small < 700 && right > 1200 && right < 2000 && ms(right) < 0.97 * ms(small));
             }
-            {   // the matmul's tiles on an RTX 3090 (2026-12-25), us a call at 512 and a little more: only 128 tokens more fill them again
+            {   // the matmul's tiles on an RTX 3090, us a call at 512 and a little more: only 128 tokens more fill them again
                 const std::vector<int> t = { 512, 528, 544, 576, 640, 768 };
                 const std::vector<double> u = { 1220.0, 1345.0, 1360.0, 1490.0, 1489.0, 1759.0 };
                 const uint32_t step = llama_pipe_step(t, u), p = llama_pipe_best_pass(15795, 2, toks, us, 4096, step);
@@ -922,7 +922,7 @@ int main() {
                 }
                 check("pipeline pass: no step where every length costs the same a token; a short prompt is one pass", llama_pipe_step(t, { 512.0, 528.0, 544.0, 576.0, 640.0, 768.0 }) == 1 && llama_pipe_best_pass(100, 2, toks, us, 4096, 128) <= 100);
             }
-            {   // Gemma 4 31B, 2026-12-25: two measured lengths with the same cost a token drew a line with no fixed cost down to 128 tokens; with 128 measured (dearer a token) it is not picked
+            {   // Gemma 4 31B: two measured lengths with the same cost a token drew a line with no fixed cost down to 128 tokens; with 128 measured (dearer a token) it is not picked
                 const uint32_t line = llama_pipe_best_pass(15616, 2, { 256, 1408 }, { 195.4, 1073.4 }, 2979, 128), seen = llama_pipe_best_pass(15616, 2, { 128, 256, 1408 }, { 110.0, 195.4, 1073.4 }, 2979, 128);
                 check("pipeline pass: the shortest length is measured, not drawn on from longer ones", line == 128 && seen > 128 && seen % 128 == 0);
             }
@@ -1030,7 +1030,7 @@ int main() {
         check("--moe off runs stock, by hand", !off.cache && off.why.find("--moe off") != std::string::npos);
         const moe_place nofit = moe_place_pick(1, false, "", true, 12.0 * G, 10.9 * G);
         check("no room for the cache runs stock", !nofit.cache && nofit.why.find("the cache cannot fit") == 0);
-        // dense spill: Ergo on W10 (6.9 GiB free): layers of 0.36 GiB dense each, 3.5 GiB of room keeps the first 9 on the card, the rest spill
+        // dense spill: Ergo on the 8 GB laptop (6.9 GiB free): layers of 0.36 GiB dense each, 3.5 GiB of room keeps the first 9 on the card, the rest spill
         std::vector<double> dl(60, 0.36 * 1073741824.0);
         check("dense spill: the first layers that fit keep their dense weights", moe_spill_from(dl, 3.5 * 1073741824.0) == 9);
         check("dense spill: room for all: none spilled", moe_spill_from(dl, 30.0 * 1073741824.0) == 60);
@@ -1081,7 +1081,7 @@ int main() {
         const moe_cards_est none = moe_cards_estimate(moe_cards_in(), 6000, 600);
         check("nothing known: one card, no tie rule, the line names what is missing", none.one && none.gap_ms == 0 && none.why.find("the link") != std::string::npos);
     }
-    {   // the predictions' k arms only where the fastest card lacks an expert (Qwen3.6 one card, every expert on it 2026-11-25: k x2 trials, nothing to upload)
+    {   // the predictions' k arms only where the fastest card lacks an expert (Qwen3.6 one card, every expert on it: k x2 trials, nothing to upload)
         pp_sums all_on(2, 1), one_off(2, 1), no_rate(2, 1), slow_card(2, 2);
         pp_sums_add(all_on, 100.0, 1e6, 0.0, true, true, 0.1, 20e3, 20e3, 20e3, 1e3, 0);
         pp_sums_add(one_off, 100.0, 1e6, 0.0, true, true, 0.1, 20e3, 20e3, 20e3, 1e3, 0);
@@ -1092,7 +1092,7 @@ int main() {
         if (!pp_k_arms_apply(one_off))   { printf("FAIL k arms: an expert off the card is a prediction's to upload\n"); g_fail++; }
         if (!pp_k_arms_apply(no_rate))   { printf("FAIL k arms: an unknown link rate does not hide an expert off the card\n"); g_fail++; }
         if (!pp_k_arms_apply(slow_card)) { printf("FAIL k arms: an expert on the slower card counts as off the fastest\n"); g_fail++; }
-        // layers on two cards, each holding every expert of its own layers (Qwen3.6 -ts 1,1, 2026-11-25): the stream and the mix copied CUDA1's layers to CUDA0,
+        // layers on two cards, each holding every expert of its own layers (Qwen3.6 -ts 1,1): the stream and the mix copied CUDA1's layers to CUDA0,
         // 3888 MiB a request, 4602 against 6132 prompt i/s off; each layer where it sits is the plain layer split
         if (!pp_home_holds_all(slow_card, true)) { printf("FAIL home: every layer's card holds its experts, layer parallel only\n"); g_fail++; }
         if (pp_home_holds_all(slow_card, false)) { printf("FAIL home: all layers on one card is no layer parallel\n"); g_fail++; }
@@ -1100,14 +1100,14 @@ int main() {
         if (pp_home_holds_all(no_rate, true))    { printf("FAIL home: an unknown link rate does not hide an expert its card lacks\n"); g_fail++; }
         if (pp_home_holds_all(pp_sums(4, 2), true)) { printf("FAIL home: no expert counted (no cacheable layer) is no pick\n"); g_fail++; }
     }
-    {   // one card or the layer split, from measured ms per token (Qwen3.6 two 3090s 12k/1k 2026-11-24: split 8400 i/s 160 o/s, one card 6200 i/s 151 o/s)
+    {   // one card or the layer split, from measured ms per token (Qwen3.6 two 3090s 12k/1k: split 8400 i/s 160 o/s, one card 6200 i/s 151 o/s)
         const double q_one_p = 1000.0 / 6200, q_one_g = 1000.0 / 151, q_spl_p = 1000.0 / 8400, q_spl_g = 1000.0 / 160;
         if (place_one_card_pick(false, 0, 0, false, 0, 0, 12000, 1024, false)) { printf("FAIL place: nothing measured runs the estimate's pick (split)\n"); g_fail++; }
         if (!place_one_card_pick(false, 0, 0, false, 0, 0, 12000, 1024, true)) { printf("FAIL place: nothing measured runs the estimate's pick (one card)\n"); g_fail++; }
         if (place_one_card_pick(true, q_one_p, q_one_g, false, 0, 0, 12000, 1024, true)) { printf("FAIL place: one card measured, split not: should try the split\n"); g_fail++; }
         if (!place_one_card_pick(false, 0, 0, true, q_spl_p, q_spl_g, 12000, 1024, true)) { printf("FAIL place: split measured, one card not: should try one card\n"); g_fail++; }
         if (place_one_card_pick(true, q_one_p, q_one_g, true, q_spl_p, q_spl_g, 12000, 1024, true)) { printf("FAIL place: Qwen3.6 numbers should keep the split\n"); g_fail++; }
-        // Inkling 2 Mini two 3090s 12k chat 2026-11-23: split 1074 i/s 33.9 o/s, one card 1372 i/s 56.9 o/s
+        // Inkling 2 Mini two 3090s 12k chat: split 1074 i/s 33.9 o/s, one card 1372 i/s 56.9 o/s
         if (!place_one_card_pick(true, 1000.0 / 1372, 1000.0 / 56.9, true, 1000.0 / 1074, 1000.0 / 33.9, 12000, 1024, true)) { printf("FAIL place: Inkling numbers should keep one card\n"); g_fail++; }
         // by total time: faster prompt, slower decode; a long answer decides for decode
         if (!place_one_card_pick(true, 0.20, 10.0, true, 0.10, 12.0, 1000, 4096, true)) { printf("FAIL place: long answers should pick the faster decode\n"); g_fail++; }
@@ -1116,7 +1116,7 @@ int main() {
         // a phase only one arm timed is not weighed (-1: the record never timed it, prompts under 1024 tokens): the split's untimed prompt counted as -1 ms a token
         if (!place_one_card_pick(true, 0.20, 10.0, true, -1, 12.0, 60000, 16, true)) { printf("FAIL place: a prompt only one card timed must not decide\n"); g_fail++; }
     }
-    {   // place estimate: the first start's pick, from each past bad first pick's real inputs (server logs, two 3090s, 2026-11-25). Today's rule before it ran
+    {   // place estimate: the first start's pick, from each past bad first pick's real inputs (server logs, two 3090s). Today's rule before it ran
         // the stock layer split on every cold start (one card first lost the relgate1k gate on Qwen3.6, the split first lost Inkling's 40% decode).
         const double GiB = 1073741824.0;
         auto in_of = [](double host, double used, double ram, double link, double pass, double ppc) {
@@ -1151,7 +1151,7 @@ int main() {
         const place_est eq1 = place_estimate(q1, 13744);
         printf("place estimate Qwen3.6 13744 from one card measured: split %.0f i/s (measured 8133-8195)\n", 1000 / eq1.p2);
         check("place estimate Qwen3.6 13744: split faster prompt", eq1.p2 < eq1.p1 && !place_estimate_pick(eq1, 13744, 1024));
-        // Qwen3.6 2404/1024 (2026-11-25 2k/1k): one card 6029 i/s 164 o/s, split 6084 i/s 171 o/s, a near tie (0.26 s of 6.6): one pass, nothing to
+        // Qwen3.6 2404/1024 (2k/1k): one card 6029 i/s 164 o/s, split 6084 i/s 171 o/s, a near tie (0.26 s of 6.6): one pass, nothing to
         // pipeline. Either pick; the estimated gap must stay inside the measured one, and the 4% is no wrong estimate.
         place_est_in q2 = q; q2.p1 = 1000.0 / 6029; q2.g1 = 1000.0 / 164;
         const place_est eq2 = place_estimate(q2, 2404);
@@ -1169,11 +1169,11 @@ int main() {
         check("place estimate: the wrong line carries the inputs", wl.find("host_bytes 0 used_share 0.06250 ram_gbs 111.92 link_gbs 26.61 pass_tokens 2048 passes_per_call 2 n_cards 2") != std::string::npos);
         check("place estimate: the cold line says why", place_pick_line(true, false, -1, -1, false, -1, -1, 0, 0, place_estimate_why(ek, 18642, 1024)).why.find("decode +") != std::string::npos);
     }
-    {   // place start: this start's estimate decides, records earlier starts wrote never do (2026-11-26). Release b16903 (e9f67c1135) ran Inkling 2 Mini
+    {   // place start: this start's estimate decides, records earlier starts wrote never do. Release b16903 (e9f67c1135) ran Inkling 2 Mini
         // UD-IQ4_XS on two 3090s by layers at 41 o/s (runs.db 35922/35923, list gainers, ink2m-i 18642/1024, 1134-1141 i/s) where one card runs 1357 i/s
         // 69 o/s (35897/35898). Its line: "layer split (measured) (... one card 157.6 s (244 i/s, 12.6 o/s), layer split 149.6 s (266 i/s, 12.9 o/s))":
-        // both records came from the 100 W night power cap (pl 100+100): one card 4.09439 / 79.35675 ms = row 34395 (place_measured, 11-24 21:50), the
-        // split's .nofuse arm = row 34489 (equal_prompt_passes, 11-25 03:00); the file's .split = row 34403 (11-24 22:09) is 1.6% faster decode than one card.
+        // both records came from the 100 W night power cap (pl 100+100): one card 4.09439 / 79.35675 ms = row 34395 (place_measured), the
+        // split's .nofuse arm = row 34489 (equal_prompt_passes); the file's .split = row 34403 is 1.6% faster decode than one card.
         const double GiB = 1073741824.0;
         auto check = [&](const char * what, bool ok) { printf("%s %s\n", ok ? "ok  " : "FAIL", what); g_fail += !ok; };
         const double p1 = 4.09439, g1 = 79.35675;                                       // .one, row 34395
@@ -1220,7 +1220,7 @@ int main() {
         if (ub_climb_step({ { 2048, 1859.0 }, { 4096, 1900.0 } }, b, 13744, 4096, false) != 2048) { printf("FAIL ub: 2%% faster is noise, base stays\n"); g_fail++; }
         b = 2048;
         if (ub_climb_step({ { 2048, 1000.0 }, { 4096, 1200.0 } }, b, 20000, 8192, false) != 8192 || b != 4096) { printf("FAIL ub: faster trial becomes base, climb goes on\n"); g_fail++; }
-        // Qwen3.6 12k on two 3090s under the micro-batch pipeline (pool_pipe_room2 rows 37338-41, 2026-11-28): 2048 measured 8831 t/s in 7 passes of
+        // Qwen3.6 12k on two 3090s under the micro-batch pipeline (pool_pipe_room2 rows 37338-41): 2048 measured 8831 t/s in 7 passes of
         // 1963; the climb tried 4096 (4 passes of 3435, ceiling 5376) and ran 7425 i/s. 2 cards fill (7+1)/(2*7) = 0.571 of the call against
         // (4+1)/(2*4) = 0.625: the estimate is 8831 * 0.571 / 0.625 = 8074 t/s, a loss, so the step is not tried
         b = 2048;
@@ -1228,14 +1228,14 @@ int main() {
         b = 2048;
         if (ub_climb_step({ { 2048, 8831.0 } }, b, 13740, 5376, false, 1) != 4096) { printf("FAIL ub: without a pipeline the step is tried as before\n"); g_fail++; }
     }
-    {   // decode fusions (EW_CHAIN, MM_MULTI, NORM_Q8) on or off, per placement: Qwen3.6 layer split two 3090s 100 W 12k/512 2026-11-24:
+    {   // decode fusions (EW_CHAIN, MM_MULTI, NORM_Q8) on or off, per placement: Qwen3.6 layer split two 3090s 100 W 12k/512:
         // on 1555 i/s 33.3 o/s, off 1599 i/s 35.2 o/s (fewer kernels, no faster, and they lose the side-stream overlap)
         if (measured_ab_pick(true, 1000.0 / 1555, 1000.0 / 33.3, true, 1000.0 / 1599, 1000.0 / 35.2, 13744, 512)) { printf("FAIL fuse: Qwen3.6 split should turn the fusions off\n"); g_fail++; }
         if (!measured_ab_pick(true, 1000.0 / 1599, 1000.0 / 35.2, true, 1000.0 / 1555, 1000.0 / 33.3, 13744, 512)) { printf("FAIL fuse: the faster arm A should stay\n"); g_fail++; }
     }
 
     {   // the stream variant inside a dense split pass: picked by split passes measured per variant, never a draw that no pass can answer
-        // (GLM 3.5 two 3090s 12k 2026-11-25: one-card arms mix and layer parallel both n=0, drawn every call; split passes: mix 59.9 s, layer parallel 61.6 s)
+        // (GLM 3.5 two 3090s 12k: one-card arms mix and layer parallel both n=0, drawn every call; split passes: mix 59.9 s, layer parallel 61.6 s)
         const bool ok3[3] = { true, true, true };
         const double none[3] = { 0, 0, 0 }, mix_only[3] = { 0, 59.9, 0 }, both[3] = { 0, 59.9, 61.6 }, all3[3] = { 63.0, 59.9, 61.6 };
         if (split_variant_pick(none, ok3, 3) != 0)     { printf("FAIL split variant: nothing measured should try the first allowed\n"); g_fail++; }
@@ -1243,7 +1243,7 @@ int main() {
         if (split_variant_pick(all3, ok3, 3) != 1)     { printf("FAIL split variant: all measured should keep the fastest (mix)\n"); g_fail++; }
         const bool no_ring[3] = { false, true, true };
         if (split_variant_pick(both, no_ring, 3) != 1) { printf("FAIL split variant: a struck variant is never picked\n"); g_fail++; }
-        // estimates decide the trials (Qwen3.8 12k two 3090s, q8_0 KV 2026-11-30: layer parallel untried under the split was tried first, 6.01 s against the
+        // estimates decide the trials (Qwen3.8 12k two 3090s, q8_0 KV: layer parallel untried under the split was tried first, 6.01 s against the
         // stream's 5.10 s, +0.9 s a call; its one-card estimate 1454 ms was above the stream's 1409)
         const double est[3] = { 1409, 1454, 1454 }, ring_ran[3] = { 5.10, 0, 0 }, est_lp[3] = { 1409, 1454, 1300 };
         if (split_variant_pick(none, ok3, 3, est) != 0)        { printf("FAIL split variant: nothing measured should start on the lowest estimate\n"); g_fail++; }
@@ -1259,7 +1259,7 @@ int main() {
         check("every expert at home, room on every card: on", llama_pipe_on(p));
         llama_pipe_in q = p; q.at_home = 10240 - 256;
         check("one layer streamed: off", !llama_pipe_on(q) && llama_pipe_why_off(q).find("256 of 10240") == 0);
-        // NemoChonk Nano + MTP (2026-12-23): 760 of 14336 experts short behind 1716.6 MiB of draft that leaves for every prompt; the old rule turned the pipeline off
+        // NemoChonk Nano + MTP: 760 of 14336 experts short behind 1716.6 MiB of draft that leaves for every prompt; the old rule turned the pipeline off
         q = p; q.experts = 14336; q.at_home = 14336 - 760;
         const std::vector<size_t> behind(760, (size_t) (2.25 * 1048576)), more(800, (size_t) (2.25 * 1048576));
         const size_t draft = (size_t) 1717 << 20;
@@ -1273,7 +1273,7 @@ int main() {
         q = p; q.cards_short = -1;
         check("room not known yet: off", !llama_pipe_on(q));
         // a draft context never takes the pipeline: its per-shape schedulers share one pool area, the pipeline's host-stream input copies ran under the
-        // previous shape's graph (2-card MTP crash 2026-12-02); the old rule took the stock answer for every context
+        // previous shape's graph (2-card MTP crash); the old rule took the stock answer for every context
         check("a draft context: off even where the stock rule says on", !llama_pipe_ctx_on(true, true));
         check("the target: the stock answer", llama_pipe_ctx_on(true, false) && !llama_pipe_ctx_on(false, false));
         check("--moe draft-pipe=1: a draft takes the stock answer (research)", llama_pipe_ctx_on(true, true, 1) && !llama_pipe_ctx_on(false, true, 1));
@@ -1290,7 +1290,7 @@ int main() {
         check("one card (stock conditions fail): off, also forced", !llama_pipe_on(q));
         q = p; q.experts = 0; q.at_home = 0;
         check("no cached expert layer: off", !llama_pipe_on(q));
-        {   // the room rule at the pass the pipeline runs: Qwen3.6, 262144 cells, CUDA0 pool 22947 MiB, experts 4536, KV 2560, lend of 16384 tokens 46146 MiB (the 2026-11-28 log)
+        {   // the room rule at the pass the pipeline runs: Qwen3.6, 262144 cells, CUDA0 pool 22947 MiB, experts 4536, KV 2560, lend of 16384 tokens 46146 MiB (the log)
             const double M = 1048576.0, pool = 22947 * M, held = 4536 * M, kv = 2560 * M, b = 46146.0 * M / 16384.0;
             check("room: the 16384-token ceiling's lend does not fit (the old check turned the pipeline off)", !llama_pipe_pass_fits(pool, held, kv, 0, 0, b, 16384));
             check("room: the stock tuner's 2048-token pass fits", llama_pipe_pass_fits(pool, held, kv, 0, 0, b, 2048));
@@ -1304,8 +1304,8 @@ int main() {
         check("6912 tokens at the start size 2048: passes of 1728", ppx_equal_pass(6912, 2048, 0) == 1728);
         check("1500 tokens at the start size 2048: one pass", ppx_equal_pass(1500, 2048, 0) == 2048);
     }
-    {   // the SSD read benchmarks open one file: a split model's first shard can be metadata only (Qwen3.8 on W10: 10.9 MB), under the benchmark's 1 GiB,
-        // and the readers kept 256 KiB x 32 (0.48 GB/s against 0.82 at 4096 KiB x 8, 2026-11-30)
+    {   // the SSD read benchmarks open one file: a split model's first shard can be metadata only (Qwen3.8 on the 8 GB laptop: 10.9 MB), under the benchmark's 1 GiB,
+        // and the readers kept 256 KiB x 32 (0.48 GB/s against 0.82 at 4096 KiB x 8)
         const std::map<std::string, long long> f = {{"d/q-00001-of-00003.gguf", 10946624}, {"d/q-00002-of-00003.gguf", 49835229856LL}, {"d/q-00003-of-00003.gguf", 43836407744LL}, {"d/one.gguf", 5}};
         auto size = [&](const std::string & p) -> long long { auto it = f.find(p); return it == f.end() ? -1 : it->second; };
         check("split model: the largest shard", ppx_bench_file("d/q-00001-of-00003.gguf", size) == "d/q-00002-of-00003.gguf");
@@ -1351,14 +1351,14 @@ int main() {
         check("thread start: compute-bound on 32 cores: 56 first, then the cores, 48, 64", thread_start_counts(66, 32, 64) == std::vector<int>({ 56, 32, 48, 64 }));
         check("thread start: memory-bound: the computed count and the cores", thread_start_counts(24, 32, 64) == std::vector<int>({ 24, 32 }));
         // GB/s: Threadripper 3975WX 128 and 19.2 by one thread, Ryzen 9 8945HS 50 and 46; the kernels' rates a thread as measured in cache
-        check("thread need: PC1 Q8_0 24, Q4_K 29, IQ2_S above the 32 cores", thread_need(128, 19.2, 25.6) == 24 && thread_need(128, 19.2, 17.3) == 29 && thread_need(128, 19.2, 5.3) > 32);
+        check("thread need: two-card box Q8_0 24, Q4_K 29, IQ2_S above the 32 cores", thread_need(128, 19.2, 25.6) == 24 && thread_need(128, 19.2, 17.3) == 29 && thread_need(128, 19.2, 5.3) > 32);
         check("thread need: 8945HS IQ2_S above the 8 cores: 14 first", thread_start_counts(thread_need(50, 46, 6.5), 8, 16)[0] == 14);
         check("thread need: 8945HS Q4_K: 7 of 8 cores", thread_start_counts(thread_need(50, 46, 26), 8, 16) == std::vector<int>({ 7, 8 }));
         check("thread need: no probe: unknown", thread_need(0, 0, 5) == 0);
         check("thread start: 8 cores, 16 threads, nothing known", thread_start_counts(0, 8, 16) == std::vector<int>({ 14, 8, 12, 16 }));
         check("thread start: no SMT, no probe: the cores", thread_start_counts(0, 8, 8) == std::vector<int>({ 8 }));
         check("thread start: one thread has nothing to compare", thread_start_counts(1, 1, 1).size() == 1 && run_start(1, 1, 1, [](int) { return 10.0; }, 0, 0, 0, 1, 0, 1).tokens == 0);
-        // PC1 OLMoE IQ2_XXS without a card, 2026-12-21: 32 threads 8.04 ms a token in answers, 48 9.2, 64 10.07 with spikes, 24 9.6; 32 read 10.45 while the
+        // the two-card machine OLMoE IQ2_XXS without a card: 32 threads 8.04 ms a token in answers, 48 9.2, 64 10.07 with spikes, 24 9.6; 32 read 10.45 while the
         // 16 threads that 48 had more still spun (KMP_BLOCKTIME 200 ms): 1.3 x
         const auto olmoe = [](int n) { return n >= 64 ? 10.07 : n >= 56 ? 9.6 : n >= 48 ? 9.2 : n >= 32 ? 8.04 : 9.6; };
         int right = 0; double worst = 0.0;
@@ -1372,7 +1372,7 @@ int main() {
         int at8 = 0;
         for (unsigned seed = 1; seed <= 200; ++seed) { at8 += run_start(18, 8, 16, small, 0.125, 20.0, 200.0, 1.3, 0.03, seed).count == 8; }
         check("thread start: 16 threads on 8 cores, 8 threads quickest: 8 in 190 of 200 starts or more", at8 >= 190);
-        // Ryzen 9 8945HS, OLMoE IQ2_S without a card, 2026-12-22: 14 threads 18.2 ms a token in answers, 12 19.8, 16 21.7, 8 20.2; the start did not visit 14 and took 12
+        // Ryzen 9 8945HS, OLMoE IQ2_S without a card: 14 threads 18.2 ms a token in answers, 12 19.8, 16 21.7, 8 20.2; the start did not visit 14 and took 12
         const auto olmoe_w = [](int n) { return n >= 16 ? 21.7 : n >= 14 ? 18.2 : n >= 12 ? 19.8 : n >= 8 ? 20.2 : 38.4; };
         int at14 = 0;
         for (unsigned seed = 1; seed <= 200; ++seed) { at14 += run_start(18, 8, 16, olmoe_w, 0.125, 20.0, 200.0, 1.3, 0.03, seed).count == 14; }
@@ -1414,7 +1414,7 @@ int main() {
         dense_way_in close = m;
         close.cpu_us = (estimate_dense_cut_time_per_token(m) * 1.01 - 36 * 330.0) / 29;
         check("layers in RAM: claims nearer than 3 % are equal: the CPU's way stays", dense_way_pick(close, all).pick == DENSE_CPU);
-        // the claims against the clock, RTX 3090 cards given 8 GB, 2026-12-28 and 12-29: ms a token of the answer
+        // the claims against the clock, RTX 3090 cards given 8 GB and 12-29: ms a token of the answer
         const auto off = [](double us, double ms) { return fabs(us / 1e3 / ms - 1.0); };
         dense_way_in q1;   // Qwen3.8 27B, one card at 100 W
         q1.n_layer = 65; q1.layer_b = 240 * 1048576.0; q1.n_fit = 27; q1.card_us = { 1062 }; q1.link_bps = { 26.5e9 }; q1.cpu_us = 2913;

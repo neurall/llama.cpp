@@ -1,6 +1,6 @@
 // A weight that lies only in its file (no bytes in RAM) and is read by the graph in parts, as GLM 5.3 reads blk.N.hc_attn_base: every part must come from the file, at its
 // own place in the weight. Before the fix only a view of the whole weight did; a part was copied from the weight's no-access space (crash at the load probe, 6 GB VRAM /
-// 16 GB RAM, 2026-12-27). Here the weight's RAM holds wrong bytes instead of none, so the old rule gives a wrong sum. Needs a GPU, skips without.
+// 16 GB RAM). Here the weight's RAM holds wrong bytes instead of none, so the old rule gives a wrong sum. Needs a GPU, skips without.
 #include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
@@ -86,7 +86,7 @@ static int host_weights_in_turn(ggml_backend_t gpu, ggml_backend_t cpu) {
 }
 
 // Matrices in RAM go to the card ahead of their matmul, on a stream of their own (the staging ring). Where its places lie, the pass before may still compute, or somebody else's
-// bytes are still being read: the first copy has to wait for the card's compute stream then. Gemma 4 31B, 2026-12-27: a prompt's last pass was smaller than the pass before it
+// bytes are still being read: the first copy has to wait for the card's compute stream then. Gemma 4 31B: a prompt's last pass was smaller than the pass before it
 // and placed by a kept plan, which drains nothing; the first copies ran over memory that pass was still using, garbage in 2 of 3 second answers.
 static int copies_ahead_wait_for_the_card(ggml_backend_t gpu, ggml_backend_t cpu, int places) {
     ggml_backend_dev_t dev = ggml_backend_get_device(gpu);

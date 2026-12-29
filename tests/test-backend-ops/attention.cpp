@@ -2044,7 +2044,7 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
 
     // fork: a mask of the cells from k0 on (KV tail); the first case is OLMoE's first answer token after a 2761-token prompt, wrong on Vulkan (#356)
     test_cases.emplace_back(new test_flash_attn_ext_mask_tail(128, 16, 1, 2816,   1, 2560));
-    // fork: the same mask tail under an indexed bias: Inkling 2's second prompt pass with --moe ink-fa-bias=1 aborted in the bias check (2026-12-11)
+    // fork: the same mask tail under an indexed bias: Inkling 2's second prompt pass with --moe ink-fa-bias=1 aborted in the bias check
     test_cases.emplace_back(new test_flash_attn_ext_mask_tail(128,  8, 3, 2816,  64, 2560, GGML_TYPE_F16, 17));
     test_cases.emplace_back(new test_flash_attn_ext_mask_tail(128,  8, 3, 2816,   1, 2560, GGML_TYPE_F16, 17));
     for (ggml_type tm : { GGML_TYPE_F16, GGML_TYPE_F32 }) {   // fork: Inkling 2 relative-bias mask (24 heads, 1025 distances)

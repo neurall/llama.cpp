@@ -1,6 +1,5 @@
-// Unit tests of the prompt cache's spare buffer rules (tools/server/server-spare-fork.h), from the Inkling 2 Mini case of 2026-11-30: a 103.6 MiB prompt
+// Unit tests of the prompt cache's spare buffer rules (tools/server/server-spare-fork.h), from the Inkling 2 Mini case: a 103.6 MiB prompt
 // save paid 26576 page faults on its fresh buffer. Run with the argument "old" to check the old rule (no spare: every save allocates fresh): the case fails.
-//
 // build: c++ -std=c++17 -O2 tests/test-spare-fork.cpp -o test-spare-fork;  run: test-spare-fork [old]
 #include "../tools/server/server-spare-fork.h"
 

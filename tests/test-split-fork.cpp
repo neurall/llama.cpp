@@ -188,7 +188,7 @@ static void test_nc_target() {
         report("cards that hold 40% and 50% and may not upload: the job does not fit, no shares", dsb_target({ { 10.0, 0.0, 0.4 }, { 10.0, 0.0, 0.5 } }, 8000, 0.02, -1).empty());
         report("a card that holds less than the smallest share and may not upload takes nothing", dsb_target({ { 10.0, 0.0, 0.01 }, { 10.0, 0.0 } }, 8000, 0.02, -1)[0] == 0.0);
     }
-    {   // user 2026-12-25: "card with half mem but twice speed computes just as fast": what it cannot hold comes over its link while the job runs
+    {   // what it cannot hold comes over its link while the job runs
         const double T = 8000;
         const std::vector<dsb_card> hard = { { 10.0, 0.0, 0.25 }, { 20.0, 0.0 } };
         std::vector<dsb_card> fast = hard, slow = hard;
@@ -202,7 +202,7 @@ static void test_nc_target() {
         const double th = card_time(hard[1], sh[1], T), ts = card_time(slow[1], ss[1], T), tf = card_time(fast[1], sf[1], T);
         report("the pass: fast link < slow link < no upload", tf < ts && ts < th, fmt("%.0f %.0f %.0f us", tf, ts, th));
     }
-    {   // a link at a quarter of the other card's (user 2026-12-25: "simulate 1/4 pcie bw speed too so we see its balancing")
+    {   // a link at a quarter of the other card's
         const double T = 8000;
         std::vector<dsb_card> c = { { 10.0, 0.0, 0.0, 30.0 * T }, { 10.0, 0.0, 0.0, 120.0 * T } };   // equal compute, nothing held: every part comes over the link
         const auto s = dsb_target(c, T, 0.02, -1);
@@ -245,7 +245,7 @@ static void test_nc_counts() {
     report("counts add up to T, every range at least min_tok, the expert card one", bad == 0, first);
     const auto c = dsb_counts(10000, { 0.45, 0.55 }, 512, 1);
     report("45/55% of 10000 tokens: 4500 + 5500", c[0] == 4500 && c[1] == 5500, fmt("%lld %lld", (long long) c[0], (long long) c[1]));
-    {   // whole steps: the pass of Qwen3.8 27B on two equal cards whose exact cut swung around the even one (us a token of CUDA1 and CUDA0 as measured, 2026-12-26)
+    {   // whole steps: the pass of Qwen3.8 27B on two equal cards whose exact cut swung around the even one (us a token of CUDA1 and CUDA0 as measured)
         const double seen[3][2] = { { 617.4, 651.9 }, { 638.4, 612.2 }, { 619.5, 646.7 } };
         bool even = true, swung = false;
         for (const auto & m : seen) {
@@ -358,7 +358,7 @@ static void test_nc_plan() {
         }
         report("n equal cards, dense work only: 1/n of one card's time", ok, why);
     }
-    {   // an unsplit pass runs each layer on the card that holds it: half of them on a card of a third of the speed (NemoChonk Flash 12.7k at 280 + 100 W, 2026-12-27:
+    {   // an unsplit pass runs each layer on the card that holds it: half of them on a card of a third of the speed (NemoChonk Flash 12.7k at 280 + 100 W:
         // planned at 5.1 s against the split's 6.2, measured 23.3 against 12.0). Timed, its compute per token holds the slow card's layers already
         auto in = model_n(12707, 2);
         in.rel = { 0.34, 1.0 };
@@ -471,7 +471,7 @@ static void test_nc_plan() {
         report("2 cards, the helper on a 4x slower link: under half of the tokens", o.s[0] < 0.5 && o.s[0] > 0.0, fmt("%.3f", o.s[0]));
     }
     {   // hand-offs that block the host (ggml's fallback copy drains both cards, Vulkan between two devices): each crossing costs its measured time on top,
-        // nothing overlaps it. MiMo 11k on two Vulkan cards (2026-11-17): split 13.5-16.5 s against one card 11.0 s; priced in stream order the split was 0.91 x one
+        // nothing overlaps it. MiMo 11k on two Vulkan cards: split 13.5-16.5 s against one card 11.0 s; priced in stream order the split was 0.91 x one
         auto a = model_n(11011, 2, 48);
         const auto oa = dsxn_plan(a);
         auto b = a;
@@ -485,7 +485,7 @@ static void test_nc_plan() {
         report("no blocking measured: the plan of a pair in stream order", dsxn_plan(c).t_split == oa.t_split && dsxn_plan(c).s == oa.s);
     }
     {   // a blocking hand-off drains the expert card, and with it the expert uploads queued for the layers ahead (they share its backend,
-        // llama_moe_cache_link_backends_fork): the uploads stop running ahead of the compute and add to the layer. Two Vulkan cards, 2026-11-17, split minus
+        // llama_moe_cache_link_backends_fork): the uploads stop running ahead of the compute and add to the layer. Two Vulkan cards, split minus
         // one card against the stream's upload: MiMo 11k 4.2 / 4.0 s, GLM 12k 4-5 / 4.0, qni4 2.3 / 1.7, qni3 2.2 / 1.3 (the copies' bytes alone left GLM at 0.77)
         auto a = model_n(12434, 2, 48);
         for (auto & h : a.held) { for (auto & v : h) { v = 0.5; } }   // half of every layer's experts held: 400 MB a layer to upload
@@ -503,7 +503,7 @@ static void test_nc_plan() {
     }
     {   // causal attention: a token attends to the cells before it, so a pass's later tokens cost more. The ranges go in card order with the expert card last
         // (llama-dsplit-fork.cpp g_card_order), its range is the costliest; priced at the pass's average the shares were even and the split looked faster
-        // (GLM 12k on two Vulkan cards, 2026-11-17: attention 74% of the compute, the plan said split 0.98 x one card, measured 1.19)
+        // (GLM 12k on two Vulkan cards: attention 74% of the compute, the plan said split 0.98 x one card, measured 1.19)
         auto a = model_n(8000, 2);
         a.c_base = 1.0 * a.L; a.att_tok = 400.0;   // attention-bound: 400 us a token at the pass's middle against 40 of matmuls
         for (auto & h : a.held) { for (auto & v : h) { v = 1.0; } }   // nothing to upload: the compute decides
@@ -520,7 +520,7 @@ static void test_nc_plan() {
     }
 }
 
-// The expert shares of a pass-size bucket with nothing stored yet (2026-11-14, qni4-i -19%): the four readers of the per-bucket shares each had their own
+// The expert shares of a pass-size bucket with nothing stored yet (qni4-i -19%): the four readers of the per-bucket shares each had their own
 // default for a missing bucket; three read 0 (every expert on the expert card, the helper idle) while a new bucket starts from the expert trial's shares in
 // force. A read before the bucket exists must give what the bucket is created with: one function for both (llama_dsplit_f_fresh_fork), one reader in the
 // engine (dsplit_f_of); the source check below keeps new per-pass lookups from adding a default of their own.
@@ -585,10 +585,10 @@ static void test_f_fresh() {
 }
 
 // --moe staging=0: the dense split takes a prompt call from its one-card path only when the call streams into the cache's blocks (its experts come from that stream).
-// Qwen3.8 IQ3_S, 2442 tokens, 2 x 3090, 2026-11-14: it took a prompt chain call, its experts became plain graph inputs, every expert of every layer was copied when its
+// Qwen3.8 IQ3_S, 2442 tokens, 2 x 3090: it took a prompt chain call, its experts became plain graph inputs, every expert of every layer was copied when its
 // layer came up (50 GB at 15.9 GB/s): 3.0 s against the chain's 2.45 (742 against 997 prompt t/s).
-// The planner considers the split only for a context whose graph can take token ranges (user 2026-12-05: "it must consider split only when split is possible").
-// Qwen4 16k with the MTP draft, 2 x 3090 (2026-12-12, bug-log 60, rows 46029/46030): the context keeps recurrent state per sequence for the draft's rollback, the
+// The planner considers the split only for a context whose graph can take token ranges.
+// Qwen4 16k with the MTP draft, 2 x 3090 (bug-log 60, rows 46029/46030): the context keeps recurrent state per sequence for the draft's rollback, the
 // builder refuses ranges for it, the planner did not know: it chose the split (predicted 0.80 s), filled the copies, streamed 8.29 GB of experts to the expert
 // card, and the graph ran without ranges: 3.6-3.8 s a pass against 2.6 s on one card, on every request.
 static void test_ctx_can_range() {
@@ -596,7 +596,7 @@ static void test_ctx_can_range() {
     report("a plain context: yes", llama_dsplit_ctx_refusal_fork(0, 0, false) == nullptr);
     report("recurrent state kept per sequence (an MTP draft's rollback): no (the failure)", llama_dsplit_ctx_refusal_fork(1, 0, false) != nullptr);
     report("an adapter loaded: no", llama_dsplit_ctx_refusal_fork(0, 1, false) != nullptr);
-    // the state count planner and builder weigh (llama_dsplit_rs_seq_fork): DeepSeek-V4.1 with DSpark (2026-12-21) was refused although its compressors run
+    // the state count planner and builder weigh (llama_dsplit_rs_seq_fork): DeepSeek-V4.1 with DSpark was refused although its compressors run
     // joined on the layer's card
     report("replay rollback, recurrent parts joined (Qwen4 / Qwen3.5 MoE with MTP): yes", llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(8, true, true, false), 0, false) == nullptr);
     report("replay rollback, a builder that does not join them: no", llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(8, true, false, false), 0, false) != nullptr);
@@ -615,7 +615,7 @@ static void test_ctx_can_range() {
 }
 
 // llm_arch_caps_fork (llama-arch.cpp) against the graph files: a builder with token ranges (ds_plan) or a layer window (llama_lm_window_fork) is in the table and a
-// builder without them is not. 2026-12-22: two kept-by-hand lists left NemoChonk out, the planner still planned a split for it and nothing said so.
+// builder without them is not.: two kept-by-hand lists left NemoChonk out, the planner still planned a split for it and nothing said so.
 static std::string read_src(const std::string & rel) {
     std::string path = __FILE__, out;
     path = path.substr(0, path.rfind('/') + 1) + rel;
@@ -691,7 +691,7 @@ static void test_may_take_call() {
     report("the engine's yield asks it", b != std::string::npos && src.substr(a, b - a).find("llama_dsplit_may_take_call_fork(") != std::string::npos);
 }
 
-// The first shares are calculated, no factor in front of them: a fixed 0.75 held Qwen3.8 27B at 57:43 in every pass (2026-12-26).
+// The first shares are calculated, no factor in front of them: a fixed 0.75 held Qwen3.8 27B at 57:43 in every pass.
 // the preheat's search: 1% noise on each card's time and a part of it that no tokens change; ends within six passes; request 1 loses less than a tenth of what the even
 // cut loses, and the pass after it, cut from request 1's own times, is within the two cards' noise of the best
 static void test_ratio_search() {
@@ -725,18 +725,18 @@ static void test_ratio_search() {
     ok &= q.step({ 0.5, 0.5 }, { 0.5, 0.5 }) && q.T == 2048 && q.step({ 0.5, 0.5 }, { 0.5, 0.5 }) && q.T == 2048 && !q.step({ 0.5, 0.5 }, { 0.5, 0.5 }) && q.passes == 3;
     report("the ratio search ends near equal finish in a few passes", ok);
 }
-// the experts' shares after a measured pass end the cards' experts together (Flash-Next, 2026-12-26: 48% took 1245 ms, 52% 1567)
+// the experts' shares after a measured pass end the cards' experts together (Flash-Next: 48% took 1245 ms, 52% 1567)
 static void test_expert_shares_after_pass() {
     const std::vector<double> f = { 0.48, 0.52 }, m = { 1245.0, 1567.0 };
     const auto t = dsb_expert_shares_after_pass(f, m, { 0.0, 0.0 });
     bool ok = t.size() == 2 && std::fabs(t[0] + t[1] - 1.0) < 1e-9 && std::fabs(t[0] * m[0] / f[0] - t[1] * m[1] / f[1]) < 1e-6 && t[0] > f[0];
     ok &= dsb_expert_shares_after_pass(f, m, { 322.0, 0.0 }) == t;   // a wait for uploads does not move them
-    // GLM 5.3, 1024 tokens a pass (2026-12-26): the uploads cost more than the compute, the plan's shares stay
+    // GLM 5.3, 1024 tokens a pass: the uploads cost more than the compute, the plan's shares stay
     ok &= dsb_expert_shares_after_pass({ 0.59, 0.41 }, { 353.0, 232.0 }, { 794.0, 1.0 }).empty() && dsb_expert_shares_after_pass({ 0.22, 0.78 }, { 148.0, 387.0 }, { 52.0, 1834.0 }).empty();
     ok &= dsb_expert_shares_after_pass({ 0.0, 1.0 }, m, { 0.0, 0.0 }).empty() && dsb_expert_shares_after_pass(f, { 0.0, 5.0 }, { 0.0, 0.0 }).empty() && dsb_expert_shares_after_pass(f, m, {}).empty();
     report("the experts' shares after a pass end them together", ok);
 }
-// the passes after the first request follow the cards' speeds and stay near equal finish, whatever share a pass had (2026-12-26: 64 of 13696 tokens)
+// the passes after the first request follow the cards' speeds and stay near equal finish, whatever share a pass had (64 of 13696 tokens)
 static void test_shares_after_pass() {
     std::mt19937 rng(11);
     bool ok = true;
@@ -783,7 +783,7 @@ static void test_no_start_factor() {
     report("they are the calculated or measured speeds over their sum", body.find("= g_zw.k;") != std::string::npos && body.find("0.75") == std::string::npos && src.find("g_zw.f") == std::string::npos);
 }
 
-// staging=0's uploads into the cache's blocks (cs_copy) count in the pass statistics like the staged uploads: Qwen3.8 IQ4_XS 12k, 2026-11-14, the split balance line
+// staging=0's uploads into the cache's blocks (cs_copy) count in the pass statistics like the staged uploads: Qwen3.8 IQ4_XS 12k, the split balance line
 // said "link GB: experts 0.00, link busy 21 ms" on the expert card while about 48 GB went up, so a slow upload and an upload started late looked alike.
 static void test_cs_bytes_counted() {
     printf("staging=0 uploads in the pass statistics:\n");
@@ -800,7 +800,7 @@ static void test_cs_bytes_counted() {
 }
 
 // The split's hand-off blocks (pinned host memory between two cards, ggml_cuda_xstage_copy) grow inside a pass when a bigger tensor crosses. Freeing the old block there
-// (cudaHostUnregister) drains the cards' queues: Qwen3.8 IQ4_XS 12k, request 2 (the expert trial), nsys 2026-11-14: 9 calls of 72-150 ms on the scheduler thread, both
+// (cudaHostUnregister) drains the cards' queues: Qwen3.8 IQ4_XS 12k, request 2 (the expert trial), nsys: 9 calls of 72-150 ms on the scheduler thread, both
 // cards idle 56 and 72 ms. The old block is retired and freed at a card's synchronize instead.
 static void test_xstage_no_free_in_pass() {
     printf("hand-off blocks are not freed inside a pass:\n");
@@ -821,7 +821,7 @@ static void test_xstage_no_free_in_pass() {
 }
 
 // one card under two backends: the stored pass times are per card key, and with one key a Vulkan run read the split time CUDA measured on the same cards
-// (MiMo 11k, 2026-11-17: split 7.7 s planned, 15.5 s on Vulkan, where one Vulkan card ran the pass in 11.0 s)
+// (MiMo 11k: split 7.7 s planned, 15.5 s on Vulkan, where one Vulkan card ran the pass in 11.0 s)
 static void test_card_key_backend() {
     const std::string cu = dsplit_card_key("CUDA", "10de2204", "41:00.0", 4, "16", true);
     const std::string vk = dsplit_card_key("Vulkan", "10de2204", "41:00.0", 4, "16", true);
@@ -834,13 +834,13 @@ static void test_card_key_backend() {
 
 // One GPU or two on a server's first prompt (nothing ran on these cards): the pick as the engine forms it (llama-dsplit-fork.cpp dsf_plan): the plan (dsxn_plan)
 // prices the split against one card, dsf_prior_ratio turns that into the split prior's ratio, and dsf_pick decides over the one card's prior and the upload.
-// User 2026-11-17: "there will be no second chance on same prompt. the first planner choice must be best one". The cases are the first requests of the vkgain
-// cells on PC1 (2 x 3090), CUDA and Vulkan: compute per token (weights over the matmul rate, attention), the pass's upload (the plan line's "split prior = max(upload
+// The cases are the first requests of the vkgain
+// cells on the two-card machine (2 x 3090), CUDA and Vulkan: compute per token (weights over the matmul rate, attention), the pass's upload (the plan line's "split prior = max(upload
 // X s", llama_moe_cache_pass_upload_ms_fork: the expert card's missing experts), the expert card's link, the hand-off
 // probe, the one-card prior and the fill as the server logs printed them; layers, width and full-attention layers from the GGUFs, xf (the experts' share of
 // a layer's matmuls) estimated from the GGUF shapes. Truth is the arm that ran faster: on Vulkan one card for all four (request 2 one card against request 1
 // split, handoff_ratio1_vk: GLM 427 / 390 t/s, MiMo 944 / 703, qni4 1464 / 1177, qni3 1520 / 1226); on CUDA the split (MiMo 1267-1462 t/s against one card 801,
-// qni3 2253-2616 against at most 1673; GLM and qni4 ran the split on every build, one card unmeasured at these sizes since 11-14)
+// qni3 2253-2616 against at most 1673; GLM and qni4 ran the split on every build, one card unmeasured at these sizes now)
 struct first_case { const char * name; bool vk; int64_t T; int L, dense_first, n_full, n_embd; double xf, W_mb, R, att_us, U_ms, B, xb_gbs, one_s, one_sd, fill_s; int truth; };
 
 static dsf_pick_out first_pick(const first_case & k, double * ratio, dsxn_out * plan) {
@@ -866,7 +866,7 @@ static dsf_pick_out first_pick(const first_case & k, double * ratio, dsxn_out * 
 }
 
 static void test_first_pick() {
-    printf("one GPU or two on the first prompt, CUDA and Vulkan (PC1 2 x 3090, 2026-11-17):\n");
+    printf("one GPU or two on the first prompt, CUDA and Vulkan (two-card box 2 x 3090, 2026-11-17):\n");
     const first_case K[] = {
         //  name          vk     T     L  df full embd   xf     W MB      R GB*t/s  att us  U ms  B GB/s  probe  one s  sd    fill  truth
         { "Vulkan GLM 12k",  true,  12434, 45, 3, 11, 4096, 0.64, 11911, 53114.3, 638.5, 3950, 13.9, 4.21, 11.68, 4.20, 0.22, 0 },
@@ -1039,7 +1039,7 @@ static void test_gpu_planner() {
         return j;
     };
     const std::vector<gpu_now> two(2, { "", 26.7, 24 });
-    // measured on 2026-12-27: 1.2 s to time a GPU, 0.24 s to load the picture network
+    // measured: 1.2 s to time a GPU, 0.24 s to load the picture network
     auto timed = [&](int runs, double seconds, double took, double load, bool waits, std::vector<gpu_now> gpus) { auto p = planner(); asked.clear(); now = 0.0; p.plan(job_of(runs, seconds, took, load), gpus, true, waits); return asked.size(); };
     report("20 steps of a picture: the second GPU is timed", timed(20, 0.49, 1.2, 0.24, true, two) == 2);
     report("4 steps: over before that", timed(4, 0.49, 1.2, 0.24, true, two) == 1);

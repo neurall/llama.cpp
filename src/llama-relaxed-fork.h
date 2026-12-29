@@ -1,8 +1,8 @@
 #pragma once
 // a statistic one side writes and other threads read without its lock (the upload workers' rates under the upload queue lock, read by the planner on the
 // decode thread; counters several workers add to). Relaxed loads and stores: a plain move on x86 and ARM, no fence, no lock. A reader may see a value one
-// update old, which every reader of these statistics already takes; what it never sees is a torn or invented value (ThreadSanitizer, tsan_preheat
-// 2026-12-15: gbs_link, n_uploads, cs_n_cp). Writers that read-modify-write a float (an EMA) must be serialized by their own lock; integer counters
+// update old, which every reader of these statistics already takes; what it never sees is a torn or invented value (ThreadSanitizer, tsan_preheat:
+// gbs_link, n_uploads, cs_n_cp). Writers that read-modify-write a float (an EMA) must be serialized by their own lock; integer counters
 // can use ++ and += from any thread (fetch_add).
 #include <atomic>
 #include <type_traits>

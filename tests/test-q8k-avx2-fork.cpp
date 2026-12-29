@@ -1,5 +1,5 @@
 // AVX2 Q8_K quantizer (ggml/src/ggml-cpu/arch/x86/q8k-avx2-fork.h) against quantize_row_q8_K_ref from libggml-base: d, qs and bsums byte for byte.
-//   B=/p/bw/rels/devbuilds/bell_one_fence
+//   B=/path/to/builds/bell_one_fence
 //   clang++ -std=c++17 -O2 -mavx2 -mfma -mf16c -I ggml/include -I ggml/src -I ggml/src/ggml-cpu/arch/x86 tests/test-q8k-avx2-fork.cpp \
 //       -L $B -lggml-base -Wl,-rpath,$B -o test-q8k-avx2-fork && ./test-q8k-avx2-fork
 #define GGML_COMMON_DECL_CPP

@@ -388,8 +388,8 @@ static ggml_backend_dev_t dev_by_loaded_name(const char * name) {
 }
 
 // fork: with a CUDA device the HIP and Vulkan libraries stay unloaded: they cost RAM, and their devices (the same cards again) were counted as free VRAM,
-// which took RAM from the experts (W10 Inkling 8 GB 2026-12-01: 43.4 GiB "free VRAM" on a 8 GiB card, 3.1 of 14.7 GiB pinned). Asking for one of their devices loads both:
-// Vulkan on the AMD 780M hits a GPU page fault and loses the device when the HIP runtime is not loaded (W10 2026-12-01, also with the older build).
+// which took RAM from the experts (the 8 GB laptop Inkling 8 GB: 43.4 GiB "free VRAM" on a 8 GiB card, 3.1 of 14.7 GiB pinned). Asking for one of their devices loads both:
+// Vulkan on the AMD 780M hits a GPU page fault and loses the device when the HIP runtime is not loaded (the 8 GB laptop, also with the older build).
 static bool g_deferred_fork = false;
 static bool g_deferred_has_dir_fork = false;
 static std::string g_deferred_dir_fork;
@@ -410,7 +410,7 @@ void ggml_backend_load_deferred_fork(void) {
     const char * dir = g_deferred_has_dir_fork ? g_deferred_dir_fork.c_str() : nullptr;
     ggml_backend_load_best("hip",    silent, dir);
     ggml_backend_load_best("vulkan", silent, dir);
-    // the device order of a start without the deferral (suspected, unverified: W10 2026-12-01 Vulkan0 on the 780M lost the device in 2 of 2 starts with CPU before ROCm0/Vulkan0, the stock order passed 3 of 3)
+    // the device order of a start without the deferral (suspected, unverified: the 8 GB laptop Vulkan0 on the 780M lost the device in 2 of 2 starts with CPU before ROCm0/Vulkan0, the stock order passed 3 of 3)
     get_reg().cpu_last_fork();
 }
 

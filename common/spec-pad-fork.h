@@ -1,6 +1,6 @@
 #pragma once
 // fork: several users draft in one round. A model with a recurrent state (and a KV with a part per user) runs in one pass only users with the same number of rows: 5 rows beside
-// 3 are two passes, one after the other. Qwen3.6 35B, two users with its draft, 2026-12-29: 241 of the answer's rounds took two passes, 173 tokens a second against 242 without
+// 3 are two passes, one after the other. Qwen3.6 35B, two users with its draft: 241 of the answer's rounds took two passes, 173 tokens a second against 242 without
 // the draft. A shorter draft is filled up where its extra rows cost less than another pass. The rows filled in are checked like any draft: the answer stays the same.
 // len[i]: rows of user i in the round, in the order of the batch; cap[i]: rows it may be filled up to (its own len: none). A pass costs pass_us and row_us for each of its rows.
 // Neighbours of equal length share a pass (llama_batch_allocr::split_equal). Returns the lengths that take the least time

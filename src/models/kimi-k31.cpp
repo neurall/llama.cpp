@@ -323,7 +323,7 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
     if (lm_phase == 2) {
         const int il = lm_lo;
         GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
-        // --moe lm-split (user 2026-12-05): the FFN half over the cards by token range (dense-lead FFN, router, latent down / up, routed norm, shared expert per
+        // --moe lm-split: the FFN half over the cards by token range (dense-lead FFN, router, latent down / up, routed norm, shared expert per
         // range with its copies); the routed experts for all tokens on the layer's home card, where the walk holds the layer
         if (llama_lm_split_fork() && ds_plan(64)) {
             ggml_tensor * h = lm_rows_input_fork(*this, 2 * n_embd);
@@ -974,7 +974,7 @@ llama_model_kimi_k31::graph::build_dsa_layer(
         ik = ggml_reshape_3d(ctx0, ik, n_idx_dim, 1, n_tokens);
         cb(ik, "indexer_k", il);
 
-        // fork: a quantized indexer cache stores rotated rows: q and the new keys in its space (both were plain, rotation trace 2026-12-19)
+        // fork: a quantized indexer cache stores rotated rows: q and the new keys in its space (both were plain, rotation trace)
         build_attn_k_rotate(mctx_idx, &iq, &ik, il);
 
         // the indexer keys go to the cells of the matching attention layer

@@ -18,7 +18,7 @@ int main() {
         CHECK(at == 512);
     }
     CHECK(ggml_cuda_ramp_len(0, 512, 512) == 512 && ggml_cuda_ramp_len(0, 4096, 512) == 512 && ggml_cuda_ramp_len(3, 64, 0) == 0);
-    // the rule until 2026-11-29: every chunk 512 nodes. Qwen3.8's verify graph (8888 nodes): the card waits for the whole first launch call (measured 561 us)
+    // the rule earlier: every chunk 512 nodes. Qwen3.8's verify graph (8888 nodes): the card waits for the whole first launch call (measured 561 us)
     const double t_old = ggml_cuda_ramp_finish(512, 512, 8888, c);
     const double run   = 8888 * c.run_per_node;
     CHECK(t_old - run > 540.0 && t_old - run < 590.0);

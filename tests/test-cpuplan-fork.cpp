@@ -1,7 +1,7 @@
 // The CPU plan of the host steps of a decode layer (ggml/src/ggml-cpu/ggml-cpu.c: ggml_get_n_tasks, ggml_graph_plan).
 // A decode layer of the MoE cache has two host steps: the router's picks and the layer input copied to the host (10 ids, 2560 floats), and the chain of the
 // experts the card does not hold. Both asked for the whole thread team: a copy counted as many tasks as threads, and so did the chain's products even when every
-// pick is on the card and the op only zeroes its output. nsys, Qwen3.8 IQ3_S decode, build b15843, 2026-11-18: 96 such steps a token and 8% of the main
+// pick is on the card and the op only zeroes its output. nsys, Qwen3.8 IQ3_S decode, build b15843: 96 such steps a token and 8% of the main
 // thread's samples in OpenMP's fork and barrier (about 1.5 ms of a 19.2 ms token).
 // A step with nothing to compute plans one thread; a step with an expert to compute keeps the team.
 #include "ggml.h"

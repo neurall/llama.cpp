@@ -348,7 +348,7 @@ static struct buffer_address ggml_dyn_tallocr_alloc(struct ggml_dyn_tallocr * al
     }
 #endif
 
-    // fork: GGML_GALLOC_HW=1 names each tensor that raises a buffer's high-water mark by 64 MiB or more (the pass-size probe of 2026-11-14 reserved 58 GiB
+    // fork: GGML_GALLOC_HW=1 names each tensor that raises a buffer's high-water mark by 64 MiB or more (the pass-size probe reserved 58 GiB
     // against a 5.4 GiB peak of the graph's own tensors)
     if (tensor && addr.offset + size > chunk->max_size + ((size_t) 64 << 20)) {
         if (galloc_hw_on()) {
@@ -622,7 +622,7 @@ struct ggml_gallocr {
 
 // fork: a plan made for a graph of one shape (its ops, types, shapes, views, flags, op params and the backend of each tensor), kept so a graph of that shape
 // is placed again without planning: layer-major prompts alternate attention halves (two layer types) and FFN halves, every switch re-planned and the scheduler
-// synchronised all backends first (PC1 Qwen3.8 15.5k: 337 allocations a call, 15.3 s, 45 ms each). This keeps the
+// synchronised all backends first (the two-card machine Qwen3.8 15.5k: 337 allocations a call, 15.3 s, 45 ms each). This keeps the
 // plans and checks the buffers still hold them
 #define GALLOC_PLANS_MAX 16
 struct galloc_plan {
@@ -636,7 +636,7 @@ struct galloc_plan {
 
 // fork: a decode graph runs on several streams of a card at once (ggml-streams-fork.h), and two launches that touch the same memory keep their graph
 // order whether or not one needs the other's result. Stock hands a freed buffer to the next node that fits, so independent branches of a layer came to
-// share memory and waited for each other (plan dump 2026-11-19, Qwen3.8: the delta net's beta projection behind alpha's add, the shared expert's down
+// share memory and waited for each other (plan dump, Qwen3.8: the delta net's beta projection behind alpha's add, the shared expert's down
 // projection behind an HC product). A backend that runs a graph that way says over how many nodes its streams stay apart (n_nodes: launches further
 // apart are joined in between) and which graphs it takes (every node within max_node_bytes). In such a graph, on device buffers, a freed tensor's bytes
 // go back n_nodes later, and only when the plan then still fits the memory the buffers have (never a bigger buffer for it; a size estimate plans as
@@ -824,7 +824,7 @@ void ggml_gallocr_set_external_buffer(ggml_gallocr_t galloc, int buffer_id, ggml
     // The graph's tensors are compute memory, as in the allocator's own buffers (usage COMPUTE): they are placed through a copy of the buffer object (same memory,
     // same interface) that says so. Placed through the expert pool's buffer itself (WEIGHTS), CUDA's init_tensor zeroed the row padding behind every quantized
     // graph tensor when the graph was placed, before the expert cache lent the blocks: keep-hot then carried those zeros into the experts it moved out (qni4's
-    // streamed down tensors, ne0 640: 216 and 408 bytes; DeepSeek; verify -r 2, 2026-11-10). As compute memory the matmuls clear it when they run (mmq.cu, mmvq.cu).
+    // streamed down tensors, ne0 640: 216 and 408 bytes; DeepSeek; verify -r 2). As compute memory the matmuls clear it when they run (mmq.cu, mmvq.cu).
     if (buffer != NULL) {
         ggml_backend_buffer_twin_fork(&galloc->ext_twin[buffer_id].b, buffer);
         galloc->ext_twin[buffer_id].b.usage = GGML_BACKEND_BUFFER_USAGE_COMPUTE;
@@ -835,7 +835,7 @@ void ggml_gallocr_set_external_buffer(ggml_gallocr_t galloc, int buffer_id, ggml
     galloc->ext_buf[buffer_id] = buffer ? (twin ? &galloc->ext_twin[buffer_id].b : buffer) : NULL;
     galloc->ext_off[buffer_id] = offset;
     // fork: never past the buffer's end: a lend whose capacity reached beyond the pool placed a layer-major FFN half outside it (ggml_backend_tensor_alloc assert,
-    // W10 4060, Qwen3.8 --moe lm-hold=0, 2026-12-02); clamped, a graph that does not fit is refused at reserve
+    // the 8 GB laptop 4060, Qwen3.8 --moe lm-hold=0); clamped, a graph that does not fit is refused at reserve
     if (buffer != NULL) {
         const size_t bsz = ggml_backend_buffer_get_size(buffer);
         const size_t lim = offset < bsz ? bsz - offset : 0;
@@ -847,7 +847,7 @@ void ggml_gallocr_set_external_buffer(ggml_gallocr_t galloc, int buffer_id, ggml
     }
     galloc->ext_cap[buffer_id] = buffer ? capacity : 0;
     // The external buffer is one chunk: the graph is planned as one up to its capacity. The buffer type's own limit (Vulkan: its 1 GiB suballocation block)
-    // cut a 1.6 GiB graph in two chunks, refused at reserve (OLMoE at 32k cells, 2026-11-17); cleared, the type's own limit applies again.
+    // cut a 1.6 GiB graph in two chunks, refused at reserve (OLMoE at 32k cells); cleared, the type's own limit applies again.
     // shortcut: a tallocr shared by two buffer ids of one type gets the larger limit for both; split them if a type ever mixes external and own buffers
     const size_t own = MIN(ggml_backend_buft_get_max_size(galloc->bufts[buffer_id]), SIZE_MAX/2);
     galloc->buf_tallocs[buffer_id]->max_chunk_size = buffer ? MAX(own, capacity) : own;
@@ -1212,7 +1212,7 @@ static void ggml_gallocr_alloc_graph_impl(ggml_gallocr_t galloc, struct ggml_cgr
     ggml_gallocr_held_release(galloc, INT_MAX);   // fork: the allocators hold again what stock would hold here
 
     // fork: what is still allocated at the graph's end, always on (one pass over the nodes, at a re-plan only): a tensor no node reads is computed for nothing and
-    // never freed, a view no node reads keeps its source to the end. The pass-size probe of 2026-11-14 reserved 58 GiB on CUDA0 for a 7-8 GiB graph that way and
+    // never freed, a view no node reads keeps its source to the end. The pass-size probe reserved 58 GiB on CUDA0 for a 7-8 GiB graph that way and
     // capped every prompt pass at 3776 tokens; run.py fails a row on these lines (tests/test-graphcheck-fork.cpp). Under 16 MiB a tensor is left alone: the fork's
     // hook nodes (ids a split callback reads back, not a graph source) reach a MiB on big passes.
     {
@@ -1635,7 +1635,7 @@ static bool ggml_gallocr_needs_realloc(ggml_gallocr_t galloc, struct ggml_cgraph
     // graph does not use the room, the experts lose it, the pass planner reads the reach as the graph's size and cuts later passes to 64 tokens.
     // Only on an external buffer (the lent pool): a buffer the allocator owns keeps stock's plan, the worst case reserved at load. Re-planning there helps nothing and costs a lot:
     // every pass ended under 3/4 of the 262144-cell reserve, the next pass's KV outgrew the tight plan, and a multi-buffer graph re-plans through the scheduler, which synchronises
-    // every backend first: each prompt pass of Qwen3.6-35B on two cards waited (prompt 6974 -> 5062 t/s, b14244 against b14717, 2026-11-06).
+    // every backend first: each prompt pass of Qwen3.6-35B on two cards waited (prompt 6974 -> 5062 t/s, b14244 against b14717).
     size_t size_plan = 0, size_now = 0;
     for (int i = 0; i < graph->n_nodes; i++) {
         struct ggml_tensor * node = graph->nodes[i];
@@ -1667,7 +1667,7 @@ static bool ggml_gallocr_needs_realloc(ggml_gallocr_t galloc, struct ggml_cgraph
     }
 
     // fork: a leaf read only through views (the KQ mask) is no node's src of its own: one grown since the plan was placed in its old slot, past the buffer
-    // (layer-major on W10: attn_inp_kq_mask 120 MiB at 198 MiB of a 312 MiB CUDA_Host buffer, 2026-12-02)
+    // (layer-major on the 8 GB laptop: attn_inp_kq_mask 120 MiB at 198 MiB of a 312 MiB CUDA_Host buffer)
     for (int i = 0; i < graph->n_leafs && i < galloc->n_leafs; i++) {
         if (!ggml_gallocr_node_needs_realloc(galloc, graph->leafs[i], &galloc->leaf_allocs[i].leaf)) {
             return true;
@@ -1679,7 +1679,7 @@ static bool ggml_gallocr_needs_realloc(ggml_gallocr_t galloc, struct ggml_cgraph
     }
 
     // fork: a graph that runs on several streams fits the plan of a wide one that does not (6 output rows of a copied text), and its branches would share memory
-    // from then on: Glimmer's single tokens went from 91 to 105 ms after the first wide round and stayed there (2026-12-23). Planned again, once per plan
+    // from then on: Glimmer's single tokens went from 91 to 105 ms after the first wide round and stayed there. Planned again, once per plan
     return galloc->spread_asked == 0 && ggml_gallocr_spread_for(graph) > 0;
 }
 

@@ -119,7 +119,7 @@ static void test_hot_cache() {
         const poolx_pick q2 = poolx_pick_slot(su.ps, 2, [&](int32_t, int32_t) { return false; }, [&](int32_t, int32_t b) { return su.expert[b]; }, [&](int32_t, int32_t) { return 5.0; }, b3);
         report("only stale free entries: no pick", q2.slot < 0);
     }
-    {   // regression: an empty block found after a candidate: the candidate's owner must not stay in the answer, a caller evicts by owner and slot (2026-11-02: an adoption took expert -1 of that owner)
+    {   // regression: an empty block found after a candidate: the candidate's owner must not stay in the answer, a caller evicts by owner and slot (an adoption took expert -1 of that owner)
         hot_state se; se.ps.owner = { 0, 1 }; se.busy = { 0, 0 }; se.expert = { 4, -1 }; se.rank = { 5, 0 };
         double b4 = 0;
         const poolx_pick q = poolx_pick_slot(se.ps, 2, [&](int32_t, int32_t) { return false; }, [&](int32_t, int32_t b) { return se.expert[b]; }, [&](int32_t, int32_t) { return 5.0; }, b4);
@@ -447,7 +447,7 @@ static void test_stream_chunks() {
     report("entries beyond the first: whole layer 1/2/4 chunks -> 0/1/3; half a layer 1/2/3/4/8 -> 0/0/1/1/3",
             ppx_extra_entries(1, 1.0) == 0 && ppx_extra_entries(2, 1.0) == 1 && ppx_extra_entries(4, 1.0) == 3 && ppx_extra_entries(1, 0.5) == 0 &&
             ppx_extra_entries(2, 0.5) == 0 && ppx_extra_entries(3, 0.5) == 1 && ppx_extra_entries(4, 0.5) == 1 && ppx_extra_entries(8, 0.5) == 3);
-    {   // Qwen3.8 IQ4_XS, 13.7k prompt, 2 x 8 GiB, layers on one card each (rows 2026-11-12): upload 2.5 s a pass, 470 us a token, 47 us a further entry
+    {   // Qwen3.8 IQ4_XS, 13.7k prompt, 2 x 8 GiB, layers on one card each (rows): upload 2.5 s a pass, 470 us a token, 47 us a further entry
         const uint32_t cap[4] = { 4400, 6470, 7100, 7500 }; const int extra[4] = { 0, 1, 2, 3 }; double us[4];
         const int b = ppx_pick_chunks(13720, cap, extra, 4, 2.5e6, 470.0, 47.0, us);
         report("13.7k tokens, upload-bound at 1 chunk (4 passes): 2 chunks (3 passes) picked", b == 1, fmt("pick %d: %.1f %.1f %.1f %.1f s", b, us[0] / 1e6, us[1] / 1e6, us[2] / 1e6, us[3] / 1e6));
@@ -474,7 +474,7 @@ static void test_stream_chunks() {
             report("equal times (within 1%): the fewer passes", b3 == 1, fmt("pick %d: %.2f %.2f s", b3, us3[0] / 1e6, us3[1] / 1e6));
         }
     }
-    {   // Kimi K3.1 IQ1_S, 13k prompt (12558 tokens), two cards, rows k31-i-mir 2026-11-20. Chunks 1/2/3/4/6/8, a layer on one card (share 1). The drives stream the
+    {   // Kimi K3.1 IQ1_S, 13k prompt (12558 tokens), two cards, rows k31-i-mir. Chunks 1/2/3/4/6/8, a layer on one card (share 1). The drives stream the
         // experts the RAM pool does not hold, 290 GiB a pass, at about 6.5 GB/s together (passes took 46-50 s); the link upload is 20.5 s a pass.
         const double up = 20495e3, ssd_b = 290.0 * 1073741824.0;
         const int extra[6] = { 0, 1, 2, 3, 5, 7 };
@@ -531,7 +531,7 @@ static void test_pass_cut() {
     }
     report("the last pass fits; no pass more than the equal ones; on a pad when one is in reach; shorter before longer", bad == 0, first);
     report("the run met both moves (shorter, longer)", n_up > 100 && n_down > 100, fmt("%ld shorter, %ld longer", n_up, n_down));
-    {   // Kimi K3.1 2026-11-20 (rows k31-i): 12558 tokens before the 4-token tail; cap at the request's end estimated 4416 (6 chunks), measured 4160 after the first passes
+    {   // Kimi K3.1 (rows k31-i): 12558 tokens before the 4-token tail; cap at the request's end estimated 4416 (6 chunks), measured 4160 after the first passes
         auto est = [](uint32_t m) { return (m + 4416 - 1) / 4416; };
         const uint32_t q = ppx_cut_last(12558, 12558, 256, est);
         report("K3.1 12558 tokens: the last pass fits the cap measured later (4160), the cut on a pad", q <= 4160 && (12558 - q) % 256 == 0, fmt("last pass %u, cut at %u", q, 12558 - q));
@@ -555,7 +555,7 @@ static void test_lend_line() {
         const bool ok = ppx_lend_line(pts_t{ { 64, 5000 + 64 * 300 }, { 512, 5000 + 512 * 300 }, { 4096, 5000 + 4096 * 300 } }, a, b);
         report("sizes on a line: that line", ok && std::fabs(a - 5000.0) < 1e-6 && std::fabs(b - 300.0) < 1e-9, fmt("a %.3f b %.6f", a, b));
     }
-    {   // Qwen3.8 IQ4_XS --moe staging=0, 2026-11-12: 6656 and 6860 tokens ran (0.41 MiB per token each), the old two-point line sized 7064 tokens at 4.2 GiB
+    {   // Qwen3.8 IQ4_XS --moe staging=0: 6656 and 6860 tokens ran (0.41 MiB per token each), the old two-point line sized 7064 tokens at 4.2 GiB
         const pts_t p{ { 6656, (size_t) (2734 * MiB) }, { 6860, (size_t) (2862 * MiB) } };
         const bool ok = ppx_lend_line(p, a, b);
         const double y = (a + b * 7064.0) / MiB;
@@ -638,7 +638,7 @@ static void test_equal_passes() {
 
 static void test_split_class() {
     printf("Testing the card stamps' expert/dense class of a split (by its first node):\n");
-    // Qwen3.8 IQ4_XS 12k staging=0, 2026-11-14: the stream part's reduce over all tokens (ffn_moe_cs_rel) read as dense on the expert card, 324 us/token against staged's 270
+    // Qwen3.8 IQ4_XS 12k staging=0: the stream part's reduce over all tokens (ffn_moe_cs_rel) read as dense on the expert card, 324 us/token against staged's 270
     report("a stream part's reduce (ffn_moe_cs_rel) is expert time", ggml_sched_split_moe(false, true, false, "ffn_moe_cs_rel-12"));
     report("a stream part's start (ffn_moe_cs_slots) is expert time", ggml_sched_split_moe(false, true, false, "ffn_moe_cs_slots-3"));
     report("an expert matmul first in a stream pass is expert time", ggml_sched_split_moe(true, true, false, "ffn_moe_up-3"));
@@ -648,7 +648,7 @@ static void test_split_class() {
     report("a stream split is named by its slots, not by its reduce", ggml_sched_cs_split_name("ffn_moe_cs_slots-0") && !ggml_sched_cs_split_name("ffn_moe_cs_rel-0"));
 }
 
-// Qwen3.8 IQ3_S at 8 GB simulated (2026-11-28): the last class's grid counts 163 blocks of the tail area, which the stream never writes; a layer in 1 chunk passed and aborted
+// Qwen3.8 IQ3_S at 8 GB simulated: the last class's grid counts 163 blocks of the tail area, which the stream never writes; a layer in 1 chunk passed and aborted
 static void test_ring_floor() {
     printf("Testing the ring reserve's per-class block count (--moe staging=0):\n");
     struct R { int32_t E, gn; size_t B, gbase; };
@@ -1023,8 +1023,8 @@ static void test_call_lend_keep() {
 }
 
 static void test_ssd_rate() {
-    printf("a stream call's SSD rate counts every pass's bytes (W10 Qwen3.8 14k, 2026-11-28)\n");
-    // W10 4060L, b17211, request 2 (row 37327): 5 stream passes of ~50 GB from the SSD each in 146.4 s, the RAM pool readers at 1.75 GB/s.
+    printf("a stream call's SSD rate counts every pass's bytes (8 GB laptop Qwen3.8 14k, 2026-11-28)\n");
+    // the 8 GB laptop 4060L, b17211, request 2 (row 37327): 5 stream passes of ~50 GB from the SSD each in 146.4 s, the RAM pool readers at 1.75 GB/s.
     const double g = ppx_ssd_rate_gbs(50e9, 5.0, 146.4e6);
     report("the measured rate is near the readers' 1.75 GB/s", g > 1.5 && g < 2.0, fmt("%.2f GB/s", g));
     report("one pass over its own time is that pass's rate", std::fabs(ppx_ssd_rate_gbs(50e9, 1.0, 29e6) - 50.0 / 29.0) < 1e-9);
@@ -1054,7 +1054,7 @@ static void test_first_wait_copies() {
     if (!ok) { printf("FAIL test_first_wait_copies\n"); n_failed++; } else { printf("ok   test_first_wait_copies\n"); }
 }
 
-// GLM 5.3 on 8 GB, 3178 tokens (2026-12-23): the chunk and pass counts that ran keep their measured times
+// GLM 5.3 on 8 GB, 3178 tokens: the chunk and pass counts that ran keep their measured times
 static void test_run_miss() {
     const uint32_t cap[5] = { 1088, 2272, 2784, 3200, 3264 };
     const int chunks[5] = { 2, 3, 4, 6, 8 }, extra[5] = { 1, 2, 3, 5, 7 };
@@ -1086,7 +1086,7 @@ static void test_run_miss() {
     }
     ppx_run_miss(seen, 6400, cap, chunks, us, 5, miss, &costs);
     if (bo[0] != 1 || bo[1] != 3 || miss[3] != 1.0) { printf("test_run_miss: other size: picks %d %d, far miss %.2f\n", bo[0], bo[1], miss[3]); n_failed++; }
-    {   // GLM 5.3 on 8 GB, 11457 tokens (2026-12-25, rows 56424, 56425): 2 passes took 17.1 s, the untried 3 passes (they take 23.1 s) must not win by a bare estimate
+    {   // GLM 5.3 on 8 GB, 11457 tokens (rows 56424, 56425): 2 passes took 17.1 s, the untried 3 passes (they take 23.1 s) must not win by a bare estimate
         const uint32_t gc[4] = { 4672, 8096, 9056, 9344 };
         const int gk[4] = { 1, 2, 3, 4 }, ge[4] = { 0, 1, 2, 3 };
         const double gw[4] = { 0.14, 0.07, 0.0, 0.0 };
@@ -1109,7 +1109,7 @@ static void test_run_miss() {
     }
 }
 
-// The cells a token reads in the layers that see the whole context, measured on the CUDA cards (2026-12-26) as the share of the full count (every cell up to the pass's
+// The cells a token reads in the layers that see the whole context, measured on the CUDA cards as the share of the full count (every cell up to the pass's
 // end). From 1024 queries on the kernel leaves out the masked cells of its own pass, under that it reads them all
 static void test_att_rows() {
     printf("Testing the cells a token's attention reads:\n");
@@ -1150,7 +1150,7 @@ static void test_att_rows() {
 }
 
 // The pass size of a prompt call from the equation's blocks (ppx_pass_pick): fixed part a pass, the way back a token of the largest pass, the attention kinds.
-// The numbers are PC1's (RTX 3090, 2026-12-24): Qwen3.8 27B on a simulated 8 GB card sends 8.0 GiB a pass (0.34 s), its 16 full layers read a cell in 12.7 ns a
+// The numbers are the two-card machine's (RTX 3090): Qwen3.8 27B on a simulated 8 GB card sends 8.0 GiB a pass (0.34 s), its 16 full layers read a cell in 12.7 ns a
 // token (whole calls); Gemma 4 31B has 10 full layers and 50 of a 1024-cell window that attend in blocks of 512; DeepSeek has windows of 128 only.
 static void test_pass_pick() {
     printf("Testing the calculated pass size of a prompt call:\n");
@@ -1180,7 +1180,7 @@ static void test_pass_pick() {
     p = ppx_pass_pick(13746, 2, 8192, 300000.0, 10.0, ds, 1);
     report("windows only: the fewest passes that fit", p.k == 2, fmt("%u passes of %u", p.k, p.pass));
     report("windows only, the whole prompt fits: one pass", ppx_pass_pick(13746, 2, 16384, 300000.0, 10.0, ds, 1).k == 1);
-    {   // DeepSeek V4 Flash, 35849 tokens, two RTX 3090, 2026-12-25: 43 window layers without blocks of queries at 2.35 ns a cell, 75.17 GB of experts a pass over two links of
+    {   // DeepSeek V4 Flash, 35849 tokens, two RTX 3090: 43 window layers without blocks of queries at 2.35 ns a cell, 75.17 GB of experts a pass over two links of
         // 26.5 GB/s. Whole prompts: 2 passes 113.8 s, 3 passes 89.2-100.3 s, 5 passes 74.2 s, 9 passes 62.7-71.0 s. The fewest that fit (16384) were 3
         const ppx_att_kind dn[1] = { { 0.101, 128.0, 1e18 } };
         const double up = 1.418e6;
@@ -1191,7 +1191,7 @@ static void test_pass_pick() {
         report("2 against 5 passes within 30% of the measured 39.6 s", std::fabs(at(2) - at(5) - 39.6) < 0.3 * 39.6, fmt("%.1f s", at(2) - at(5)));
         report("DeepSeek, 3.8k tokens on a simulated 8 GB card: one pass", ppx_pass_pick(3770, 0, 3770, 2.95e6, 0.0, dn, 1).k == 1);
     }
-    {   // ERNIE 5.5 Flash, 12560 tokens, two RTX 3090, the second at 100 W, 2026-12-25: 37 window layers (15 on the first card at 2.7 ns a cell, 22 on the second at 8.6), 6
+    {   // ERNIE 5.5 Flash, 12560 tokens, two RTX 3090, the second at 100 W: 37 window layers (15 on the first card at 2.7 ns a cell, 22 on the second at 8.6), 6
         // full ones up to a gate of 4464 cells, 4.6 s of experts a pass. Whole prompts without blocks of queries: 1 pass 47.0-49.4 s, 2 passes 31.8 s. It ran as 1: no kinds
         const double win = 15 * 0.0027 + 22 * 0.0086;
         const ppx_att_kind whole[2] = { { win, 128.0, 1e18 }, { 6 * 0.0027, 4464.0, 0.0 } }, blocks[2] = { { win, 128.0, 256.0 }, { 6 * 0.0027, 4464.0, 0.0 } };
@@ -1232,8 +1232,8 @@ static void test_pass_pick() {
     report("random prompts: inside the fit, all tokens, never behind the fewest passes or one more pass, fewer passes with a larger fixed part", bad == 0, first);
 }
 
-// ---- Every model's own pick at sampled positions (user 2026-12-24: "per model ubatch estimator unit tests testing if optimal ubatch was picked for n sampled
-// positions and measured if indeed best", "simplest being deepseek where advisor shall pick max") ----
+// ---- Every model's own pick at sampled positions
+// ----
 // the equation written out a second time, pass by pass: the reference the pick is held against
 static double pick_ref_us(uint32_t n, double c0, uint32_t p, double fx, double bk, const ppx_att_kind * a, int na) {
     double t = bk * (double) std::min(n, p);
@@ -1259,7 +1259,7 @@ static uint32_t pick_ref(uint32_t n, double c0, uint32_t fit, double fx, double 
     }
     return best;
 }
-// A model's attention as its load log prints it (PC1 RTX 3090, 2026-12-24: "split planner: attention layers: ..." and "... us per token per cell"): the layers that
+// A model's attention as its load log prints it (the two-card machine RTX 3090: "split planner: attention layers: ..." and "... us per token per cell"): the layers that
 // see the whole context, the sliding-window layers and their window, one layer's ns a token per cell
 struct pick_model { const char * name; int full, win; double window, layer_ns; };
 static const pick_model k_pick_models[] = {
@@ -1280,7 +1280,7 @@ static int pick_kinds(const pick_model & m, double block, ppx_att_kind * k) {
 // commit tests: its rows are this table). The pick must be the measured best, or within the noise two requests of one cell show
 struct pick_run { const char * model; uint32_t n, cells0, fit; double fixed_us, back_us_tok; uint32_t pass; double s1, s2; };
 static const pick_run k_pick_runs[] = {
-    // Qwen3.8 27B, simulated 8 GB card, 13746 tokens (2026-12-24; three builds, not one session: to be replaced by the sweep's rows)
+    // Qwen3.8 27B, simulated 8 GB card, 13746 tokens (three builds, not one session: to be replaced by the sweep's rows)
     { "Qwen3.8 27B", 13746, 2, 4096, 343600.0, 12.6,  512, 20.0, 20.0 },
     { "Qwen3.8 27B", 13746, 2, 4096, 343600.0, 12.6, 2016, 12.04, 12.04 },
     { "Qwen3.8 27B", 13746, 2, 4096, 343600.0, 12.6, 3520, 10.95, 10.95 },
@@ -1296,7 +1296,7 @@ static void test_pass_pick_models() {
         for (double block : { 256.0, 512.0, 1e18 }) {   // the block the load probe measured for a window layer; none measured: a window layer reads its whole pass
             ppx_att_kind k[2];
             const int nk = pick_kinds(m, block, k);
-            // and the model's own borders (user 2026-12-24: "sample just mid and borders of nonlin window and flat token positions"): inside its window, at its
+            // and the model's own borders: inside its window, at its
             // edge, one block past it (from there a window layer's cost is flat)
             std::vector<double> pos(std::begin(c0s), std::end(c0s));
             if (m.win > 0) { for (double c : { 0.5 * m.window, m.window, m.window + std::min(block, 512.0) }) { pos.push_back(c); } }
@@ -1367,7 +1367,7 @@ static void test_pass_pick_models() {
     }
 }
 
-// The wait for uploads every pass pays, and the prompts that ran: GLM 5.3 Flash 3.0bit, 11457 tokens, first card 280 W, second 100 W (2026-12-26, logs *-glm-5.3-flash-12k-60-records*)
+// The wait for uploads every pass pays, and the prompts that ran: GLM 5.3 Flash 3.0bit, 11457 tokens, first card 280 W, second 100 W (logs *-glm-5.3-flash-12k-60-records*)
 static void test_pass_uploads() {
     printf("the uploads a pass's compute does not hide, and the plans that ran:\n");
     const double one[2] = { 4890.0e3, 12551.24e3 }, cut[2] = { 7845.49e3, 7772.88e3 }, p1[2] = { 2172.0e3, 2395.0e3 };
@@ -1391,7 +1391,7 @@ static void test_pass_uploads() {
     report("another size, another place or no room: the estimate decides", ppx_prompt_run_faster(ran, 32679, 0, 3, 16384).empty() && ppx_prompt_run_faster(ran, 11457, 20000, 3, 16384).empty() && ppx_prompt_run_faster(ran, 11457, 0, 3, 8192).empty());
 }
 
-// A graph built before a weight or the KV moved never runs. Glimmer 30B on two 8 GB cards, 2026-12-28: a weight left its block at each of five builds, the fifth graph ran
+// A graph built before a weight or the KV moved never runs. Glimmer 30B on two 8 GB cards: a weight left its block at each of five builds, the fifth graph ran
 // all the same and read the old block: NaN from the first matmul of the second card on
 static void test_graph_next() {
     const size_t n_weights = 728;

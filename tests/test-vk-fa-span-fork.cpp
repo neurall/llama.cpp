@@ -168,7 +168,7 @@ int main() {
     for (const auto & c : cases) {
         check(vk, cpu, c.type, c.span, c.N, c.k0, c.HQ, false);
     }
-    // upstream's row list with a view under and past 4 GiB: its flag bit was once ours for the 64-bit shader (2026-12-19), and the wrong one of the two ran
+    // upstream's row list with a view under and past 4 GiB: its flag bit was once ours for the 64-bit shader, and the wrong one of the two ran
     for (double span : { 2.0, 9.0 }) {
         for (int64_t N : { (int64_t) 1, (int64_t) 16, (int64_t) 64 }) {
             check(vk, cpu, GGML_TYPE_F16,  span, N, 0, 8, true);

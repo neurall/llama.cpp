@@ -181,7 +181,7 @@ struct state_file_lock {
 
 // the kernel-memory probe processes (started at placement = cache, below): 0 never started, 1 running, 2 done. They load every kernel on each card, and
 // the fat all-arch library kept CUDA0 at 99% for seconds, so a compute probe timed beside them read CUDA0 at 0.91 of 8.4 TFLOP/s and the dense split
-// turned off (12k prompt 170 vs 226 t/s GLM 3.5, 248 vs 330 MiMo, 2026-12-19): the GPU compute probe waits for them (llama_moe_kernel_probe_wait_fork)
+// turned off (12k prompt 170 vs 226 t/s GLM 3.5, 248 vs 330 MiMo): the GPU compute probe waits for them (llama_moe_kernel_probe_wait_fork)
 static std::atomic<int> g_kprobe_fork{0};
 void llama_moe_kernel_probe_wait_fork() {
     while (g_kprobe_fork.load() == 1) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
@@ -193,7 +193,7 @@ static std::string g_place_prefix;
 void moe_state_set_place(const std::string & prefix) {
     std::lock_guard<std::mutex> lk(g_mtx);
     g_place_prefix = prefix;
-    // --moe simlink=16,4 (GGML_CUDA_SIMLINK): a simulated link is another machine, what it learns stays under its own keys (2026-11-13: the x4 rows' stored VRAM need
+    // --moe simlink=16,4 (GGML_CUDA_SIMLINK): a simulated link is another machine, what it learns stays under its own keys (the x4 rows' stored VRAM need
     // gave the equal-link rows after them a 618 MiB margin against 484, their pools shrank and the mix ran 128-token passes)
     if (const char * sl = getenv("GGML_CUDA_SIMLINK"); sl && *sl) {
         std::string s = sl;
@@ -764,8 +764,8 @@ static std::string planmod_state_json() {
     return o.str();
 }
 
-// --moe token-debug=N (a test server; user 2026-12-26: "set breakpoint at token pos 10, server waits for instructions, you change params, call continue and
-// set the next breakpoint, server runs and reports"): the server waits before it puts together the call that starts at or after position N.
+// --moe token-debug=N (a test server):
+// the server waits before it puts together the call that starts at or after position N.
 // GET /moe/debug shows where it stands and what the calls since the last stop took; POST /moe/debug sets options, the next breakpoint
 // and lets it go on. One load then answers many questions: change a switch at a place of the prompt or the answer, run 100 tokens, read the token time,
 // change it back. N = -1: on, no first breakpoint. The rules are in llama-tokdbg-fork.h (tests/test-tokdbg-fork.cpp).
@@ -936,10 +936,10 @@ LLAMA_API bool llama_tokdbg_stops_fork(int64_t pos) {
     return tdb_stops(g_tdb.at, pos);
 }
 // POST "tokenpass": {"tokens": N, "repeat": R}: while the server waits at a stop, its waiting thread runs the next N tokens through all layers R times where
-// it stands (a prompt: its next N tokens; an answer: its next token) and puts the context back after each run (user 2026-12-26: "repeat manual token run thru
-// all layers ... changing params and measure"; the name says token pass, not a prompt pass of the planner). Waits until it ran, at most wait_s seconds.
+// it stands (a prompt: its next N tokens; an answer: its next token) and puts the context back after each run
+// (the name says token pass, not a prompt pass of the planner). Waits until it ran, at most wait_s seconds.
 // False: the server does not wait at a stop, or it did not finish in that time. GET /moe/debug has the runs' times under "tokenpass".
-// set: the request's options ("key=value,.."), in force before the token pass. Until 2026-12-26 they were set behind it: a sweep with one request a value measured each value one late.
+// set: the request's options ("key=value,.."), in force before the token pass. Earlier they were set behind it: a sweep with one request a value measured each value one late.
 LLAMA_API bool llama_tokdbg_ctl_fork(const char * set, int64_t at, int64_t in, bool go, int64_t wait_s);
 LLAMA_API bool llama_tokdbg_tokenpass_fork(const char * set, int32_t tokens, int32_t repeat, int64_t wait_s) {
     if (!llama_tokdbg_ctl_fork(set, INT64_MIN, 0, false, 0)) { return false; }
@@ -1078,13 +1078,13 @@ void llama_moe_token_time_fork(double ms) {
 }
 // the latest value and reason of each automatic decision; a repeat of the same value only refreshes the time
 // --moe stats=PATH: the planner's picks and what they measured afterwards, one line each, with the wall clock and the seconds since the start (close to the server log's clock), apart from
-// the server log: a speed drop reads against this file (user 2026-11-02: "log key planner decisions to separate stats.log with timestamps so we can monitor runs and correlate perf drops more simply").
-// One event or one status report per line, with a type acronym (user 2026-11-02: "one line per event with timestamp and evt type acronim seems simpler than wastefull csv"; tail -f it to watch a change live, run.py stats does).
+// the server log: a speed drop reads against this file.
+// One event or one status report per line, with a type acronym (tail -f it to watch a change live, run.py stats does).
 // The first line of the file names the types. STA comes once a second from stats_status_run, GPU once a second from run.py (nvidia-smi dmon).
 static const auto g_stats_t0 = std::chrono::steady_clock::now();
 static const auto g_stats_wall0 = std::chrono::system_clock::now();   // the wall clock of the same instant: a line may carry an earlier time than the moment it is written
-// --moe log-profile=NAME[+NAME]: what the engine logs on top of its own server log (user 2026-11-02: "make all the heavy binary logging optional on demand, logging profiles"; "just planner and make stats included
-// every profile"). Every profile writes the status lines of stats.log. stats: only those. planner: its event lines too. activations: the per-prompt hot maps too (--moe dynhot=store, until now on by default: it
+// --moe log-profile=NAME[+NAME]: what the engine logs on top of its own server log.
+// Every profile writes the status lines of stats.log. stats: only those. planner: its event lines too. activations: the per-prompt hot maps too (--moe dynhot=store, until now on by default: it
 // records them and nothing reads them back in that mode). all: every one of these. off: nothing. Without the key: planner when --moe stats=PATH is given, else nothing. A key of its own (--moe dynhot=full, ledger=1,
 // tokdump=PATH) needs no profile.
 bool llama_moe_log_profile_fork(const char * name) {
@@ -1100,7 +1100,7 @@ bool llama_moe_log_profile_fork(const char * name) {
     return false;
 }
 
-// stats.log lines (user 2026-11-06: "shouldnt stats be colected by nonblocking low impact thread anyway?"): a thread with a line only queues it in memory; the flusher thread (stats_flusher,
+// stats.log lines: a thread with a line only queues it in memory; the flusher thread (stats_flusher,
 // below) writes the queue and the spans every 100 ms and at exit, in time order, one fflush per batch. So a decode or prompt thread never waits for the file, a write syscall or the sampler's
 // burst of SMP lines every 10 s. shortcut: a crash loses the lines of its last 100 ms at most; flush from the crash handler if those turn out to matter.
 struct stats_line_rec { double rel; char kind[8]; std::string text; };
@@ -1156,8 +1156,8 @@ static void stats_emit(const char * kind, const char * text, double at) {   // a
 void llama_moe_stats_log_fork(const char * kind, const char * text) { stats_emit(kind, text, -1.0); }
 void llama_moe_stats_emit_at_fork(const char * kind, const char * text, double at) { stats_emit(kind, text, at); }
 
-// Spans (user 2026-11-05: "every big load logged in mem and flushed in stats.log, one timestamp start stop events per line ... more info in the debug trace phase, we waste less on nsys,
-// we spot deviations on any run, not just on demand rare nsys"): one line per big operation with its start, its stop, its bytes and the rate. The hot path only appends a record
+// Spans:
+// one line per big operation with its start, its stop, its bytes and the rate. The hot path only appends a record
 // to memory; the flusher thread writes the records out with the queued lines, sorted by start. Records exist only with the planner log profile on, as every other line of stats.log.
 struct moe_span_rec { double t0, t1; uint64_t bytes; char what[72]; char where[16]; unsigned tid; };
 static std::mutex g_span_mu;
@@ -1221,7 +1221,7 @@ void llama_moe_span_fork(const char * what, double t0, double t1, uint64_t bytes
 }
 
 // For stats.log: what the disk, the memory and the CPU did since this caller's last call (who: 0 prompt calls, 1 status lines, 2 decode windows). This process's reads from storage and its page faults; the
-// kernel's reclaim scans and swapping; page cache, free RAM, swap; CPU load and temperature (user 2026-11-02: "add monitoring and logging of our read speed", "log swapping", "cpu temp util", "add page faults":
+// kernel's reclaim scans and swapping; page cache, free RAM, swap; CPU load and temperature ("log swapping", "cpu temp util", "add page faults":
 // DeepSeek's second request read at 335 MB/s on a drive that does 5.8 GB/s, and nothing said so). Empty without --moe stats, and on a caller's first call.
 std::string llama_moe_stats_io_fork(int who) {
 #ifdef __linux__
@@ -1299,11 +1299,11 @@ std::string llama_moe_stats_io_fork(int who) {
 #endif
 }
 
-// Per-token engine counters (user 2026-11-05: "for gpu you cant sample every 10 tokens but you can do prior and after the kernel run and divide by token count"): before and after a run of decode
+// Per-token engine counters: before and after a run of decode
 // calls (10 tokens) or a prompt pass the engine's byte counters (llama_moe_cache_counters_fork: CPU compute, uploads, prompt streaming, every link) and every card's NVML energy counter are read, and the
 // difference is divided by the tokens: bytes per token per link, joules and watts per card. TOK lines come every 10 decode tokens, the same numbers close each PAS line.
-// Every card's NVML energy counter (mJ) is read by the fast GPU sampler's own thread (below) and only loaded here: one NVML call takes about 4 ms per card on PC1, and called on the
-// decode thread for every token it cost Qwen3.6-35B a third of its decode (b14715 99.7 against 150 t/s for b14244, 2026-11-06).
+// Every card's NVML energy counter (mJ) is read by the fast GPU sampler's own thread (below) and only loaded here: one NVML call takes about 4 ms per card on the two-card machine, and called on the
+// decode thread for every token it cost Qwen3.6-35B a third of its decode (b14715 99.7 against 150 t/s for b14244).
 // The sampler publishes every card's counter with its time and power; a reader extends the counter to now at that power (mW x s = mJ), so a 10-token window (67 ms on the
 // 35B) shorter than the sampler's period (--moe stats-fast-ms, 100 ms) gets its share instead of 0 or a whole period's step (485 W on a 220 W card without it).
 struct gpu_energy_pub { double t = 0.0; unsigned long long e_mj = 0; unsigned mw = 0; };
@@ -1350,7 +1350,7 @@ static void tok_window_note(double ms) {   // one decode call of one token took 
     }
 }
 
-// Fast GPU samples (user 2026-11-05: "the 13k call is too short for the samples, collect stats every 10 tokens but flush to file every 10 s"): every card's load, PCIe traffic both ways, power, clock and
+// Fast GPU samples: every card's load, PCIe traffic both ways, power, clock and
 // free VRAM from NVML (loaded at run time, nothing links to it) every --moe stats-fast-ms (default 100 ms, 0 = off), kept in memory and written as SMP lines of stats.log every 10 s with the time of
 // each sample. A 3 s prompt call so shows its own link traffic; the once-a-10-s GPU lines of run.py (nvidia-smi) stay as the overview. Cards are numbered as nvidia-smi does (g0, g1).
 #ifdef __linux__
@@ -1413,7 +1413,7 @@ void llama_moe_decision_fork(const char * name, const char * value, const char *
     // the server's phase changes (load, idle, prefill, decode) are events of stats.log, not decisions; through here because llama.h stays as it is
     if (strcmp(name, "phase") == 0) { llama_moe_stats_log_fork("PHA", value); return; }
     if (strcmp(name, "request") == 0) { void llama_xo_flush_fork(); llama_xo_flush_fork(); }   // the request's crossover records (llama-dsplit-fork.cpp), written only now
-    // start-up stages (user 2026-11-05: "measure and log all stages and delta times to stats.log as they are happening"): a span from the end of the previous stage to this one
+    // start-up stages: a span from the end of the previous stage to this one
     if (strcmp(name, "stage") == 0) {
         static std::mutex mu;
         static double last = 0.0;   // the first stage counts from the start of the process
@@ -1459,7 +1459,7 @@ void llama_moe_decision_fork(const char * name, const char * value, const char *
 // Start at min(2048, ceiling) (the ceiling is the pass size the compute buffer was reserved for); every call's tokens/s is kept per size;
 // the next call tries the untried neighbour (double first, then half, never below 512); a size is left for a neighbour only when that is
 // > 5% faster, so noise does not move it. Every 16 calls the neighbours are forgotten and tried again (the prompt mix may have changed).
-// The half (more passes) only with --moe ubadapt-more=1 (user rule 2026-10-22: no call runs more passes than fit; see the cache path below).
+// The half (more passes) only with --moe ubadapt-more=1 (no call runs more passes than fit; see the cache path below).
 uint32_t llama_moe_ubadapt_next_fork(uint32_t n_tokens, uint32_t ceil, int stages) {   // stages: the cards the micro-batch pipeline spans (1: none)
     const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("ubadapt"); return !e || atoi(e) != 0; });
     const bool more = llama_live_opt([]() -> bool { const char * e = moe_opt("ubadapt-more"); return e && atoi(e) != 0; });
@@ -1501,7 +1501,7 @@ uint32_t llama_moe_ubadapt_next_fork(uint32_t n_tokens, uint32_t ceil, int stage
 // > 5% faster. Every 16 calls of a bucket the neighbours are forgotten and tried again.
 // The trial of more passes runs only with --moe ubadapt-more=1; by default a call runs the planner's pass count. The trial ran the second call of a 12k
 // prompt (6080 tokens, the same power of two as the 7660-token first call) as 3 x 2048 instead of the planner's 2 x 3040: 3550 against 3990 prompt t/s
-// on that call (Qwen3.6-35B, 3 GiB free per card, warm start, 2026-10-22; b13600 had no trial). Every pass streams the experts again (user rule: no call
+// on that call (Qwen3.6-35B, 3 GiB free per card, warm start; b13600 had no trial). Every pass streams the experts again (no call
 // runs more passes than fit).
 struct ubc_t { std::map<uint32_t, double> tps; uint32_t p0 = 0, calls = 0; };
 static std::map<int, ubc_t> g_ubc;
@@ -1514,8 +1514,8 @@ uint32_t llama_moe_ubadapt_cache_fork(uint32_t n_tokens, uint32_t planned, uint3
     g_ubc_bucket = -1; g_ub_ceil = ceil;
     if (!on || planned < 512 || n_tokens < 1024) { return planned; }
     // ... unless the pass planner capped the call below its length: the pool cannot hold that one pass beside the KV (a 6080-token call run as one pass
-    // anyway did not fit on a 3 GiB card and the server retried it with halved batches 20 times, 2445 prompt t/s against 3950, 2026-10-22)
-    if (n_tokens <= ceil && planned + 31 >= n_tokens) {   // always ONE pass when the whole prompt fits under the ceiling: every expert uploads once (user rule; MiMo 12k prompt, one pass of 16384 = 3016 prompt t/s)
+    // anyway did not fit on a 3 GiB card and the server retried it with halved batches 20 times, 2445 prompt t/s against 3950)
+    if (n_tokens <= ceil && planned + 31 >= n_tokens) {   // always ONE pass when the whole prompt fits under the ceiling: every expert uploads once (MiMo 12k prompt, one pass of 16384 = 3016 prompt t/s)
         const uint32_t one = std::min<uint32_t>(ceil, (n_tokens + 31) / 32 * 32);
         char v[16], w[120]; snprintf(v, sizeof v, "%u", one);
         snprintf(w, sizeof w, "1 pass for %u tokens (this call fits the ceiling %u; planner: %u)", n_tokens, ceil, (n_tokens + planned - 1) / planned);
@@ -1524,7 +1524,7 @@ uint32_t llama_moe_ubadapt_cache_fork(uint32_t n_tokens, uint32_t planned, uint3
         g_ub_cur = one;   // what the finished call reports as its pass size
         return one;
     }
-    // the fewest passes the ceiling allows (user 2026-12-05: "less passes always": every pass streams the experts again). The pass planner's size model chose
+    // the fewest passes the ceiling allows (every pass streams the experts again). The pass planner's size model chose
     // more (Qwen4 128k: 4 passes of 11456 under a ceiling of 16384, 3 fit: DECISION pass_count WASTE); the ceiling carries the memory limits, so the pass is
     // the call split evenly into ceil(n / ceil) passes. --moe ubadapt-fewest=0: the planner's size as before
     const bool fewest = llama_live_opt([]() -> bool { const char * e = moe_opt("ubadapt-fewest"); return !e || atoi(e) != 0; });
@@ -1719,7 +1719,7 @@ const char * moe_opt(const char * key) {
 }
 
 // One reader, with the default in it. The graph builder, the cache and the dense split each froze their own copy at their first read, and the graph builder's
-// was taken before common.cpp wrote the default into the options: it built the staged dense split while the cache streamed (2026-11-14, GLM two-card, own state:
+// was taken before common.cpp wrote the default into the options: it built the staged dense split while the cache streamed (GLM two-card, own state:
 // every expert layer's card chain sat in the graph unread, a 58 GiB probe for a 7-8 GiB graph, prompt passes capped at 3776 tokens). With the default here, the
 // moment of the first read cannot change the answer; an explicit --moe staging=N is in the options from the argument parse on.
 bool moe_no_staging() {

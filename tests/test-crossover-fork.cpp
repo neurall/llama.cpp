@@ -1,6 +1,6 @@
 // The planner's crossover picks (fork/docs/planner-crossovers.md, fork/crosstest.py X2-X5) in closed loop, CPU only: a simulated server starts from a
 // cold state and runs requests; the engine's own pick code decides each one, the arm that ran learns as the engine learns, and the times are the
-// measured ones of real runs (sources by each case), with noise. The crossover audit of Qwen3.8 IQ4_XS (cold_split_first_tested, 2026-11-25) left
+// measured ones of real runs (sources by each case), with noise. The crossover audit of Qwen3.8 IQ4_XS (cold_split_first_tested) left
 // X2-X5 unverified: the planner never ran the other arm. Each check asks (a) after its trials the pick is within 5% of the faster arm, (b) the other
 // arm is tried, or, where by design it never is, every pick is the faster arm on the measured numbers, (c) no decision treats an untimed arm as known.
 // build: cmake --build <dir> --target test-crossover-fork;  run: ctest -R test-crossover-fork
@@ -40,12 +40,12 @@ struct x4_case {
 };
 
 static void x4_sims() {
-    // Qwen3.8 IQ4_XS on two 3090s. The plan's inputs from cold_split_first_tested-qni4.server.log (2026-11-25): upload 1.41 s, one card 2.32 +- 0.84 s
+    // Qwen3.8 IQ4_XS on two 3090s. The plan's inputs from cold_split_first_tested-qni4.server.log: upload 1.41 s, one card 2.32 +- 0.84 s
     // at 13782 tokens (the bench cap: 168.3 us a token, +-36%), moe-cache stream prior 23455 ms (1600 us a token over the upload), split prior 139.9 us
     // a token, ratio 0.83, fill 0.08 s owed; the split's passes 5.44 s cold, 5.01 s warm (rel_multissd4-qni4: 2750 t/s for the call). One card at
-    // 13782: 2113-2241 t/s cold, 2410-2460 warm (pv2_winmove_sync-pv2-qni4-on, poolv2_ff-pv2-qni4-on/off, one card alone, 2026-11-22).
-    // At 3536 (rel_multissd4-qni4-io, 2026-11-20): one card 2313 t/s, the split's pass 1991 t/s and its fill 0.12 s, streaming upload 1.40 s.
-    // Two Vulkan cards at 13782 (rel_tuners_take_turns-vk-qni4-i, 2026-11-18): request 1 ran one card (8.30 s a pass), request 2 the split on its
+    // 13782: 2113-2241 t/s cold, 2410-2460 warm (pv2_winmove_sync-pv2-qni4-on, poolv2_ff-pv2-qni4-on/off, one card alone).
+    // At 3536 (rel_multissd4-qni4-io): one card 2313 t/s, the split's pass 1991 t/s and its fill 0.12 s, streaming upload 1.40 s.
+    // Two Vulkan cards at 13782 (rel_tuners_take_turns-vk-qni4-i): request 1 ran one card (8.30 s a pass), request 2 the split on its
     // prior (one x 0.89 = 7.35 s, upload 1.43 s, fill 0.08 s), which took 10.49 s a pass (1314 t/s): from there.
     const x4_case cases[] = {
         { "Qwen3.8 IQ4_XS 13782 (the split 11-13% faster)", 13782, 1024, 1.41, 13782 / 2125.0, 13782 / 2440.0, 5.44, 5.01, 0.18, 168.3, 1600, 139.9, 0.83, 'S', 2.32, 1.93 },
@@ -127,7 +127,7 @@ static void x23_replays() {
     int runs[PP_PATHS];
     auto clear = [&] { for (int p = 0; p < PP_PATHS; ++p) { mu[p] = var[p] = 0.0; ok[p] = kn[p] = false; runs[p] = 0; } };
     auto arm = [&](int p, double m_ms, double sd_ms) { ok[p] = true; mu[p] = m_ms * 1e3; var[p] = sd_ms * sd_ms * 1e6; };
-    // Qwen3.8 IQ4_XS on two 3090s, the first prompt call (cold_split_first_tested-qni4.server.log, 2026-11-25): 13782 tokens, nothing ran yet (n=0 on
+    // Qwen3.8 IQ4_XS on two 3090s, the first prompt call (cold_split_first_tested-qni4.server.log): 13782 tokens, nothing ran yet (n=0 on
     // every path), R1's crossover 256 (max-batch 51, the chain's calculated 763 capped at 256). Logged: "picked stream, layer parallel", the reason
     // "lowest mean among the paths known here" - none was: the mix's 22639 ms was the lowest mean, but a trial only past PP_MIX_COLD.
     for (const bool sw : { false, true }) {
@@ -185,7 +185,7 @@ static void x23_sims() {
     bool cand[PP_PATHS] = {};
     for (const int p : { (int) PP_RING, (int) PP_MIX, (int) PP_CHAIN, (int) PP_DEC }) { cand[p] = true; }
     for (int i = 0; i <= 5; ++i) { cand[PP_K + i] = true; }
-    // Qwen3.8 IQ4_XS one card at 13782: 6.49 s cold, 5.65 s warm (pv2_winmove_sync-pv2-qni4-on and poolv2_ff, one card alone, 2026-11-22); the k arms
+    // Qwen3.8 IQ4_XS one card at 13782: 6.49 s cold, 5.65 s warm (pv2_winmove_sync-pv2-qni4-on and poolv2_ff, one card alone); the k arms
     // 14% slower (planner-crossovers.md, qni4 forced cells: stream -> k -14%, loses all six); the mix 2% faster at 16k (stream -> mix: wins 16k cold and
     // warm). At 3536: one card 2313 t/s (rel_multissd4-qni4-io). The mix 18% faster there (Qwen3.8 IQ3 1.5-4.5k: +18-47%, the engine's PP_MIX_COLD
     // rows) or 1.88x slower at 13782 (MiMo 12k: 495 against 933 t/s): the same model's times with another model's mix ratio, the two sides of X3.
@@ -277,7 +277,7 @@ static void x23_sims() {
 
 // X5: the dense split alone against the dense split with experts on the helper, the paired trial of dsplit_expert_trial_impl (its phases as there: 2 the
 // dense split alone, 1 a share on trial, 5 the pair's reference pass, 3 settled) with its own start and verdict (dsplit_xtrial_start, dsplit_xtrial_verdict).
-// Qwen3.8 IQ4_XS on two 3090s, 13782 tokens (cold_split_first_tested-qni4.server.log, 2026-11-25): the dense split alone 353.1 us/token, the helper idle
+// Qwen3.8 IQ4_XS on two 3090s, 13782 tokens (cold_split_first_tested-qni4.server.log): the dense split alone 353.1 us/token, the helper idle
 // 3065 ms of the 4866 ms pass, all experts would add 2563 ms, start 50% (its even share); the experts pass at 50% took 343.1 (2.8% faster), and the
 // request ended before the pair's reference pass: no verdict, X5 unverified. The grid's experts at 16k: 10% faster (planner-crossovers.md, SE +10%).
 // A pass's time over the helper's share f: linear to the even share, past it the helper is the long pole (GLM 3.0 12k: 16.9 s at 100% against 12.6 s
@@ -295,7 +295,7 @@ static void x5_sims() {
     {   // (d) the reference before the experts pass decides alone (dsplit_xtrial_ref_decides), from the logged inputs
         // GLM-5.3 12k on planner_splitidle2: one pass a call from 0 cells (corr 0), experts 782.0 against 982.7 us/token: judged without a reference pass
         check("X5 (d) GLM-5.3 12k one pass a call: the earlier reference decides", dsplit_xtrial_ref_decides(782.0, 982.7, 0.0, 0.006), 0.0);
-        // GLM 3.0 64k (2026-11-07): 1205 against a 1197 reference from an earlier context; a correction of 30 us/token could flip it: a reference pass is needed
+        // GLM 3.0 64k: 1205 against a 1197 reference from an earlier context; a correction of 30 us/token could flip it: a reference pass is needed
         check("X5 (d) a gap smaller than the context correction needs its own reference pass", !dsplit_xtrial_ref_decides(1205.0, 1197.0, 30.0, 0.006), 0.0);
         check("X5 (d) a gap larger than the correction decides", dsplit_xtrial_ref_decides(1173.0, 1415.0, -60.0, 0.006), 0.0);
         check("X5 (d) no measured reference never decides", !dsplit_xtrial_ref_decides(782.0, 0.0, 0.0, 0.006), 0.0);
@@ -415,9 +415,9 @@ int main() {
             if (std::fabs(dsplit_noise_of(z) - 10.0 / 1030.0) > 1e-12) { fprintf(stderr, "FAIL noise %.5f\n", dsplit_noise_of(z)); return 1; }
             printf("ok: dense-split noise from consecutive passes at one context (%.2f%%)\n", 100.0 * dsplit_noise_of(z));
         }
-        {   // the attention slope from the dense split's own passes (dsplit_att), on the logged passes of Qwen3.6 60k request 1 (planner_ppdi, 2026-12-15):
+        {   // the attention slope from the dense split's own passes (dsplit_att), on the logged passes of Qwen3.6 60k request 1 (planner_ppdi):
             // the dense split alone, 5 passes of 5728 tokens and one of 5664, at 4823 5044 4894 4466 4222 3601 t/s. The trial read 0 there, as in all 870
-            // pair verdicts of the logs of 2026-12-12..15.
+            // pair verdicts of the logs..15.
             dsplit_att a;
             const double tps[6] = { 4823, 5044, 4894, 4466, 4222, 3601 };
             const int64_t T[6] = { 5728, 5728, 5728, 5728, 5728, 5664 };
@@ -446,7 +446,7 @@ int main() {
             printf("ok: attention %.5f us per token and cell from the dense split's own passes; a 3%% faster experts pass a pass later is faster only against the aged reference\n", s);
         }
         {   // a layer-major step is no pass of the split planner (dsf_lm_step), on the logged Qwen-Next IQ4_XS 17.6k layer-major call (planner_guardpass,
-            // 2026-12-15): 48 layers, a group of one layer at a time, then the last group to the end (window hi -1, read as n). The whole model and its default
+            // 48 layers, a group of one layer at a time, then the last group to the end (window hi -1, read as n). The whole model and its default
             // window are a pass; every group, the last one, and a half of a layer (phase 1 attention, 2 FFN) over the whole model are steps
             const int n = 48, big = INT_MAX;
             if (dsf_lm_step(0, n, n, 0) || dsf_lm_step(0, big, big, 0)) { fprintf(stderr, "FAIL the whole model read as a layer-major step\n"); return 1; }

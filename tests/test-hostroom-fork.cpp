@@ -10,7 +10,7 @@ static int g_fail = 0;
 int main() {
     const double GiB = 1073741824.0;
     const auto gib = [&](double g) { return (size_t) (g * GiB); };
-    // W10 2026-11-26 (RTX 4060 8 GB, Inkling 2 Mini 14.7 GiB): 22.2 GiB RAM free, 21.8 GiB of commit left (25.5 of 47.3 in use, the page file unable to grow),
+    // the 8 GB laptop (RTX 4060 8 GB, Inkling 2 Mini 14.7 GiB): 22.2 GiB RAM free, 21.8 GiB of commit left (25.5 of 47.3 in use, the page file unable to grow),
     // 6.9 GiB of free VRAM. Free RAM alone pinned all 14.7 GiB (14.7 + the 4.4 GiB margin < 22.2) and left 6.3 GiB of commit for the 3.3 GiB KV arena, the
     // graphs and CUDA: "bad allocation" at the first decode. With the devices' commit taken off, the room no longer holds the whole model pinned.
     const size_t room = host_room_fork_calc(gib(22.2), gib(21.8), SIZE_MAX, gib(6.9));
@@ -25,14 +25,14 @@ int main() {
     CHECK(host_room_fork_calc(gib(22.2), gib(21.8), gib(10.0), gib(2.0)) == gib(8.0));
     // no device term and plenty of commit: free RAM rules (Linux readers never pass a commit)
     CHECK(host_room_fork_calc(gib(5.0), gib(40.0), SIZE_MAX) == gib(5.0));
-    // the budget beside a margin: the margin off the free RAM only. W10 without a page file 12-05: 13 GiB RAM free, 5 GiB commit left after our pins: the old
+    // the budget beside a margin: the margin off the free RAM only. the 8 GB laptop without a page file 12-05: 13 GiB RAM free, 5 GiB commit left after our pins: the old
     // rule (min - 4 GiB) gave 1 GiB, the pass budget's floor (passes of 1280, prompt 250 i/s); the commit keeps a 0.5 GiB reserve: 4.5 GiB
     CHECK(host_budget_calc(gib(13.0), gib(5.0), SIZE_MAX, gib(4.0), gib(0.5)) == gib(4.5));
     CHECK(std::min(gib(13.0), gib(5.0)) - gib(4.0) == gib(1.0));   // the old rule, for the record
     CHECK(host_budget_calc(gib(5.0), gib(40.0), SIZE_MAX, gib(4.0), gib(0.5)) == gib(1.0));   // RAM short: the margin binds
     CHECK(host_budget_calc(gib(3.0), gib(40.0), SIZE_MAX, gib(4.0), gib(0.5)) == 0);          // never below 0
     CHECK(host_budget_calc(gib(30.0), SIZE_MAX, SIZE_MAX, gib(4.0), gib(0.5)) == gib(26.0));  // no commit reading (Linux): RAM less margin
-    // the reading in MemAvailable terms: W10 12-05 after the pool fill, 13 GiB RAM free, 2.58 GiB commit left: old reading 2.58 (< floor 4: the pool gave back
+    // the reading in MemAvailable terms: the 8 GB laptop 12-05 after the pool fill, 13 GiB RAM free, 2.58 GiB commit left: old reading 2.58 (< floor 4: the pool gave back
     // 2.1 GiB); new 6.08, the floor leaves the pool; RAM short still binds; no commit reading: RAM
     CHECK(host_room_equiv_calc(gib(13.0), gib(2.58), SIZE_MAX) == gib(2.58) + HOST_COMMIT_MARGIN_BACK);
     CHECK(host_room_equiv_calc(gib(3.0), gib(20.0), SIZE_MAX) == gib(3.0));
@@ -40,7 +40,7 @@ int main() {
     // devices that take more than the commit left: no room, never a wrapped huge number
     CHECK(host_room_fork_calc(gib(22.2), gib(3.0), SIZE_MAX, gib(6.9)) == 0);
     CHECK(host_room_fork_calc(gib(22.2), gib(21.8), gib(1.0), gib(6.9)) == 0);
-    // the page file's growth: W10 after space came back (16 of 32 GiB, 112 GB free on N:): 16 GiB more commit, the whole model pinned again
+    // the page file's growth: the 8 GB laptop after space came back (16 of 32 GiB, 112 GB free on N:): 16 GiB more commit, the whole model pinned again
     CHECK(host_pagefile_growth_fork_calc(gib(16), gib(32), gib(112), gib(4)) == gib(16));
     CHECK(host_room_fork_calc(gib(22.1), gib(19.7) + gib(16), SIZE_MAX, gib(6.9)) == gib(22.1));
     // a full drive (124 KB free, the 18:15 crash): no growth, the commit left is all there is

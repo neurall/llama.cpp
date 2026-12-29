@@ -1,5 +1,5 @@
 #pragma once
-// fork (pool v2, user 2026-11-22: "make map sync cheap as our bell mech was"): the expert tables (expert -> pool offset) reach the card without a copy call.
+// fork (pool v2): the expert tables (expert -> pool offset) reach the card without a copy call.
 // The host keeps what it last sent per table and appends only the entries that changed to a ring in pinned, device-mapped memory; one small kernel on the
 // card's stream applies the ring up to the host's head and records how far it got (the tail lives in the same mapped page, so the host sees it without a
 // sync). A ring too full for the change list falls back to the whole-table copy the engine does today. Pure host logic here; the kernel is in ggml-cuda.
@@ -34,7 +34,7 @@ static inline bool mapsync_push(mapsync_ring & r, const std::vector<mapsync_entr
 }
 
 // the kernel's work on the CPU (the reference and the test): apply [tail, h) to the tables. h is the head when the kernel was QUEUED (a launch argument):
-// read when the kernel runs, a kernel queued before graph N applied graph N+1's entries too, whose experts were still uploading (GLM 3.5 NaN, 2026-11-22)
+// read when the kernel runs, a kernel queued before graph N applied graph N+1's entries too, whose experts were still uploading (GLM 3.5 NaN)
 static inline void mapsync_apply_ref(mapsync_ring & r, int32_t * const * tables, uint64_t h) {
     for (uint64_t i = *r.tail; i < h; ++i) { const mapsync_entry & m = r.e[i % r.cap]; tables[m.tbl][m.idx] = m.val; }
     __atomic_store_n(r.tail, h, __ATOMIC_RELEASE);

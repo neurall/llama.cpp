@@ -31,7 +31,7 @@ int main() {
         }
         check("mapsync: ring never overfull", head - tail <= CAP);
     }
-    // stream order (GLM 3.5 NaN, 2026-11-22): a kernel queued before graph N runs after the host already pushed graph N+1's entries; graph N must see
+    // stream order (GLM 3.5 NaN): a kernel queued before graph N runs after the host already pushed graph N+1's entries; graph N must see
     // the tables as they were when its kernel was queued, not N+1's (their experts may still be uploading)
     {
         std::vector<mapsync_entry> ring2(CAP); uint64_t h2 = 0, t2 = 0;

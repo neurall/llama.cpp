@@ -1474,7 +1474,7 @@ llama_kv_cache_dsv4::llama_kv_cache_dsv4(
     // cache: the completed blocks of the longest sequence (the raw cells of the batch being decoded are applied before its graph is built, so they count).
     // The raw window cache marks its cells itself; the compressor states are separate small buffers, not records of the pool.
     // The ratio goes with the count: a compressed cache has a row per `ratio` tokens over the whole context, so the pool grows it with the zone instead of laying it
-    // out at full size like a sliding-window ring (V4.1's ratio-2 cache: 1920 MiB on the x16 card at every context before 2026-10-26).
+    // out at full size like a sliding-window ring (V4.1's ratio-2 cache: 1920 MiB on the x16 card at every context before).
     // The base half's cells count too: a layer-major replay puts only the window's cells back to an earlier chunk (lm_pos_rows).
     for (const auto & [kv, ratio] : { std::make_pair(kv_csa.get(), csa_state->get_ratio()),
                                       std::make_pair(kv_hca.get(), hca_state->get_ratio()),
@@ -1671,7 +1671,7 @@ bool llama_kv_cache_dsv4::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1
         }
 
         // fork: a pass the pool refused (llama_context::decode): its graph never ran, so no state moved on, only the positions did; the raw cells of the pass go
-        // back and so do the compressed caches' cells past what the sequence held before it, no snapshot needed (DeepSeek 64k, 2026-11-08: the rollback of
+        // back and so do the compressed caches' cells past what the sequence held before it, no snapshot needed (DeepSeek 64k: the rollback of
         // 16384 tokens was above rs_max, the call failed with HTTP 500 instead of running in smaller passes)
         extern bool llama_memory_recurrent_no_compute_get_fork();
         if (llama_memory_recurrent_no_compute_get_fork()) {

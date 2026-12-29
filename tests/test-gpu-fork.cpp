@@ -178,7 +178,7 @@ static void test_memory_plan() {
 
 static void test_offload_pick() {
     printf("Testing the offload card's pick (the fastest link among the fastest computing):\n");
-    // two like cards on equal links (PC1, 2026-11-25): the short batch of the card probed first ran before its clocks rose, its sustained rate is the other's
+    // two like cards on equal links (the two-card machine): the short batch of the card probed first ran before its clocks rose, its sustained rate is the other's
     std::vector<llama_gpu_probe_fork_result> like = { card("CUDA0", 26.6, 8.80116e12), card("CUDA1", 26.7, 1.2682e13) };
     like[0].compute_sust = 1.31426e13; like[1].compute_sust = 1.32457e13; like[1].index = 1;
     size_t k = llama_offload_pick_fork({ 26.6, 26.7 }, like);

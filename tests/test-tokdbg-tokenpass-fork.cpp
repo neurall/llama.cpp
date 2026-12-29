@@ -1,5 +1,5 @@
 // fork: the token debugger on a waiting thread (src/llama-moestate-fork.cpp): the options of a request that also asks for a token pass hold for that pass.
-// They were set behind it until 2026-12-26: a sweep with one request a value measured each value one late. No GPU.
+// They were set behind it earlier: a sweep with one request a value measured each value one late. No GPU.
 #include "llama.h"   // needs the library: the commit gate builds only the tests that need headers alone
 
 #include <chrono>

@@ -1,7 +1,6 @@
 #pragma once
 // fork: the MoE placement (common.cpp, common_moe_cache_auto_impl): the expert cache with its VRAM pool, or the stock placement. test: tests/test-estimate-fork.cpp "moe place"
-//
-// Owner 2026-11-26 ("static ctx is nonsense"): the pool and the expert cache run always, also when the model fits the VRAM: the context grows in the pool,
+// Owner ("static ctx is nonsense"): the pool and the expert cache run always, also when the model fits the VRAM: the context grows in the pool,
 // the prompt and decode share the VRAM, a draft's weights sit in the pool. Until then a model that fit the free VRAM (plus 1 GiB a card) or stayed within
 // 1.25x of it ran stock with a static context (release b16903: Inkling 2 Mini and Qwen3.6 "fits VRAM (stock)", the draft's weights outside the pool).
 // Stock stays only where the cache cannot run: no GPU, GPU memory shared with RAM (the cache would copy RAM to RAM), --moe off, a model with no layer the
@@ -22,7 +21,7 @@ struct moe_place { bool cache; std::string why; };
 // mode: --moe mode= ("stock" = --moe off, "cache" = --moe on, else automatic); cacheable: some layer has expert tensors the cache holds (moe_cache_holds_tensor);
 // cache_need: bytes the cache needs before its first slot (non-expert weights, KV, compute buffers); vram_free: free VRAM over the GPUs in use
 // fits: the model plus 1 GiB a card fits the free VRAM. A model with no layer the cache holds runs stock only then: past the VRAM the stock placement had no layer
-// on the GPU and refused to start (Inkling 2 Mini on an 8 GB 4060, release rel_dense_q6, 2026-11-29), where the cache path ran 448 i/s 24.7 o/s (rel_fix_8gb2_w10)
+// on the GPU and refused to start (Inkling 2 Mini on an 8 GB 4060, release rel_dense_q6), where the cache path ran 448 i/s 24.7 o/s (rel_fix_8gb2_w10)
 static inline moe_place moe_place_pick(int n_gpu, bool shared_ram, const std::string & mode, bool cacheable, double cache_need, double vram_free, bool fits = true) {
     const double GiB = 1073741824.0;
     char b[200];
@@ -54,24 +53,24 @@ static inline std::string dense_movable_pattern(int n_layer, int n_gpu_layers, b
     return p + ")\\.";
 }
 // --moe dense-layers=stay (default): no layer comes and goes. A model that is whole on the cards keeps the fit it had while layers moved: none moved there, so its layout is
-// the one of the rows of 2026-12-23. A model that is not whole is fitted again as one with fixed layers: at the pass its calls run with, the draft counted. The fit for
-// moving layers leaves room for a pass of 512 and none for the draft (Glimmer 30B, simulated 8 GB, 2026-12-23, fixed layers: 22 layers and 995 i/s at a pass of 2048, 24 and
+// the one of the rows. A model that is not whole is fitted again as one with fixed layers: at the pass its calls run with, the draft counted. The fit for
+// moving layers leaves room for a pass of 512 and none for the draft (Glimmer 30B, simulated 8 GB, fixed layers: 22 layers and 995 i/s at a pass of 2048, 24 and
 // 703 at 512). n_gpu_layers: the first fit's result (-1: it changed nothing, n_layer + 1: every layer and the output)
 static inline bool dense_stay_refit(bool stay, int n_layer, int n_gpu_layers) { return stay && n_layer > 0 && n_gpu_layers >= 0 && n_gpu_layers <= n_layer; }
 // The pass of a model that is not whole on the cards and keeps its layers where the fit puts them (dense_stay_refit): the layer fit's own 512 tokens, so an answer has
 // every layer on the card that the last release without a pool had there. The pool's larger pass cost layers, and every answer token paid for them. 3k prompt on a
-// simulated 8 GB card, 2026-12-24, draft and copying off, layers on the card and ms a token at a pass of 2048 against the last release at 512: Qwen3.8 27B 26 and 105
+// simulated 8 GB card, draft and copying off, layers on the card and ms a token at a pass of 2048 against the last release at 512: Qwen3.8 27B 26 and 105
 // against 29 and 96, Glimmer 30B 22 and 93 against 24 and 87, Gemma 4 31B 16 and 158 against 19 and 143. --prefer input keeps the pool's pass (prompts 38-64% faster there)
 static inline uint32_t dense_stay_ubatch(uint32_t pool_ubatch, bool prefer_in, bool prefer_out) {
     return prefer_in && !prefer_out ? pool_ubatch : std::min<uint32_t>(pool_ubatch, 512);
 }
 // No --moe dense-layers given: a model that is not whole on the cards keeps the fit for layers that move, and the weights of its card layers are entries of the cache
-// (--moe dense-layers=entries): they leave for a prompt's larger pass and come back for the answer. Qwen3.8 27B, simulated 8 GB, no draft, 2026-12-24: 1210 i/s and 9.1 o/s
+// (--moe dense-layers=entries): they leave for a prompt's larger pass and come back for the answer. Qwen3.8 27B, simulated 8 GB, no draft: 1210 i/s and 9.1 o/s
 // against 1106 and 8.5 with fixed layers. A model that is whole on the cards stays as it is: nothing would move (42.2 o/s both ways) and its pool does not take the whole
 // card. Off the card a weight waits in pinned RAM, beside the layers the CPU computes: without room for all of them there (copy_b and a tenth more) the layers stay fixed. ram_b 0: not known,
 // taken as enough. A fit that leaves the card only the output (n_gpu_layers 1) or nothing has no weight to move
 // kv_short: the model is whole on the cards, but the KV of its longest context does not fit beside it in q4_0 (dense_kv_short): its layers must be able to leave before the KV
-// goes to RAM (user 2026-12-26). They stay on the card until a request asks for that
+// goes to RAM. They stay on the card until a request asks for that
 static inline bool dense_entries_auto(bool opt_given, int n_layer, int n_gpu_layers, size_t copy_b, size_t ram_b, bool kv_short = false) {
     const bool whole = n_layer > 0 && dense_card_layers(n_layer, n_gpu_layers) == n_layer + 1;
     return !opt_given && (whole ? kv_short : n_gpu_layers > 1 && dense_stay_refit(true, n_layer, n_gpu_layers)) && !(ram_b > 0 && ram_b < copy_b + copy_b / 10);
@@ -88,7 +87,7 @@ static inline bool dense_kv_short(const std::vector<dense_kv_card> & cards, uint
 // for a prompt (layer moving, as dense_entries_auto decides it for a model without experts: the spill itself says the model is not whole on the card, and a weight
 // must be there to move). k: the first layers that keep their dense weights on the card for good, k_fit: those whose dense weights fit beside the KV, the buffers and
 // the stream ring's least (moe_spill_from with that room; a prompt holds a whole layer of experts there instead). 0: none moves. No RAM is asked for: a weight's place
-// in RAM is its own host buffer, on the card or not. GLM 5.3 Flash, DeepSeek V4 Flash and ERNIE 5.5 on a simulated 8 GB card, 2026-12-25: answers 66, 135 and 28 %
+// in RAM is its own host buffer, on the card or not. GLM 5.3 Flash, DeepSeek V4 Flash and ERNIE 5.5 on a simulated 8 GB card: answers 66, 135 and 28 %
 // faster with the first layers' dense weights on the card for good, prompts 30, 39 and 3 % slower: moving takes the first without the second
 static inline int expert_entries_auto(bool opt_off, int k, int k_fit) { return !opt_off && k_fit > k ? k_fit : 0; }
 // Why a dense model's layers do not move although it is not whole on the cards (dense_entries_auto refused): said as a warning, a silent stay cost Glimmer 30B on 8 GB
@@ -98,9 +97,9 @@ static inline const char * dense_entries_refused(bool opt_given, int n_layer, in
     return "too little free RAM for the whole model";
 }
 
-// A model without experts in the pool (user 2026-12-23: "drop arena use pool as any other moe model"): the KV, the graphs and a draft live in it as for an expert
+// A model without experts in the pool: the KV, the graphs and a draft live in it as for an expert
 // model, no expert ever asks for room. --fork off: pure stock, no pool ("keep dense pure stock if -fork off"). opt: --moe dense-pool=0|1, null = default: on,
-// for a model that fits the card too (user 2026-12-23: "make pool default for those fitting card too as speed same and dynamic ctx is worth it for long ctx"): the KV grows in place and
+// for a model that fits the card too: the KV grows in place and
 // goes to q8_0 / q4_0 before anything is refused. Speed where it fits (Glimmer, 24 GB): 1366 i/s 43.6 o/s, without 1345 / 44.6; where it does not (Qwen3.8 27B, 8 GB) its
 // layers leave for the prompt: 1097 i/s, without 669, the same o/s. Off for embeddings and for several slots with a KV each (one_store: one slot, or --kv-unified):
 // the growing KV is one store, whoever its cells belong to
@@ -108,7 +107,7 @@ static inline bool dense_pool_on(bool fork_off, int n_gpu, const char * opt, boo
     return !fork_off && n_gpu > 0 && (opt ? atoi(opt) != 0 : one_store && !embd);
 }
 // Its largest prompt pass. The layer fit keeps the pass's graph free on the card, so a larger pass costs layers in RAM, which every answer token pays.
-// Glimmer 30B, 12.7k prompt, simulated 8 GB (2026-12-23), pass: layers on the card, i/s, o/s: 512: 24, 703, 10.0; 1024: 23, 870, 10.1; 2048: 22, 995, 9.6;
+// Glimmer 30B, 12.7k prompt, simulated 8 GB, pass: layers on the card, i/s, o/s: 512: 24, 703, 10.0; 1024: 23, 870, 10.1; 2048: 22, 995, 9.6;
 // 4096: 1020, 8.5. A 24 GB card that holds the model: 1334, 1327, 1352, 1366 i/s, one pass of 12.7k 1276 (a sliding-window layer compares each token with
 // window + pass). --prefer input|output moves one step to the larger or the smaller pass.
 // shortcut: measured on one model and one card, price it from the link and the card's rate when another model wants a different size
@@ -117,17 +116,17 @@ static inline uint32_t dense_pool_ubatch(uint32_t n_ctx, bool prefer_in, bool pr
     return std::max<uint32_t>(512, std::min(n, n_ctx));
 }
 
-// A dense model on two cards: whole layers per card, or every matrix halved over both (-sm tensor) (user 2026-12-25: "can you call and use halved matrices on demand
-// without switch"). Layers: a prompt's passes overlap on the cards, an answer's token goes through one card after the other. Halves: both cards compute every token
+// A dense model on two cards: whole layers per card, or every matrix halved over both (-sm tensor).
+// Layers: a prompt's passes overlap on the cards, an answer's token goes through one card after the other. Halves: both cards compute every token
 // and merge twice a layer, so an answer gains and a prompt pays for the merges. Priced from one layer of the model timed at this start (llama_gpu_probe_halves_fork):
 // us for each pass length toks[i], toks[0] = 1 (an answer's token), whole on card a, whole on card b, halved. The request of n_p prompt and n_g answer tokens:
 //   layers  half of the layers on each card, n_p / p passes of the slower card and one more of the faster (the start and the end of the overlap), then the sum of both
 //   halves  n_p / p passes over all layers, then the halved token
-// each at its best pass length. The faster way wins; a gain under 3 % keeps the layers (user: two cards' ways that differ by less count as equal).
-// Two RTX 3090, 1024-token answers, 2026-12-25 (i/s, o/s; layers -> halves): Gemma 4 31B 1757.7, 34.05 -> 1489.6, 48.53; Glimmer 1.5 30B 2463.1, 47.7 -> 1804.3, 65.61
+// each at its best pass length. The faster way wins; a gain under 3 % keeps the layers (two cards' ways that differ by less count as equal).
+// Two RTX 3090, 1024-token answers (i/s, o/s; layers -> halves): Gemma 4 31B 1757.7, 34.05 -> 1489.6, 48.53; Glimmer 1.5 30B 2463.1, 47.7 -> 1804.3, 65.61
 struct halves_in  { int n_layer = 0; std::vector<int> toks; std::vector<double> a, b, half; };
 struct halves_est { bool halve = false; int pass = 0; double layers_ms = 0, halves_ms = 0; };   // pass: the halves' best pass length
-// The same for any number of cards and any parts (user 2026-12-25: "nowhere in design assume 2 equal 3090", "dont asume 2 gpus either"): card[j][i] us of a layer
+// The same for any number of cards and any parts: card[j][i] us of a layer
 // whole on card j at toks[i], cut[i] with every matrix cut over the cards by the shares the probe ran with. Layers: as many a card as its speed asks for, as the
 // load places them (src/llama-pipe-fork.h, llama_pipe_layers), so every card takes as long for a pass. shortcut: without the limit of a card's memory
 // placed: the layers each card holds in the start that cuts them for the answer, as its dry run placed them (a card's memory may hold fewer than its speed asks for); empty: by speed
@@ -145,7 +144,7 @@ static inline double cut_read_bytes(double bytes, double experts, uint32_t used,
     return count > 0 && used > 0 && used < count ? bytes - experts * (1.0 - (double) used / count) : bytes;
 }
 // The one card a model runs on whose requests are a single pass (a sentence spoken, a recording written down): the passes of several cards overlap only when one follows another, so a
-// second card adds the hand-over of every pass and token and wins nothing (Qwen3-ASR 0.21 s a request on one card, 0.29 on two; Cohere 0.42 and 0.56; 2026-12-28). The fastest card that
+// second card adds the hand-over of every pass and token and wins nothing (Qwen3-ASR 0.21 s a request on one card, 0.29 on two; Cohere 0.42 and 0.56). The fastest card that
 // holds the weights; of cards within 3 % the first. -1: none holds them, or there is no choice. rate: 0 where nothing was measured
 static inline int one_pass_card(double need_b, const std::vector<double> & free_b, const std::vector<double> & rate) {
     if (free_b.size() < 2 || rate.size() != free_b.size() || !(need_b > 0.0)) { return -1; }
@@ -262,7 +261,7 @@ static inline std::vector<double> cut_room_caps(const cut_room & r, uint32_t ctx
 }
 // The context a start gets with the matrices split over the cards. Its KV is not in the pool yet, so it follows the rule of every model without the pool: it starts at
 // the expected request (prompt + answer + 1, in whole steps of 256 tokens, at least `least`) and a longer request makes it grow (llama_kv_grow): nothing is held for a
-// length nobody asked for. Never above `fit`, what the cards hold. grow false (--moe ctx-grow=0): all the cards hold, fixed, as until 2026-12-25
+// length nobody asked for. Never above `fit`, what the cards hold. grow false (--moe ctx-grow=0): all the cards hold, fixed, as earlier
 static inline uint32_t cut_start_ctx(double n_req, uint32_t least, uint32_t fit, bool grow) {
     if (!grow) { return fit; }
     const uint64_t want = ((uint64_t) std::max(0.0, n_req) + 1 + 255) / 256 * 256;
@@ -386,7 +385,7 @@ static inline moe_cards_est moe_cards_estimate(const moe_cards_in & in, double n
     return { gap >= 0 || (in.p1 <= 0 && f > 1), gap, f, b };   // a slower card loses whatever one card's time is
 }
 
-// Dense spill (user 2026-12-05: Ergo on W10's 8 GB 4060 fell to stock and stock held no layer; "fix it", "look what we did k31"): when the non-expert weights
+// Dense spill (Ergo on the 8 GB laptop's 8 GB 4060 fell to stock and stock held no layer; "fix it", "look what we did k31"): when the non-expert weights
 // do not fit the free VRAM, the dense weights of the LAST layers stay in host memory (dense-host, dense-stream step 1) and the cache runs: prompt passes take
 // those layers' dense part to the card with the pass's own uploads, decode runs it on the CPU. The first layers keep theirs on the card as long as the room
 // beside the fixed part (KV, compute buffers) and the expert pool's least (one layer's experts) holds. Returns the first spilled layer; n: none spilled.

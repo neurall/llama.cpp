@@ -74,7 +74,7 @@ static void test_fa_sparse_min(ggml_context * ctx) {
 
     ggml_flash_attn_ext_set_sparse_min(out, 2048);
 
-    // upstream's accessors read what they read before (slot 5: the indexed bias flag, the gate's slot until 2026-11-26)
+    // upstream's accessors read what they read before (slot 5: the indexed bias flag, the gate's slot earlier)
     CHECK(ggml_flash_attn_ext_has_indexed_bias(out) == bias0);
     CHECK(!ggml_flash_attn_ext_has_indexed_bias(out));
     CHECK(ggml_prec_get_acc(out) == prec0);
@@ -150,7 +150,7 @@ static void test_mmid(ggml_context * ctx) {
         memcpy(before, t->op_params, sizeof(before));
         const enum ggml_prec acc0 = ggml_prec_get_acc(t), src0 = ggml_prec_get_src(t, 1);
         s.set(t);
-        // upstream's accessors: the accumulation precision (slot 0, the cache's absent value until 2026-11-26) and the src1 precision (slot 3,
+        // upstream's accessors: the accumulation precision (slot 0, the cache's absent value earlier) and the src1 precision (slot 3,
         // the expert range until the move to 8 and 9)
         if (ggml_prec_get_acc(t) != acc0 || ggml_prec_get_src(t, 1) != src0) { fprintf(stderr, "  %s\n", s.name); }
         CHECK(ggml_prec_get_acc(t) == acc0 && ggml_prec_get_src(t, 1) == src0);
@@ -164,7 +164,7 @@ static void test_mmid(ggml_context * ctx) {
     }
 
     // every flag at once on one matmul, then the MUL_MAT slice of it (ggml_cuda_mul_mat_id: the tensor copied, op MUL_MAT): on a MUL_MAT slot 1
-    // is upstream's hint (GGML_HINT_SRC0_IS_HADAMARD == 1 ran the FWHT with no src[0]: segfault, 2026-11-24, when the flag sat there); the slice keeps
+    // is upstream's hint (GGML_HINT_SRC0_IS_HADAMARD == 1 ran the FWHT with no src[0]: segfault, when the flag sat there); the slice keeps
     // the precision and none of the fork's slots
     ggml_tensor * t = ggml_mul_mat_id(ctx, as, b, ids);
     for (const setter & s : setters) { s.set(t); }

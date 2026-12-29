@@ -1,11 +1,11 @@
-// Crossover tests of the prompt planner (user 2026-12-14: "crossover unittests with synthetic inputs, part of the unit tests, calling the real planner and real
-// estimators"). Synthetic machines and models go through the real metrics builder (pp_metrics_for), every path is priced by the real estimators
+// Crossover tests of the prompt planner.
+// Synthetic machines and models go through the real metrics builder (pp_metrics_for), every path is priced by the real estimators
 // (llama-estimate-fork.h), and the engine's own decision function (pp_decide, the one llama_moe_cache_pp_decide_fork runs) picks. Per profile the call size
 // doubles from 16 to 64k tokens; printed: each path's time, the estimators' best, the planner's pick, and where each changes (the crossovers).
 // Checked:
 //  - warm (every path known at this size, no spread): the pick is the estimators' best at every size, so the planner's crossovers are the estimators' own;
 //    the only rules allowed to differ are named in allowed() below;
-//  - the pinned cases of the no-fetch override and the pipeline (Qwen3.6 12k drop, 2026-12-07 / 12-14).
+//  - the pinned cases of the no-fetch override and the pipeline (Qwen3.6 12k drop / 12-14).
 // Cold picks (nothing known) are printed with their regret against the estimators' best: the R1 rules decide there.
 #include "../src/llama-estimate-fork.h"
 
@@ -123,15 +123,15 @@ static void sweep(const profile & pf) {
 }
 
 int main() {
-    // PC1-like: two 3090s (links 26 and 6.4 GB/s), 101 GB pinned RAM, SSD 6 GB/s, CPU 40 GB/s over expert weights
+    // the two-card machine-like: two 3090s (links 26 and 6.4 GB/s), 101 GB pinned RAM, SSD 6 GB/s, CPU 40 GB/s over expert weights
     auto pc1 = [](double v0, double v1, double comp) {
         pp_machine h; h.ssd_gbs = 6.0; h.cpu_gbs = 40.0; h.ram_gb = 101.0; h.link_gbs = { 26.0, 6.4 }; h.vram_gb = { v0, v1 }; h.comp_us_tok = { comp, comp };
         h.router_wait_us_layer = 300.0; return h;
     };
     std::vector<profile> pfs;
-    { profile p{ "Kimi K3.1-like, PC1 two cards (most experts in RAM and on the SSD)", pc1(18, 18, 6000), {} };
+    { profile p{ "Kimi K3.1-like, two-card box two cards (most experts in RAM and on the SSD)", pc1(18, 18, 6000), {} };
       p.md.layers = 61; p.md.experts = 384; p.md.used = 8; p.md.expert_bytes = 22e6; p.md.heat_skew = 0.6; pfs.push_back(p); }
-    { profile p{ "Qwen3.6-like, PC1 two cards (every expert resident)", pc1(18, 18, 120), {} };
+    { profile p{ "Qwen3.6-like, two-card box two cards (every expert resident)", pc1(18, 18, 120), {} };
       p.md.layers = 40; p.md.experts = 256; p.md.used = 8; p.md.expert_bytes = 1.6e6; pfs.push_back(p); }
     { profile p{ "DeepSeek-like, one 8 GB laptop card (link 12 GB/s, 28 GB RAM, SSD 3 GB/s)", {}, {} };
       p.hw.ssd_gbs = 3.0; p.hw.cpu_gbs = 30.0; p.hw.ram_gb = 28.0; p.hw.link_gbs = { 12.0 }; p.hw.vram_gb = { 6.0 }; p.hw.comp_us_tok = { 4000 }; p.hw.router_wait_us_layer = 300.0;
@@ -142,7 +142,7 @@ int main() {
     for (const auto & p : pfs) { sweep(p); }
 
     // pinned: every expert resident on two cards. The pipeline leaves only layer parallel, the no-fetch override must keep it (Qwen3.6 12k drop: the override
-    // forced the prompt chain over the pipeline's layer parallel, 8918 -> 7980 i/s, 2026-12-14)
+    // forced the prompt chain over the pipeline's layer parallel, 8918 -> 7980 i/s)
     {
         call c; build(c, pfs[1], 12288);
         pp_decide_in in = c.in;
@@ -156,7 +156,7 @@ int main() {
     {
         const char * why = "";
         check("pool-v2 takes the prompt chain to the stream", pp_after_overrides(PP_CHAIN, true, false, true, &why) == PP_RING);
-        // Qwen4 16k 2026-12-15: a chain call with every expert on its card built no chain graph; its pass is the chain's, never the stream's
+        // Qwen4 16k: a chain call with every expert on its card built no chain graph; its pass is the chain's, never the stream's
         check("chain call with nothing to fetch teaches the chain", pp_ran_path(PP_RING, false, PP_CHAIN) == PP_CHAIN);
         check("decode chain call with nothing to fetch teaches the decode chain", pp_ran_path(PP_RING, false, PP_DEC) == PP_DEC);
         check("a stream call stays the stream", pp_ran_path(PP_RING, false, PP_RING) == PP_RING);
@@ -242,14 +242,14 @@ int main() {
         const bool vok[3] = { true, true, true };
         check("split took: the measured faster variant is picked", split_variant_pick(r, vok, 3) == 2 || split_variant_pick(r, vok, 3) == 1);
         check("split took: another size is its own row", t.at(4000)[1] == 0.0);
-        // the logged calls of one size class (Hy4 12k rotation, planner_guardpass, 2026-12-15): the stream under the split at 300 tokens in 2.0 s, layer
+        // the logged calls of one size class (Hy4 12k rotation, planner_guardpass): the stream under the split at 300 tokens in 2.0 s, layer
         // parallel at 467 tokens in 2.7 s. Per pass the stream won by its smaller call; per token layer parallel is the faster (5.8 against 6.7 ms)
         pp_split_took h;
         h.put(300, 0, 2.0e6); h.put(467, 2, 2.7e6);
         const bool hok[3] = { true, false, true };
         check("split took: one size class, the variant faster per token wins over the smaller call", split_variant_pick(h.at(471), hok, 3) == 2);
     }
-    {   // the measured-time lookup round trip (pp_took_interp), on the logged Hy4 12k chain calls (planner_guardpass, 2026-12-15): 300 tokens in 2.0 s,
+    {   // the measured-time lookup round trip (pp_took_interp), on the logged Hy4 12k chain calls (planner_guardpass): 300 tokens in 2.0 s,
         // 1061 tokens in 5.368 s. A measured point returns its own time, between two points the line, past the last the line through the last two,
         // below the first point in proportion (it returned that point's whole time: 2.0 s for a 260-token call)
         pp_took_pt pts[32];
@@ -265,7 +265,7 @@ int main() {
         check("took: no point gives 0", pp_took_interp(none, 32, 450.0) == 0.0);
     }
     {   // the compute floor (pp_compute_floor) from the logged Qwen-Next IQ4_XS 12k passes before the second 303-token call (planner_guardpass, prompt path
-        // rotation, 2026-12-15; us a token, one pass a call). The old floor (the blend after three 157-token calls, 5766.8 us a token) said 1747 ms for 303
+        // rotation; us a token, one pass a call). The old floor (the blend after three 157-token calls, 5766.8 us a token) said 1747 ms for 303
         // tokens, above the measured mix (1250), layer parallel (1286), decode chain (1447) and prompt chain (1497) at that size: five arms tied at the floor.
         const double S[][2] = { {67,8398.4},{67,7843.3},{67,7817.8},{157,5841.6},{157,5504.0},{157,5285.9},{303,4685.8},{303,4479.6},{303,4449.5},{303,4504.6},
                                 {303,4552.8},{471,3456.9},{471,3422.8},{471,3432.4},{469,3391.6},{1135,2661.9},{1135,2678.1},{1135,2658.2},{2496,2289.1},
@@ -280,7 +280,7 @@ int main() {
         bool lower = true;
         for (const auto & x : S) { if (pp_compute_floor(fl, 32, x[0]) > x[0] * x[1] * (1.0 + 1e-12)) { lower = false; } }
         check("compute floor: no measured pass below it", lower);
-        // a long call past every measured size: the largest pass's time at least, never 0 (GLM 4475 tokens, 2026-11-10: a chain extrapolated to -494 s)
+        // a long call past every measured size: the largest pass's time at least, never 0 (GLM 4475 tokens: a chain extrapolated to -494 s)
         check("compute floor: past the measured sizes no less than the longest pass", pp_compute_floor(fl, 32, 4475.0) >= 2496.0 * 2287.6);
         pp_took_pt empty[32];
         check("compute floor: nothing measured gives 0", pp_compute_floor(empty, 32, 303.0) == 0.0);
@@ -302,7 +302,7 @@ int main() {
         mu[PP_RING] = -1.0;
         check("tie: a lower stream mean still wins", pp_pick(mu, var, ok, known, tonly, 1.0, nullptr).best_mu == PP_RING);
     }
-    {   // Hy4 470 tokens (planner_guardpass, 2026-12-15): measured here layer parallel 2536 ms, mix 2562, stream 2744; the dense split's own passes of this size
+    {   // Hy4 470 tokens (planner_guardpass): measured here layer parallel 2536 ms, mix 2562, stream 2744; the dense split's own passes of this size
         // ran fastest with the stream variant. The call's one-card side is layer parallel, the split's variant the stream.
         double mu[PP_PATHS] = {}, var[PP_PATHS] = {};
         bool ok[PP_PATHS] = {}, known[PP_PATHS] = {}, tonly[PP_PATHS] = {};
@@ -325,7 +325,7 @@ int main() {
         check("rotation: 9 big calls get 9 different options", seen == "planner stream chain dec mix lp k1 k2 k4 ");
         check("rotation: a 4-token call takes no slot", !pp_rot_takes_call(4) && pp_rot_takes_call(8));
     }
-    {   // a forced chain the pass refused (decided again: the stream) streams into the blocks (W10 Qwen3.8 crash on plain whole-tensor inputs)
+    {   // a forced chain the pass refused (decided again: the stream) streams into the blocks (the 8 GB laptop Qwen3.8 crash on plain whole-tensor inputs)
         check("refused forced chain, staging=0: streams", pp_call_streams_into_blocks("chain", true, false, false));
         check("forced chain that runs: does not stream", !pp_call_streams_into_blocks("chain", true, true, false));
         check("refused forced decode chain, staging=0: streams", pp_call_streams_into_blocks("dec", true, false, false));

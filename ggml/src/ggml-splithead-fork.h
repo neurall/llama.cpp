@@ -1,7 +1,7 @@
 #pragma once
 // fork: a split's identity must not depend on where a backend's graph_optimize put its nodes. The scheduler and the cstream hook named a split by its first
 // node; a CUDA reorder moved another node in front, the hook found no marker, queued no wait for the layer's expert uploads, and the matmul read blocks still
-// being uploaded (NaN logits, Qwen3.8 at 8 GB, release b18685, 2026-12-17). Test: tests/test-splithead-fork.cpp.
+// being uploaded (NaN logits, Qwen3.8 at 8 GB, release b18685). Test: tests/test-splithead-fork.cpp.
 #include "ggml.h"
 
 #include <cstring>

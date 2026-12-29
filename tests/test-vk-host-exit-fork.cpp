@@ -1,15 +1,12 @@
 // A pinned host buffer that is still allocated when the process exits. The engine keeps some for the life of the process (cstream's id slots
 // g_cs_pio.buf, the table snapshots mc->cs_snap_buf), and CUDA leaves such memory to the end of the process. Vulkan freed what was left in the
 // static destructor of its instance (vk_instance_t::host_allocations), when the driver had already torn itself down: every Vulkan llama-server and
-// llama-perplexity that streamed a prompt died with SIGSEGV on its way out (kernel log "segfault at ...3f650 ... error 14", 2026-11-17).
-//
+// llama-perplexity that streamed a prompt died with SIGSEGV on its way out (kernel log "segfault at ...3f650 ... error 14").
 // The driver's own exit handler unloads its core library (libnvidia-eglcore, loaded once the card has run work) before that destructor runs, and
 // freeing the buffer then jumped into the unloaded code (gdb: the driver's dlclose calls from __run_exit_handlers, then SIGSEGV in
 // vk_buffer_struct::~vk_buffer_struct called from vk_instance_t::~vk_instance_t).
-//
 // The test runs an add on the first Vulkan card and copies its result into a pinned buffer (as cstream's ids come back), frees the backend and the
 // card's buffer (as a context does), keeps the pinned buffer and returns 0: a crash at exit fails it (ctest sees the signal).
-//
 // build: cmake --build <dir> --target test-vk-host-exit-fork;  run: test-vk-host-exit-fork (skipped without a Vulkan card)
 #include "ggml.h"
 #include "ggml-alloc.h"

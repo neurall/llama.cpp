@@ -1,5 +1,5 @@
 #pragma once
-// The ordered fetch list of the layers ahead, from one layer's predictor logits (user 2026-11-11: at layer L the routers of L+1..L+n read L's
+// The ordered fetch list of the layers ahead, from one layer's predictor logits (at layer L the routers of L+1..L+n read L's
 // activation; fetch in the order "L+1 picks, L+1 oversampled, L+2 picks, L+2 oversampled, ..."; only the mispredicted picks wait for the real router).
 // Pure: no I/O, no cache state. Decode (one token) and prompt passes rank through this one function (tests/test-fetchlist-fork.cpp).
 #include <algorithm>
@@ -16,8 +16,8 @@ struct moe_fetch_ent {
 
 // x: [n_tok][n_blk][ne] logits (the predictor's stacked layout), n_use <= n_blk depths are listed.
 // bias: null, or n_use vectors (empty = raw logits; else sigmoid(logit) + bias[e], as the learned predictors score).
-// m_over: the oversampled per token at the next layer, twice as many at each further one (user 2026-11-13: "each next layer 2x oversample of prev",
-// the recall falls with depth; K3 with k 16, m_over 16: top 32, 48, 80, 144).
+// m_over: the oversampled per token at the next layer, twice as many at each further one
+// (the recall falls with depth; K3 with k 16, m_over 16: top 32, 48, 80, 144).
 // cached(depth, e): true = no fetch needed. budget: the list is cut there (the deepest layers go first, they come last).
 // Inside one rank: most tokens first, then the higher score; one token gives plain score order.
 // rk: null, or the same layout ranked on the device (expert ids, best first per token and depth: the graph's argsort): x and bias are not read, a rank stands for the score.

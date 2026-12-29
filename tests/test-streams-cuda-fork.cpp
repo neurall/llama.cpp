@@ -1,6 +1,6 @@
 // GPU test: the stream plan of a decode graph (ggml-streams-fork.h) keeps a launch out of the q8_1 copy that a norm writes for its matvecs
 // ([TAG_CONVERT_SCRATCH], upstream #34122). The copy is no output and no source of a node: a plan that did not know it ran the shared expert's product beside
-// the norm whose copy lay in the same memory (free by the product's turn in graph order), and NemoChonk with MTP gave NaN (2026-12-21). The layer here has the
+// the norm whose copy lay in the same memory (free by the product's turn in graph order), and NemoChonk with MTP gave NaN. The layer here has the
 // same shape: norm, up, softcap, relu^2, down, and a product beside that chain which the allocator puts on the copy. The first call runs node by node on one
 // stream and is the reference for the captured calls after it.
 // build: cmake --build <dir> --target test-streams-cuda-fork;  run: test-streams-cuda-fork [calls]   (no CUDA card: skipped, exit 0)
@@ -23,7 +23,7 @@ static bool overlap(const ggml_tensor * a, const ggml_tensor * b) {
     return a0 < b0 + ggml_nbytes(b) && b0 < a0 + ggml_nbytes(a);
 }
 
-// the same copy and a launch that runs later nodes ahead of their turn (multimove-fork.cu, 2026-12-27): a gather in front of the norm takes a later gather with it, whose output the
+// the same copy and a launch that runs later nodes ahead of their turn (multimove-fork.cu): a gather in front of the norm takes a later gather with it, whose output the
 // allocator put on the copy once its last matvec had run. The matvecs then read the gathered rows as their input: GLM 5.3 Flash with its draft gave NaN. The CPU is the reference
 static void moved_ahead(ggml_backend_t gpu, ggml_backend_t cpu) {
     const int64_t n_embd = 4096, rows = 2, n_out = 1024, n_state = 4096;

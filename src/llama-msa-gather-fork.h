@@ -1,7 +1,7 @@
 #pragma once
 // fork: the K/V gather of MiniMax's block-sparse attention (MSA) decode path. The cells of a cache may be strided rows (the growing record of --moe kv-tail:
 // one cell's heads side by side, the stride between cells the record's own, nb[2]). A view merging (head, cell) into one row index read the wrong rows there
-// (MiniMax M3.1 2026-12-01: garbage with kv-token-major). The gather takes whole cells by cell number, then each group's own head of them.
+// (MiniMax M3.1: garbage with kv-token-major). The gather takes whole cells by cell number, then each group's own head of them.
 #include "ggml.h"
 
 // c: the cache view [D, HKV, n_kv, ns] (nb[1] = one head's row, nb[2] = the stride of a cell, nb[3] = a stream); tokc: I32 [per*Hd, ns], the cell of every

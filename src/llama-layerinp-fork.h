@@ -19,14 +19,14 @@ static inline size_t llama_layer_inp_touched_floats_fork(size_t float_count, uin
 
 // Does a pass (rows row0 .. row0 + n_pass - 1 of a call of n_all) hold a row the draft reads, one of the last `last` rows of its sequence? With one sequence in the
 // call those are the call's last rows, and no other pass leaves the card. Several sequences: their last rows may lie anywhere, every pass counts.
-// (Muse Glimmer 12.7k on one card: 1.7 GB of rows left the card for the 2048 the draft reads, 1302 against 1440 prompt tokens/s, 2026-12-23)
+// (Muse Glimmer 12.7k on one card: 1.7 GB of rows left the card for the 2048 the draft reads, 1302 against 1440 prompt tokens/s)
 static inline bool llama_layer_inp_pass_read_fork(bool one_seq, size_t row0, size_t n_pass, size_t n_all, uint32_t last) {
     return !one_seq || last == 0 || row0 + n_pass + last > n_all;
 }
 
 // Under the micro-batch pipeline a pass's layer inputs go to a pinned slot first and to their rows of the pageable buffer later. A copy from a card straight into
 // pageable memory blocks the thread until the pass is done, so the next pass started only then and the cards took turns (Muse Glimmer + its DFlash draft on two
-// cards, 12.7k prompt: passes of 350 ms against 175 ms without the draft, 2026-12-23). One slot per pass the pipeline holds, used in turn. The oldest slot is
+// cards, 12.7k prompt: passes of 350 ms against 175 ms without the draft). One slot per pass the pipeline holds, used in turn. The oldest slot is
 // emptied first, so where two passes wrote the same rows the later one stays.
 struct llama_layer_inp_slots_fork {
     struct piece { const float * src; float * dst; size_t n; };

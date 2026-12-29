@@ -38,7 +38,7 @@ static void test_drop_unbuilt() {
     const auto a = kvx_drop_unbuilt(all, "q4_0-q4_0,q8_0-q8_0,q8_0-q4_0,q4_0-q8_0,f16-f16,bf16-bf16", &dropped);
     report("drop_unbuilt: tbq3_0 tiers dropped", a == std::vector<int>({ KVX_F16, KVX_K8V8, KVX_K8V4, KVX_K4V4, KVX_RAM }));
     report("drop_unbuilt: dropped ones reported", dropped == std::vector<int>({ KVX_K8TQ, KVX_TQ }));
-    // the stale W10 list (no mixes): k8v4 goes too
+    // the stale the 8 GB laptop list (no mixes): k8v4 goes too
     report("drop_unbuilt: no mixes", kvx_drop_unbuilt(all, "q4_0-q4_0,q8_0-q8_0,f16-f16,bf16-bf16,f8_e4m3-f8_e4m3") == std::vector<int>({ KVX_F16, KVX_K8V8, KVX_K4V4, KVX_RAM }));
     // no CUDA (empty) or "all": nothing dropped; separators and spaces as CMake passes them
     report("drop_unbuilt: empty or all keeps every tier", kvx_drop_unbuilt(all, "") == all && kvx_drop_unbuilt(all, "all") == all);
@@ -203,7 +203,7 @@ static void test_capacity_and_host() {
     report("host buffer: inside the budget, at most the context, all arrays fit it", bad == 0, first);
     report("a budget below the padding slack holds no cells", kvx_host_cells(100, 10, 50, 1000) == 0);
 
-    // never the whole context: Llama 4 Scout (10485760 cells, 2026-12-19) pinned 67.5 GB for a 1085-cell request; the old rule sized by cmax alone
+    // never the whole context: Llama 4 Scout (10485760 cells) pinned 67.5 GB for a 1085-cell request; the old rule sized by cmax alone
     const size_t ctx = 10485760, need = 1085, r_all = 3456, n_seg = 96, budget = (size_t) 110 << 30;
     const size_t old_hc = kvx_host_cells(budget, n_seg, r_all, ctx);
     const size_t new_hc = kvx_host_cells(budget, n_seg, r_all, std::min(ctx, kvx_host_grow(need)));
@@ -296,7 +296,7 @@ static void test_fewest_passes() {
             fmt("got %d %d %d %d", a, b, c, d));
 }
 
-// the bug of 2026-11-29 (b17360, Qwen3.8 IQ4_XS 15.5k prompt at 8 GB simulated): the real caps of that run's log lines. Request 1 asked beside a 15494-token pass
+// the bug (b17360, Qwen3.8 IQ4_XS 15.5k prompt at 8 GB simulated): the real caps of that run's log lines. Request 1 asked beside a 15494-token pass
 // (compute not measured yet): no tier there, kvx_select_pass took q4_0; request 2 (pass 4097 measured) kept f16; same pass count, different first tokens.
 static void test_kv_type_request1() {
     printf("Testing the KV type of request 1 at 8 GB (b17360 bug):\n");
@@ -330,9 +330,9 @@ static void test_kv_type_request1() {
 
 static void test_keep_experts() {
     printf("kv-keep-experts:\n");
-    // W10 Inkling 12k request 2: f16 needs 290 blocks of experts more, q8_0 none (the zone already holds it)
+    // the 8 GB laptop Inkling 12k request 2: f16 needs 290 blocks of experts more, q8_0 none (the zone already holds it)
     const size_t blk = 3u << 20;
-    {   // q8_0 from the start when a quarter of the context takes more than a quarter of the card (user 2026-12-04)
+    {   // q8_0 from the start when a quarter of the context takes more than a quarter of the card
         const size_t GiB = (size_t) 1 << 30;
         report("Ergo on a 24 GiB card: 262144 tokens x 32768 B + 1.6 GiB ring = 9.6 GiB > 6 GiB: q8_0 from the start", kvx_start_tier(262144ull * 32768 + 1650ull * 1048576, 24 * GiB) == 1);
         report("256k model, 65536 tokens x 15360 B = 0.94 GiB on 24 GiB: f16", kvx_start_tier(65536ull * 15360, 24 * GiB) == 0);
@@ -347,7 +347,7 @@ static void test_keep_experts() {
     report("q8_0 not holding the request: f16 stays", kvx_keep_experts(0, 290 * blk, 0, false) == 0);
     report("both evict the same: f16 stays", kvx_keep_experts(0, 5 * blk, 5 * blk, true) == 0);
     report("a quant tier is never moved", kvx_keep_experts(1, 9 * blk, 0, true) == 1 && kvx_keep_experts(2, 9 * blk, 0, true) == 2);
-    {   // no time estimate: the format in force stays (GLM 5.3 Flash on two 24 GB cards, 2026-12-25: "f16 takes 159 MiB of experts, q8_0 132 MiB: q8_0 (no time
+    {   // no time estimate: the format in force stays (GLM 5.3 Flash on two 24 GB cards: "f16 takes 159 MiB of experts, q8_0 132 MiB: q8_0 (no time
         // estimate: no attention probe; the byte rule)", answers 23.9 -> 23.1 o/s)
         const size_t MiB = 1ull << 20;
         report("the byte rule took q8_0 for 27 MiB of experts", kvx_keep_experts(0, 159 * MiB, 132 * MiB, true) == 1);
@@ -367,26 +367,26 @@ struct keep_case {
     double n_prompt, n_dec, n_pass, pass_tok;
     int    n_blk; double blk_b, gbs;   // the cache: blocks, bytes per block, service rate GB/s
     double p_cold, p_step;        // the coldest block's ask rate per token, its rise per block up the ranking
-    double att_scale;             // the card's attention against PC1's probe
+    double att_scale;             // the card's attention against the two-card machine's probe
     int    n_att; double gate;    // full-attention layers, the sparse gate (cells)
 };
 static const double MiB = 1048576.0;
-// PC1 Qwen3.8 IQ4_XS 12k (rel_ernie6-qni4.server.log): kv-keep-experts: 14810 tokens: f16 takes 136 MiB of experts, q8_0 71 MiB (log); one prompt pass of 13782 (log);
+// the two-card machine Qwen3.8 IQ4_XS 12k (rel_ernie6-qni4.server.log): kv-keep-experts: 14810 tokens: f16 takes 136 MiB of experts, q8_0 71 MiB (log); one prompt pass of 13782 (log);
 // 18435 blocks of 2.24 MiB, 26.6 GB/s (log); hit 99.1% (log), so the coldest blocks are asked ~0.002 per token (assumed); 12 full-attention layers, sparse gate
 // 19490 cells (log). A/B: f16 2491/2788 i/s 80.4/81.0 o/s, q8_0 2123/2299 i/s 78.6/79.6 o/s: f16 faster in both
-static const keep_case PC1_QWEN_12K { "PC1 Qwen3.8 12k: f16 (136 vs 71 MiB of 40 GiB)", 136 * MiB, 71 * MiB, 0,
+static const keep_case PC1_QWEN_12K { "two-card box Qwen3.8 12k: f16 (136 vs 71 MiB of 40 GiB)", 136 * MiB, 71 * MiB, 0,
                                       13782, 1024, 1, 13782, 18435, 2.24 * MiB, 26.6, 0.002, 2e-5, 1.0, 12, 19490 };
 // the same at pf60k (68276 prompt tokens): kv-keep-experts: 69300 tokens: f16 takes 1732 MiB of experts, q8_0 1428 MiB (log); passes of up to 16384 (ubatch, log): 5.
 // A/B: f16 2523/2871 i/s 66.3 o/s, q8_0 2247/2416 i/s 50.0/67.1 o/s
-static const keep_case PC1_QWEN_60K { "PC1 Qwen3.8 60k: f16 (1732 vs 1428 MiB)", 1732 * MiB, 1428 * MiB, 0,
+static const keep_case PC1_QWEN_60K { "two-card box Qwen3.8 60k: f16 (1732 vs 1428 MiB)", 1732 * MiB, 1428 * MiB, 0,
                                       68276, 1024, 5, 13656, 18435, 2.24 * MiB, 26.6, 0.002, 2e-5, 1.0, 12, 19490 };
-// W10 RTX 4060 8 GB Inkling 2 Mini 12k request 2: f16 takes 290 blocks of 3 MiB more than q8_0 (log, todo.md rows 38290-38295), prompt 18642 tokens in passes of 459
+// the 8 GB laptop RTX 4060 8 GB Inkling 2 Mini 12k request 2: f16 takes 290 blocks of 3 MiB more than q8_0 (log, todo.md rows 38290-38295), prompt 18642 tokens in passes of 459
 // (log): 41; upload 12 GB/s (assumed, PCIe 4.0 x8); the 290 coldest of a small cache asked 0.022..0.051 per token, 0.036 on average (A/B: 2.7 ms per token at 12 GB/s); attention at half
-// PC1's speed, 12 full layers, no gate (assumed). A/B: q8_0 380.8 i/s 28.68 o/s, f16 332.5 i/s 26.59 o/s
-static const keep_case W10_INK_12K { "W10 Inkling 12k: q8_0 (290 blocks)", 290 * 3 * MiB, 0, 1,
+// the two-card machine's speed, 12 full layers, no gate (assumed). A/B: q8_0 380.8 i/s 28.68 o/s, f16 332.5 i/s 26.59 o/s
+static const keep_case W10_INK_12K { "8 GB laptop Inkling 12k: q8_0 (290 blocks)", 290 * 3 * MiB, 0, 1,
                                      18642, 1024, 41, 459, 1200, 3 * MiB, 12.0, 0.022, 1e-4, 2.0, 12, 0 };
 
-// PC1's probe (log, CUDA0, layer 3, 512 tokens): f16 606/2221/8426 us at 2k/8k/32k. q8_0 prompt: f16 + 2990 us (A/B 12k: 70 us per token over 12 layers);
+// the two-card machine's probe (log, CUDA0, layer 3, 512 tokens): f16 606/2221/8426 us at 2k/8k/32k. q8_0 prompt: f16 + 2990 us (A/B 12k: 70 us per token over 12 layers);
 // decode one token f16 10/25/80 us (assumed), q8_0 1.3x (assumed)
 static kvx_att_pts pc1_pts(double scale) {
     kvx_att_pts a;
@@ -419,10 +419,10 @@ static void test_keep_cases() {
         report(c->name, e.pick == c->want, fmt("got %s (byte rule %s): f16 misses %.0f + %.0f ms, q8_0 attention %.0f + %.0f ms (prompt + answer)", e.pick == 0 ? "f16" : "q8_0",
                 old == 0 ? "f16" : "q8_0", e.miss_pp, e.miss_dec, e.att_pp, e.att_dec));
     }
-    // 256k on PC1: f16 takes 4608 B per token more than q8_0 over both cards (15360 against 13056 B per cell per card, log; 65 MiB at 14810 and 304 MiB at 69300 tokens
+    // 256k on the two-card machine: f16 takes 4608 B per token more than q8_0 over both cards (15360 against 13056 B per cell per card, log; 65 MiB at 14810 and 304 MiB at 69300 tokens
     // agree): 1152 MiB at 262144. Not asserted: at 248042 tokens the capacity rule already picks q4_0 (pf225k log), kv-keep-experts is not asked there
     keep_case big = PC1_QWEN_60K;
-    big.name = "PC1 Qwen3.8 256k"; big.n_prompt = 261120; big.n_pass = 16; big.pass_tok = 16320; big.evict_f16 = 1152 * MiB; big.evict_q8 = 0;
+    big.name = "two-card box Qwen3.8 256k"; big.n_prompt = 261120; big.n_pass = 16; big.pass_tok = 16320; big.evict_f16 = 1152 * MiB; big.evict_q8 = 0;
     const keep_est e = estimate(big);
     printf("  %s (no A/B yet): %s: f16 misses %.0f + %.0f ms, q8_0 attention %.0f + %.0f ms\n", big.name, e.pick == 0 ? "f16" : "q8_0", e.miss_pp, e.miss_dec, e.att_pp, e.att_dec);
     // properties: the miss time grows with the bytes taken; the attention never falls with the cells (past the last probe point too); no bytes, f16
@@ -444,7 +444,7 @@ static void test_keep_cases() {
     report("size buckets: 12k 1, 60k 4, 256k 6", kvx_bucket(14810) == 1 && kvx_bucket(69300) == 4 && kvx_bucket(262144) == 6 && kvx_bucket(100) == 0);
     kvx_meas m = kvx_meas_add(kvx_meas_add({}, 400.0, 12000.0), 500.0, 0.0);
     report("measured mean: two prompts, one answer", m.n == 2 && m.pp == 450.0 && m.dec == 12000.0, fmt("%.0f %.0f n=%d", m.pp, m.dec, m.n));
-    // the workload ring: the same request (18642 prompt tokens, max_tokens 4096) after document-heavy and after generation-heavy requests. Per token (W10-like):
+    // the workload ring: the same request (18642 prompt tokens, max_tokens 4096) after document-heavy and after generation-heavy requests. Per token (the 8 GB laptop-like):
     // f16 misses 0.05 ms per prompt token and 2.8 ms per answer token, q8_0 attention 0.14 and 0.36 ms: the prompt favours f16, the answer q8_0
     {
         kvx_ring docs, gen, none;
@@ -476,7 +476,7 @@ static void test_keep_cases() {
         kvx_prefer_parse("quality", p);
         const std::vector<int> all = { 0, 1, 2, 3 }, q = kvx_prefer_allowed(p, all);
         report("quality allows f16 and q8_0 only", q == std::vector<int>({ 0, 1 }));
-        report("quality keeps f16 where W10 would take q8_0", kvx_keep_prefer(p, 0, true, 3117, 2837, 2613, 365) == 0);
+        report("quality keeps f16 where 8 GB laptop would take q8_0", kvx_keep_prefer(p, 0, true, 3117, 2837, 2613, 365) == 0);
         kvx_prefer_parse("speed", p);
         report("speed allows every tier", kvx_prefer_allowed(p, all) == all);
         // the same request priced by its parts: f16 cheaper in the prompt, q8_0 in the answer
@@ -492,7 +492,7 @@ static void test_keep_cases() {
     report("a quant tier is never moved", kvx_keep_by_time(1, true, 0.0, 1e9) == 1 && kvx_keep_by_time(2, true, 0.0, 1e9) == 2);
 }
 
-// 2026-12-09: the mixed and 3-bit tiers (k8v4, k8tq, tq) slot in by bytes a cell; ids 0-3 keep their meaning
+// the mixed and 3-bit tiers (k8v4, k8tq, tq) slot in by bytes a cell; ids 0-3 keep their meaning
 static void test_new_tiers() {
     printf("Testing the k8v4 / k8tq / tq tiers:\n");
     caps_t c = { 1000, 1900, 3500, 20000 }; c.k8v4 = 2400; c.k8tq = 2700; c.tq = 4400;   // holds grow as bytes a cell shrink
@@ -517,7 +517,7 @@ static void test_new_tiers() {
     report("nothing in place holds 3000 beside the pass: the smallest that holds it beside the least pass (tq)", kvx_select_pass(w, c, all, KVX_F16, 0, 3000) == KVX_TQ);
 }
 
-// User 2026-12-26: f16, q8_0, q4_0, then a dense model's layers leave the card, the KV in RAM last
+// User: f16, q8_0, q4_0, then a dense model's layers leave the card, the KV in RAM last
 static void test_layers_after_q4() {
     const auto all = kvx_allowed(KVX_DEFAULT), q8 = kvx_allowed("f16,k8v8"), none = kvx_allowed("none");
     const caps_t kept = { 4000, 7500, 14000, 0 }, whole = { 60000, 110000, 210000, 900000 };   // Qwen3.8 27B on a card with little room beside its layers

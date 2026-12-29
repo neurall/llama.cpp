@@ -1,7 +1,7 @@
 #pragma once
 // fork: the distinct attention shapes of a model's layers, for the load probes that time the attention (llama-dsplit-fork.cpp: dsplit_att_bench, dsplit_att_kv_bench).
-// A probe times one flash-attention op, and what that op costs depends on its heads and head sizes. One probed layer stood for every attention layer until
-// 2026-12-24; Gemma 4 31B has 10 full-attention layers with 512-wide heads and 50 sliding-window layers (window 1024) with 256-wide heads, and its answer tokens
+// A probe times one flash-attention op, and what that op costs depends on its heads and head sizes. One probed layer stood for every attention layer until;
+// Gemma 4 31B has 10 full-attention layers with 512-wide heads and 50 sliding-window layers (window 1024) with 256-wide heads, and its answer tokens
 // measured (per-kernel recording, RTX 3090) 174 us for a full layer at 16384 cells (0.011 us a cell) and 41 us for a window layer at 1536 cells (0.017 to
 // 0.027 us a cell): the probe is run once per distinct shape and each layer is priced from its own.
 // Pure: no model or backend types. A recurrent layer reads no cells and has no shape.
@@ -24,7 +24,7 @@ struct att_shape {
     int layer() const { return first_full >= 0 ? first_full : first; }   // the layer to probe: a full one where the shape has one (what the one-layer probe took)
 };
 // The shapes in the order of their first layer; of (if asked): each layer's index into them, -1 for a recurrent layer.
-// per_shape false (--moe att-shapes=0): the rule until 2026-12-24, one shape for all: that of the first full-attention layer, else of the first attention layer.
+// per_shape false (--moe att-shapes=0): the rule earlier, one shape for all: that of the first full-attention layer, else of the first attention layer.
 static inline std::vector<att_shape> att_shapes(const std::vector<att_layer> & layers, std::vector<int> * of = nullptr, bool per_shape = true) {
     std::vector<att_shape> out;
     if (of) { of->assign(layers.size(), -1); }
@@ -46,7 +46,7 @@ static inline std::vector<att_shape> att_shapes(const std::vector<att_layer> & l
 // A shape with a layer that sees the whole context (window false): the ladder up to most cells (the context), ending before the first count whose record is
 // above the limit, as the probe always did. A shape of sliding-window layers only (window true) reads no more than its window plus a pass (most): the ladder up
 // to that, then that count itself, or the most cells the limit holds where that is less; a single count gets one a ladder step below it, for a slope.
-// Gemma 4 31B on two cards (2026-12-24): one record of all 31 layers of card 0 at the full layers' 512-wide heads was 507904 B a cell, 4.2 GiB at 8192 cells
+// Gemma 4 31B on two cards: one record of all 31 layers of card 0 at the full layers' 512-wide heads was 507904 B a cell, 4.2 GiB at 8192 cells
 // against the limit of 1.5 GiB: one point, no curve, no result for any user of the probe.
 // Every count is a whole number of `stride` cells: a flash-attention kernel reads the cells a stride at a time (FATTN_KQ_STRIDE, ggml-cuda/fattn-common.cuh) and
 // the cache rounds every cell count up to it, so a count between two strides would be read past its end (the limit's 3780 cells of Gemma's window record: 3584).

@@ -26,13 +26,13 @@ template <class CELLS, class MASKED> static bool kvz_behind_windows(const CELLS 
     return true;
 }
 
-// The zone's bytes, one place for every caller. Until 2026-10-28 about 15 places worked out kv_start + kv_fixed + cells x kv_row or the padded cells by
+// The zone's bytes, one place for every caller. Earlier about 15 places worked out kv_start + kv_fixed + cells x kv_row or the padded cells by
 // hand; a rule fixed in one copy and missed in the next is how layout bugs got in.
 // bytes of a zone that backs `cells` growing cells: the fixed records first, then one combined row per cell
 template <class P> static size_t kvz_bytes(const P & ap, size_t cells) { return ap.kv_fixed + cells * ap.kv_row; }
 // the fixed records (sliding-window rings) at a horizon of h cells ((size_t) -1: full size, for plans). A pool type whose fixed part does not grow keeps
-// kv_fixed; the expert pool overloads this (llama-moecache-fork.cpp): its rings grow with the zone up to their full size (user 2026-12-04: "whole idea of
-// growing kv was to use only what we need"; Ergo's ring held 1.65 + 1.52 GiB from the first token)
+// kv_fixed; the expert pool overloads this (llama-moecache-fork.cpp): its rings grow with the zone up to their full size
+// (Ergo's ring held 1.65 + 1.52 GiB from the first token)
 // one ring at a horizon of h cells: its rows the zone backs (never past its own cells_max), on a 256-byte edge
 static inline size_t kvz_ring_bytes(size_t h, size_t cells_max, size_t row) { return ((h < cells_max ? h : cells_max) * row + 255) / 256 * 256; }
 template <class P> static size_t kvz_fixed_at(const P & ap, size_t /*h*/) { return ap.kv_fixed; }
@@ -44,7 +44,7 @@ template <class P> static size_t kvz_row_at(const P & ap, size_t cell) { return 
 template <class P> static size_t kvz_end(const P & ap) { return kvz_row_at(ap, ap.kv_h); }
 // Does a layout change of the KV zone stop the reuse of a graph built before? A graph keeps the views it was built with, so any change of the zone's start OR of
 // its size does (the draft's zone grown in place, same start, over expert blocks behind it: the reused graph's row write ran with the old extent, "illegal memory
-// access" in k_set_rows on the second card 0.1-0.3 s later, Qwen3.8 + MTP draft on 2 x 3090, 2026-12-02; graph reuse off passed). A moved record alone missed it.
+// access" in k_set_rows on the second card 0.1-0.3 s later, Qwen3.8 + MTP draft on 2 x 3090; graph reuse off passed). A moved record alone missed it.
 static inline bool kvz_layout_changed(size_t lo, size_t lo_old, size_t h, size_t h_old) { return lo != lo_old || h != h_old; }
 // the cells the attention reads while `cells` are in use: rounded up to the pad (flash attention reads whole pads), at most `cap`
 static inline size_t kvz_read_cells(size_t cells, size_t pad, size_t cap = (size_t) -1) {
@@ -74,13 +74,13 @@ static inline uint32_t kvz_store_cells(uint32_t n_ctx_train, uint32_t n_seq_max,
 // on a block edge) with the rings behind it. Where earlier calls left the zone does not count: it moves when it must (a copy on the card, once per pad).
 // It took the wide rows only when they fitted without a move, or a part of them, so the width an answer token read followed the zone's history: request 1 of a
 // server read 14592 cells where request 2 read 14848, the attention rounds each width differently, and a prompt asked twice got two texts (Qwen3.8 27B and
-// Gemma 4 31B on two RTX 3090, 2026-12-25: they part after about 590 tokens; stock and the last release give the same text twice).
+// Gemma 4 31B on two RTX 3090: they part after about 590 tokens; stock and the last release give the same text twice).
 static inline size_t kvz_answer_cells(size_t need, size_t wide, size_t floor, size_t lend, size_t rings, size_t row) {
     return wide > need && floor > lend + rings + wide * row ? wide : need;
 }
 // The cells the zone is laid out with for a call. `laid`: the cells it keeps (0: it may shrink); `eff`: the cells the call needs (kvz_answer_cells for an answer);
 // at most the record's `cells_max` and the `hard` cells that fit behind the lend in front of the experts' floor. In one place for the engine and its test: the
-// engine took the larger of `laid` and `eff` before the answer's wide count was known, so the zone never got it (2026-12-26)
+// engine took the larger of `laid` and `eff` before the answer's wide count was known, so the zone never got it
 static inline size_t kvz_zone_cells(size_t laid, size_t eff, size_t cells_max, size_t hard) {
     return std::min({ std::max(laid, eff), cells_max, hard });
 }
@@ -97,7 +97,7 @@ static inline size_t kvz_ring_want(size_t reach, size_t laid, size_t pad, size_t
 }
 // a call's start may shrink the zone: only when the bytes it gives back have a taker. While the cache holds at least that many free bytes (no expert is
 // waiting for a block), a shrink only moves the rows and every graph built before reads the old place: they are all built again, and the next long prompt
-// grows the zone back with another move (Inkling 2 Mini 16k: rings 2730 -> 210 MiB after each prompt with 6430 of 9502 blocks free, 2026-12-14)
+// grows the zone back with another move (Inkling 2 Mini 16k: rings 2730 -> 210 MiB after each prompt with 6430 of 9502 blocks free)
 static inline bool kvz_shrink_pays(size_t free_bytes, size_t release_bytes) {
     return release_bytes > 0 && free_bytes < release_bytes;
 }
@@ -120,10 +120,10 @@ template <class P> static size_t kvz_block_floor(const P & ap, size_t x) {
 }
 
 // Where a KV zone may lie: [lo_min, floor_end), its start rounded up to `round`, over blocks of any size class (the classes lie back to back, nothing between them:
-// the device tables mark uncached experts -1 and the kernels skip them, so no class keeps a zero block). Until 2026-10-24 each class ended in a zero block the zone
+// the device tables mark uncached experts -1 and the kernels skip them, so no class keeps a zero block). Earlier each class ended in a zero block the zone
 // had to avoid, which cut the pool into one gap per class: MiMo-V2.6-Flash's 3 GiB sliding-window part fitted none of its 9 classes on the x4 card behind an 11 GiB
 // lend, with 9.5 GiB of the pool behind it. One walk for every question about where the zone fits (a rule fixed in one copy was once missing in the next, MiMo
-// 12k, OLMoE 185 MiB pool, 2026-10-18). floor_end: every size class keeps one layer's experts behind the lend and the zone (user 2026-11-11: no staging, the prompt
+// 12k, OLMoE 185 MiB pool). floor_end: every size class keeps one layer's experts behind the lend and the zone (no staging, the prompt
 // chain must always fit); tail_end without a floor.
 template <class P> static std::vector<std::pair<size_t, size_t>> kvz_gaps(const P & ap, size_t lo_min, size_t round) {   // round > 1: the start on a block edge
     std::vector<std::pair<size_t, size_t>> out;
@@ -135,7 +135,7 @@ template <class P> static std::vector<std::pair<size_t, size_t>> kvz_gaps(const 
 // what the compute alias could lend if the KV zone moved behind the graph: the end of the pool less the zone (fixed part and max(cells laid out, min_cells) rows),
 // down to the block edge the zone then starts on: the largest lend end (a lend ends on a block edge, poolx_lend_round). A pool without a zone (the KV in its
 // own buffer: kv-tail=0, kv-token-major=0) lends up to the floor too, never into the stream's ring reserve behind it: its span let a 7936-token pass take 808
-// of class 0's 938 blocks in front of the tail and leave 130 for a layer of 512 ("cstream: layer 0 finds too few blocks", Qwen3.8 at 8 GiB, 2026-11-30)
+// of class 0's 938 blocks in front of the tail and leave 130 for a layer of 512 ("cstream: layer 0 finds too few blocks", Qwen3.8 at 8 GiB)
 template <class P> static size_t kvz_lend_potential(const P & ap, size_t min_cells) {
     if (ap.kvt.empty()) { return poolx_floor(ap) > 0 ? std::min(ap.span, poolx_floor(ap)) : ap.span; }   // floor_end 0: no ring set (no stream), the whole span
     const size_t bmax = std::max<size_t>(1, kvz_bmax(ap)), zone = kvz_zone_bytes(ap, std::max<size_t>(ap.kv_h, min_cells));

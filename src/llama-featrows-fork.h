@@ -1,10 +1,9 @@
 #pragma once
 // fork: the rows of the planner's feature bids (llama-featbid-fork.h): every switch that is off by default and can change a token's time, with its class
 // and the measurement behind it. A feature joins the bidding by getting an estimator in its row; until then its row says what it waits for, and the
-// planner's log says so at every start (user 2026-12-21: "make sure no beneficial feature is opt-in only behind a switch", "add each as a separate
-// item that needs to be tested"). The numbers are the ones measured when the row was written; the switch names are the ones the code reads
+// planner's log says so at every start.
+// The numbers are the ones measured when the row was written; the switch names are the ones the code reads
 // (an all-capitals name is an environment variable, any other a --moe key).
-//
 // Groups: 1 the precision of the attention's Q.K product (one at a time); 2 where a layer's expert matmuls run across the cards (one rule at a time).
 
 #include "llama-featbid-fork.h"
@@ -12,7 +11,7 @@
 static inline const std::vector<fb_feature> & fb_rows() {
     static const std::vector<fb_feature> rows = {
         // id, switch, class, when its switch is read, estimator version, exclusive group, needs, estimator, the measurement behind the class
-        { "F1",  "GGML_SCHED_BELL_DEFER",      FB_BIDS,     FB_AT_START, 1, 0, nullptr, nullptr, "one drive shared by the dense and the bell's reads lost (W10 Ergo decode 13.1 against 11.7-12.0 s a token); never run on several drives" },
+        { "F1",  "GGML_SCHED_BELL_DEFER",      FB_BIDS,     FB_AT_START, 1, 0, nullptr, nullptr, "one drive shared by the dense and the bell's reads lost (8 GB laptop, Ergo decode 13.1 against 11.7-12.0 s a token); never run on several drives" },
         { "F2",  "one-range",                  FB_NO_PAIR,  FB_AT_START, 1, 0, nullptr, nullptr, "older paired rows: decode +5.2% median of 8 cells, prompt mixed; no pair on the current code" },
         { "F3",  "draft-card",                 FB_NO_PAIR,  FB_AT_START, 1, 0, nullptr, nullptr, "an MTP draft's experts on the card: never ran the layer on the card in a measured cell" },
         { "F4",  "GGML_PF_COUNT",              FB_NO_PAIR,  FB_AT_START, 1, 0, nullptr, nullptr, "+11.4 card hit points on GLM 12k, its speed never measured" },

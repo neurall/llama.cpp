@@ -1,4 +1,4 @@
-// Checks that name a graph tensor that lives too long, before it costs a night (2026-11-14: a dense split probe reserved 58 GiB on CUDA0 for a 7-8 GiB graph:
+// Checks that name a graph tensor that lives too long, before it costs a night (a dense split probe reserved 58 GiB on CUDA0 for a 7-8 GiB graph:
 // every expert layer's card chain sat in the graph with no reader and was never freed; prompt passes were capped at 3776 tokens).
 //  1. ggml's graph planner (ggml-alloc.c) names every non-output tensor still allocated at a graph's end: "galloc: UNREAD" lines, always on, at re-plans only.
 //     run.py fails the row on them.
@@ -123,7 +123,7 @@ int main() {
         ggml_free(ctx);
     }
 
-    // llama_graph_jump_fork, from the 2026-11-14 GLM two-card log: first reserve 8201 MiB (CUDA0) and 7218 MiB (CUDA1) at 16384 tokens
+    // llama_graph_jump_fork, from the GLM two-card log: first reserve 8201 MiB (CUDA0) and 7218 MiB (CUDA1) at 16384 tokens
     const size_t MiB = (size_t) 1 << 20;
     CHECK( llama_graph_jump_fork(8201 * MiB, 16384, 58347 * MiB, 16384), "the 58 GiB probe at 16384 tokens");
     CHECK( llama_graph_jump_fork(7218 * MiB, 16384, 47251 * MiB, 16384), "CUDA1's 47 GiB probe");
@@ -132,10 +132,10 @@ int main() {
     CHECK(!llama_graph_jump_fork(8201 * MiB, 16384,  2100 * MiB, 3776),  "a clean pass of 3776 tokens");
     CHECK(!llama_graph_jump_fork(8201 * MiB, 16384,   600 * MiB, 512),   "a small pass with its fixed part");
     CHECK(!llama_graph_jump_fork(0, 0, 58347 * MiB, 16384),              "no first reserve: no verdict");
-    // Llama 4 dense split, CUDA0, 2026-12-19: a 13 GB fixed part plus 1.25 MB a token, one straight line, no tensor living too long
+    // Llama 4 dense split, CUDA0: a 13 GB fixed part plus 1.25 MB a token, one straight line, no tensor living too long
     CHECK(!llama_graph_jump_fork(33831 * MiB, 16384, 14048 * MiB, 512),  "Llama 4's 512-token probe on its fixed part");
     CHECK(!llama_graph_jump_fork(33831 * MiB, 16384, 14686 * MiB, 1024), "Llama 4's 1024-token probe");
-    // GLM-5.3 3.5-bit, CUDA0, 2026-12-19: the first reserve before the expert cache starts, the probe at the same size with the cache's expert-split shadow
+    // GLM-5.3 3.5-bit, CUDA0: the first reserve before the expert cache starts, the probe at the same size with the cache's expert-split shadow
     CHECK(!llama_graph_jump_fork(6336 * MiB, 16384, 7011 * MiB, 16384),  "GLM-5.3 3.5-bit's 16384-token probe after the cache starts");
 
     if (g_fails) {

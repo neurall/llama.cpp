@@ -6,11 +6,11 @@
 //   products: AVX-512 has no psignb: |k| and q negated where k < 0 under a mask (q = -128 stays -128, as psignb; k = 0 gives |k| = 0), vpmaddubsw
 //     (no saturation: |pair| <= 2 * 127 * 128, as the AVX2 form);
 //   scale and sum: vpdpwssd with the sub-blocks' two 6-bit scales (the AVX2 form's vpmaddwd + vpaddd).
-// 9 vector instructions per 64 values of a row against the AVX2 form's 22. Weights streamed from RAM bound the bell pool's rows on W10 (8945HS,
-// 2026-12-06: the same time a layer with 4, 6, 8 and 12 workers, 28-30 GB/s of expert bytes), so the gain there is what the instruction count leaves
+// 9 vector instructions per 64 values of a row against the AVX2 form's 22. Weights streamed from RAM bound the bell pool's rows on the 8 GB laptop (8945HS:
+// the same time a layer with 4, 6, 8 and 12 workers, 28-30 GB/s of expert bytes), so the gain there is what the instruction count leaves
 // of a memory-bound row; the engine times it on real rows against the kernel it would run otherwise and takes it only when quicker (bell_dot1_pick).
 // Needs AVX-512 F + BW + VNNI, AVX2, FMA and F16C at run time (llama-belldots-avx512-fork.cpp asks the CPU).
-// Test: tests/test-iq4-avx512-fork.cpp (against the AVX2 form, on a CPU that has it: no such CPU among the Linux test machines, run on W10).
+// Test: tests/test-iq4-avx512-fork.cpp (against the AVX2 form, on a CPU that has it: no such CPU among the Linux test machines, run on the 8 GB laptop).
 #pragma once
 
 #if defined(__AVX512F__) && defined(__AVX512BW__) && defined(__AVX512VNNI__) && defined(__AVX2__) && defined(__FMA__) && defined(__F16C__)

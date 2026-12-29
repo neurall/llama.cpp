@@ -19,7 +19,7 @@ int main() {
     assert(spec_cum_fork::bin(0.2f) == 0 && spec_cum_fork::bin(0.6f) == 1 && spec_cum_fork::bin(0.9f) == 3 && spec_cum_fork::bin(1.0f) == 7);
     // nothing timed: sizes get tried (an extra draft is assumed cheap), a hopeless draft still is not offered
     { spec_cum_fork c; assert(offered(c, 0.999f, 5) == 5); }
-    // the measured case of 2026-11-28: a verify of 2 tokens costs 2.2 rounds of one: no draft pays, however sure
+    // the measured case: a verify of 2 tokens costs 2.2 rounds of one: no draft pays, however sure
     { spec_cum_fork c; c.observe_round(0, 18.0); c.observe_round(1, 39.0); assert(offered(c, 0.999f, 5) == 0); }
     // an extra row costs 15%: sure drafts go to the cap, drafts of 0.6 (rate 0.625) stop early, weak ones are not offered
     {

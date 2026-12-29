@@ -55,7 +55,7 @@ struct llama_moe_cache_layer_fork {
 
     // host-resident source weights (the authoritative experts)
     // the layer's expert tensors as the cache stores them: n_sl slices an expert, each with its own ggml type and bytes, in the layer's order. The cache does
-    // not know what a slice means (user 2026-12-04: a file system stores blobs and their extension); the graph asks for its own tensor's view (view_of)
+    // not know what a slice means (a file system stores blobs and their extension); the graph asks for its own tensor's view (view_of)
     static constexpr int MAX_SL = 4;
     int n_sl = 0;
     ggml_tensor * src[MAX_SL] = {};

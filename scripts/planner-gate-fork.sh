@@ -1,18 +1,18 @@
 #!/bin/bash
-# Fork: the planner gate (user 2026-12-15: "on every change to planner or estimators rerun unittest prior commit"). Builds and runs every CPU-only planner
+# Fork: the planner gate. Builds and runs every CPU-only planner
 # test straight from its source (a few seconds each, one core, lowest priority, no cmake tree needed) and fails on any failure:
 #   test-planner-ppdi-fork      the live pp_decide and estimators on the PPDI records of every known model (tests/planner-ppdi, tools/planner_fixtures.py)
 #   test-pp-decide-fork         pp_decide on synthetic machines
 #   test-crossover-fork         the crossover picks in closed loop, the split trial (X1-X5)
 #   test-estimate-replay-fork   the estimators' parser and built-in cases
-#   test-planner-replay-fork    the replay gate of 2026-11-07 (built-in GLM 12k medians)
+#   test-planner-replay-fork    the replay gate (built-in GLM 12k medians)
 # Usage: scripts/planner-gate-fork.sh [--staged]   (--staged: only when the staged change touches the planner or the estimators; the pre-commit hook)
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
 PLANNER_FILES='^src/(llama-estimate-fork\.h|llama-ppreplay-fork\.h|llama-splitplan-fork\.h|llama-rls-fork\.h|llama-moecache-fork\.cpp|llama-dsplit-fork\.(cpp|h)|llama-moestate-fork\.cpp)$|^tests/(test-planner-ppdi-fork|test-pp-decide-fork|test-crossover-fork|test-estimate-replay-fork|test-planner-replay-fork)\.cpp$|^tests/planner-ppdi/'
 PLANNER_TESTS="test-planner-ppdi-fork test-pp-decide-fork test-crossover-fork test-estimate-replay-fork test-planner-replay-fork"
 # Every other fork test that builds from its source alone (each quoted include is a header in src/ or tests/, followed through the headers it includes) runs when
-# the commit touches its own file or one of those headers (todo hardening item 8, 2026-12-15: test-pass-fork never ran before a commit of llama-passplan-fork.h).
+# the commit touches its own file or one of those headers (todo hardening item 8: test-pass-fork never ran before a commit of llama-passplan-fork.h).
 # Without --staged, all of them run.
 standalone_deps() {   # $1: a test source; prints its header closure, or nothing when it needs more than headers (the library, a backend)
     local todo=("$1") seen=() f i

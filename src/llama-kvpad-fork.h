@@ -1,7 +1,6 @@
 // How many cells a decode graph reads. Pure functions, tested by tests/test-kvpad-fork.cpp.
-//
 // A graph reads the cache's cells rounded up to 256 (llama_kv_cache::get_n_kv), so that it can be reused: in decode the count steps once per 256 tokens, and
-// each step builds the whole graph again and captures its CUDA graphs again. Qwen3.8-Flash-Next on one RTX 3090 (2026-11-19, perf of the decode thread):
+// each step builds the whole graph again and captures its CUDA graphs again. Qwen3.8-Flash-Next on one RTX 3090 (perf of the decode thread):
 // 62 ms a step with the card idle (kernel launches under capture 18, the scheduler's tables 11, capture host code 16, build + split + allocation 9) against
 // 12.9 ms a token: 2% of the decode time. A one-token pass therefore rounds up further, over rows the KV zone already backs and keeps zero.
 #pragma once
@@ -13,7 +12,7 @@
 
 // The pools (groups of kpool cells) a sparse layer's graph scores: every pool the cells the graph reads can hold, rounded to 64 with one pool spare, never fewer
 // than the n_pool in use. Counted from the pools in use alone, the shape changed every 64 pools (256 tokens at 4 cells a pool) while the graph read 1024 cells:
-// every kept plan of Qwen4 was built again 4 times as often as its cells asked for, 18 of 20 refusals of an answer with copying (2026-12-27, 14 ms each).
+// every kept plan of Qwen4 was built again 4 times as often as its cells asked for, 18 of 20 refusals of an answer with copying (14 ms each).
 // n_kv 0: the pools in use alone.
 static inline uint32_t llama_kpool_graph_fork(uint32_t n_pool, uint32_t n_kv, uint32_t kpool) {
     const uint32_t n = std::max(n_pool, n_kv / std::max(1u, kpool));
@@ -35,11 +34,11 @@ static inline uint32_t llama_kv_decode_pad_fork(double rebuild_us, double token_
 // padded cell under 0.4 us) and only gives the wider reads up when rebuilds turned out cheap (CPU decode: no capture, slow tokens): a quarter of the
 // current pad or less. Every other change would build the graph once more for a gain inside the noise.
 // With the cost of reading one more cell in a one-token pass known (cell_us: every attention layer, from the attention probe), the pad is the one of 256 ..
-// 2048 that costs a token least: a rebuild per pad tokens plus the cells read past the 256-rounding, (pad - 256) / 2 on average. OLMoE (2026-12-10: 4.3 ms
+// 2048 that costs a token least: a rebuild per pad tokens plus the cells read past the 256-rounding, (pad - 256) / 2 on average. OLMoE (4.3 ms
 // a rebuild, 2.25 ms a token, 0.17 us a cell) read up to 1024 under the rule above: ~0.07 ms a token against 0.017 at 256, its whole gap to stock (504 vs
 // 519 o/s). Unknown cell cost (0): the rule above.
 // cell_known: cell_us is a measured or calculated value, so 0 is a cost of zero (no layer reads every cell) and not "unknown": the pad is then the largest,
-// the one with the fewest rebuilds. GLM 5.3 Flash (2026-12-25: 226.1 ms a rebuild, 282.32 ms a token, no probe on its MLA layout so cell_us 0) took 256
+// the one with the fewest rebuilds. GLM 5.3 Flash (226.1 ms a rebuild, 282.32 ms a token, no probe on its MLA layout so cell_us 0) took 256
 // under the rule above, 0.88 ms a token for rebuilds against 0.11 at 2048, because a missing input was read as a value. False (the default): 0 is unknown.
 static inline uint32_t llama_kv_decode_pad_cost_fork(double rebuild_us, double token_us, double cell_us, bool cell_known = false) {
     if (!(cell_us > 0.0 || (cell_known && cell_us == 0.0)) || !(rebuild_us > 0.0) || !(token_us > 0.0)) { return llama_kv_decode_pad_fork(rebuild_us, token_us); }
@@ -58,7 +57,7 @@ static inline uint32_t llama_kv_decode_pad_next_fork(uint32_t cur, double rebuil
 }
 
 // The pad decided at the start, before the first request, and kept as long as the process runs. The rule above ran in the middle of request 1 (32 tokens behind its
-// first rebuild), so that request read one width and every later one another, and a prompt asked twice got two texts (Gemma 4 31B, 2026-12-25: 1024, then 256).
+// first rebuild), so that request read one width and every later one another, and a prompt asked twice got two texts (Gemma 4 31B: 1024, then 256).
 // us: the times of answer tokens decoded one by one, the first of them building its graph again. Returns how many tokens it wants timed before it can say, 0
 // when `pad` holds the answer: the pad of the least cost by llama_kv_decode_pad_cost_fork when that saves more than half a percent of a token against 1024,
 // else 1024. A smaller gain lies inside the noise of a few tokens: the pick would flip from start to start, and the texts with it. Five tokens tell most
@@ -84,7 +83,7 @@ static inline int llama_kv_decode_pad_start_fork(const double * us, int n, doubl
 // before it holds the whole prompt or the pause between two requests. The next rebuild of the request is measured instead (the cells read step as the
 // answer grows). The window is the one the context always used: the first 4 passes from a rebuild against 4 steady ones (passes at least 8 behind a
 // rebuild or a break, running mean), told once 32 passes followed the rebuild with no break.
-// Gemma 4 31B on two RTX 3090, a prompt of 12k tokens (2026-12-24): the graph is built again at the first answer token, and the window after it, timed from
+// Gemma 4 31B on two RTX 3090, a prompt of 12k tokens: the graph is built again at the first answer token, and the window after it, timed from
 // the last one-token pass of the request before, read "building a decode graph again costs 28139.2 ms against 29.39 ms a token": the pad stayed at 1024.
 // LLAMA_GRAPH_WHY=1 on the same run: 2.0 to 4.3 ms a rebuild.
 // n_tokens: the tokens of the pass. end_us: when it ended. rebuilt: its graph was built again. other: something that is no answer token came since the
@@ -125,11 +124,11 @@ struct llama_kv_pad_sampler_fork {
 // whose rows are the cache's and finite on every card (the zone's horizon; everything for a cache laid out whole). Never below `base`: when the zone backs
 // fewer, the pass that needs them grows it as before.
 // `ring`: a sliding-window cache whose cells in use stay near its window (llama_kv_cache::ring_low_fork). It does not grow, so reading further spares no
-// rebuild: every cell past `base` is read and masked for nothing. Gemma 4 31B on two cards (2026-12-24; window 1024 from its GGUF, a ring of 5120 cells
+// rebuild: every cell past `base` is read and masked for nothing. Gemma 4 31B on two cards (window 1024 from its GGUF, a ring of 5120 cells
 // in the pool, 1535 in use): each of its 50 window layers read 2048 cells and more for an answer token, where the stock path's ring of 1536 cells capped
 // the read at 1536: 50 and 66 us a layer against 42, 2.7% of the answer speed.
 // `whole`: the wide count or `base`, nothing between them: a count that follows how far the zone happens to reach differs from one request to the next, and the
-// attention rounds each width differently (kvz_answer_cells, llama-kvzone-fork.h). False: as many of the wide rows as are backed, as before 2026-12-25.
+// attention rounds each width differently (kvz_answer_cells, llama-kvzone-fork.h). False: as many of the wide rows as are backed, as before.
 static inline uint32_t llama_kv_n_kv_decode_fork(uint32_t base, uint32_t size, uint32_t pad, uint64_t backed, bool ring = false, bool whole = true) {
     if (pad <= 256 || ring) { return base; }
     const uint64_t wide = ((uint64_t) base + pad - 1) / pad * pad;
@@ -139,7 +138,7 @@ static inline uint32_t llama_kv_n_kv_decode_fork(uint32_t base, uint32_t size, u
 }
 
 // The cache whose laid rows are that `backed`: a draft without a KV of its own reads the rows of the target's cache (`other`), and the pool knows the rows by
-// that owner. Asked by its own address the draft met the zone's count, not the ring's, and its reads ran past the ring (Gemma 4's draft, 2026-12-23).
+// that owner. Asked by its own address the draft met the zone's count, not the ring's, and its reads ran past the ring (Gemma 4's draft).
 template <typename T> static inline const T * llama_kv_rows_owner_fork(const T * self, const T * other) { return other ? other : self; }
 
 // The first cell of a one-token pass's mask (llama_kv_cache::kq_mask_k0: the cells before it are visible to the token). `k0_first`: the multiple of 256 at or
@@ -153,7 +152,7 @@ static inline uint32_t llama_kv_decode_k0_fork(uint32_t k0_first, uint32_t n_kv,
 // A decode-sized call: one token, or the few tokens of a draft window's verify call and of a draft context's catch-up. Its graph reads the decode pad as a
 // one-token pass does. The pad was a one-token pass's alone: a verify call of 2 tokens read the cells in use rounded up to 256, so its graph was built again
 // every 256 tokens, and twice when the call's two cells lay on both sides of the step (the cells grew for its last token, the mask start moved for its first
-// one in the call after). Qwen3.8-Flash-Next with its MTP draft, depth 1, one RTX 3090 (2026-11-29): 2 or 3 calls of 42 ms instead of 21 ms per 256 tokens,
+// one in the call after). Qwen3.8-Flash-Next with its MTP draft, depth 1, one RTX 3090: 2 or 3 calls of 42 ms instead of 21 ms per 256 tokens,
 // 1.2 to 1.7% of the decode time. At most the smallest prompt pass (llama-context.cpp: k_pass_granule, a static_assert there keeps the two equal).
 static constexpr uint32_t k_kv_decode_call_max = 32;
 static inline bool llama_kv_decode_sized_fork(uint32_t n_tokens) {
@@ -175,7 +174,7 @@ static inline uint32_t llama_kv_decode_k0_n_fork(uint32_t k0_first, uint32_t n_k
 // Whether a pass's mask may start at k0 (llama_kv_cache::kq_mask_k0) in a model that adds a relative position bias to the scores (Inkling 2). The cells before
 // k0 are visible to every token of the pass but not bias-free: each gets the bias of its distance, and the pad bin's -sink past the extent. The fork's
 // attention folds the bias into a per-head mask built over the attention mask's columns, so a mask from k0 drops it for those cells (Inkling 2 Mini, experts
-// in the pool on a 7 GB card, one token a pass: PPL 1.615 / 1.609 against 1.586, 2026-11-27). Flash attention with the indexed bias adds it for every key.
+// in the pool on a 7 GB card, one token a pass: PPL 1.615 / 1.609 against 1.586). Flash attention with the indexed bias adds it for every key.
 static inline bool llama_kq_mask_trim_ok_fork(bool rel_bias, bool fa_indexed_bias) {
     return !rel_bias || fa_indexed_bias;
 }
@@ -194,7 +193,7 @@ struct llama_kv_run_fork {
 // own cells, nothing past the block's last token. A sliding window of n_swa positions (0: none) whose first query no longer sees the pass's first token, with
 // every other used cell older: only the pass's cells from the first token that query still sees. Otherwise from cell 0 and past every other used cell.
 // Both ends on the pad of get_n_kv (pad: llama_kv_cache::n_pad_cells). Inkling 2 Mini, 16k prompt in 2 passes of 12000: every block of 128 queries read
-// all 12000 / 24000 cells in 24 layers, 20 of them with a window of 1024 (2026-12-11: 1051 prompt t/s against 1427 in 6 passes of 4000).
+// all 12000 / 24000 cells in 24 layers, 20 of them with a window of 1024 (1051 prompt t/s against 1427 in 6 passes of 4000).
 static inline void llama_kv_block_cells_fork(const llama_kv_run_fork & run, int64_t t0, int64_t nt, int64_t n_kv, int64_t n_swa, int64_t pad, int64_t & c0, int64_t & c1) {
     const int64_t last = t0 + nt - 1;
     const int64_t j0   = t0 - n_swa + 1;   // the pass's tokens before j0 are out of the first query's window, and so is every older cell
@@ -220,8 +219,8 @@ static inline void llama_kv_block_cells_fork(const llama_kv_run_fork & run, int6
 // The cells a block of queries reads as one or two runs, [a0, a1) and behind it [b0, b1) (b0 == b1: one run). Two when its window reaches over the jump of a
 // pass in a sliding-window ring: the pass's last window lies in the lowest cells, the tokens before it behind them (llama_kv_ring_place_fork), so the block
 // over that jump sees the end of the one run and the start of the other. As one range (llama_kv_block_cells_fork) it read every cell between: ERNIE 5.5 Flash,
-// a pass of 11484 tokens, window 128: 11520 cells for the last block against 512 for each of the 44 before it, a third of the layer's window attention
-// (2026-12-25). Each run on the pad, so their sum is on it too.
+// a pass of 11484 tokens, window 128: 11520 cells for the last block against 512 for each of the 44 before it, a third of the layer's window attention.
+// Each run on the pad, so their sum is on it too.
 struct llama_kv_runs_fork {
     int64_t a0 = 0, a1 = 0, b0 = 0, b1 = 0;
     int64_t size() const { return a1 - a0 + b1 - b0; }
@@ -251,7 +250,7 @@ static inline llama_kv_runs_fork llama_kv_runs_in_fork(const llama_kv_runs_fork 
 // The stride between two cells of a token-major KV record: the bytes of one cell's rows in whole units, and an odd number of them. With an even number
 // the rows of consecutive cells of a layer fall on the same few places of every power-of-two block of the card's memory (cache sets, pages); an odd
 // number walks through every multiple of the unit's power of two in any such block. At most one unit (256 B for float rows) more a cell.
-// Measured 2026-12-24 (Gemma 4 31B, answer tokens, window attention reading 1536 cells, us a layer and token): a stride of 393216 B (3 x 128 KiB, the
+// Measured (Gemma 4 31B, answer tokens, window attention reading 1536 cells, us a layer and token): a stride of 393216 B (3 x 128 KiB, the
 // second card's 24 window layers) 51.8, with one unit more (393472 B) 42.8; the first card's 425984 B (13 x 32 KiB) 41.3, with 426240 B 40.3; layer-major
 // rows (the last release) 41.8. 0.22 ms of an answer token of 29 ms on two cards. `odd` false (--moe kv-row-odd=0): whole units only, as before.
 static inline size_t llama_kv_row_stride_fork(size_t bytes, size_t unit, bool odd = true) {
@@ -264,7 +263,7 @@ static inline size_t llama_kv_row_stride_fork(size_t bytes, size_t unit, bool od
 // the answer still see) take the lowest run of free cells, the tokens before them the lowest run among the rest. Once the pass is done every cell above
 // the window is out of it and is cleared (llama_kv_cache::ring_trim_fork), so the answer's passes read a ring of about the window, whatever the length
 // of the prompt pass was: Inkling 2 Mini after 2 passes of 12000 read 13056 ring cells a token in 40 layers, after 6 passes of 4000 5120
-// (2026-12-11: 65 against 77 answer t/s). usable: the cell is empty or out of every window. False: no two such runs (the caller's own search).
+// (65 against 77 answer t/s). usable: the cell is empty or out of every window. False: no two such runs (the caller's own search).
 static inline bool llama_kv_ring_place_fork(const std::vector<bool> & usable, uint32_t n, uint32_t n_tail, uint32_t & h_body, uint32_t & h_tail) {
     if (n_tail == 0 || n <= n_tail) { return false; }
     const uint32_t size = (uint32_t) usable.size();

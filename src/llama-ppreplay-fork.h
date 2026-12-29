@@ -1,7 +1,7 @@
 #pragma once
 
-// Fork: the planner's replay record (user 2026-12-15: "replay inputs to planner and estimators as unittest and trigger failure if sudden bad decision per
-// model ... the only way out from the neverending regression circle"). Every prompt call's decision logs one PPDI line with all of pp_decide's inputs and
+// Fork: the planner's replay record.
+// Every prompt call's decision logs one PPDI line with all of pp_decide's inputs and
 // the metrics its estimators read; tests/test-planner-ppdi-fork.cpp replays those lines from known models and prompts (tests/planner-ppdi/*.ppdi)
 // through the current estimators and pp_decide, and fails when a pick's measured time falls behind the stored baseline.
 
@@ -27,7 +27,7 @@ static inline double pp_up_of(const pp_metrics & m, int p, double drop_us, doubl
 
 // The metrics of a decided call, kept until its passes ran: a pass that also measured the drives' rate must teach its path with the estimate at that rate. Learned at
 // the old estimate the slow drive counts twice, once in the path's coefficient and once in every later estimate: Qwen4 35B on a 6 GB card, 16 GB of RAM, the stream
-// calculated 2.1 s at 4.68 GB/s and took 12.2; the next call priced it 12.6 s x 5.8 = 73 s and took the prompt chain, 19.5 s (2026-12-27).
+// calculated 2.1 s at 4.68 GB/s and took 12.2; the next call priced it 12.6 s x 5.8 = 73 s and took the prompt chain, 19.5 s.
 struct pp_repricer {
     pp_metrics m;
     double Uk[PP_KN] = {}, Mk[PP_KN] = {}, drop = 0.0, k_late = 1.0;

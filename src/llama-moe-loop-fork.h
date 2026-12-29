@@ -1,7 +1,7 @@
 #pragma once
 // fork: layer slots that share expert tensors (a looped model: inkling2_loop runs layers 6..17 three times a pass, its slots 24..47 are copies of them,
 // layers[il] = layers[layer_phys(il)]). The expert cache took a cache layer per slot: 24 of Inkling 2 Mini's 48 were never read (the graph's lookup by tensor
-// found the last), their boot experts held 768 blocks the stream could not take ("cstream: layer 20 finds too few blocks", 2026-11-26). One cache layer per
+// found the last), their boot experts held 768 blocks the stream could not take ("cstream: layer 20 finds too few blocks"). One cache layer per
 // tensor: each slot's owner is the first slot with the same expert tensor (-1: no experts there).
 // test: tests/test-moe-loop-fork.cpp
 
@@ -24,7 +24,7 @@ static inline std::vector<int> expert_slot_runs_fork(const std::vector<int> & ow
     return n;
 }
 
-// How a later run of a looped layer (a slot whose experts an earlier slot owns) computes its experts. Until 2026-11-28 every later run in a prompt pass took the
+// How a later run of a looped layer (a slot whose experts an earlier slot owns) computes its experts. Earlier every later run in a prompt pass took the
 // plain path. The prompt chain and the decode chain read the layer's blocks at every run: the prompt chain uploads what the blocks lost since the run before
 // (pp_upload by the run's own picks), the decode chain computes what they miss on the host. A stream pass has one ring entry per layer, the first run's, and
 // gives that entry's blocks to the layers after it: a later run there streams its experts again, into a shadow entry of its own on the layer's card

@@ -165,7 +165,7 @@ static bool server_prepare_params(common_params & params, server_role_type role_
             params.n_parallel = 1;
         }
 
-        // fork: auto is one slot (user 2026-12-10: "we need just one slot by default"): the pool, the KV and the outputs are sized for one request, as every
+        // fork: auto is one slot: the pool, the KV and the outputs are sized for one request, as every
         // measured cell runs (-np 1); -np N gives more slots
         if (params.n_parallel < 0) {
             SRV_TRC("%s", "n_parallel is set to auto, using n_parallel = 1 and kv_unified = true\n");
@@ -173,7 +173,7 @@ static bool server_prepare_params(common_params & params, server_role_type role_
             params.n_parallel = 1;
             params.kv_unified = true;
         }
-        // fork: several slots share one KV store that grows with what their requests hold together (user 2026-12-29: "growing kv for several users"). A store of
+        // fork: several slots share one KV store that grows with what their requests hold together. A store of
         // a fixed size each left a dense model larger than its card 4096 tokens a slot. --no-kv-unified: a KV each, as upstream
         if (params.n_parallel > 1 && !params.kv_unified && !params.fork_off && !params.embedding && !llama_moe_get_opt("kv-unified-given")) {
             SRV_INF("%d slots share one KV that grows with their requests (--no-kv-unified: a fixed part each)\n", params.n_parallel);
@@ -1099,8 +1099,8 @@ int llama_server(int argc, char ** argv) {
         return 1;
     }
     // fork: -c is ignored. The server sizes the context itself (KV grows in the pool up to the model's maximum, or the fit picks it); a fixed -c only
-    // took VRAM from the experts or refused long prompts (user 2026-11-30: "disable / ignore -c in our build, people will just hurt their perf")
-    // A dense model has no expert pool that grows its KV: there -c and -ub work as in stock (user 2026-12-23)
+    // took VRAM from the experts or refused long prompts
+    // A dense model has no expert pool that grows its KV: there -c and -ub work as in stock
     bool common_model_dense_fork(const std::string & path);   // common.cpp
     const bool dense = common_model_dense_fork(params.model.path);
     if (dense && params.n_ctx != 0) {
@@ -1112,7 +1112,7 @@ int llama_server(int argc, char ** argv) {
         params.n_ctx = 0;
     }
     // fork: -ub is ignored as -c is: the micro-batch is chosen per prompt (equal passes up to what the pool can lend); an -ub from an old guide (512, 2048)
-    // only cut prompt speed (user 2026-12-11: "we dont want users to hinder their perf with obsolete switches from old llama guides"). -ubold N: the old clamp.
+    // only cut prompt speed. -ubold N: the old clamp.
     if (!dense && params.ubatch_user) {
         SRV_WRN("-ub %d ignored: this build sizes each prompt pass itself; to clamp it use -ubold %d\n", params.n_ubatch, params.n_ubatch);
         params.ubatch_user = false;

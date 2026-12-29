@@ -1,6 +1,6 @@
 #pragma once
-// fork: the planner for every job that GPUs can share: a pass of a prompt, a step of a picture, a group of frames, a piece of sound (user 2026-12-28: "make split and merge components
-// hiding task specific logic that planner can just call no matter if text audio video image"). It knows GPUs, pieces, seconds and bytes, nothing of tokens or frames.
+// fork: the planner for every job that GPUs can share: a pass of a prompt, a step of a picture, a group of frames, a piece of sound.
+// It knows GPUs, pieces, seconds and bytes, nothing of tokens or frames.
 //   gpu_now   a GPU as the request finds it: what is left of its memory, how fast its link is
 //   gpu_job   what the request has to do: equal pieces, how often it runs, how to time it on one GPU, and its ways
 //   job_way   one way to do it. costs() and report() are its estimator, split() gives each GPU its part. Where it can be cut and how the parts are put together stays behind them
@@ -49,7 +49,7 @@ struct gpu_share {
     }
 };
 
-// Auto layer offload (user 2026-12-28): a layer waits in RAM when the link brings the next one in no more time than the GPU computes this one. Then two have to be there, the one that computes
+// Auto layer offload: a layer waits in RAM when the link brings the next one in no more time than the GPU computes this one. Then two have to be there, the one that computes
 // and the next one; else each layer that waits costs the difference in every run and all that have room stay. The same rule for text, pictures, video and sound
 struct layer_need {
     double layer   = 0.0; // bytes of the largest layer
@@ -91,7 +91,7 @@ struct gpu_job {
     // job that was timed
     std::function<std::vector<double>(const std::vector<size_t> & gpus)> time;
     std::vector<job_way> ways;              // the first one asks the least of the PC: another one has to be 3 % faster
-    bool share = false;                     // several GPUs as soon as they are faster at all (user 2026-12-28, for all that is not text), not from 3 % on
+    bool share = false;                     // several GPUs as soon as they are faster at all (for all that is not text), not from 3 % on
 };
 
 struct job_division {

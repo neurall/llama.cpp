@@ -156,7 +156,7 @@ int main() {
             else            { check("best first: the hotter candidate takes it, whichever layer", s.L[0].coming[1] && !s.L[1].coming[1]); }
         }
     }
-    {   // policy 2 = the three last-10 rings (ggml-hist-fork.h; user 2026-11-14 and 2026-11-18: last 10 recalls, the reads served in each of the last 10 stays, last 10
+    {   // policy 2 = the three last-10 rings (ggml-hist-fork.h; user and: last 10 recalls, the reads served in each of the last 10 stays, last 10
         // evictions): the score is the reads a stay is expected to serve. The newcomer must expect more than the victim; one never seen expects none.
         swapsim s = make(1, 5, 0); s.k.jit = 0; s.k.policy = 2; s.k.budget = 8;
         swapsim_layer & l = s.L[0];

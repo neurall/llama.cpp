@@ -10,7 +10,7 @@ static int g_fail = 0;
 
 int main() {
     const size_t MiB = 1ull << 20;
-    {   // the attention of a layer runs on the card that holds its KV (GLM 5.3 Flash, simulated 8 GB card, 2026-12-25: the rule before never pinned it, and a
+    {   // the attention of a layer runs on the card that holds its KV (GLM 5.3 Flash, simulated 8 GB card: the rule before never pinned it, and a
         // layer with its weights in RAM copied 70 MB of KV down for every answer token)
         CHECK(attn_on_kv_card_fork(true, true, true, false));     // the KV on a card that runs the op: there
         CHECK(!attn_on_kv_card_fork(true, false, true, false));   // the KV in host memory (a layer the stock placement keeps on the CPU): the scheduler's pick
@@ -18,7 +18,7 @@ int main() {
         CHECK(!attn_on_kv_card_fork(true, true, true, true));     // a part the attention split computes on another card: left there
         CHECK(!attn_on_kv_card_fork(false, true, true, false));   // --moe attn-on-kv-card=0: as before
     }
-    {   // where the rows of an attention's K are stored (DeepSeek V4 Flash, 2026-12-25: its K is a concat of two caches on the card; only views were followed,
+    {   // where the rows of an attention's K are stored (DeepSeek V4 Flash: its K is a concat of two caches on the card; only views were followed,
         // so no card was found and its 21 attentions stayed on the CPU)
         ggml_tensor raw{}, csa{}, host{}, rv{}, cv{}, hv{}, cat{}, cat_view{}, mixed{}, other{};
         raw.buffer = (ggml_backend_buffer *) 0x10; csa.buffer = (ggml_backend_buffer *) 0x20; host.buffer = (ggml_backend_buffer *) 0x30;
@@ -49,7 +49,7 @@ int main() {
         CHECK(ub_fit_nocache_fork(lt, lt2, 8192, 300 * MiB, margin) == 0);        // none fits
         printf("no-cache cut: 8192 -> %u\n", u);
     }
-    // RTX 4060 8 GB on W10, Inkling 2 Mini 12k (2026-11-26): "graph 10147 MiB at 8192 tokens, 8356 at 4096: 6566 MiB fixed ... + 0.437 MiB a token;
+    // RTX 4060 8 GB on the 8 GB laptop, Inkling 2 Mini 12k: "graph 10147 MiB at 8192 tokens, 8356 at 4096: 6566 MiB fixed ... + 0.437 MiB a token;
     // free 5950 MiB < 8737 MiB for a 512-token pass"; Windows margin 484 MiB, KV arena fixed part 1440 MiB, 32768 B a cell
     const opoff_plan_fork p = opoff_plan_fork_calc(10147 * MiB, 8356 * MiB, 8192, 5950 * MiB, 484 * MiB, 0, 1440 * MiB, 32768);
     CHECK(p.off);
@@ -70,7 +70,7 @@ int main() {
     CHECK(none.off && none.ubatch == 512);
     // a second measure that did not shrink (lt2 >= lt): no decision
     CHECK(!opoff_plan_fork_calc(4096 * MiB, 4096 * MiB, 8192, 100 * MiB, 484 * MiB, 0, 0, 0).off);
-    // W10 retry 2026-11-27: the 512-token try ("graph 7081 MiB at 544 tokens, 6887 at 272: 6692 MiB fixed") must still be checked and refused
+    // the 8 GB laptop retry: the 512-token try ("graph 7081 MiB at 544 tokens, 6887 at 272: 6692 MiB fixed") must still be checked and refused
     CHECK(opoff_check_due_fork(true, 48, 512));          // the old rule (n_tokens > 512) skipped it: every request then failed with "Compute error"
     CHECK(!opoff_check_due_fork(true, 0, 512));          // a CPU run keeps the old way
     CHECK(!opoff_check_due_fork(false, 48, 512));        // no op offload: nothing to check
@@ -78,7 +78,7 @@ int main() {
     CHECK(opoff_plan_fork_calc(7040 * MiB, 6886 * MiB, 512, 5950 * MiB, 484 * MiB, 0, 1440 * MiB, 32768).off);
     // a 256-token pass that fits is not refused for what a 512-token pass would need
     CHECK(!opoff_plan_fork_calc(4000 * MiB, 3944 * MiB, 256, 5990 * MiB, 484 * MiB, 0, 1440 * MiB, 32768).off);
-    // W10 --no-op-offload 2026-11-27: "free 5950 MiB, margin 3212 (KV fixed 2728, 0.031 MiB a cell), graph 7205 MiB at 16384 -> 5792": KV got 4608 cells
+    // the 8 GB laptop --no-op-offload: "free 5950 MiB, margin 3212 (KV fixed 2728, 0.031 MiB a cell), graph 7205 MiB at 16384 -> 5792": KV got 4608 cells
     const double g = 7205.0 * MiB / 16384;
     const uint32_t full = ub_cut_fork(5950 * MiB, 3212 * MiB, g, 32768, 16384, false);
     CHECK(full >= 5700 && full <= 5800);                  // the old cut: the 12k prompt did not fit the KV
@@ -86,10 +86,10 @@ int main() {
     CHECK(half >= 512 && half < full);
     CHECK((5950.0 - 3212) * MiB - half * g >= 12846.0 * 32768);   // the KV holds the 12846-token prompt beside that pass
     CHECK(ub_cut_fork(3000 * MiB, 3212 * MiB, g, 32768, 16384, true) == 0);
-    // card sweep 16 / 12 / 11 / 8 GB (user 2026-11-27), Inkling 2 Mini on W10's measured shape: graph 10147 MiB at 8192 tokens, 8356 at 4096 with op
+    // card sweep 16 / 12 / 11 / 8 GB, Inkling 2 Mini on the 8 GB laptop's measured shape: graph 10147 MiB at 8192 tokens, 8356 at 4096 with op
     // offload (6566 MiB fixed + 0.437 a token), 0.44 a token without; free = card - 2238 MiB (the 4060: 8188 total, 5950 free); margin 484, KV fixed
     // 1440, 32768 B a cell. Each card either exits at start (default: op offload kept no room) or runs a pass of 512+ tokens whose KV holds a prompt
-    // of the configured micro-batch beside it. The old cut (graph bytes / tokens) gave 12 GB a 6368-token pass and the KV nothing (PC1 sim, KV 0 MiB).
+    // of the configured micro-batch beside it. The old cut (graph bytes / tokens) gave 12 GB a 6368-token pass and the KV nothing (the two-card machine sim, KV 0 MiB).
     for (int gb : { 16, 12, 11, 8 }) {
         const double free_m = gb * 1024.0 - 4 - 2238, margin_m = 484 + 1440, cell_m = 32768.0 / MiB;
         for (bool noop : { false, true }) {
@@ -103,11 +103,11 @@ int main() {
             CHECK(u >= 512 && kv_cells >= 8192);
         }
     }
-    // the op offload exit: Inkling 2 fused cache on 8 GB stopped at start although the cache serves it (2026-11-28); old rule = n_gpu_layers > 0
+    // the op offload exit: Inkling 2 fused cache on 8 GB stopped at start although the cache serves it; old rule = n_gpu_layers > 0
     if (!opoff_oom_exits_fork(49, false)) { fprintf(stderr, "FAIL: GPU run without the cache must stop\n"); ++g_fail; }
     if (opoff_oom_exits_fork(49, true))   { fprintf(stderr, "FAIL: GPU run with the cache must go on with op offload off\n"); ++g_fail; }
     if (opoff_oom_exits_fork(0, false))   { fprintf(stderr, "FAIL: -ngl 0 keeps the old way\n"); ++g_fail; }
-    {   // the pools' fit after a real reserve refused a size (merge_rel, Qwen3.8 14k, 2 x 8 GB sim, 2026-12-11): the free-VRAM cut asked 16384; the probes:
+    {   // the pools' fit after a real reserve refused a size (merge_rel, Qwen3.8 14k, 2 x 8 GB sim): the free-VRAM cut asked 16384; the probes:
         // CUDA0 graph 2178.5 + scratch 222.3 MiB at 8032 tokens, 2169.8 + 221.4 at 8000, room 2405; CUDA1 925.2 + 65.3 / 921.6 + 65.0, room 2168. The real
         // reserve refused 8032; the step-down fit at 8000 backed up to 8032 again (old rule: no gap), 1660 times
         const auto M = [&](double m) { return (size_t) (m * MiB); };

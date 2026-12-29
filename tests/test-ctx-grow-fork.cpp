@@ -7,7 +7,7 @@
 
 int main() {
     using v = std::vector<uint32_t>;
-    // Glimmer on an 8 GB card, 2026-12-22: context 4096, prompt of 12685 tokens + 1024: the old rule cut the prompt to 3071 tokens
+    // Glimmer on an 8 GB card: context 4096, prompt of 12685 tokens + 1024: the old rule cut the prompt to 3071 tokens
     assert(ctx_grow_steps_fork(4096, 12685 + 1024 + 1, 1048576) == (v{ 13824 }));
     // an answer without a limit that reached 3900 of 4096 tokens: doubled; near the model's maximum: up to it, then nothing more
     assert(ctx_grow_steps_fork(4096, 3900 + CTX_GROW_ANSWER_FORK + 1, 1048576, 3900 + 2 * CTX_GROW_NEAR_FORK).front() == 8192);

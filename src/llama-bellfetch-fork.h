@@ -19,7 +19,7 @@ static inline bool bell_fetch_copies(int n_miss, F && in_place) {
     return false;
 }
 
-// A layer's missed experts while the drive still reads some of them: the ones in RAM are computed at once, the others in the order they land. Kimi K3.1 12k, 2026-12-26: a layer
+// A layer's missed experts while the drive still reads some of them: the ones in RAM are computed at once, the others in the order they land. Kimi K3.1 12k: a layer
 // waited 2.4 ms for its 1.4 experts from the drive and only then computed its 11.7 experts in 0.9 ms; 217 of a token's 401 ms were that wait.
 // todo: the picks to compute, miss[i]: pick i's expert (two tokens' picks may share one). next(ids, n) waits until one of the n experts is no longer being read, moves the landed ones
 // to the front of ids and returns their number (at least 1). run(picks): computes these picks, each pick's row is its own, so the order changes no result. Returns the rounds.

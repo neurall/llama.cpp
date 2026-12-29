@@ -3,7 +3,7 @@
 // The bells of a card's graph are served on the scheduler's bell thread from before the graph is launched. A launch that fails before the layer's bell
 // kernel ran (the CUDA backend found no room for a kernel that loads on its first use and gave the call back to run again with more room) left that
 // thread waiting: 10 s later it aborted the process with "bell: a layer never rang" (Qwen3.8 Flash Next IQ4_XS with its MTP draft at depth 3, one
-// RTX 3090, 2026-11-28; the same under run.py -ev kern). The scheduler now says so (ggml_backend_sched_bell_cancelled_fork) and the wait returns.
+// RTX 3090; the same under run.py -ev kern). The scheduler now says so (ggml_backend_sched_bell_cancelled_fork) and the wait returns.
 #include <cstdint>
 
 // spins until *seq moves on from seen. poll() runs every spin (the prediction bells); now_us() is a clock; cancelled() says the launch of the graph this
@@ -32,7 +32,7 @@ static inline int bell_wait_fork(const volatile uint32_t * seq, uint32_t seen, i
 // the rings one layer owes the host in a split. A layer can ring several times a split (a looped layer's visits: Inkling 2's layers 6-17 three times a
 // token), and the card does not wait at a ring without misses, so it can be a whole visit ahead of the host. The host took the card's newest seq as the
 // one it served: a later node of the same layer then waited for a ring the card had already made, 10 s, and the process aborted ("bell: a layer never
-// rang", W10 Inkling 12k request 2, on the builds before and after the pool series, 2026-12-15). Now each node waits for its own ring, counted from the
+// rang", the 8 GB laptop Inkling 12k request 2, on the builds before and after the pool series). Now each node waits for its own ring, counted from the
 // split's start (bell_count_arm, on the scheduler thread before the launch: none of the split's bells has rung yet, and every bell of the splits before
 // it was served), and serves the card's newest ring unless an earlier node of the split served it already.
 struct bell_count_fork {

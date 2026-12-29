@@ -13,7 +13,7 @@ const char * llama_moe_get_opt(const char * key);   // llama-moestate-fork.cpp
 // 256 x 200058 Q8_0, 52 MiB) and ran a top-k, an argsort and an argmax over 200058 logits, one step after the other. The text cannot change
 // (the target verifies every draft); a draft is lost only where the bias lifts a token from outside the head's top K. 0: every token, as before.
 static int64_t dspark_cand_fork() {
-    static const int64_t k = [] { const char * o = llama_moe_get_opt("dspark-cand"); return o ? (int64_t) std::max(0, atoi(o)) : (int64_t) 0; }();   // 0: whole vocabulary; 256 measured lower acceptance (W10 0.82 to 0.77, 45.8 to 44.5 o/s, 2026-12-14)
+    static const int64_t k = [] { const char * o = llama_moe_get_opt("dspark-cand"); return o ? (int64_t) std::max(0, atoi(o)) : (int64_t) 0; }();   // 0: whole vocabulary; 256 measured lower acceptance (the 8 GB laptop 0.82 to 0.77, 45.8 to 44.5 o/s)
     return k;
 }
 
@@ -959,7 +959,7 @@ llama_model_dflash::graph_dsv41::graph_dsv41(const llm_graph_params & params) :
         ggml_tensor * l_out = ggml_reshape_2d(ctx0, inpL, n_embd*hc, n_tokens);
         cb(l_out, "l_out", il);
         // fork: not expanded: nothing reads the view, and in the graph it held each layer's HC output to the graph's end (DSpark draft, 3 x 40 MiB,
-        // galloc UNREAD; ds-i-sp engine check FAIL 2026-11-16)
+        // galloc UNREAD; ds-i-sp engine check FAIL)
     }
 
     // no hc_head: collapse with the last FFN's pre-mix

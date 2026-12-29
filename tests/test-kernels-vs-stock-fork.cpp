@@ -1,4 +1,4 @@
-// fork: every kernel a model's layer runs, ours against stock's, on the same card; fails when one of ours is slower (user 2026-12-25).
+// fork: every kernel a model's layer runs, ours against stock's, on the same card; fails when one of ours is slower.
 //   test-kernels-vs-stock-fork STOCK_DIR OURS_DIR [ROUNDS]     stock's and our library folders (libggml*.so), run in turns, each round a new process
 //   test-kernels-vs-stock-fork --time DIR [PART_OF_A_NAME]     one side: "case<TAB>us" lines
 // Without noise: a piece is timed in a short and a long graph and only the difference counts (what a graph costs whatever is in it has a row of its own). Every round runs

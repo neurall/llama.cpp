@@ -81,7 +81,7 @@ int main() {
         p.wait[4].fill(-1);
         assert(!ggml_stream_plan_check(u, cut, p));
     }
-    // A delta-net layer as the plan dump of build side_prio shows it (2026-11-19, Qwen3.8 IQ3_S, units 6..21 of layer 0): A the layer input; Q the
+    // A delta-net layer as the plan dump of build side_prio shows it (Qwen3.8 IQ3_S, units 6..21 of layer 0): A the layer input; Q the
     // input projection and Z the gate projection, both fill the card; CC, CV the conv chain; L1, L2 the q and k norms; G1..G3 alpha, add, softplus;
     // B1, B2 beta and its sigmoid; D the delta net; N the gated norm, the only reader of Z. With one side stream L2 and B1 landed behind Z on it.
     enum { A, Q, Z, CC, CV, L1, L2, G1, G2, G3, B1, B2, D, N, GDN_N };
@@ -178,7 +178,7 @@ int main() {
         assert(n_side > 0 && n_wait > 0);
         printf("ok: %d streams, 4000 random graphs, %ld units beside the main chain, %ld waits, estimated time %.1f%% shorter on average\n", k, n_side, n_wait, 100.0 * gain / 4000);
     }
-    {   // the side streams' scratch only for a graph the plan may split. Kimi K3.1's 5056-token prompt graph (2026-11-20): its largest node 5056 x 7168 x 4 B,
+    {   // the side streams' scratch only for a graph the plan may split. Kimi K3.1's 5056-token prompt graph: its largest node 5056 x 7168 x 4 B,
         // the side product's scratch about 40 MB; the 6 x 40 MB it had been given cost the third pass its room beside the KV
         assert(ggml_stream_side_room(4, (size_t) 40 << 20, (size_t) 5056 * 7168 * 4) == 0);
         assert(ggml_stream_side_room(4, 1000, (size_t) 2 << 20) == (size_t) 3 * 2 * 1024);   // a decode graph, every node within 4 MiB: two pieces a side stream
@@ -187,7 +187,7 @@ int main() {
         assert(ggml_stream_graph_may_split(GGML_STREAMS_NODE_MAX) && !ggml_stream_graph_may_split(GGML_STREAMS_NODE_MAX + 1));
         printf("ok: side-stream scratch only for graphs the plan may split\n");
     }
-    {   // guard (topk_bell, 2026-12-13): a fusion that runs later nodes inside an earlier launch (the router kernel writes the picks' copy and the
+    {   // guard (topk_bell): a fusion that runs later nodes inside an earlier launch (the router kernel writes the picks' copy and the
         // count-only bell: one unit with their writes and summed cost) moves no fork. Qwen4 no-draft trace: the shared expert's gate matvec started
         // 4.1 us before the router kernel with and without it, its down matvec 41.4 against 41.6 us after; the "later side stream" read from the summed
         // kernel times was the two streams overlapping more (648 us a token), the token itself was 0.8% shorter.

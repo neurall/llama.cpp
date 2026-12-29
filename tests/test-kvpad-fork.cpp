@@ -19,7 +19,7 @@ int main() {
     // the pad from what a rebuild costs against a token: rebuilds stay under half a percent of the decode time
     CHECK(llama_kv_decode_pad_fork(0.0, 12900.0) == 256);            // nothing measured yet: the old rule
     CHECK(llama_kv_decode_pad_fork(51000.0, 0.0) == 256);
-    CHECK(llama_kv_decode_pad_fork(51000.0, 12900.0) == 1024);       // Qwen3.8 one card, 2026-11-19: 51 ms a rebuild, 12.9 ms a token: one per 791 tokens at most
+    CHECK(llama_kv_decode_pad_fork(51000.0, 12900.0) == 1024);       // Qwen3.8 one card: 51 ms a rebuild, 12.9 ms a token: one per 791 tokens at most
     CHECK(llama_kv_decode_pad_fork(62000.0, 12900.0) == 1024);
     CHECK(llama_kv_decode_pad_fork(100000.0, 55000.0) == 512);       // a slow model: a rebuild is a small share already
     CHECK(llama_kv_decode_pad_fork(300000.0, 166000.0) == 512);
@@ -33,13 +33,13 @@ int main() {
     CHECK(llama_kv_decode_pad_next_fork(1024, 8000.0, 120000.0) == 256);     // CPU decode: a rebuild is a fraction of a token
     CHECK(llama_kv_decode_pad_next_fork(1024, 0.0, 12900.0) == 256);
     CHECK(llama_kv_decode_pad_next_fork(256, 62000.0, 11500.0) == 256);      // switched off (LLAMA_KV_DECODE_PAD=0) stays off
-    // the cost of a cell known (2026-12-10): OLMoE 4.3 ms a rebuild, 2.25 ms a token, 0.17 us a cell (16 layers x 0.0107): 256, not the 1024 kept above
+    // the cost of a cell known: OLMoE 4.3 ms a rebuild, 2.25 ms a token, 0.17 us a cell (16 layers x 0.0107): 256, not the 1024 kept above
     CHECK(llama_kv_decode_pad_next_fork(1024, 4300.0, 2250.0) == 1024);           // the old rule: kept
     CHECK(llama_kv_decode_pad_next_fork(1024, 4300.0, 2250.0, 0.17) == 256);      // the new rule: 16.8 us a token against ~70 at 1024
     CHECK(llama_kv_decode_pad_cost_fork(62000.0, 12900.0, 0.1) == 1024);          // a 62 ms rebuild, a cheap cell: the wide read
     CHECK(llama_kv_decode_pad_cost_fork(62000.0, 12900.0, 0.3) == 512);           // the same at 0.3 us a cell: 159 us a token against 176 at 1024
     CHECK(llama_kv_decode_pad_cost_fork(62000.0, 12900.0, 0.0) == llama_kv_decode_pad_fork(62000.0, 12900.0));   // no cell cost: the old rule
-    // unknown and zero are different inputs (2026-12-25). GLM 5.3 Flash: 226.1 ms a rebuild, 282.32 ms a token, no probe on its MLA layout
+    // unknown and zero are different inputs. GLM 5.3 Flash: 226.1 ms a rebuild, 282.32 ms a token, no probe on its MLA layout
     CHECK(llama_kv_decode_pad_cost_fork(226100.0, 282320.0, 0.0) == 256);                // unknown: the rebuild share alone, 0.88 ms a token for rebuilds
     CHECK(llama_kv_decode_pad_cost_fork(226100.0, 282320.0, 0.0, true) == 2048);         // known to cost nothing: the fewest rebuilds
     CHECK(llama_kv_decode_pad_next_fork(1024, 226100.0, 282320.0, 0.0) == 256);          // the bug: 1024 given up for the costliest size
@@ -86,7 +86,7 @@ int main() {
     }
     // only rows the zone backs: the horizon stops the wide count, the old rule is the floor (the zone grows before the pass, as before)
     CHECK(llama_kv_n_kv_decode_fork(12544, 65536, 1024, 13000) == 12544);   // 13312 wanted, 13000 rows backed: the whole pad or none of it
-    CHECK(llama_kv_n_kv_decode_fork(12544, 65536, 1024, 13000, false, false) == 12800);   // until 2026-12-25: as far as the zone happened to reach
+    CHECK(llama_kv_n_kv_decode_fork(12544, 65536, 1024, 13000, false, false) == 12800);   // earlier: as far as the zone happened to reach
     CHECK(llama_kv_n_kv_decode_fork(12544, 65536, 1024, 12544) == 12544);
     CHECK(llama_kv_n_kv_decode_fork(12544, 65536, 1024, 12000) == 12544);   // fewer rows backed than the old rule reads: the old rule, the zone code grows it
     CHECK(llama_kv_n_kv_decode_fork(12544, 13000, 1024, all) == 13000);     // the cache's size is the last limit
@@ -102,7 +102,7 @@ int main() {
     CHECK(!llama_kv_decode_sized_fork(0) && !llama_kv_decode_sized_fork(33) && !llama_kv_decode_sized_fork(512));
     // a walk of verify calls (a window of 2 to 9 tokens, some of its cells given back when the draft's tokens are refused) over 6000 cells, every row backed:
     // the graph's cells and its mask start change together and once per pad, whatever side of a step a call's first cell lies on. `sized`: the rule under
-    // test; false = the rule until 2026-11-29 (a call of several tokens reads the cells in use rounded up to 256, its mask starts at its first cell's step)
+    // test; false = the rule earlier (a call of several tokens reads the cells in use rounded up to 256, its mask starts at its first cell's step)
     const auto walk = [&](uint32_t P, bool sized) {
         std::set<std::pair<uint32_t, uint32_t>> seen;
         uint32_t used = 12301, rnd = 12345;
@@ -133,7 +133,7 @@ int main() {
     CHECK(llama_kq_mask_trim_ok_fork(false, true));
     CHECK(!llama_kq_mask_trim_ok_fork(true, false));    // Inkling 2, the fork's folded mask: the whole mask
     CHECK(llama_kq_mask_trim_ok_fork(true, true));      // Inkling 2 with --moe ink-fa-bias=1: the kernel reads table and distances for every key
-    {   // a sliding-window ring sized on its own (768 rows laid out) inside a zone whose growing part backs 4096 cells (2026-12-04): its one-token graph read
+    {   // a sliding-window ring sized on its own (768 rows laid out) inside a zone whose growing part backs 4096 cells: its one-token graph read
         // 1024 rows with the zone's backed count (256 rows of the next region as K/V); with its own laid rows as the cap it reads no row past them
         const uint32_t ring_base = 768, ring_size = 16896;
         CHECK(llama_kv_n_kv_decode_fork(ring_base, ring_size, 1024, 4096) == 1024);   // the old cap: past the ring's 768 rows
@@ -149,7 +149,7 @@ int main() {
     {   // a ring that stays near its window (llama_kv_cache::ring_low_fork) does not grow: a one-token pass reads its cells in use and no further, for
         // every model's window (attention.sliding_window of its GGUF; the windows of the models in the run logs). The ring holds the window and the
         // largest pass; after the prompt's last pass of 512 tokens the highest cell in use is window - 1 + 512 (it takes the lowest free cells and
-        // clears what left the window: Gemma 4 31B logged 1535 of 5120 on two cards and of 3840 on one, 2026-12-24)
+        // clears what left the window: Gemma 4 31B logged 1535 of 5120 on two cards and of 3840 on one)
         const auto pad256 = [](uint32_t n) { return (n + 255) / 256 * 256; };
         const uint64_t all = ~0ull;
         struct { const char * model; uint32_t window, largest_pass; } m[] = {
@@ -177,7 +177,7 @@ int main() {
         // a cache that grows (full attention; a ring outside the pool that walks its whole size) keeps the wider read: one graph per pad tokens
         CHECK(llama_kv_n_kv_decode_fork(15872, 262144, 1024, all, false) == 16384);
     }
-    {   // the stride between two cells of a KV record: whole units, an odd number of them; the measured rows (Gemma 4 31B, 2026-12-24)
+    {   // the stride between two cells of a KV record: whole units, an odd number of them; the measured rows (Gemma 4 31B)
         CHECK(llama_kv_row_stride_fork(393216, 256) == 393472);          // the second card's 24 window layers: 51.8 us a layer, with this stride 42.8
         CHECK(llama_kv_row_stride_fork(425984, 256) == 426240);          // the first card's 26: 41.3 -> 40.3
         CHECK(llama_kv_row_stride_fork(40960, 256) == 41216);            // 5 full-attention layers of a card
@@ -201,7 +201,7 @@ int main() {
         // are empty or out of the window of its first token, a pass longer than the window by llama_kv_ring_place_fork; the cells out of the window are
         // cleared after the prompt and after every answer token). During an answer the cells read grow only while the ring still fills up to its window
         // (a prompt shorter than the window) and end at the window: a new token always finds a free cell below the window's count. So above the window each
-        // change of the read is a step down: one graph built again (2.3 ms for Gemma 4 31B) and fewer cells read by every later token. Measured 2026-12-24 (Gemma 4 31B, 15795 prompt tokens in passes of 512, an answer of 1282 tokens, two cards):
+        // change of the read is a step down: one graph built again (2.3 ms for Gemma 4 31B) and fewer cells read by every later token. Measured (Gemma 4 31B, 15795 prompt tokens in passes of 512, an answer of 1282 tokens, two cards):
         // 1536 cells for about 600 tokens, then 1024: 29.03 and then 28.56 ms a token; the last release (a ring of 1536 cells, all read) 28.80 and 28.90.
         const auto pad256 = [](uint32_t n) { return (n + 255) / 256 * 256; };
         const uint64_t all = ~0ull;
@@ -410,7 +410,7 @@ int main() {
     CHECK(llama_kv_block_size_fork(0.0, 0.0006, 256) == 0);
     CHECK(llama_kv_block_size_fork(118.8, 0.0, 256) == 0);
     CHECK(llama_kv_block_size_fork(-3.0, 0.0006, 256) == 0);
-    CHECK(llama_kv_block_size_fork(118.8, 0.30986 / 512, 256) == 512);    // MiMo-V2 on CUDA0 (2026-12-11): sqrt = 443
+    CHECK(llama_kv_block_size_fork(118.8, 0.30986 / 512, 256) == 512);    // MiMo-V2 on CUDA0: sqrt = 443
     CHECK(llama_kv_block_size_fork(33.6, 0.34694 / 512, 256) == 256);     // the same model on CUDA1: sqrt = 223
     CHECK(llama_kv_block_size_fork(28.4, 0.12508 / 512, 256) == 256);     // Inkling 2 Mini: sqrt = 341
     CHECK(llama_kv_block_size_fork(1.0, 1.0, 256) == 256);                // never under the pad: the ranges are rounded to it
@@ -421,7 +421,7 @@ int main() {
         const auto cost = [&](double x) { return F / x + a * x; };
         CHECK(cost((double) b) <= cost(b * 2.0) && cost((double) b) <= cost(b / 2.0));
     }
-    {   // the decode pad's samples. Gemma 4 31B on two RTX 3090 (2026-12-24): 31 prompt passes of 512 tokens over 9 s, then an answer token every 29 ms. The
+    {   // the decode pad's samples. Gemma 4 31B on two RTX 3090: 31 prompt passes of 512 tokens over 9 s, then an answer token every 29 ms. The
         // graph is built again at the first answer token (2.3 ms slower: no valid window, the time before it is the prompt) and at answer token 588 (the 4
         // passes from it together 2.3 ms slower): that window is measured
         struct pass_t { uint32_t n; int64_t end; bool rebuilt, other; };
@@ -475,7 +475,7 @@ int main() {
         for (int i = 0; i < 80; ++i) { t += 29000; n_told += s3.pass(i == 50 ? 2 : 1, t, i == 40, false, reb, tok); }
         CHECK(n_told == 0);
     }
-    {   // a prompt asked twice reads the same cells at every answer token, wherever the first request left the KV zone. Qwen3.8 27B on two RTX 3090 (2026-12-25): the
+    {   // a prompt asked twice reads the same cells at every answer token, wherever the first request left the KV zone. Qwen3.8 27B on two RTX 3090: the
         // zone held 14336 cells after the prompt of request 1 and grew by 256 a step under its answer, request 2 found it at 14848: the texts part at the first
         // token whose width differs. The zone, the plan of a call and the read as the engine puts them together (kv_tail_plan, llama_kv_cache_context::get_n_kv)
         const size_t row = 196608, rings = 0, lend = (size_t) 600 << 20, floor = (size_t) 9000 << 20;

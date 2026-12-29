@@ -3,9 +3,9 @@
 // loop controller took 100-1024 bytes a decode graph: "SCRATCH SHORT"). A file passes when it defines a `*_scratch_fork(` function that ggml-cuda.cu
 // calls, or is listed below with the reason it has none. Source lint, no GPU.
 // Second rule: a hidden buffer (add_scratch, upstream #34122) is no output and no source of a node, so the stream plan sees it only when
-// ggml_cuda_stream_unit_fork notes it (NemoChonk MTP, NaN, 2026-12-21). The one caller known there is allowed; another one turns this red.
+// ggml_cuda_stream_unit_fork notes it (NemoChonk MTP, NaN). The one caller known there is allowed; another one turns this red.
 // Third rule: an option the start picks itself (common/common.cpp, llama_moe_set_opt) is not frozen by its first reader. The start's dry runs make contexts before the
-// pick, so a static that keeps the first read keeps the value from before it: the planner picked --moe split-by-pass and no answer ran on the parts (2026-12-26).
+// pick, so a static that keeps the first read keeps the value from before it: the planner picked --moe split-by-pass and no answer ran on the parts.
 // argv[1]: another ggml-cuda directory to check (the test is shown failing on the old source).
 #include <cstdio>
 #include <cstring>

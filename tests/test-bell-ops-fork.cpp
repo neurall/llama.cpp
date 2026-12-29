@@ -46,7 +46,7 @@ static bool serve(ggml_bell * b, uint32_t & seen, int l, int t, long & n_host, l
 }
 
 // n_used picks a token, n_tok tokens a call (a verify call: every token's picks in one exchange). 16 x 17 is the most a bell takes (GGML_BELL_MAX_PICKS):
-// the card's kernel had a thread for 256 picks only, the last token's picks got no block and a layer with nothing missing never ended (Hy4, 2026-12-24)
+// the card's kernel had a thread for 256 picks only, the last token's picks got no block and a layer with nothing missing never ended (Hy4)
 static bool run(ggml_backend_dev_t dev, const int n_used = N_USED, const int n_tok = 1) {
     const int N_USED = n_used * n_tok;   // the picks of a call
     const char * name = ggml_backend_dev_name(dev);
@@ -148,7 +148,7 @@ static bool run(ggml_backend_dev_t dev, const int n_used = N_USED, const int n_t
 // The engine's way. A layer's own work is N_FILL kernels here, so a card's token is some 3000 launches. A CUDA stream queues 1022 calls behind a running kernel,
 // the next call blocks until that kernel ends (fork/bench/launchblock.cu). Served by the launching thread after the launch, the first token with a missing pick
 // never came back: a graph's first call is launched kernel by kernel (its CUDA graph is captured from the second call on), and the launch stood in cuLaunchKernel
-// behind a rows kernel that waited for the host (Qwen3.8 UD-IQ4_XS, 25 layers and about 1500 kernels a card, 2026-11-18; OLMoE's 8 layers fitted the queue).
+// behind a rows kernel that waited for the host (Qwen3.8 UD-IQ4_XS, 25 layers and about 1500 kernels a card; OLMoE's 8 layers fitted the queue).
 static const int N_FILL = 60;
 
 struct sched_host {

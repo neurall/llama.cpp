@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <vector>
 
-// the answer room of a request that sets no limit (user 2026-12-23: prompt + 4k, capped at what fits)
+// the answer room of a request that sets no limit (prompt + 4k, capped at what fits)
 static constexpr int64_t CTX_GROW_ANSWER_FORK = 4096;
 // an answer this close to the end of the context makes it grow: more than one round adds (a draft proposes up to 64 tokens)
 static constexpr int32_t CTX_GROW_NEAR_FORK = 256;

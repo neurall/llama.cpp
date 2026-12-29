@@ -2058,7 +2058,7 @@ static ggml_backend_buffer_t ggml_backend_meta_buffer_type_alloc_buffer_n(ggml_b
                 t->buffer = meta_buf_ctx->bufs[i].get();
             }
         }
-        if (!meta_buf_ctx->bufs[i]) {   // fork: a card that does not hold its part: the caller gets no buffer, no abort (parts 60/40 beside a KV of 262144 tokens, 2026-12-25)
+        if (!meta_buf_ctx->bufs[i]) {   // fork: a card that does not hold its part: the caller gets no buffer, no abort (parts 60/40 beside a KV of 262144 tokens)
             GGML_LOG_ERROR("%s: device %zu of %zu does not hold its part of %d tensors\n", __func__, i, n_simple_bufts, n_tensors);
             for (int k = 0; k < n_tensors; k++) { tensors[k]->buffer = nullptr; tensors[k]->data = nullptr; }
             ggml_backend_buffer_free(meta_buf);

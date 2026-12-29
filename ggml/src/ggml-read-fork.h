@@ -1,6 +1,5 @@
 // SSD read order shared by every place that reads model bytes from the file into RAM (expert slices, big ranges, preheat, the pinned model load).
-//
-// Measured 2026-11-06 on the 2 TB Maxio MAP1602 drive (fork/experiments, runs.db table experiments): reads that are contiguous in the file and in flight together are
+// Measured on the 2 TB Maxio MAP1602 drive (fork/experiments, runs.db table experiments): reads that are contiguous in the file and in flight together are
 // slow on data that is some time old (1.7-2.3 GB/s), while the same reads with any hole between them (4 KiB was enough) run at 3.3-4.0 GB/s, and the same bytes freshly
 // rewritten read at 6+ GB/s either way. The Linux block layer sees the same 256 KiB requests in both cases (blktrace), so the cause is inside the drive.
 // So a range is read as blocks of RD_BLK with RD_GAP skipped after each, and then the skipped gaps as small reads of their own: no two neighbouring pieces are issued one after the other.
@@ -66,7 +65,7 @@ static inline std::vector<sr_piece> sr_pieces(size_t total, size_t blk = sr_blk(
     return p;
 }
 
-// One API for every platform (user 2026-11-07: "one read-code wrapper, multiarch in one place"): the callers name a file by an int descriptor and never see the platform.
+// One API for every platform: the callers name a file by an int descriptor and never see the platform.
 //   open_direct(path) / open_direct_fd(fd)  the file past the page cache (Linux O_DIRECT, Windows FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED), -1: not possible here
 //   direct_align()                          what such a read needs: buffer, file offset and length on this grid (4096 is a multiple of every sector size in use)
 //   sr_pread1                               one positioned read, pread's contract (bytes read, 0 at the end of the file, -1 and errno on an error)
@@ -156,7 +155,7 @@ static inline bool sr_pread(int fd, char * buf, size_t beg, size_t total, size_t
             if (r <= 0) { break; }
             g += (size_t) r;
             if (g < p.n && ((p.off + g) & 4095) && (beg & 4095) == 0) {   // a short read off the block grid: the next one would fail with O_DIRECT
-                if (p.off + g >= need) { break; }   // ... unless it reached the end of the file with every byte needed (the W10 loader's last chunk, 2026-11-27)
+                if (p.off + g >= need) { break; }   // ... unless it reached the end of the file with every byte needed (the 8 GB laptop loader's last chunk)
                 return false;
             }
         }
@@ -173,7 +172,7 @@ static inline bool sr_pread(int fd, char * buf, size_t beg, size_t total, size_t
 // RAM pool's fill and readers, the stream's reads, the loader. The original stays whole (any piece has a file to go to; the edge sectors and mapped reads only
 // know the original): a trimmed original is refused, and a copy whose sampled bytes differ from the original's, or that is sparse where the file system cannot
 // say where its holes are, is not used.
-// Kimi K3.1 on PC1, 2026-11-20: one drive 5.4-6.1 GB/s; a whole copy on a second drive (4.3 GB/s) through one in-order queue: 3.97 + 3.16 GB/s in the prompt stream.
+// Kimi K3.1 on the two-card machine: one drive 5.4-6.1 GB/s; a whole copy on a second drive (4.3 GB/s) through one in-order queue: 3.97 + 3.16 GB/s in the prompt stream.
 constexpr int SR_MAX_SRC = 16;   // files of one model file, its own included; also the most drives
 struct sr_srcs {
     int      n = 0, n_drives = 1;
@@ -413,7 +412,7 @@ static inline std::string sr_drive_bytes() {
     return r;
 }
 
-// --moe read-aio=0 turns the async engine off on every platform (it also switches itself off when the system refuses it); on since 2026-11-06: one thread, 32 reads in flight, the spaced order
+// --moe read-aio=0 turns the async engine off on every platform (it also switches itself off when the system refuses it); on now: one thread, 32 reads in flight, the spaced order
 inline std::atomic<int> g_aio_ok{1};
 
 // kernel AIO, ONE thread, 32 reads in flight on each drive the file is read from (a new one the moment one finishes), the pieces in the spaced order (sr_sched)
@@ -734,7 +733,7 @@ static inline bool async_read_range(int fd, uint8_t * buf, size_t beg, size_t to
 }
 
 // the whole `a`-byte sectors inside the file range [off, off + n): *head bytes lie before them, *body are the sectors, n - head - body follow. A direct read of
-// the sectors AROUND a range writes outside it: into a tensor's destination that overwrote the neighbouring tensor (Windows loader, 2026-12-01: draft guesses lost).
+// the sectors AROUND a range writes outside it: into a tensor's destination that overwrote the neighbouring tensor (Windows loader: draft guesses lost).
 static inline void sr_inner_range(size_t off, size_t n, size_t a, size_t * head, size_t * body) {
     *head = (a - off % a) % a;
     if (*head > n) { *head = n; }

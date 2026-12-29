@@ -12,7 +12,7 @@ int main() {
     assert(!common_spec_mtp_arch_runs_fork("hy_v4_flash"));   // Hy4-flash: the engine has no MTP graph for it: its MTP layers are no draft
     assert( common_spec_mtp_arch_runs_fork("qwen35"));        // an architecture with its MTP graph
     assert( common_spec_mtp_arch_runs_fork(nullptr));
-    // draft room: W10 4060, NemoChonk Nano IQ2_M: fixed part 5.8 GiB, free 6.9 GiB, MTP head 3.3 GiB (2.9 of it experts): the ring got 216 MiB and the start aborted
+    // draft room: the 8 GB laptop 4060, NemoChonk Nano IQ2_M: fixed part 5.8 GiB, free 6.9 GiB, MTP head 3.3 GiB (2.9 of it experts): the ring got 216 MiB and the start aborted
     const double G = 1073741824.0;
     assert(common_spec_draft_room_fork(3.3 * G, 2.9 * G, 5.8 * G, 6.9 * G, 0.1 * G) == SPEC_DRAFT_EXPS_RAM);   // its experts stay in RAM
     assert(common_spec_draft_room_fork(3.3 * G, 2.9 * G, 5.8 * G, 22.0 * G, 0.1 * G) == SPEC_DRAFT_CARD);     // a 24 GB card keeps it whole
@@ -30,7 +30,7 @@ int main() {
     std::vector<int> both = { 5, 11 }, alone = { 5 };
     assert( common_spec_drop_drafts_fork(both,  1, 7, 0) && both  == std::vector<int>{ 11 });
     assert(!common_spec_drop_drafts_fork(alone, 1, 7, 0) && alone == std::vector<int>{ 0 });
-    // Qwen3.6 35B on a 6 GB card (2026-12-27): the 0.95 GiB DSpark is refused, the 0.35 GiB MTP head beside it has room; nothing fits: no draft
+    // Qwen3.6 35B on a 6 GB card: the 0.95 GiB DSpark is refused, the 0.35 GiB MTP head beside it has room; nothing fits: no draft
     assert(common_spec_draft_room_fork(0.95 * G, 0.5 * G, 3.7 * G, 6.0 * G, 0.03 * G, 0.35) == SPEC_DRAFT_DROP);
     assert(common_spec_draft_next_fork({ 0.95 * G, 0.35 * G }, { 0.5 * G, 0.0 }, 3.7 * G, 6.0 * G, 0.03 * G, 0.35) == 1);
     assert(common_spec_draft_next_fork({ 0.95 * G }, { 0.5 * G }, 3.7 * G, 6.0 * G, 0.03 * G, 0.35) == -1);

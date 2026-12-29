@@ -1,4 +1,4 @@
-// Pool v2 (user 2026-11-14, 2026-11-21): a card's experts in one byte heap, no size classes; every layer's expert table holds the expert's start in units.
+// Pool v2: a card's experts in one byte heap, no size classes; every layer's expert table holds the expert's start in units.
 //   allocation  an expert takes its up+gate+down slices at today's block offsets plus the bytes a matmul reads past down's last row, at a start that is a
 //               multiple of its layer's unit: pv2_shape_of
 //   heat order  coldest at the heap's low end (the KV edge), hottest at its top (next to the landing area); an expert's target start is where it would sit if
@@ -357,7 +357,7 @@ static inline size_t pv2_target_main(size_t lo, size_t hi, size_t M, size_t H, s
 static inline int64_t pv2_decode_heat(double xscore) { return std::llround(1e6 * xscore); }
 static inline int64_t pv2_victim_heat(double xscore, double margin) { return pv2_decode_heat(xscore - margin); }
 // c2 decode: the targets (pv2_heat_dist, ~2 ms on 24.6k experts) are refreshed at the first step and every 64 steps, never per pick (last: PV2_NONE none yet)
-// c2 moves (user 2026-11-21: VRAM copies are cheap, a sorted heap saves re-uploads): a chain for a newcomer of n bytes may copy at most the bytes whose copy
+// c2 moves (VRAM copies are cheap, a sorted heap saves re-uploads): a chain for a newcomer of n bytes may copy at most the bytes whose copy
 // time (copy_gbs: a device copy reads and writes, about half the VRAM bandwidth) equals one upload of the newcomer over the link (pcie_gbs), and no more than
 // fit in the idle window at the safe point (idle_us; <= 0: no window, nothing moves). Feeds pv2_plan_move's budget.
 static inline size_t pv2_move_budget(size_t n, double pcie_gbs, double copy_gbs, double idle_us) {
@@ -375,7 +375,7 @@ static inline pv2_pick pv2_pick_main(const pv2_heap & h, size_t t, size_t n, siz
     return pv2_place(h, t, n, u, heat, reach, true);
 }
 
-// c2: a move plan (user 2026-11-21: "move, don't evict": only the coldest resident ever leaves; a chain of experts shifts toward the cold end by device copies
+// c2: a move plan (only the coldest resident ever leaves; a chain of experts shifts toward the cold end by device copies
 // and the newcomer goes last). The steps run in this order, each destination free when its step runs (a step may overlap its own source: the copy runs toward
 // the destination); the evicted residents (starts, before any step) leave first.
 struct pv2_step { int32_t id; size_t from, to; };
@@ -515,7 +515,7 @@ static inline pv2_move pv2_plan_move(const pv2_heap & h, size_t t, size_t n, siz
     return mv;
 }
 
-// c2 background re-sort (user 2026-11-21): moves that bring residents toward their heat targets (tgt: id -> target start, pv2_target_main), at most `budget`
+// c2 background re-sort: moves that bring residents toward their heat targets (tgt: id -> target start, pv2_target_main), at most `budget`
 // bytes in all, run at the decode switch and between tokens (safe points only). Greedy: each step is the single move with the largest distance gained (the gain
 // per byte moved), ties to the lower id then the lower start, into a window free but for the mover's own bytes; pinned or held ones and ids without a target
 // stay. shortcut: single moves into free bytes only, so a full heap is not re-sorted; swaps through a scratch window when the measured misplacement needs them.
@@ -550,7 +550,7 @@ static inline std::vector<pv2_step> pv2_sort_step(const pv2_heap & h0, const std
     }
 }
 
-// The KV zone / lend / room take [0, Z) of the heap (user 2026-11-21: they must take the coldest, not whatever the heat order put at the low end; a 15.5k prompt
+// The KV zone / lend / room take [0, Z) of the heap (they must take the coldest, not whatever the heat order put at the low end; a 15.5k prompt
 // threw out 348 experts above the 90th percentile of decode heat and 1.7k above the median). Residents overlapping [0, Z), hottest first (not pinned, not a hold,
 // heat above min_heat), each moves above Z by pv2_plan_move on the heap cut at Z: a free window nearest Z, else over the colder residents there (the chain shifts,
 // only a colder one leaves). Steps run in order: an eviction is a step with to == PV2_NONE, then a chain's steps, then the resident itself (`evicted` lists the ids); bytes copied stay within `budget`.
@@ -624,7 +624,7 @@ static inline pv2_zone pv2_sort_range(const pv2_heap & h, size_t Z, size_t budge
     return z;
 }
 struct pv2_cand { int32_t id; size_t n, u; int64_t heat; };
-// The switch to decode (user 2026-11-21: "this tail layer sized area is fully refilled and reclaimed by hottest missing moes"): the landing area keeps no cold
+// The switch to decode: the landing area keeps no cold
 // leftovers. Over its residents (decode heat set by the caller) and `miss` (experts no heap holds, hottest first), hottest first, a resident before a newcomer
 // of the same heat (it costs no upload), as many as the area's bytes hold stay or come in; the other residents leave (appended to *left). A resident in flight
 // or a held stretch stays whatever its heat, its bytes taken from the area first. A newcomer takes the free window nearest its place in that order (hottest at
@@ -696,7 +696,7 @@ template <class F> static inline pv2_range_t pv2_range_plan(const pv2_heap & h, 
     return r;
 }
 
-// Coalesced upload (user design 2026-11-22): the experts a layer streams are packed back to back into chunks of at most `chunk` bytes (the landing area is a
+// Coalesced upload: the experts a layer streams are packed back to back into chunks of at most `chunk` bytes (the landing area is a
 // double buffer of two chunks), each chunk goes up as ONE copy, then a scatter moves every expert from its chunk offset to its heat-placed heap start.
 struct pv2_up_t    { int32_t id; size_t bytes, dst; };            // an expert to stream: its bytes and its final heap byte offset
 struct pv2_upmove  { int32_t id; size_t src, dst, bytes; };       // src = byte offset inside the chunk
@@ -712,8 +712,8 @@ static inline std::vector<pv2_upchunk> pv2_upchunks(const std::vector<pv2_up_t> 
     return r;
 }
 
-// The 32 MiB tail reserve as a ring of `slots` slots (user 2026-11-22: "on transfer end the tail is empty and ready for the next transfer, the link saturated
-// nonstop"): chunk c goes up into slot c % slots; its scatter (tail -> heat-placed heap starts) runs on a second stream as soon as its upload lands; the upload of
+// The 32 MiB tail reserve as a ring of `slots` slots:
+// chunk c goes up into slot c % slots; its scatter (tail -> heat-placed heap starts) runs on a second stream as soon as its upload lands; the upload of
 // chunk c may start once the scatter of chunk c - slots is done (wait_scatter), so the link only idles when every slot is still being scattered.
 struct pv2_ring_op { size_t chunk, slot; int64_t wait_scatter; };   // wait_scatter: chunk whose scatter must be done first, -1 none
 static inline std::vector<pv2_ring_op> pv2_upring(size_t n_chunks, size_t slots) {
@@ -723,7 +723,7 @@ static inline std::vector<pv2_ring_op> pv2_upring(size_t n_chunks, size_t slots)
     return r;
 }
 
-// Expert-range launches (user 2026-11-22: unpin an expert once its matmul ran; K3.1's VRAM barely holds a layer): a layer's n experts are cut into ranges of
+// Expert-range launches (unpin an expert once its matmul ran; K3.1's VRAM barely holds a layer): a layer's n experts are cut into ranges of
 // `range` experts; the matmul runs once per range (grid over the range's table entries) and an event after it unpins the range. The used experts only (used[e]
 // non-zero; an empty `used` = all) make a range; a range with none used is dropped (no launch, no upload). Ranges come back in id order.
 struct pv2_erange { int32_t e0, e1; std::vector<int32_t> ids; };   // [e0, e1) and the used experts in it
@@ -738,7 +738,7 @@ static inline std::vector<pv2_erange> pv2_expert_ranges(int32_t n, int32_t range
     return r;
 }
 
-// The heap's coldest residents, coldest first (user 2026-11-22: no layer-sized landing area; an expert the main heap has no place for near its target takes the
+// The heap's coldest residents, coldest first (no layer-sized landing area; an expert the main heap has no place for near its target takes the
 // place of the globally coldest resident not pinned, keep rank in r.heat): (heat, start, id), built once and consumed with a cursor; pv2_coldest skips entries
 // gone stale since (the start holds another expert or none, it got pinned, its size differs, the start is off the newcomer's unit, ok(id) refuses: an upload on its way)
 struct pv2_cold_t { int64_t heat; size_t s; int32_t id; };
@@ -812,11 +812,11 @@ static inline pv2_pick pv2_cold_window(const pv2_heap & h, const std::vector<pv2
 // and the zone sort). gaps: (start, length) by address; want: each newcomer's bytes and unit. One cursor per (bytes, unit) over the gaps, which only shrink,
 // so the walk is linear: 2803 nearest-target picks held the cache lock 230 ms before a 15.5k prompt's first token (Qwen3.8 one card). PV2_NONE: no gap holds it.
 struct pv2_ff_t { size_t n, u; };
-// user 2026-11-22: where n bytes (start a multiple of a) of a graph tensor or a KV page go: a free extent that holds them, else the window that starts at the
+// where n bytes (start a multiple of a) of a graph tensor or a KV page go: a free extent that holds them, else the window that starts at the
 // coldest resident whose window [start, start + n) covers only free bytes and residents that may leave (not pinned, not held); the caller moves the residents
 // in front of it over the next coldest ones elsewhere (pv2_zone_move), the rest leave, the window is held; a resident the window only partly covers leaves
 // whole, its bytes past the window come back free. PV2_NONE: no free extent, no coldest anchor fits
-// left: a KV or work alloc (user 2026-11-22: KV and work grow from the heap's left end, interleaved): the lowest window over free bytes and takeable experts
+// left: a KV or work alloc (KV and work grow from the heap's left end, interleaved): the lowest window over free bytes and takeable experts
 static inline size_t pv2_alloc_window(const pv2_heap & h, size_t n, size_t a, size_t max_anchors = SIZE_MAX, bool left = false) {   // user: every takeable expert is an anchor (a linear scan of the heat counters)
     a = std::max<size_t>(1, a);
     for (const auto & [gs, gn] : h.gaps) {
@@ -824,13 +824,13 @@ static inline size_t pv2_alloc_window(const pv2_heap & h, size_t n, size_t a, si
         const size_t st = (gs + a - 1) / a * a;
         if (st + n <= gs + gn) { return st; }
     }
-    // user 2026-11-22: the coldest takeable expert of exactly n bytes at a multiple of a is swapped in place (no split, no move); windows only without one
+    // the coldest takeable expert of exactly n bytes at a multiple of a is swapped in place (no split, no move); windows only without one
     if (!left) {
         size_t sx = PV2_NONE; int64_t sh = INT64_MAX;
         for (const auto & [x, r] : h.res) { if (!r.pin && r.id != PV2_HOLD && r.n == n && x % a == 0 && r.heat < sh) { sh = r.heat; sx = x; } }
         if (sx != PV2_NONE) { return sx; }
     }
-    // user 2026-11-22: anchored at the coldest takeable expert (its neighbours in the window move over colder ones elsewhere: pv2_zone_move); the
+    // anchored at the coldest takeable expert (its neighbours in the window move over colder ones elsewhere: pv2_zone_move); the
     // max_anchors coldest are tried coldest first, the first window that covers only takeable bytes wins; then every free extent's start (a window may
     // begin in free bytes and run on over experts)
     std::vector<std::pair<int64_t, size_t>> cold;
@@ -859,7 +859,7 @@ static inline size_t pv2_alloc_window(const pv2_heap & h, size_t n, size_t a, si
     return PV2_NONE;
 }
 
-// user 2026-11-22: the alloc runs where the map lives (the card) and reports what it did; the host applies the report to its mirror, so both maps agree
+// the alloc runs where the map lives (the card) and reports what it did; the host applies the report to its mirror, so both maps agree
 // without any other sync. The report: the new area, every expert that moved (bytes, from, to) and every expert that left (where, how big).
 // pv2_alloc_do is the reference (the kernel must give the same report for the same map); pv2_alloc_apply replays a report on a mirror.
 struct pv2_amove  { size_t from, to, n; int32_t id; };
@@ -930,7 +930,7 @@ static inline bool pv2_alloc_apply(pv2_heap & h, const pv2_alloc_result & r, siz
     return pv2_add(h, r.s, pv2_alloc_entry(n, a, id, heat, pin, kind));
 }
 
-// user 2026-11-22: no window of n bytes holds only free bytes and takeable experts (pv2_alloc_window found none): the window that needs the fewest moves of
+// no window of n bytes holds only free bytes and takeable experts (pv2_alloc_window found none): the window that needs the fewest moves of
 // movable held blocks (KV pages, working blocks; at most max_moves), each to a place outside it that pv2_alloc_window finds with the window held. Ties: the
 // coldest experts. moves: (from, to) per block; experts covered by the window or a destination leave (or move) as in pv2_alloc_window. s PV2_NONE: none
 struct pv2_defrag { size_t s = PV2_NONE; std::vector<std::pair<size_t, size_t>> moves; };

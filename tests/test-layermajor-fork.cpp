@@ -6,8 +6,7 @@
 //   passes   lm_passes_time            : today's equal passes from the same inputs (ppx_stream_us, ppx_stream_pass_us)
 //   replay   lm_views, lm_view_apply   : a memory context's view of each chunk from its first apply, given back to the later groups without applying it again
 //   order    lm_fixed_groups, lm_run_order : the (group, pass) steps of a call and the hidden-state rows each reads and writes
-// Numbers: Kimi K3.1 IQ1_S on PC1 (2 x 24 GiB, one drive; server logs of 2026-11-20), OLMoE-1B-7B Q4_K_M (its tensors) on the restricted machine of the first engine row.
-//
+// Numbers: Kimi K3.1 IQ1_S on the two-card machine (2 x 24 GiB, one drive; server logs), OLMoE-1B-7B Q4_K_M (its tensors) on the restricted machine of the first engine row.
 // build: cmake --build <dir> --target test-layermajor-fork;  or alone: clang++ -std=c++17 -O1 tests/test-layermajor-fork.cpp -o /tmp/t && /tmp/t
 #include "../src/llama-layermajor-fork.h"
 #include "../src/llama-lmdense-fork.h"
@@ -35,7 +34,7 @@ static const double MiB = 1048576.0, GiB = 1073741824.0;
 // the token embeddings (no carry). Pools of 1056 blocks a card; free_b from the cap measured at 12558 cells with 6 entries a layer: 4160 tokens at 1.1248 MiB a token
 // (the 10240-cell lend line 1.1115, 7.0764 at the context's end) beside one entry of 150 experts and two blocks (6.15 MiB each). Compute per token as the planner
 // had it: measured 5814 us (581.4 a further entry), calculated 1651 us (165.1). One graph's host cost and the RAM the stream may keep its reads in are inputs the
-// first rows measure (here 20 ms, 7.5 GiB: the pool's probation blocks of 2026-11-13).
+// first rows measure (here 20 ms, 7.5 GiB: the pool's probation blocks).
 static lm_in k31(uint32_t n, double tok_us, double ssd_gbs = 5.4) {
     lm_in in;
     in.n = n; in.cap = 16384; in.max_entries = 8;   // the stream's chunk counts go up to 8 (cs_cand)
@@ -176,7 +175,7 @@ static void test_time() {
 
 static void test_pick() {
     printf("Testing layer-major against today's passes:\n");
-    {   // K3.1 13k: today 3 equal passes of 4186 (8 chunks a layer, 7 further entries, cap 4352), each reading the 290 GiB again (2026-11-20: 46-70 s a pass)
+    {   // K3.1 13k: today 3 equal passes of 4186 (8 chunks a layer, 7 further entries, cap 4352), each reading the 290 GiB again (46-70 s a pass)
         for (const double tok : { 5814.0, 1651.0 }) {
             const lm_in in = k31(12558, tok);
             const double passes = lm_passes_time(in, 4352, 7);
@@ -220,7 +219,7 @@ static void test_pick() {
 }
 
 // Two cards whose links upload side by side (an expert split: each card its own layers): the passes' upload is the slower card's, not the sum of both
-// (PC1 2x3090 Qwen3.8 14k at 8 GB / 24 GB, rel_lm8 2026-12-04: estimated 4.79 ms a token for the passes, measured 2.48; the default took layer-major at 4.4)
+// (the two-card machine 2x3090 Qwen3.8 14k at 8 GB / 24 GB, rel_lm8: estimated 4.79 ms a token for the passes, measured 2.48; the default took layer-major at 4.4)
 static void test_passes_two_cards() {
     printf("Testing the passes' upload on two cards:\n");
     auto mk = [](int ncard) {
@@ -230,10 +229,10 @@ static void test_passes_two_cards() {
         return in;
     };
     const double one = lm_passes_time(mk(1), 8192, 0), two = lm_passes_time(mk(2), 8192, 0);
-    // the default's pick with the estimates (DECISION lines, ms a token x tokens): W10 Qwen3.8 13782 tokens 5 passes est layer 1.92 / passes 5.67 -> layer;
-    // PC1 15543 tokens 2 passes, the passes now estimated under the layer walk -> passes; no estimates -> the bytes decide as before
-    check("default: W10 Qwen3.8 (layer estimated 3x faster) takes layer-major", lm_default_take(37.6e9, 0.6e9, 5, 1.92 * 13782e3, 5.67 * 13782e3));
-    {   // W10 Qwen3.8 run 1 (3 passes, M 35.8 GB drive-only, R 15 GB in the RAM pool, hold 1.38 GB; measured passes 7.4 against layer 3.3 ms a token): M alone
+    // the default's pick with the estimates (DECISION lines, ms a token x tokens): the 8 GB laptop Qwen3.8 13782 tokens 5 passes est layer 1.92 / passes 5.67 -> layer;
+    // the two-card machine 15543 tokens 2 passes, the passes now estimated under the layer walk -> passes; no estimates -> the bytes decide as before
+    check("default: 8 GB laptop Qwen3.8 (layer estimated 3x faster) takes layer-major", lm_default_take(37.6e9, 0.6e9, 5, 1.92 * 13782e3, 5.67 * 13782e3));
+    {   // the 8 GB laptop Qwen3.8 run 1 (3 passes, M 35.8 GB drive-only, R 15 GB in the RAM pool, hold 1.38 GB; measured passes 7.4 against layer 3.3 ms a token): M alone
         // estimated the passes at 2.06 ms, under the layer walk's 2.16, and only a 1.3 margin took the walk. With the RAM residents the passes' reads evict (read
         // again every later pass) the estimate itself goes over it.
         lm_in w; w.n = 13782; w.ssd_gbs = 3.7; w.hold_b = 1.38e9; w.tok_us = 400.0;
@@ -241,14 +240,14 @@ static void test_passes_two_cards() {
         for (int l = 0; l < 48; ++l) { lm_layer x; x.card = 0; x.M = 35.8e9 / 48; x.S = (35.8e9 + 15e9) / 48; w.layers.push_back(x); }
         const double later = lm_passes_later_b(35.8e9, 15e9, 1.38e9), tp = lm_passes_time(w, 4608, 0), ms = tp / 1e3 / 13782.0;
         check("later passes read M + the RAM residents they evict", std::fabs(later - 50.8e9) < 1e6, fmt("%.2f GB", later / 1e9));
-        check("W10 Qwen3.8 run 1: the passes estimated over the layer walk's 2.16 ms a token", ms > 2.162, fmt("%.2f ms a token", ms));
-        check("W10 Qwen3.8 run 1: takes layer-major (no margin)", lm_default_take(35.8e9, 1.38e9, 3, 2.162 * 13782e3, tp));
+        check("8 GB laptop Qwen3.8 run 1: the passes estimated over the layer walk's 2.16 ms a token", ms > 2.162, fmt("%.2f ms a token", ms));
+        check("8 GB laptop Qwen3.8 run 1: takes layer-major (no margin)", lm_default_take(35.8e9, 1.38e9, 3, 2.162 * 13782e3, tp));
         check("no churn when the RAM pool keeps the drive bytes, or one pass", lm_passes_drive_b(1e9, 5e9, 2e9, 13782, 4608) == 1e9 && lm_passes_drive_b(5e9, 5e9, 0, 4000, 4608) == 5e9);
         const double f1 = lm_churn_feed(1.0, 35.8e9 + 2 * 25.4e9, 35.8e9, 50.8e9, 3);
         check("churn feed: half the modelled re-reads -> halfway to 0.5; small or one-pass calls teach nothing", std::fabs(f1 - 0.75) < 1e-9 && lm_churn_feed(0.8, 9e9, 1e9, 0.5e9, 3) == 0.8 && lm_churn_feed(0.8, 90e9, 9e9, 9e9, 1) == 0.8);
     }
-    // PC1 Ergo 10752 tokens 2 passes (M 0.46 GB, hold 0): layer 4.80 against passes 3.77 ms a token estimated, measured 44-59 against 60-72 i/s: the passes
-    check("default: PC1 Ergo, passes estimated faster (1.27x, under the old 1.3 margin) keep the passes", !lm_default_take(0.46e9, 0.0, 2, 4.80 * 10752e3, 3.77 * 10752e3));
+    // the two-card machine Ergo 10752 tokens 2 passes (M 0.46 GB, hold 0): layer 4.80 against passes 3.77 ms a token estimated, measured 44-59 against 60-72 i/s: the passes
+    check("default: two-card box Ergo, passes estimated faster (1.27x, under the old 1.3 margin) keep the passes", !lm_default_take(0.46e9, 0.0, 2, 4.80 * 10752e3, 3.77 * 10752e3));
     check("default: passes estimated faster keep the passes", !lm_default_take(35.5e9, 1.35e9, 2, 3.54 * 15543e3, 2.4 * 15543e3));
     check("default: no estimates, the bytes decide", lm_default_take(35.5e9, 1.35e9, 2) && !lm_default_take(1e9, 2e9, 2) && !lm_default_take(35.5e9, 1e9, 1));
     check("two cards with equal links: half the upload time of one", one > 0.0 && std::fabs(two - 0.5 * one) < 0.02 * one, fmt("one %.1f s, two %.1f s", one / 1e6, two / 1e6));
@@ -282,7 +281,7 @@ static void test_replay() {
     check("rows written by position: outside a replay both parts agree (as the window alone); no position, no rows",
           lm_pos_rows(2995, 2995, 2) == 1498 && lm_pos_rows(0, 0, 2) == 0 && lm_pos_rows(1, -1, 2) == 1 && lm_pos_rows(-1, -1, 1) == 0);
 
-    // the class, not the instance (bug-log 2026-12-04, stale-number): over a whole layer-major walk (each group replays chunks 0..c with the window put back
+    // the class, not the instance (bug-log, stale-number): over a whole layer-major walk (each group replays chunks 0..c with the window put back
     // to chunk c's end) the rows in use never drop below what any chunk already wrote, for any chunk size, ratio and group order; a count that drops lets the
     // pad zero / zone move cut rows a later layer still reads
     {
@@ -462,7 +461,7 @@ static void test_chunk_max() {
     }
 }
 
-// The FFN half of a layer held on its card, on Kimi K3.1 IQ1_S's pools on PC1 (k31lm, lmk31a, 2026-12-03): 896 experts a layer; CUDA0 7.55 MiB x 109 then
+// The FFN half of a layer held on its card, on Kimi K3.1 IQ1_S's pools on the two-card machine (k31lm, lmk31a): 896 experts a layer; CUDA0 7.55 MiB x 109 then
 // 6.15 MiB x 968 (933 in front of the 35-block tail area); CUDA1 6.85 x 115, 7.55 x 168, then 6.15 x 756 (721 in front of the tail area); 7.55 grid of 868 on
 // CUDA0. KV zone at 12464 cells: 13056 B a cell on CUDA0. The FFN half (lm_ffn_super): 1.1 x 4 x 2 x 2 x 7168 B a token of state rows, 1.1 x 4 x (16 x
 // (3 x 3072 + 7168) + (3 x 3072 + 7168) + 3 x 2 x 7168) B a token of the experts' rows.
@@ -485,14 +484,14 @@ static void test_hold() {
     check("k = 1 at 12460 tokens would need the state rows alone (1.5 GiB) past the room", 12460 * b_tok > room, fmt("%.0f vs %.0f MiB", 12460 * b_tok / MiB, room / MiB));
 }
 
-// Compute in the dense weight buffer (lm_dense_*), on Kimi K3.1 IQ1_S's weight buffers on PC1 (header-only GGUF read, 2026-12-03): layer 0 631 MiB, the
+// Compute in the dense weight buffer (lm_dense_*), on Kimi K3.1 IQ1_S's weight buffers on the two-card machine (header-only GGUF read): layer 0 631 MiB, the
 // 24 MLA layers (il % 4 == 3) 266 MiB, the 68 KDA layers 365 MiB; CUDA0 holds layers 0-46 (15.94 GiB), CUDA1 the head first (output 919 MiB, created before
 // the layers) then 47-92. Each layer runs two groups (attention half, FFN half) over the same weights, the head runs last. A 1 MiB cell model checks the rules
 // against what the graphs really do: a group's graphs make its whole window stale, an upload makes its range valid, the end's restore makes all valid.
 static void test_dense() {
     printf("Testing the dense region of a card (lm_dense_plan, lm_dense_fetch_plan):\n");
     const size_t M = 1 << 20, A = 256;
-    // Kimi K3.1 on PC1: CUDA0 layers 0-46 (layer 0 631 MiB, MLA layers il % 4 == 3 266 MiB, KDA 365 MiB), CUDA1 47-92 and the head (919 MiB, created first)
+    // Kimi K3.1 on the two-card machine: CUDA0 layers 0-46 (layer 0 631 MiB, MLA layers il % 4 == 3 266 MiB, KDA 365 MiB), CUDA1 47-92 and the head (919 MiB, created first)
     auto card = [&](int l0, int l1, size_t head) {
         std::vector<lm_dense_t> ts;
         if (head) { ts.push_back({ -1, head - 7, 0 }); ts.push_back({ -1, 7, 0 }); }   // output and output_norm, before the layers as the loader makes them
@@ -567,14 +566,14 @@ static void test_default_take() {
     const double GB = 1e9;
     struct row { const char * what; double drive, hold; uint32_t passes; double off, on; };
     const row rows[] = {
-        // constrained: W10 4060 8 GB + 31 GiB RAM, Qwen3.8 UD-IQ4_XS 14k (off lm_rpadmit_w10, on lm_def2_w10)
-        { "W10 8 GB card, 31 GiB RAM, Qwen3.8 14k",            42.14 * GB, 1.35 * GB, 8, 135.0, 317.0 },
-        // constrained sim: PC1 one card at sim-vram=6963, sim-ram=25190 (sim_shared2 off, slots default)
-        { "PC1 sim 6.8 GiB card + 24.6 GiB RAM, Qwen3.8 14k",  44.38 * GB, 2.70 * GB, 6,  87.0, 230.0 },
-        // unconstrained: PC1 256 GiB RAM, the experts all in RAM (lm_port3 tp16 off vs forced on)
-        { "PC1 sim 8 GB cards, 256 GiB RAM, Qwen3.8 14k",       0.0,       60.0 * GB, 2, 393.0, 289.0 },
-        // unconstrained: MiMo fits RAM on PC1 (lm_port2 off vs on: equal, passes keep it)
-        { "PC1 256 GiB RAM, MiMo 14k",                          0.0,       60.0 * GB, 2, 206.0, 206.0 },
+        // constrained: the 8 GB laptop 4060 8 GB + 31 GiB RAM, Qwen3.8 UD-IQ4_XS 14k (off lm_rpadmit_w10, on lm_def2_w10)
+        { "8 GB laptop 8 GB card, 31 GiB RAM, Qwen3.8 14k",            42.14 * GB, 1.35 * GB, 8, 135.0, 317.0 },
+        // constrained sim: the two-card machine one card at sim-vram=6963, sim-ram=25190 (sim_shared2 off, slots default)
+        { "two-card box sim 6.8 GiB card + 24.6 GiB RAM, Qwen3.8 14k",  44.38 * GB, 2.70 * GB, 6,  87.0, 230.0 },
+        // unconstrained: the two-card machine 256 GiB RAM, the experts all in RAM (lm_port3 tp16 off vs forced on)
+        { "two-card box sim 8 GB cards, 256 GiB RAM, Qwen3.8 14k",       0.0,       60.0 * GB, 2, 393.0, 289.0 },
+        // unconstrained: MiMo fits RAM on the two-card machine (lm_port2 off vs on: equal, passes keep it)
+        { "two-card box 256 GiB RAM, MiMo 14k",                          0.0,       60.0 * GB, 2, 206.0, 206.0 },
     };
     for (const auto & r : rows) {
         const bool take = lm_default_take(r.drive, r.hold, r.passes);
@@ -614,11 +613,11 @@ static void test_next_pick() {
 }
 
 static void test_passes_min() {
-    // W10 Inkling 12k (rel_q4zm_w10, 2026-12-05): 6400 tokens, VRAM cap 4736, a 4736-token host buffer of 849 MiB, 304 MiB free beside the margin, an 8 GiB
+    // the 8 GB laptop Inkling 12k (rel_q4zm_w10): 6400 tokens, VRAM cap 4736, a 4736-token host buffer of 849 MiB, 304 MiB free beside the margin, an 8 GiB
     // pool that lends: 2 passes. The build cut to 1696 tokens (no loan) = 4 passes: waste
     pass_room r; r.n_tokens = 6400; r.ub_max = 4736; r.granule = 32;
     r.host_fixed = 50e6; r.host_per_tok = (849.0 * 1048576 - 50e6) / 4736; r.ram_room = 304.0 * 1048576; r.pool_lend = 8.0 * 1073741824;
-    check("passes_min: W10 Inkling, the pool lends: 2 passes", passes_min(r) == 2);
+    check("passes_min: 8 GB laptop Inkling, the pool lends: 2 passes", passes_min(r) == 2);
     pass_room r0 = r; r0.pool_lend = 0.0;
     check("passes_min: no loan: the RAM cuts the pass (4 or more)", passes_min(r0) >= 4);
     // VRAM: a graph of 0.2 MiB a token beside 1 GiB of room caps the pass at ~4.9k (the RAM is no limit)

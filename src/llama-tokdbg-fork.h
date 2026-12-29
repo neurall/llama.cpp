@@ -1,5 +1,5 @@
-// fork: the token debugger's pure parts (user 2026-12-26: "set breakpoint at token pos 10, server waits for instructions, you change params, call continue
-// and set the next breakpoint, server runs and reports per token times, and the cycle repeats"). The state and the wait are in src/llama-moestate-fork.cpp,
+// fork: the token debugger's pure parts.
+// The state and the wait are in src/llama-moestate-fork.cpp,
 // the server's GET/POST /moe/debug drives them, tests/test-tokdbg-fork.cpp tests the rules here.
 // A position is the number of cells the context holds before a decode call: the call that starts at or after the breakpoint stops before anything of it runs.
 #pragma once

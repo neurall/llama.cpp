@@ -5,9 +5,9 @@
 // (4 bits a sub-block in 4 of its 8 index bytes), so the copy is 66 bytes per 256 weights (AVX2 copy 70, IQ1_S itself 50) and a group of 64 rows is
 // one cache line. The scale step is one vpdpwssd per 16 rows (VNNI). Bit-identical to lut1_dot: the same int32 per row and block, the same float
 // steps (tests/test-lut-matvec-fork.cpp).
-// Measured, W10 (Ryzen 9 8945HS, Zen 4: 512-bit instructions run as two halves), one thread, rows in cache: 1.16 ns per 256 weights against 2.3 for
+// Measured, the 8 GB laptop (Ryzen 9 8945HS, Zen 4: 512-bit instructions run as two halves), one thread, rows in cache: 1.16 ns per 256 weights against 2.3 for
 // the AVX2 tables; the plain port of the AVX2 kernel to zmm (vpshufb on the same copy) took 3.3 and is not here, a VNNI dot on gathered grid rows
-// 15.3 against 10.1 for the AVX2 dot. From RAM (bench of 2026-12-20): 2 threads 104 us an op against 151, 16 threads both at what RAM gives (100).
+// 15.3 against 10.1 for the AVX2 dot. From RAM (bench): 2 threads 104 us an op against 151, 16 threads both at what RAM gives (100).
 #pragma once
 
 #if defined(__AVX512F__) && defined(__AVX512BW__) && defined(__AVX512VL__) && defined(__AVX512VBMI__) && defined(__AVX512VNNI__) && defined(__AVX2__) && defined(__FMA__) && defined(__F16C__)
@@ -28,7 +28,7 @@
 #include "../ggml-common.h"   // block types and grids (static const, one copy per TU: every function here is static)
 #include "lut-matvec-fork.h"  // the AVX2 kernels: the IQ2 types' codes and scales come from their repack (lutc_block)
 
-// Which loops are unrolled, measured (W10, clang 22, rows in cache, ns per 256 weights, IQ1_S): the 8 groups of a sub-block kept a loop and only the
+// Which loops are unrolled, measured (the 8 GB laptop, clang 22, rows in cache, ns per 256 weights, IQ1_S): the 8 groups of a sub-block kept a loop and only the
 // batches unrolled 1.16 (256 rows a call); everything unrolled 1.41: the unrolled body holds more values than the 32 registers and spills them.
 #if defined(__clang__)
 #define LUT512_KEEP_LOOP _Pragma("clang loop unroll(disable)")
@@ -150,7 +150,7 @@ static inline void lutz_out64(const __m512 * accf, float * out) {
 }
 
 // NT batches of 64 rows at once (batch k at w + k * nb): a group's four table lines are loaded once for the NT batches (the tables, 16 KiB a block,
-// come from L2: 4 lines a group against the one line of weights a batch reads; W10, Ryzen 8945HS, 2 threads from RAM: 128 rows a call 160 us an
+// come from L2: 4 lines a group against the one line of weights a batch reads; the 8 GB laptop, Ryzen 8945HS, 2 threads from RAM: 128 rows a call 160 us an
 // op of 8 matrices of 2048 x 1024, 256 rows 119, 512 rows 104, the AVX2 tables 151). Asking for the weights ahead (prefetch) was slower there.
 template <int NT>
 static inline void lutz1_dot(const lutz1_block * w, int nb, const block_q8_K * y, const uint8_t * tab, float * out) {
@@ -208,7 +208,7 @@ static inline void lutz1_dot(const lutz1_block * w, int nb, const block_q8_K * y
 // up per vpshufb, in 3 parts, for 32 rows.
 // The codes are 6 bits and stored packed: 96 bytes per 256 weights where the AVX2 copy's 4-bit codes take 128 (102 against 134 for IQ2_XXS with scales
 // and d, 106 against 138 for XS and S; the types themselves 66, 74, 82). vpermb and vpmultishiftqb unpack 64 codes a zmm (VBMI). At many threads the
-// bytes read decide (W10: RAM gives 50 GB/s), so the smaller copy is the point as much as the lookups.
+// bytes read decide (the 8 GB laptop: RAM gives 50 GB/s), so the smaller copy is the point as much as the lookups.
 template <int NS> struct lutq2_block {    // 32 rows of one block of 256 weights; NS scales a block (8 or 16)
     uint8_t  pk[64][48];   // [pair of pairs j]: the codes of pairs 2 j and 2 j + 1 for 32 rows: code 2 r + slot at bits 6 (2 r + slot) .. + 5
     uint8_t  sc[NS][16];   // scale code of row r for scale i: nibble r % 2 of byte r / 2 (as lutc_block)

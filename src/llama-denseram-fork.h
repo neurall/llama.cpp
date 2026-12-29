@@ -1,6 +1,6 @@
 #pragma once
-// fork: the weights of a model without experts that stay in RAM (layers that come and go, the CPU's layers, the token table) live in the RAM pool, as the experts do
-// (user 2026-12-23: "store all dense stuff to pool"): one owner of the host memory, read past the page cache, pinned for full upload speed, no mapping.
+// fork: the weights of a model without experts that stay in RAM (layers that come and go, the CPU's layers, the token table) live in the RAM pool, as the experts do:
+// one owner of the host memory, read past the page cache, pinned for full upload speed, no mapping.
 // test: tests/test-denseram-fork.cpp
 #include <cstddef>
 

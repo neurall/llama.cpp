@@ -132,7 +132,7 @@ const char * llama_version(void) {
 void llama_backend_init(void) {
     ggml_time_init();
 #if defined(__GLIBC__)
-    // fork: a fixed mmap threshold (user 2026-12-05 "find the leak and forgotten free"): glibc raises it after each large free (up to 32 MiB), so later buffers of
+    // fork: a fixed mmap threshold: glibc raises it after each large free (up to 32 MiB), so later buffers of
     // that size came from the ~200 threads' arenas and stayed resident after their free. At 1 MiB every big buffer is its own mapping and goes back on free.
     mallopt(M_MMAP_THRESHOLD, 1 << 20);
 #endif
@@ -523,7 +523,7 @@ static struct llama_model * llama_model_load_from_file_impl(
     }
 
     // fork: static, not on this stack: the async load (LLAMA_ASYNC_LOAD, llama-model.cpp) reports progress from its read thread after this function returned;
-    // the counter on this frame was written into whatever the main thread's next calls kept there (Qwen3.6 perplexity: 3 of 12 starts segfaulted, 2026-11-21)
+    // the counter on this frame was written into whatever the main thread's next calls kept there (Qwen3.6 perplexity: 3 of 12 starts segfaulted)
     static unsigned cur_percentage;
     cur_percentage = 0;
     if (params.progress_callback == NULL) {

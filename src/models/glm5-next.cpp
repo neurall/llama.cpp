@@ -738,7 +738,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
         GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
         const int64_t hc_ = hparams.dsv4_hc_mult;
         const auto & layer = model.layers[il];
-        // --moe lm-split (user 2026-12-05): the FFN half over the cards by token range (hc mix and merge, norm, router, shared expert, dense-lead FFN per range
+        // --moe lm-split: the FFN half over the cards by token range (hc mix and merge, norm, router, shared expert, dense-lead FFN per range
         // with its copies); the routed experts for all tokens on the layer's home card, where the walk holds the layer
         if (llama_lm_split_fork() && ds_plan(64)) {
             const int64_t hc_w = n_embd * hc_;

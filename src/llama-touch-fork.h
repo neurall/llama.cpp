@@ -1,5 +1,5 @@
 // fork: a state copy (checkpoint, saved prompt) lands in fresh host memory, and the copying thread faulted its pages in one by one: 2.9 GB/s into new pages against
-// 10.8 GB/s into touched ones (means of 681 and 147 stored copies, 2026-12-25; Gemma 4 31B takes two checkpoints of 800 MiB a request, 0.30 s each). Several threads
+// 10.8 GB/s into touched ones (means of 681 and 147 stored copies; Gemma 4 31B takes two checkpoints of 800 MiB a request, 0.30 s each). Several threads
 // touch them before the copy. Only bytes the copy writes are touched: what was written into the buffer before (the cells' data between the tensors' parts) stays.
 #pragma once
 

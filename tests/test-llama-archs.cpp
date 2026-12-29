@@ -1204,7 +1204,7 @@ static bool arch_encodes(const llm_arch arch) {
 }
 
 // some (fork): logits for the second half and two of three rows before it, never the first. With every row wanted the output rows are the numbers 0 to n - 1, and rows taken
-// twice, or from the wrong place, look right: a perplexity of 18 million passed this test (2026-12-26)
+// twice, or from the wrong place, look right: a perplexity of 18 million passed this test
 static std::vector<float> get_logits(
         llama_model * model, llama_context * lctx, const std::vector<llama_token> & tokens, bool encode = false, bool some = false) {
     const auto wants = [&](uint32_t i) { return !some || i % 3 != 0 || i >= tokens.size() / 2; };
@@ -2295,7 +2295,7 @@ static int test_kv_shift(const std::string & arch_filter, const size_t seed, con
 // LLAMA4 reads the per-layer RoPE pattern from the GGUF: all-RoPE layouts (BOOL array as written by the converter,
 // scalar UINT32 as written by llama-model-saver) must differ from the default "every 4th layer is NoPE", and the two encodings must agree
 // fork: no architecture may size its compute graph by the context. Llama 4 reserved 64.5 GB for a 16384-token pass and a 67.5 GB host KV buffer at its
-// 10M-token context, Clef-2 asked 27 GB for 324 tokens (2026-12-19): each new architecture found a new place. The same 8-token graph is reserved at a small
+// 10M-token context, Clef-2 asked 27 GB for 324 tokens: each new architecture found a new place. The same 8-token graph is reserved at a small
 // and a large context; the compute buffers may grow only by what attention needs per cell (the mask and, without flash attention, KQ), never by a tensor
 // as wide as the hidden state per cell.
 static size_t graph_compute_bytes(llama_context * lctx) {
@@ -2306,13 +2306,13 @@ static size_t graph_compute_bytes(llama_context * lctx) {
 
 // fork: a quantized K cache, on the CPU: the logits with q8_0 K against f32 K, with the Hadamard rotation (the default for a quantized K whose head is a
 // multiple of 64) and without it (LLAMA_ATTN_ROT_DISABLE). The rotation only spreads each row's values before rounding, so done right its error stays near
-// the unrotated one; a step in the wrong order (v_mla multiplied into the still rotated output, Hy4 window layers 2026-12-19) is an O(1) error. The bound
+// the unrotated one; a step in the wrong order (v_mla multiplied into the still rotated output, Hy4 window layers) is an O(1) error. The bound
 // is the unrotated error of the same model times kq_rot_ratio, plus the f32 run-to-run floor.
 // The same rule over the paths where a cache stores its rows rotated (each a gate test of its own, so a failure names its path):
 //   quant-k     one prompt pass
 //   rot-decode  a prompt, then single-token decodes (the decode graph, built once and reused)
 //   rot-blocks  a prompt of several query blocks in one ubatch (Inkling 2's relative-bias blocks; sliding-window layers in blocks of 64, --moe swa-block):
-//               the blocks' outputs are joined before the one turn back (an Inkling 8 GB run aborted on the pair check here, 2026-12-19)
+//               the blocks' outputs are joined before the one turn back (an Inkling 8 GB run aborted on the pair check here)
 //   rot-draft   decode steps with 0 to 2 drafts that are rejected after each step (the draft rollback), compared on the token's logits
 // A cache converted mid-request (kv-fit, the CUDA pool's kv-tail) is read by the same graphs as one built quantized (get_k_rot / get_v_rot, the same tag);
 // its row conversion is test-kvrot-fork's and the kv-convert-check run list's. Every mode also fails an arch on a "rotation trace: graph N:" error line:
@@ -2367,7 +2367,7 @@ static int test_quant_k(const std::string & arch_filter, const size_t seed, cons
     if (mode == QK_BLOCKS) { llama_moe_set_opt("swa-block", "64"); }   // read once per process: this mode runs alone
 
     // q8_0 rounds each value to 1/127 of its block's largest: a rotation that is undone right moves the error by about the ratio of block maxima.
-    // Measured rotated / unrotated on the 147 archs with a q8_0 context (2026-12-19): 0.25 (mistral-large4) to 2.04 (cohere_asr_v2), and 5.27 for olmo
+    // Measured rotated / unrotated on the 147 archs with a q8_0 context: 0.25 (mistral-large4) to 2.04 (cohere_asr_v2), and 5.27 for olmo
     // (its clamped Q/K/V, the same before the rotation fixes): the bound is 1.5 times the largest measured. A rotation that is not undone is caught
     // by the scheduler's rotation pair check (its error line, counted below) before this ratio.
     const double kq_rot_ratio = 8.0;
@@ -2480,7 +2480,7 @@ static int test_window_blocks(const std::string & arch_filter, const size_t seed
             continue;
         }
         const double e = nmse(l[0], l[1]);
-        // these attend whole: another kind of window, or a graph without the blocks. Any other that does lost them (2026-12-29: 20 did, all said ok)
+        // these attend whole: another kind of window, or a graph without the blocks. Any other that does lost them (20 did, all said ok)
         static const std::set<std::string> no_blocks = { "llama4", "glm-loop", "dots3note", "hy_v4_flash", "lfm2", "lfm3", "quark", "moshi" };
         const bool ok = std::isfinite(e) && e <= 1e-6 && (of > 0 || no_blocks.count(llama_arch_name(arch))) && (of == 0 || read < of || long_window);   // the last window lies in the lowest cells
         (ok ? n_ok : n_fail)++;
@@ -2596,7 +2596,7 @@ static int test_kv_file(const std::string & arch_filter, const size_t seed, cons
 
 // fork: a prompt pass cut into token ranges, one per card (--moe dense-split, the ds_plan loops of src/models): 1100 tokens in two split passes against the same
 // tokens in passes of 48, which are not split. Every architecture whose graph has ranges (llm_arch_caps_fork), with its cache as f16 and as q8_0. The rows of a
-// q8_0 cache are rotated, and a rotation belongs on the card of its range: DeepSeek V4 Flash's ran on the other card (2026-12-26: right numbers, three times the
+// q8_0 cache are rotated, and a rotation belongs on the card of its range: DeepSeek V4 Flash's ran on the other card (right numbers, three times the
 // time), so what crosses between the cards is counted too: q8_0 rows are half as large, so no more than with f16 may cross. Two GPUs or it tests nothing
 int64_t  llama_ds_graphs_fork();              // llama-graph.cpp
 GGML_FORK_API void ggml_backend_sched_late_note_fork(bool on);                        // ggml-backend.cpp: results a card keeps back behind its own attention
@@ -2623,7 +2623,7 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
     }, &ud);
     // read once per process: this mode runs alone. No pipeline (it overlaps whole passes over the cards), the copies in buffers of their own (there is no pool
     // without an expert cache), every pass from 64 tokens cut, always at the same place: 101 of 550 tokens for the helper leave the other card 449, whose last block
-    // of 64 has one query (its mask is a single row cut out of a wider one: CUDA read it at the wrong place, zeros or NaN, 2026-12-26)
+    // of 64 has one query (its mask is a single row cut out of a wider one: CUDA read it at the wrong place, zeros or NaN)
     for (const auto & kv : { std::make_pair("pipeline", "0"), std::make_pair("dense-split", "1"), std::make_pair("mirror-pool", "0"), std::make_pair("resident-exit", "0"),
                              std::make_pair("dense-split-min", "64"), std::make_pair("dense-split-share", "0.18364"), std::make_pair("swa-block", "64") }) { llama_moe_set_opt(kv.first, kv.second); }
 
@@ -2636,7 +2636,7 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
         if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT || !(llm_arch_caps_fork(arch) & 1)) { continue; }
         double cross_f16 = 0;
         for (const ggml_type type : { GGML_TYPE_F16, GGML_TYPE_Q8_0 }) {
-            std::vector<float> l[6];   // passes of 48 tokens, two split passes, the same with rollback states, then layer by layer with them, then behind 6 tokens a rollback kept (copying is on by default; Kimi K3.1 and GLM 5 ran whole with it, 2026-12-27)
+            std::vector<float> l[6];   // passes of 48 tokens, two split passes, the same with rollback states, then layer by layer with them, then behind 6 tokens a rollback kept (copying is on by default; Kimi K3.1 and GLM 5 ran whole with it)
             int64_t n[6] = { 0, 0, 0, 0, 0, 0 }, n_walk = 0;   // graphs in ranges
             uint64_t xs[6] = {};
             int64_t read = 0, of = 0;  // the cells the last block of a split pass read (0 of 0: no blocks)
@@ -2682,7 +2682,7 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
             }
             const double e_rs = made ? nmse(l[0], l[2]) : NAN, e_lm = made ? nmse(l[0], l[3]) : NAN;
             // one token's part of the squared error. A window or state handed over wrong spoils the few tokens behind a cut or a pass and hides in the mean: Qwen4's
-            // first three tokens of each split pass read an overwritten window, 35 % of the error on one of 917 tokens at 6e-6 in all (2026-12-27)
+            // first three tokens of each split pass read an overwritten window, 35 % of the error on one of 917 tokens at 6e-6 in all
             double one = 0;
             for (int k = 1; k < 6 && made; ++k) {
                 const size_t row = n_vocab, off = l[0].size() - l[k].size();
@@ -2700,10 +2700,10 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
             if (type == GGML_TYPE_F16) { cross_f16 = cross; }
             // these two test models have a part the ranges do not support (a classifier head, per-layer embeddings): their passes stay whole
             const bool none = arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_GEMMA4;
-            // their window layers attend in blocks in a split pass too (MiMo V2.6's read every cell before a query there, 2026-12-25)
+            // their window layers attend in blocks in a split pass too (MiMo V2.6's read every cell before a query there)
             const bool win = arch == LLM_ARCH_MIMO2 || arch == LLM_ARCH_MUSE_GLIMMER || arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_ERNIE5_5;
             const double e_max = type == GGML_TYPE_F16 ? 1e-5 : 1e-4;
-            // GLM 5.3 ran every prompt whole as soon as its draft was loaded: 593 against 1012 i/s (2026-12-27). These four have no draft that reads such rows
+            // GLM 5.3 ran every prompt whole as soon as its draft was loaded: 593 against 1012 i/s. These four have no draft that reads such rows
             const bool no_mtp = arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_DEEPSEEK41 || arch == LLM_ARCH_ERNIE5_5 || arch == LLM_ARCH_HY_V4_FLASH;
             const double e_mtp = made ? nmse(l[0], l[5]) : NAN;
             const bool mtp_ok = std::isfinite(e_mtp) && e_mtp <= e_max && (no_mtp || n[5] == n[1]);
@@ -2724,7 +2724,7 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
 
 // fork: an answer on the parts of every matrix, all cards at once (--moe split-by-pass, llama-matrix-split-fork.h), against whole layers: a prompt of 40 tokens, then 24 tokens
 // one by one. Every architecture, dense and with experts. The expert cache's slot table was taken for the same on every card and led the cut into the experts' chain:
-// "ggml op not implemented: MOE_BELL" with Qwen3.6 35B and Qwen4 35B, on two cards only (2026-12-26). An architecture the split leaves whole is listed, not failed.
+// "ggml op not implemented: MOE_BELL" with Qwen3.6 35B and Qwen4 35B, on two cards only. An architecture the split leaves whole is listed, not failed.
 // Two GPUs or it tests nothing
 bool matrix_split_on_fork(const void * key);   // llama-matrix-split-fork.cpp
 static int g_ram_units_cut = 0;   // the attentions, feed-forwards and recurrent layers in RAM that the split says it cuts
@@ -2751,7 +2751,7 @@ static int test_matrix_parts(const std::string & arch_filter, const size_t seed,
     std::string whole;
     // ram: the cards hold layers 0 to 3 and 4 to 7; 0, 1, 4 and 5 are cut, 2 has no twin in RAM and goes whole to its card
     const llama_model_tensor_buft_override in_ram[2] = { { "^blk\\.(0|1|2|4|5)\\.", ggml_backend_dev_host_buffer_type(gpus[0]) }, { nullptr, nullptr } };
-    // the layers' split is no share of a matrix: 34 and 31 layers of a 27B on two cards cut 3 % of the weights in RAM (2026-12-27)
+    // the layers' split is no share of a matrix: 34 and 31 layers of a 27B on two cards cut 3 % of the weights in RAM
     std::vector<float> uneven(llama_max_devices(), 0.0f);
     uneven[0] = 0.4f; uneven[1] = 0.6f;
     std::string uncut;
@@ -2863,11 +2863,11 @@ static int test_graph_size(const std::string & arch_filter, const size_t seed, c
                 made = false;
             }
             const char * kind = moe ? "MoE" : "dense";
-            // fork: a supported arch whose test model does not load is a failure, not a skip (ernie5_5 had no fixture and passed unseen, 2026-12-19)
+            // fork: a supported arch whose test model does not load is a failure, not a skip (ernie5_5 had no fixture and passed unseen)
             if (!made) { n_fail++; LOG_ERR("%s: %s (%s): no context (fixture keys missing?)  FAIL\n", __func__, llama_arch_name(arch), kind); continue; }
             const double a = (g[1] - g[0]) / (t_hi - t_lo), c = g[0] - t_lo * a;
             // a quarter of a hidden-state row per cell: the smallest context-wide tensor (f32 [n_embd, n_ctx]) is 4 * n_embd bytes a cell
-            // known per-cell parts of an architecture's own graph (measured 2026-12-19 on these test models, rounded up by 5%): a value above its record fails
+            // known per-cell parts of an architecture's own graph (measured on these test models, rounded up by 5%): a value above its record fails
             // too, so a regression in a known architecture is caught as well as a new one
             static const std::map<llm_arch, std::pair<double, const char *>> known = {
                 { LLM_ARCH_T5,          {  468, "without flash attention: the V cache copied transposed and the position bias over every cell" } },

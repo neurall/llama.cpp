@@ -1,6 +1,5 @@
 // fork: --moe hc-q8=1: the hyper-connection up/down matrices (Qwen3.8 hc_attn_*, hc_ffn_*, output_hc_*), stored BF16, are converted to Q8_0 at load.
-//
-// They are read every decode token by float matvecs: on Qwen3.8 IQ3_S 194 of them, 1.27 GB a token (2026-11-19 trace:
+// They are read every decode token by float matvecs: on Qwen3.8 IQ3_S 194 of them, 1.27 GB a token (trace:
 // mul_mat_vec_f 3.19 ms a token). As Q8_0 (offline test copy): decode +3.5% (67.9 vs 65.6 t/s), perplexity 1.3913 vs 1.3953 (10 x 1024).
 // Only tensors in device buffers: a host buffer may map the file's bytes in place, which then no longer match the tensor. Pure: tests/test-hcq8-fork.cpp.
 #pragma once
@@ -27,13 +26,13 @@ static inline bool llama_hcq8_wanted_fork(bool on, const char * name, bool bf16,
 }
 
 // A vector (norm, bias, a one-row matrix) stored as BF16 becomes F32 at load: no backend adds or multiplies F32 by BF16, and the file did not load
-// (the published Ergo DSpark draft, "failed to find a compatible buffer type for tensor conf_proj.bias", 2026-12-23). Not where the file's bytes are mapped in place.
+// (the published Ergo DSpark draft, "failed to find a compatible buffer type for tensor conf_proj.bias"). Not where the file's bytes are mapped in place.
 static inline bool llama_bf16_vector_wanted_fork(const ggml_tensor * t, bool host, bool mapped) {
     return t->type == GGML_TYPE_BF16 && ggml_is_vector(t) && !(host && mapped);
 }
 
 // fork: --moe dense-q8=1: the dense matrices a file keeps as BF16 (ERNIE 5.5 Flash: 16.5 GiB of attention, shared-expert, latent and output
-// matrices, read every decode token) become Q8_0 at load. ERNIE, 2 x 3090 at 280 W, same session (2026-11-29, as a side file): decode 30.1 -> 41.7 o/s
+// matrices, read every decode token) become Q8_0 at load. ERNIE, 2 x 3090 at 280 W, same session (as a side file): decode 30.1 -> 41.7 o/s
 // (the dense reads halve and the freed 6.9 GiB go to the expert cache: hit 88.8 -> 90.2%), perplexity 1.6024 -> 1.6078 (12 x 1024).
 // Not the router (ffn_gate_inp: it picks the experts), the indexer, the embeddings or the 3-d MLA k_b/v_b.
 static inline bool llama_denseq8_name_fork(const char * name) {
@@ -57,7 +56,7 @@ static inline bool llama_denseq8_wanted_fork(bool on, const char * name, bool bf
 }
 
 // fork: --moe dense-type=TYPE: the type those dense matrices get (q6_k by default, q8_0, q5_k, q4_k; off = BF16 as in the file). ERNIE 5.5 Flash
-// (2 x 3090, 280 W, side files, same session, 2026-11-29): Q6_K 46.3 o/s at perplexity 1.5987 (BF16 30.1 o/s, 1.6024; Q8_0 41.7-42.5 o/s, 1.6078).
+// (2 x 3090, 280 W, side files, same session): Q6_K 46.3 o/s at perplexity 1.5987 (BF16 30.1 o/s, 1.6024; Q8_0 41.7-42.5 o/s, 1.6078).
 // A type that needs an importance matrix (IQ*) is not made at load: it falls back to the default. A row that is not whole blocks of the type: Q8_0.
 static inline bool llama_dense_opt_is_fork(const char * a, const char * b) {   // case-blind compare; the POSIX one has no header on Windows
     for (; *a && *b; ++a, ++b) { if (tolower((unsigned char) *a) != tolower((unsigned char) *b)) { return false; } }

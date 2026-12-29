@@ -198,7 +198,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-kfile-archive-fork.cpp ../ggml/src/ggml-cuda/kfile-archive-fork.cpp)   # a release's solid kernel archives, unpacked at a card's first start
     llama_build_and_test(test-draft-arch-fork.cpp)   # a draft model given with -m: one clear error, not out of memory (common/draft-arch-fork.h)
     llama_build_and_test(test-spec-mtp-fork.cpp)     # an asked MTP draft on a model without MTP layers leaves the types before the target context (common/spec-mtp-fork.h)
-    llama_build_and_test(test-splithead-fork.cpp)   # a split named by its cut node, not by its first node after a reorder (2026-12-17 NaN class)
+    llama_build_and_test(test-splithead-fork.cpp)   # a split named by its cut node, not by its first node after a reorder (NaN class)
     llama_build_and_test(test-poolv2-fork.cpp)    # pool v2: one byte heap in heat order, no size classes (src/llama-poolv2-fork.h); --sim replays recorded heat
     llama_build_and_test(test-mapsync-fork.cpp)   # pool v2: expert-table entries to the card through a mapped ring (src/llama-mapsync-fork.h)
     llama_build_and_test(test-classtail-fork.cpp) # gapless classes: tail blocks given to KV, work, a neighbour class (src/llama-poolalloc-fork.h)
@@ -259,7 +259,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-kvrot-fork.cpp)           # KV conversion round trip over every cache kind (src/llama-kvrot-fork.h), no GPU
     llama_build_and_test(test-kvpad-fork.cpp)           # the growing KV: cells, zone, windows of several users (src/llama-kvzone-fork.h, llama-kvpad-fork.h), no GPU
     llama_build_and_test(test-run2d-fork.cpp)           # 2D copy runs: pitch at least the width (bug-log 28, class strided-copy), no GPU
-    llama_build_and_test(test-io-queued-fork.cpp)       # a state saved inside a prompt: a tensor's rows are one copy, not one each (33.5 s, Glimmer 2026-12-26), no GPU
+    llama_build_and_test(test-io-queued-fork.cpp)       # a state saved inside a prompt: a tensor's rows are one copy, not one each (33.5 s, Glimmer), no GPU
     llama_build_and_test(test-xstage-piece-fork.cpp)    # cross-card staging piece within the RAM over the floor (bug-log #470), no GPU
     llama_build_and_test(test-spec-depth-fork.cpp)      # the server's draft depth from the rounds' own estimates, a simulated slot with rebuild costs (common/spec-depth-fork.h), no GPU
     llama_build_and_test(test-bellsize-fork.cpp)        # the decode bell's pool size beside a spinning decode team (src/llama-bellsize-fork.h), no GPU
@@ -371,7 +371,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     if (NOT GGML_BACKEND_DL)   # it computes a graph with the CPU backend directly (ggml_graph_compute_with_ctx): not linkable when the CPU backends load at run time (release recipe)
         llama_build_and_test(test-op-slots-fork.cpp)
     endif()
-    # the rotation pair check (ggml/src/ggml-rotpair-fork.h) on hand-built graphs: right orders pass, each 2026-12-19 rotation bug fails (no compute, no model)
+    # the rotation pair check (ggml/src/ggml-rotpair-fork.h) on hand-built graphs: right orders pass, each rotation bug fails (no compute, no model)
     llama_build_and_test(test-rotpair-fork.cpp)
     llama_build_and_test(test-unicode.cpp  LABEL behavior  LINK llama  ARGS ${PROJECT_SOURCE_DIR}/tests/pre-tokenizer)
     llama_build_and_test(test-sampling.cpp  LABEL behavior  LINK llama)
@@ -684,7 +684,7 @@ if (TARGET gguf-model-data)
     target_compile_definitions(test-export-graph-ops PRIVATE LLAMA_HF_FETCH)
 endif()
 
-# lookup-table matvec kernels against ggml's dots (exactness and timing per type and variant, any machine: W10 sweep)
+# lookup-table matvec kernels against ggml's dots (exactness and timing per type and variant, any machine: the 8 GB laptop sweep)
 if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
     set(LUT_TEST_DOTS)
     set(LUT_TEST_STANDALONE_ON OFF)

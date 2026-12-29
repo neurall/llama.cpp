@@ -47,7 +47,7 @@ int main() {
     assert(q.unload.size() == 1 && q.share.empty());
     q = place_for(cards, { gemma }, { 7, 7, 50 }, 80);
     assert(q.unload.empty());
-    // measured 2026-12-29: Gemma 4 31B holds the rest beside SD XL's share, a small model comes: only Gemma goes, and finds its place again
+    // measured: Gemma 4 31B holds the rest beside SD XL's share, a small model comes: only Gemma goes, and finds its place again
     const std::vector<double> two = { 23.6, 23.6 };
     place_model g { "gemma", 2, false, { 10.9, 11.8 }, {}, 1.7 }, x { "sd-xl", 1, false, { 1.5, 1.5 }, { 4, 4 }, 0 };
     q = place_for(two, { g, x }, { 4.3, 4.3, 0 }, 220);

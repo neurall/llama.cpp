@@ -1,5 +1,5 @@
 // test-sched-offload-fork: an attention's query norm of a layer whose weights lie in RAM: one token stays on the CPU, a prompt's pass goes to the card with its products.
-// The failure it guards (2026-12-29): the card's rule counts rows, one token's query has a row a head (40 heads: "40 tokens"), so each of 28 layers sent one multiplication to
+// The failure it guards: the card's rule counts rows, one token's query has a row a head (40 heads: "40 tokens"), so each of 28 layers sent one multiplication to
 // the card and took it back: Gemma 4 31B, Muse-Glimmer 1.5 30B and Qwen3.8 27B on an 8 GB card answered 3-6 % slower. The card here is the CPU under another name.
 #include "ggml.h"
 #include "ggml-alloc.h"

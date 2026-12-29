@@ -1,6 +1,6 @@
 // What lies in the memory behind a weight does not change a product. The matrix kernels read a row in tiles of 256 or 512 values, so they read past the last row
 // of a weight whose rows are no multiple of that, and zero times a value that is not a number is not a number. Stable Diffusion 2.1 has rows of 320: once its
-// weights lay where other ones had been before, every picture was made of values that are no numbers (2026-12-28).
+// weights lay where other ones had been before, every picture was made of values that are no numbers.
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "ggml-cpp.h"

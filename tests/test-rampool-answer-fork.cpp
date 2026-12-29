@@ -1,6 +1,6 @@
 // Unit test of the RAM pool in the answer (ggml/src/ggml-rampool-fork.cpp). No GPU, no model: a file of L layers x 3 tensors x S slices and a pool of about half of them.
 // 1. A read ahead of the next layer's predicted picks that the admission declines takes a waiting block (one that came in on probation and nobody asked again), never a
-//    resident's. With the rule of 2026-12-05 (--moe rp-ahead-wait=0) it got no block: Kimi K3.1, 2026-12-26, 253336 of 297098 slices refused, their layers waited for the drive.
+//    resident's. With the rule (--moe rp-ahead-wait=0) it got no block: Kimi K3.1, 253336 of 297098 slices refused, their layers waited for the drive.
 // 2. A demand without the wait (ggml_rampool_need_start_fork): the elements in RAM come back at once, the others as they land, every byte right.
 #include "../ggml/src/ggml-rampool-fork.h"
 

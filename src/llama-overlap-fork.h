@@ -1,5 +1,5 @@
 #pragma once
-// Overlap hot set (fork, user 2026-12-03): per layer the experts hot in BOTH the prompt and decode. p = prompt uses (phot.<layer>), d = decode uses
+// Overlap hot set (fork): per layer the experts hot in BOTH the prompt and decode. p = prompt uses (phot.<layer>), d = decode uses
 // (dhot.<layer>), each as a share of its layer's sum. An expert is in the set when it is in the top k of both by share and the smaller share is at least
 // `ratio` of the larger one; ordered by the smaller share (most useful to both first), at most `cap` of them. These stay through the prompt (the RAM pool
 // evicts them last), so decode starts with them in place instead of reading them back from the SSD in its first hundred tokens.

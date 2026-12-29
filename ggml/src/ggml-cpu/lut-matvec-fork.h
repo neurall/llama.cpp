@@ -19,12 +19,12 @@
 
 // Whether a matrix gets a repacked copy and runs a table kernel at all: only for a table variant the kernel pick measured quicker than the dots (each
 // at its best thread count, the weights from RAM as in decode) or the user forced. The dots (-1) and no pick (-2: a shape the pick did not time, LLAMA_BELL_PICK=0) are
-// a dot per row. Until 2026-12-21 no pick meant "a copy once one thread's in-cache timing has the tables quicker" (a background thread made it): chains
-// the pick could not time ran the tables it had refused for their type and shape on the chains it did time (MiMo 12k on PC1: q3_K 2048x4096 measured
+// a dot per row. Earlier no pick meant "a copy once one thread's in-cache timing has the tables quicker" (a background thread made it): chains
+// the pick could not time ran the tables it had refused for their type and shape on the chains it did time (MiMo 12k on the two-card machine: q3_K 2048x4096 measured
 // 97.6 us a layer on the dots against 138.8 on the tables at 32 threads, 165.8 against 215.8 at 8, yet the q2_K + q3_K chains' gate matrices took copies: decode -7%).
 static inline bool lut_copy_wanted(int var) { return var >= 0; }
 // A new copy (its table bytes, plus `snap` bytes a caller holds beside it) fits when it stays under the cap AND RAM available now keeps the system's floor.
-// The cap alone was half the free RAM measured once at the first copy, before the RAM pool grew: Ergo 1 card (rc_1220_kmeasure2, relgate_safe 2026-12-21)
+// The cap alone was half the free RAM measured once at the first copy, before the RAM pool grew: Ergo 1 card (rc_1220_kmeasure2, relgate_safe)
 // took iq1_m copies at 10 MB each in decode against a "116715 MiB" cap while the pool held 211 GiB, RAM available fell 3.6 -> 0.83 GiB and the server died.
 static inline bool lut_copy_fits(size_t total, size_t need, size_t snap, size_t cap, size_t avail, size_t floor) {
     return total + need <= cap && avail >= need + snap + floor;
@@ -32,7 +32,7 @@ static inline bool lut_copy_fits(size_t total, size_t need, size_t snap, size_t 
 
 // What a use of a matrix the warm-up pick gave to the tables does with its copy. The kernel of a matrix is decided at its first use and kept for the session:
 // copies made in the background "once their uses pay" let request 1 run a matrix on the dots and request 2 on its copy, and greedy answers differed between
-// requests of one server (W10 Inkling 12k, 2026-12-21). ready: the copy exists; pending: another thread makes it now; dots: this matrix was served by the
+// requests of one server (the 8 GB laptop Inkling 12k). ready: the copy exists; pending: another thread makes it now; dots: this matrix was served by the
 // dots once (no room then), so it stays on them; fits: lut_copy_fits for a new copy.
 enum lut_first_use { LUT_USE_COPY, LUT_USE_WAIT, LUT_USE_MAKE, LUT_USE_DOTS, LUT_USE_DOTS_FOR_GOOD };
 static inline lut_first_use lut_first_use_of(bool ready, bool pending, bool dots, bool fits) {
@@ -43,7 +43,7 @@ static inline lut_first_use lut_first_use_of(bool ready, bool pending, bool dots
 }
 // Whether a matrix's missing copy is made now: once the uses it already had would have saved what the copy costs (owed_ns: their sum of saved ns; copy_ns:
 // one repack, both from the kernel pick's own runs; 0: made at the first use). At worst a copy then costs as much again as the dots already did, whatever
-// the number of uses to come. DeepSeek 4.1 12k with a DSpark draft on PC1 (2026-12-21): the tables save 5.5 us a use of an iq1_m matrix and its copy takes
+// the number of uses to come. DeepSeek 4.1 12k with a DSpark draft on the two-card machine: the tables save 5.5 us a use of an iq1_m matrix and its copy takes
 // 11.4 ms, 2000 uses; made at the first use, the copies took 55 s of two 1024-token answers (18-21 o/s against 56-62) and the draft was judged a loss.
 static inline bool lut_copy_due(double owed_ns, double copy_ns) { return owed_ns >= copy_ns; }
 
@@ -73,7 +73,7 @@ static inline int lut_pick_measured(const double * tab_ns, double dots_ns) {
 // The pick from repeated runs. A kernel's runs spread (other work, the clock's steps, which experts a run got): its range is the lower to the upper
 // quartile of its runs (one preempted run does not widen it), and the tables are picked only when a variant's whole range lies below the dots'
 // (hi[v] < lo[dots]: the margin exceeds the runs' spread); among those the lowest median. Otherwise the dots (the stock path needs no proof).
-// Model check that asked for it: PC1 OLMoE iq1_m, t2pf 40.5 us against dots 40.8 was picked and the model ran 6% slower.
+// Model check that asked for it: the two-card machine OLMoE iq1_m, t2pf 40.5 us against dots 40.8 was picked and the model ran 6% slower.
 // Index k = variant + 1, k = 0: the dots. med[k] <= 0: not measured.
 #include <vector>
 #define LUT_N_KERN (LUT_N_VAR + 1)
@@ -110,10 +110,10 @@ static inline int lut_pick_max_runs(double run_ns, double budget_ns) {
     const double r = run_ns > 0 ? budget_ns / run_ns : 0.0;
     return r < LUT_PICK_FIRST_CHECK ? LUT_PICK_FIRST_CHECK : r > 1e6 ? 1000000 : (int) r;
 }
-// ---- thread count per machine + shape + picks a call (user 2026-12-20: "make thread decision measured and fast"; estimates narrow, measurement picks) ----
+// ---- thread count per machine + shape + picks a call (estimates narrow, measurement picks) ----
 // The counts timed, most first: all workers; the count whose reads fill RAM (bw_all / bw1, one thread's rate measured: fewer would leave RAM idle on
 // rows read from RAM); half and a quarter of the workers (small shapes: a layer's rows are microseconds, and the wake and the barrier of every worker
-// cost more than their share of rows saves: PC1 iq1_s 1152x2304 up+gate, 1.04 MB in 32 us at 32 threads, a quarter of RAM's rate). Unique, >= 1.
+// cost more than their share of rows saves: the two-card machine iq1_s 1152x2304 up+gate, 1.04 MB in 32 us at 32 threads, a quarter of RAM's rate). Unique, >= 1.
 static inline int lut_thread_candidates(int n_workers, double bw1, double bw_all, int * out /* [4] */) {
     const int c[4] = { n_workers, bw1 > 0 && bw_all > 0 ? (int) (bw_all / bw1 + 0.999) : 0, n_workers / 2, n_workers / 4 };
     int k = 0;
@@ -166,7 +166,7 @@ struct lut_runs {
     int runs() const { return (int) t[0].size(); }
 };
 // The estimate, for one layer call (or one matrix on one thread), ns. Memory rate of `workers` threads: each streams bw1 bytes/ns alone, all together
-// at most bw_all (both measured on this machine at start: PC1 reads 110 GB/s with 32 threads, W10 (dual channel) 47.5 with 8).
+// at most bw_all (both measured on this machine at start: the two-card machine reads 110 GB/s with 32 threads, the 8 GB laptop (dual channel) 47.5 with 8).
 static inline double lut_est_bw(int workers, double bw1, double bw_all) {
     const double b = (double) (workers > 1 ? workers : 1) * bw1;
     return b < bw_all ? b : bw_all;

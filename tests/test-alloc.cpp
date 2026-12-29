@@ -417,7 +417,7 @@ static void test_not_enough_chunks() {
 
 // fork: a graph placed in an external buffer (ggml_gallocr_set_external_buffer, the expert pool's lent region) is one chunk: it fits when the buffer holds
 // it, whatever the buffer type's own max size (Vulkan's get_max_size is its 1 GiB suballocation block: a 1.6 GiB graph at OLMoE's 32k cells was cut in two
-// chunks and refused, 2026-11-17). Cleared, the allocator owns its buffers again and the type's own limit applies.
+// chunks and refused). Cleared, the allocator owns its buffers again and the type's own limit applies.
 static void test_external_buffer_one_chunk() {
     dummy_backend backend      = dummy_backend_init(16);   // the type's own limit: 16 bytes a chunk
     auto [ctx, graph, ctx_ptr] = make_context();
@@ -452,7 +452,7 @@ static void test_external_buffer_one_chunk() {
     ggml_backend_buffer_free(ext);
 }
 
-// the lent region of a pool made before the load is a part of its buffer: the graph's tensors get the part's address (the first picture step died without one, 2026-12-27)
+// the lent region of a pool made before the load is a part of its buffer: the graph's tensors get the part's address (the first picture step died without one)
 GGML_FORK_API ggml_backend_buffer_t ggml_backend_buffer_part_fork(ggml_backend_buffer_t parent, size_t off, size_t size);
 static void test_external_buffer_part() {
     dummy_backend backend      = dummy_backend_init(256);

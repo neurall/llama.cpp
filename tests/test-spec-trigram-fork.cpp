@@ -42,7 +42,7 @@ int main() {
 
     // 0b. a model draft's length from its own hit rate: longer while drafts hold, none when they stop, back again through the triplet's guesses
     {
-        const double ms[6] = { 15.0, 18.2, 20.7, 24.0, 27.5, 31.0 };   // NemoChonk Nano, two RTX 3090, 2026-12-22
+        const double ms[6] = { 15.0, 18.2, 20.7, 24.0, 27.5, 31.0 };   // NemoChonk Nano, two RTX 3090
         spec_hitrate_fork h(0.95, 0.2, 5);
         for (int i = 0; i < 100; ++i) { h.round(5, 5); }
         assert(h.depth(ms) == 5);
@@ -147,7 +147,7 @@ int main() {
         w.token(true, -1.0); assert(w.resting); w.token(true, -1.0); assert(!w.resting && w.rested == 52);
         for (int i = 0; i < 99; ++i) { w.token(false, 0.02); assert(!w.resting); }   // then it stays awake for a full window
         w.token(false, 0.02); assert(w.resting);
-        // the copies themselves count: DeepSeek V4.1 wrote 60 records out of its prompt (2026-12-29). The free guess was right for 4 of 100 tokens, a real copy held
+        // the copies themselves count: DeepSeek V4.1 wrote 60 records out of its prompt. The free guess was right for 4 of 100 tokens, a real copy held
         // every time, and copying went to rest at token 100: 18.6 tokens/s against 45.5
         spec_copy_rest_fork h;
         for (int i = 0; i < 480; ++i) { if (i % 5 == 0) { h.held(4); } h.token(i % 25 == 0, i < 99 ? -1.0 : 0.04); assert(!h.resting); }

@@ -1,11 +1,9 @@
 // test-queue-order-fork: a backend's uploads keep a stream's order with the kernels and copies issued on that backend before and after them, on every GPU
 // of every backend in the build. Each check runs a few rounds on a 64 MiB block that about 200 kernels read in turn (tens of ms of GPU time); a race shows
 // as a wrong value.
-//
-// The race it guards (fork/docs/bug-log.md, PC1 2026-11-17): Vulkan with GGML_VK_ASYNC_USE_TRANSFER_QUEUE (default on AMD RDNA dGPUs) ran uploads on
+// The race it guards (fork/docs/bug-log.md, the two-card machine): Vulkan with GGML_VK_ASYNC_USE_TRANSFER_QUEUE (default on AMD RDNA dGPUs) ran uploads on
 // the transfer queue without waiting for the kernels submitted before them, so an upload overwrote an expert block while the previous pass's kernels
 // still read it (garbage answers, failed cells).
-//
 // usage: test-queue-order-fork [--default-queue] [BACKEND_DIR]
 //   without --default-queue the Vulkan transfer queue is forced on (the path that raced); BACKEND_DIR loads the backends of that build directory
 #include "ggml.h"

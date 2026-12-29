@@ -15,7 +15,7 @@ struct moe_miss_split_in_fork {
     double rcc  = 0.0;            // CPU read rate while uploads run, bytes/us
     double bias = 1.0;            // the split's A/B multiplier on the CPU side (decode token times tune it)
     bool   decode = false;        // a decode token: an expert serves one token, its upload reads the same RAM bytes the CPU would and then crosses the link,
-                                  // so it is never the cheaper way; only what the CPU cannot compute (cpu_eq 1e300) goes up. Qwen4 8 GB 2026-12-04: all
+                                  // so it is never the cheaper way; only what the CPU cannot compute (cpu_eq 1e300) goes up. Qwen4 8 GB: all
                                   // misses on the CPU 107.6/107.9 o/s vs the time model's split 106.1/89.4 (--moe decode-up=1: the time model in decode too)
 };
 
@@ -47,13 +47,13 @@ static inline int moe_miss_split_fork(const moe_miss_split_in_fork & in) {
 }
 
 // a prompt call with nothing to fetch: every cached layer holds all its experts (slot >= 0 for each id). The prompt chain then has no upload to place
-// between layers and must not cut the graph per layer (Qwen4 full card, 25-token call: 41 graph pieces, 207.6 ms against 111.1 for --fork off, 2026-12-04)
+// between layers and must not cut the graph per layer (Qwen4 full card, 25-token call: 41 graph pieces, 207.6 ms against 111.1 for --fork off)
 static inline bool moe_all_resident_fork(const std::vector<std::vector<int32_t>> & slots) {
     for (const auto & s : slots) { for (int32_t v : s) { if (v < 0) { return false; } } }
     return true;
 }
 // the prompt call's path when nothing is fetched: one batched graph (no chain cut) replaces the path drawn, unless that path runs layer parallel (each card
-// computes its own layers' experts): it fetches nothing either, and it uses both cards. Qwen3.6 12k on two cards (2026-12-07): the override took layer
+// computes its own layers' experts): it fetches nothing either, and it uses both cards. Qwen3.6 12k on two cards: the override took layer
 // parallel's 1574-1634 i/s down to 1180-1308 (b17509 against mtp_fold_rc1, same session)
 static inline bool moe_no_fetch_override_fork(bool all_resident, bool layer_parallel) {
     return all_resident && !layer_parallel;

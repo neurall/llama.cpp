@@ -1,10 +1,8 @@
 #pragma once
-// fork: a model's matrices and its KV lie whole on their cards for the prompt and in parts on every card for the answer, in the same memory (user 2026-12-25: whole or halves, never both).
-//
+// fork: a model's matrices and its KV lie whole on their cards for the prompt and in parts on every card for the answer, in the same memory (whole or halves, never both).
 // A group is n equal tensors, the j-th whole on card j. In parts, card j's memory holds the j-th n-th of every tensor of the group: as many bytes as its whole one. So the cards exchange:
 //   cut by rows, or cut by columns where the readers take rows with gaps (a KV): the k-th n-th of card j's tensor changes place with the j-th n-th of card k's. The way back is the same
 //   cut by columns, rows without gaps (a matrix): a group's parts go to the memory the group before it has just left, the first group's to a spare as large as the largest tensor
-//
 // Pure functions: the engine (llama-matrix-split-fork.cpp) and tests/test-matrix-split-fork.cpp run the same steps.
 #include <algorithm>
 #include <cstddef>

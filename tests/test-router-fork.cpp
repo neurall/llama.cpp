@@ -30,7 +30,7 @@ int main() {
     ggml_tensor * probs = ggml_add(ctx, ggml_sigmoid(ctx, ggml_mul_mat(ctx, r0, x)), ggml_sigmoid(ctx, ggml_mul_mat(ctx, r1, x)));
     ggml_tensor * sel   = ggml_argsort_top_k(ctx, ggml_add(ctx, probs, bias), 3);
 
-    // the rule until 2026-11-29 (build_moe_ffn: gate_inp, else the product that probs_in is): nothing for this layer, it kept the scheduler's host steps
+    // the rule earlier (build_moe_ffn: gate_inp, else the product that probs_in is): nothing for this layer, it kept the scheduler's host steps
     ggml_tensor * gate_inp = nullptr;
     ggml_tensor * old_rule = gate_inp ? gate_inp : probs->op == GGML_OP_MUL_MAT ? probs->src[0] : nullptr;
     CHECK(old_rule == nullptr);

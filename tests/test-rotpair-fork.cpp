@@ -1,5 +1,5 @@
 // fork: the rotation pair check (ggml/src/ggml-rotpair-fork.h), on small graphs built by hand (no compute, no model). Each case is a graph shape the
-// models build, right or with one of the bugs found on 2026-12-19: v_mla applied before the output is turned back, queries left plain against rotated
+// models build, right or with one of the bugs found: v_mla applied before the output is turned back, queries left plain against rotated
 // keys, plain rows written into a cache that stores rotated ones, and the cases the check must not judge (a separate plain V cache, a concat write,
 // attention without flash attention reading V through the softmax, a cache tensor with no tag).
 

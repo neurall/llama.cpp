@@ -1,5 +1,5 @@
 #pragma once
-// size classes picked per model (user 2026-11-22): an expert may sit in a bigger class's slot (waste = slot - expert bytes), so a model's sizes fold
+// size classes picked per model: an expert may sit in a bigger class's slot (waste = slot - expert bytes), so a model's sizes fold
 // into at most k classes; the pick wastes the fewest bytes, weighted by how many experts of each size the model has (all layers' experts count alike)
 #include <algorithm>
 #include <cstddef>
@@ -61,7 +61,7 @@ static inline cp_pick cp_pick_classes(const std::vector<cp_size> & in, size_t k)
     return r;
 }
 
-// one block size for the whole pool (user 2026-11-22): the most numerous expert size is the block; a smaller expert fits in one block, a bigger one
+// one block size for the whole pool: the most numerous expert size is the block; a smaller expert fits in one block, a bigger one
 // spans ceil(bytes / block) consecutive blocks. cp_block_waste: the padding bytes of block size b over all experts
 static inline uint64_t cp_blocks_of(uint64_t bytes, uint64_t b) { return (bytes + b - 1) / b; }
 static inline uint64_t cp_block_waste(const std::vector<cp_size> & in, uint64_t b) {

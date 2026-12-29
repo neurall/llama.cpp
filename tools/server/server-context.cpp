@@ -93,7 +93,7 @@ constexpr int HTTP_POLLING_SECONDS = 1;
 
 // fork: the marker strings chat templates write around each message's content (role headers and footers, the generation prompt), longest first.
 // A /completion prompt that a client formatted with a template contains them; without them what is left is the request's own text, the topic key
-// of --moe dynhot (user 2026-10-28: "look in servers template what raw text section name is and extract from foreign template too"). Learned at
+// of --moe dynhot. Learned at
 // load from probe chats with placeholder contents, through the model's own template and every built-in one (a client may use another one)
 static std::vector<std::string> g_fork_marks;
 
@@ -1804,16 +1804,16 @@ private:
                                         params_base.speculative.types.end(),
                                         COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params_base.speculative.types.end();
         const bool has_spec = has_draft || spec_mtp;
-        // fork: the MTP draft runs folded into the target's calls unless --moe mtp-fold=0 (PC1 at W10 limits, Qwen4 14k + 1k, build mtp_steady_lmport:
+        // fork: the MTP draft runs folded into the target's calls unless --moe mtp-fold=0 (the two-card machine at the 8 GB laptop limits, Qwen4 14k + 1k, build mtp_steady_lmport:
         // 21.94 / 21.63 o/s folded against 20.94 / 20.82 with a draft context and 20.40 / 20.49 without draft). Only with draft-mtp: the fold adds the
         // MTP layer to every target call
         if (spec_mtp && llama_moe_get_opt("mtp-fold") == nullptr) {
             llama_moe_set_opt("mtp-fold", "1");
         }
         // fork: no draft model: only this model's attention runs, so CUDA's tail area of the expert pool holds the flash-attention instances of its
-        // head sizes and KV types only, not all of the build's (1982 of 2068 MiB on a 3090: Qwen3.8 14k ran 5 passes where 2 fit, 2026-12-11)
+        // head sizes and KV types only, not all of the build's (1982 of 2068 MiB on a 3090: Qwen3.8 14k ran 5 passes where 2 fit)
         // A draft model's attention is counted beside it ("draft"), its KV types being f16 (each K/V type is a kernel of its own; another one keeps the room for all):
-        // GLM 5.3 on 8 GB kept 794 MiB a card for every instance where its set takes 522, and the first prompt ran two passes where one fits (2026-12-23)
+        // GLM 5.3 on 8 GB kept 794 MiB a card for every instance where its set takes 522, and the first prompt ran two passes where one fits
         const auto & sdft = params.speculative.draft;
         const bool draft_f16 = sdft.cache_type_k == GGML_TYPE_F16 && sdft.cache_type_v == GGML_TYPE_F16;
         // An mmproj names its own instances when it is measured, below and before the pool is made (llama_fa_media_fork)
@@ -2791,7 +2791,7 @@ private:
 
         prompt_cache->update();
 
-        // fork: the split at WARN (user 2026-11-18: where a GLM switch's 280-350 ms goes); the engine's "state get" / "state set" lines split save and load further
+        // fork: the split at WARN (where a GLM switch's 280-350 ms goes); the engine's "state get" / "state set" lines split save and load further
         SRV_WRN("prompt cache update took %.2f ms: save %.2f ms, load %.2f ms (with the free of the loaded copy), update %.2f ms\n", (ggml_time_us() - t_start) / 1000.0,
                 (t_saved - t_start) / 1000.0, (t_loaded - t_saved) / 1000.0, (ggml_time_us() - t_loaded) / 1000.0);
     }
@@ -4564,7 +4564,7 @@ private:
         return false;
     }
 
-    // fork: a model draft is on or off (user 2026-12-21): it starts on, the rounds of the answers measure it against rounds without drafts (spec_window_fork::pays),
+    // fork: a model draft is on or off: it starts on, the rounds of the answers measure it against rounds without drafts (spec_window_fork::pays),
     // and when it does not pay it is unloaded once, between two requests: context, weights and its part of the pool, which the experts take. It never comes back
     // in this process; the next start picks from the stored paces (common_spec_auto). --moe draft-unload=0 keeps it
     bool spec_unload_can_fork() const {
@@ -4572,7 +4572,7 @@ private:
         // not the folded MTP layer (part of the target's graph) and not with a disk prompt cache (its files are keyed by the draft)
         return on && spec && ctx_dft && !params_base.speculative.has_synth() && !llama_mtp_fold_on_fork(model_tgt) && !(prompt_cache && prompt_cache->disk);
     }
-    // With other requests running the draft cannot go at once (user 2026-12-23: "unload on all req end and dont start new ones until unload"): new requests wait
+    // With other requests running the draft cannot go at once: new requests wait
     // in SLOT_STATE_STARTED, the running ones end, the draft goes at the top of update_slots, the waiting ones start
     // several users answer with a model draft loaded: is it worth its time this round (common/spec-joint-fork.h)? true: it rests
     spec_joint_fork joint;
@@ -4661,14 +4661,14 @@ private:
         const bool slow_prompts = spec_prefer_drops_fork(pref.in, pref.out, prompt_us, prompts_us);
         const server_slot * lost = nullptr;
         // a draft the pool has no room for would run on the CPU, its graphs beside the pool: GLM 5.3 on 8 GB made 8.1 o/s with it, 8.7 without, and the next prompt
-        // found no VRAM for its graph (2026-12-23). It goes before it runs, if every slot is idle
+        // found no VRAM for its graph. It goes before it runs, if every slot is idle
         bool llama_draft_no_room_fork();   // src/llama-context.cpp
         const bool no_room = llama_draft_no_room_fork();
         for (const auto & slot : slots) {
             if (slot_runs_fork(slot)) { busy = true; continue; }
             if (no_room || slow_prompts) { lost = &slot; continue; }
             const auto & sw = slot.spec_win_alone();
-            // measured times only: the price of the experts its VRAM keeps off the cards is a forecast (GLM 5.3 on 8 GB, 2026-12-23: 92.7 ms a token promised without
+            // measured times only: the price of the experts its VRAM keeps off the cards is a forecast (GLM 5.3 on 8 GB: 92.7 ms a token promised without
             // the draft, 94.9 with it, so it went; the next answer took 110). It is said below, it does not decide
             const int p = sw.pays(0.0, prompt_us);
             static double said = -1.0;   // the idle loop asks again and again: said once per state of the measurement
@@ -4695,7 +4695,7 @@ private:
                 w.cost[1] / w.cw[1] / 1e3, price, w.cost[2] / w.cw[2] / 1e3, 100.0 * w.n_acc[1] / w.n_off[1]);
         spec_drop_fork();
     }
-    // The model draft against no draft, once at every start (user 2026-12-23: "in preheat once on server start", so no request pays for the choice; not stored, the
+    // The model draft against no draft, once at every start (so no request pays for the choice; not stored, the
     // hardware changes). A fixed text of prose and code is fed, so the experts change as in an answer: rounds of 2..4 rows with the draft's own calls, then
     // single tokens with its weights out of the pool, where they stay until an answer starts. The text's own tokens are the "accepted" ones, the share accepted is counted beside it (spec_start_accept_fork). The check on real
     // answers (spec_unload_fork) stays. --moe draft-start-check=0: off, 2 (debug): dropped in any case
@@ -4751,7 +4751,7 @@ private:
             return lg ? (llama_token) (std::max_element(lg, lg + n_vocab) - lg) : LLAMA_TOKEN_NULL;
         };
         bool ok = feed(n_head, true, false);
-        // the opening pushed experts out: timed while they came back, GLM 5.3 Flash's rounds of 2 rows took 318 ms beside 101 for 3 rows, and its draft was dropped (2026-12-27)
+        // the opening pushed experts out: timed while they came back, GLM 5.3 Flash's rounds of 2 rows took 318 ms beside 101 for 3 rows, and its draft was dropped
         void llama_experts_back_fork(llama_context * tgt);   // src/llama-context.cpp
         llama_synchronize(ctx_dft);
         llama_experts_back_fork(ctx_tgt);
@@ -4776,9 +4776,9 @@ private:
             }
             t[k - 1] = median(r);
         }
-        // then without it: its weights leave the pool, the experts still missing take their place, and the first request finds the pool as if no draft had been here
-        // (user 2026-12-23). The single tokens read on where the rounds stopped: the same words again found their experts on the card already (MiMo V2.6 Flash + MTP,
-        // 2026-12-23: 25.5 ms a 2-row round here, 33.8 in the answer)
+        // then without it: its weights leave the pool, the experts still missing take their place, and the first request finds the pool as if no draft had been here.
+        // The single tokens read on where the rounds stopped: the same words again found their experts on the card already (MiMo V2.6 Flash + MTP:
+        // 25.5 ms a 2-row round here, 33.8 in the answer)
         got.clear();
         common_speculative_get_draft_params(spec.get(), 0) = {};
         clear();
@@ -4811,7 +4811,7 @@ private:
         if (!pays) { spec_drop_fork(); }
     }
     // Copying alone: every size its steps come in is decoded a few times before the first request. Each size keeps a plan of its own (llama-park-fork.h), and making
-    // the seven of them took 283 to 297 ms of request 1, half to all of what copying cost there (Qwen4, Qwen3.6, 2026-12-27). The times go to the slots' windows,
+    // the seven of them took 283 to 297 ms of request 1, half to all of what copying cost there (Qwen4, Qwen3.6). The times go to the slots' windows,
     // so an answer does not try sizes to time them. --moe spec-warm=0: off
     void spec_copy_warm_fork() {
         const char * o = llama_moe_get_opt("spec-warm");
@@ -5405,7 +5405,7 @@ private:
                 const bool lookup = by < 0 || by == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE || by == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K ||
                                     by == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V || by == COMMON_SPECULATIVE_TYPE_NGRAM_MOD || by == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
                 // nobody drafted: a 1-row round for the model draft's window too. best() holds that draft back until such a round is timed, and the time went to the lookup's
-                // window only: the draft stayed off for the rest of the answer (GLM 5.3, 2026-12-23: from token 12 of 1024 on)
+                // window only: the draft stayed off for the rest of the answer (GLM 5.3: from token 12 of 1024 on)
                 if (by < 0 && slot.ctx_dft) { slot.spec_win_mtp.ran(0); }
                 auto & win = lookup ? slot.spec_win : slot.spec_win_mtp;
                 slot.spec_win.beside = spec_arbiter_on() ? &slot.spec_win_mtp : nullptr;   // without a model draft that window stays unmeasured: the copy's own times count
@@ -6130,7 +6130,7 @@ private:
                     // fork: equal calls. A prompt longer than n_batch is cut into ceil(R / n_batch) calls of equal size, not n_batch plus a tail: every call
                     // pays the whole expert upload whatever its token count (GLM 3.5 12434 tokens, rampool13: 10496 + 1938, the 1938-token tail took 12.2 s,
                     // the same as the 10496 pass, 160 tokens/s). The checkpoint's 4-token tail stays its own call.
-                    // --moe equal-calls=0 switches the cut off (Qwen3.6 72k, 2026-11-08: the answer degenerated with calls of 24161 tokens and passes of 2014, fine
+                    // --moe equal-calls=0 switches the cut off (Qwen3.6 72k: the answer degenerated with calls of 24161 tokens and passes of 2014, fine
                     // with 32768 and 2048 on the same engine; the cause is traced with the switch)
                     static const bool equal_calls = [] { const char * e = llama_moe_get_opt("equal-calls"); return !e || atoi(e) != 0; }();
                     size_t batch_cap = n_batch;
@@ -6139,7 +6139,7 @@ private:
                         if (R > (int64_t) n_batch) {
                             const int64_t calls = (R + n_batch - 1) / n_batch;
                             // the call ends on a multiple of 256 cells: the KV and its mask are laid out in 256-cell pads (GGML_PAD(kv_end, 256), llama_context::decode);
-                            // Qwen3.6 72k, 2026-11-08: calls of 24161 tokens (boundary 97 past a pad) degenerated the answer with passes of 2014 and of exactly 2048 alike,
+                            // Qwen3.6 72k: calls of 24161 tokens (boundary 97 past a pad) degenerated the answer with passes of 2014 and of exactly 2048 alike,
                             // calls of 32768 were fine on the same engine
                             const int64_t size = std::min<int64_t>(n_batch, ((R + calls - 1) / calls + 255) / 256 * 256);
                             batch_cap = std::min<size_t>(n_batch, batch.size() + (size_t) size);
@@ -6220,7 +6220,7 @@ private:
                         if (n_pass_plan > 0 && n_pass_plan < n_left) {   // a dense model's pipeline: the end is one of its calculated passes, not the largest that fits
                             LLAMA_API uint32_t llama_pipe_last_call_fork(const llama_context * ctx, uint32_t n, uint32_t end);   // src/llama-context.cpp
                             // planned from all tokens of the request, so every call finds the same cut: planned from the tokens left, the end was cut again at each call
-                            // (Qwen3.8 27B, 13746 tokens: 13056 + 256 + 256 + 174, each a checkpoint and both cards standing still; 2026-12-26)
+                            // (Qwen3.8 27B, 13746 tokens: 13056 + 256 + 256 + 174, each a checkpoint and both cards standing still)
                             const int n_req = n_total - slot.stats.n_prompt_cached - 4;
                             if (const uint32_t q = llama_pipe_last_call_fork(ctx_tgt, (uint32_t) std::max(n_left, n_req), (uint32_t) (n_total - 4))) { n_pass_plan = std::min((int) q, n_left); }
                         }
@@ -6289,7 +6289,7 @@ private:
                             // the upstream offsets (4 + n_ubatch, 4). The fork cut the last slice one planned pass before the end (so a 12471-token prompt would not become
                             // 83 + 12384 + 4 tokens), but the plan moves between the batches of one prompt (the KV grows, the pool cap shrinks): on a small card the cut
                             // gave 10284 + 1472 + 1984 + 4 (5 passes, 3780 prompt t/s) where the upstream cut gives 7660 + 6080 + 4 (4 equal passes, 4020) (Qwen3.6-35B,
-                            // 3 GiB free per card, 2026-10-22). The calls are planned into equal passes each (llama_moe_cache_prefill_ubatch_fork).
+                            // 3 GiB free per card). The calls are planned into equal passes each (llama_moe_cache_prefill_ubatch_fork).
                             // A prompt of two passes is cut in two equal halves: a pass costs at least its expert uploads whatever its tokens (GLM 3.0 12.4k: 2268 + 10144 tokens, the 2268-token pass 4.0-4.9 s of 14-15 s)
                             const int n_todo = slot.task->n_tokens() - slot.stats.n_prompt_cached;
                             // fork (--moe layer-major): every call streams each layer's experts once, so the checkpoint one pass before the tail would cost a whole
@@ -6875,7 +6875,7 @@ private:
                     (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS && n_draft > llama_n_rs_seq(ctx_tgt));
 
                 // fork: the saved sampler is read only where a rejected draft restores the checkpoint. The clone copies the sampler's candidate array, one entry
-                // per token of the vocabulary: 3 MB a round on Qwen3.8 Flash Next (248320 tokens), 0.37 ms of a 36 ms round (micro-benchmark, 2026-11-28)
+                // per token of the vocabulary: 3 MB a round on Qwen3.8 Flash Next (248320 tokens), 0.37 ms of a 36 ms round (micro-benchmark)
                 common_sampler_ptr smpl_save(use_ckpt_tgt ? common_sampler_clone(slot.smpl.get()) : nullptr);
 
                 GGML_ASSERT(spec_i_batch.size() == n_draft + 1);
@@ -7344,7 +7344,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             task.apply_chat_session(chat_session);
 
             {   // fork: the request's own text for the topic key of --moe dynhot: the user-input parts of the rendered chat template, not the template around
-                // them (user 2026-10-28: "pool just raw pretemplate prompts"); the key pools tokens without their positions, so the parts are tokenized apart
+                // them; the key pools tokens without their positions, so the parts are tokenized apart
                 std::string own;
                 for (const auto & part : chat_session.prompt().parts) {
                     if (part.is_input()) { own += part.text; own += '\n'; }
@@ -7903,7 +7903,7 @@ void server_routes::init_routes() {
         return res;
     };
 
-    // fork: POST /moe-opts {"set": "layer-major=1,lm-split=auto"}: the --moe keys for the next requests (user 2026-12-05: one load for n modes, each cut at 30 s,
+    // fork: POST /moe-opts {"set": "layer-major=1,lm-split=auto"}: the --moe keys for the next requests (one load for n modes, each cut at 30 s,
     // to tune the planner on many models). Only on a test server (--moe cut or pass-bias given): a served model takes no settings from its clients
     this->post_moe_opts = [this](const server_http_req & req) {
         auto res = create_response();

@@ -1,7 +1,7 @@
 // Unit test of the decode bell's pool size (src/llama-bellsize-fork.h bell_pool_size). No GPU, no model.
-// The machines: PC1 (Threadripper PRO 3975WX: 64 CPUs, 32 cores, 8 L3 domains; Hy4-Flash's decode team of 32 computes 12 lightning indexers a token on
-// the CPU and spins), the W10 laptop (Ryzen 9 8945HS: 16 CPUs, 8 cores, 1 L3 domain), a CPU without SMT (24 cores, 2 L3 domains). On 2026-11-26 the
-// pool had a worker a core: on PC1 with Hy4 that made 64 spinning threads on 64 CPUs, 7-24% of the tokens over 1.5x the median (p99 71-107 ms), and
+// The machines: the two-card machine (Threadripper PRO 3975WX: 64 CPUs, 32 cores, 8 L3 domains; Hy4-Flash's decode team of 32 computes 12 lightning indexers a token on
+// the CPU and spins), the 8 GB laptop laptop (Ryzen 9 8945HS: 16 CPUs, 8 cores, 1 L3 domain), a CPU without SMT (24 cores, 2 L3 domains). On the
+// pool had a worker a core: on the two-card machine with Hy4 that made 64 spinning threads on 64 CPUs, 7-24% of the tokens over 1.5x the median (p99 71-107 ms), and
 // 5 of 11 cells fell under stock in a run (24.2/24.4, 23.3, 21.2 o/s against 28.95/30.08, runs.db 36045/36046, 36056, 36016); 24 workers: 34.1-35.2 o/s
 // in 4 answers, 1% over 1.5x the median, p99 38-39 ms.
 // The binary runs the checks on the rule and on the old one (a worker a core): the rule must pass all, the old one must fail the spinning-team checks.
@@ -11,8 +11,8 @@
 #include <cstdio>
 
 struct box { const char * name; int n_allowed, n_physical, n_l3; };
-static const box pc1  = { "PC1",           64, 32, 8 };
-static const box w10  = { "W10 laptop",    16,  8, 1 };
+static const box pc1  = { "two-card box",           64, 32, 8 };
+static const box w10  = { "8 GB laptop",    16,  8, 1 };
 static const box nsmt = { "CPU, no SMT",   24, 24, 2 };
 
 static int rule(const box & b, int team) { return bell_pool_size(b.n_allowed, b.n_physical, team, b.n_l3); }
@@ -39,14 +39,14 @@ static int failed(int (*size)(const box &, int)) {
 int main() {
     int n_fn = 0;
     auto check = [&](bool c, const char * what) { if (!c) { n_fn++; fprintf(stderr, "  fails: %s\n", what); } };
-    check(bell_pool_size(64, 32, 32, 8) == 24, "PC1, Hy4's decode team of 32: 24 workers (measured: 34.6/35.2 and 34.1/35.1 o/s)");
-    check(bell_pool_size(16, 8, 8, 1) == 7, "W10 laptop, a spinning decode team of 8: 7 workers");
+    check(bell_pool_size(64, 32, 32, 8) == 24, "two-card box, Hy4's decode team of 32: 24 workers (measured: 34.6/35.2 and 34.1/35.1 o/s)");
+    check(bell_pool_size(16, 8, 8, 1) == 7, "8 GB laptop, a spinning decode team of 8: 7 workers");
     check(bell_pool_size(24, 24, 24, 2) == 1, "no SMT, the decode team on every CPU: the bell thread alone");
     check(bell_pool_size(24, 24, 0, 2) == 22, "no SMT, a waiting decode team: the cores less a CPU an L3 domain");
     check(bell_pool_size(2, 1, 2, 1) == 1, "never under the bell thread itself");
 
     {   // bell_pool_cpus: who is pinned where
-        const std::vector<int> w10 = { 0, 2, 4, 6, 8, 10, 12, 14 };   // W10 laptop: 8 cores, the first CPU of each
+        const std::vector<int> w10 = { 0, 2, 4, 6, 8, 10, 12, 14 };   // the 8 GB laptop laptop: 8 cores, the first CPU of each
         check(bell_pool_cpus(8, false, -1, true, w10) == w10, "Windows, no switch: a core each, the bell thread on the first");
         check(bell_pool_cpus(7, false, -1, true, w10) == std::vector<int>({ 0, 2, 4, 6, 8, 10, 12 }), "Windows, 7 threads: the first 7 cores");
         check(bell_pool_cpus(8, false, -1, false, w10).empty(), "Linux, no switch: nobody pinned");

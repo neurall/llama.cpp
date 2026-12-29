@@ -26,7 +26,7 @@ struct llama_gpu_probe_fork_result {
 };
 
 // The compute rate the card picks read: the sustained one where measured, else the short batch. The short batch of the card probed first can run before its clocks
-// rise: two like cards on equal links read 8.80 and 12.68 TB*token/s (sustained 13.14 and 13.25, PC1 2026-11-25), the offload pick's 30% gate dropped CUDA0, and a
+// rise: two like cards on equal links read 8.80 and 12.68 TB*token/s (sustained 13.14 and 13.25, the two-card machine), the offload pick's 30% gate dropped CUDA0, and a
 // fresh state file moved the offload card and the experts' upload home from one start to the next. The dense split reads the same rate (dsplit_mm_rate).
 static inline double llama_gpu_probe_rate_fork(const llama_gpu_probe_fork_result & r) { return r.compute_sust > 0.0 ? r.compute_sust : r.compute; }
 

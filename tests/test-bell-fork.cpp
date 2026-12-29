@@ -1,7 +1,7 @@
 // The decode bell (ggml/src/ggml-bell-fork.h): how a card and the host meet once per MoE layer without a driver call.
 // The card writes a layer's picks and the block each one has on the card into the layer's bell and counts its seq up; the host computes the picks that have no
 // block and raises the flag; the card takes those rows. Here a thread plays the card.
-// From the nsys trace of 2026-11-18 (Qwen3.8 IQ3_S, build b15843): a decode layer was two graph launches and two stream waits, 5.1 ms of a 19.2 ms token with no
+// From the nsys trace (Qwen3.8 IQ3_S, build b15843): a decode layer was two graph launches and two stream waits, 5.1 ms of a 19.2 ms token with no
 // card computing; and about 3% of the picks are missing, so most layers have nothing for the host: such a layer must not wait for it.
 #include "../ggml/src/ggml-bell-fork.h"
 
@@ -111,7 +111,7 @@ int main() {
         printf("a token with every pick on the card, nobody serving: %.3f ms\n", ms);
         assert(ms < 50.0);
     }
-    {   // an MTP verify call of 2 tokens rings once (2026-11-28: the bell took one token, a 2-token call ran the scheduler's host steps every layer)
+    {   // an MTP verify call of 2 tokens rings once (the bell took one token, a 2-token call ran the scheduler's host steps every layer)
         const int T = 2;
         assert(ggml_bell_max_tok(N_USED) >= T && ggml_bell_max_tok(16) == 4 && ggml_bell_max_tok(64) == 1);
         // copies: 17 tokens fit for up to 16 picks a token, a start without copies keeps the model draft's room (its bells stay small)

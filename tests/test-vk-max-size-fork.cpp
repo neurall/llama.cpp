@@ -1,10 +1,8 @@
 // A Vulkan buffer holds what the driver takes in one allocation. ggml-vulkan reported its default 1 GiB "suballocation block" as the buffer type's
 // largest buffer, while the RTX 3090's driver (595) takes 1 TiB in one buffer: ggml-alloc cut every graph and every weight set into 1 GiB buffers,
-// and a graph planned into one region lent by the pool was refused when it passed 1 GiB (OLMoE at 32k cells, 2026-11-17).
-//
+// and a graph planned into one region lent by the pool was refused when it passed 1 GiB (OLMoE at 32k cells).
 // The test asks the card for one 2 GiB buffer; a driver that refuses it skips the test. Then the buffer type's limit must be at least that, and a
 // graph of 1.5 GiB (c = a + b, three tensors of 512 MiB alive at once) must be planned in one buffer and compute right at its end.
-//
 // build: cmake --build <dir> --target test-vk-max-size-fork;  run: test-vk-max-size-fork (skipped without a Vulkan card)
 #include "ggml.h"
 #include "ggml-alloc.h"

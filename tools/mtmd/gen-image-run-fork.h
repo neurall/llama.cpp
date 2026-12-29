@@ -304,7 +304,7 @@ struct gen_image_run {
                 if (!llama_moe_get_opt("start-probes")) {
                     llama_moe_set_opt("start-probes", "0");
                 }
-                // the encoder reads one prompt: one card is enough, and the timing of both cards for its own split took 11 s of a 36 s picture (2026-12-27).
+                // the encoder reads one prompt: one card is enough, and the timing of both cards for its own split took 11 s of a 36 s picture.
                 // The network's split finds the other card and opens its pool itself
                 for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
                     if (ggml_backend_dev_type(ggml_backend_dev_get(i)) == GGML_BACKEND_DEVICE_TYPE_GPU) {
@@ -329,7 +329,7 @@ struct gen_image_run {
                 if (edits()) { cp.n_ctx += 4096 * o.ref_room; }
             }
             if (o.pool.empty() && !cp.devices.empty()) {
-                // the vocabulary's load has opened the pool. What the card has beside it is CUDA's: counted as room, 5757 MiB of weights were sent into 5636 (6 GB card, 2026-12-28)
+                // the vocabulary's load has opened the pool. What the card has beside it is CUDA's: counted as room, 5757 MiB of weights were sent into 5636 (6 GB card)
                 size_t total = 0;
                 ggml_backend_dev_memory(cp.devices[0], &room, &total);
                 if (const size_t left = ggml_backend_pool_left_fork(cp.devices[0]); left > 0) {
@@ -346,7 +346,7 @@ struct gen_image_run {
             }
             if (vocab && llama_model_has_encoder(vocab.get()) && room < llama_model_size(vocab.get())) {
                 // it computes once, and the card does that with the weights in RAM too: 1.3 s for all of them, 1.1 s with those that fit on the card, and to find those
-                // took 2.7 s (UMT5 XXL, 2 and 4 GB cards, 2026-12-28)
+                // took 2.7 s (UMT5 XXL, 2 and 4 GB cards)
                 LOG_INF("%s: the text encoder is larger than the card's pool: its weights stay in RAM\n", __func__);
                 cp.n_gpu_layers = 0;
             }

@@ -1706,14 +1706,14 @@ struct test_snake_fuse : public test_case {
 
 // fork: the hyper-connection mix of Qwen3.8 (qwen4exp build_hc_mix): down Q8_0, scale + bias, silu, up Q8_0, gated hc_pre. The CUDA backend runs it in
 // two kernels (hcmix-fork.cu) for one token at the shape it was tuned for (K a multiple of 640, 320 rows down); 2 to 8 tokens run unfused (a token loop in the
-// fused kernels was slower: verify call +0.8 ms at 2 and 3 tokens, Qwen3.8 MTP, 2026-11-29)
+// fused kernels was slower: verify call +0.8 ms at 2 and 3 tokens, Qwen3.8 MTP)
 struct test_hc_mix_fork : public test_case {
     const int64_t n_embd, n_hc, n_tokens;
     test_hc_mix_fork(int64_t n_embd = 640, int64_t n_hc = 4, int64_t n_tokens = 1) : n_embd(n_embd), n_hc(n_hc), n_tokens(n_tokens) {}
     std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "HC_MIX_FORK"; }
     std::string vars() override { return VARS_TO_STR3(n_embd, n_hc, n_tokens); }
     bool run_whole_graph() override { return true; }
-    double max_nmse_err() override { return 1e-3; }   // fused reads f32 activations, the reference q8: 5.3-7.5e-4 in 1-2 of 10 runs (12-12)
+    double max_nmse_err() override { return 1e-3; }   // fused reads f32 activations, the reference q8: 5.3-7.5e-4 in 1-2 of 10 runs
     ggml_tensor * build_graph(ggml_context * ctx) override {
         const int64_t K = n_embd * n_hc, R = 320;
         ggml_tensor * xs   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_embd, n_hc, n_tokens);

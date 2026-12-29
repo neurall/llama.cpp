@@ -1,5 +1,5 @@
 #pragma once
-// fork: the host hazard map (bug-log 29 class: an async copy whose host bytes someone else touches before it ran; the same class as the fence ledger's 2026-12-02
+// fork: the host hazard map (bug-log 29 class: an async copy whose host bytes someone else touches before it ran; the same class as the fence ledger's
 // case). An async copy between host memory and a card is queued on the card's stream and touches its host bytes when the stream gets there, not at the call. This
 // map knows every such copy still in flight, by host byte range: who queued it (the agent: a backend, its stream), read or write, and the fence it ends behind (a
 // sequence number on the agent's timeline; the caller records one event per batch of copies, not one per copy). Whoever touches host bytes asks first and waits

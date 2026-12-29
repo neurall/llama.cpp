@@ -4,7 +4,7 @@
 // owner used last waits for that owner's fence first, so two graphs never use the same bytes at the same time, whatever stream or host path writes them.
 // Why: the MTP draft keeps one scheduler per call shape (draft_park), all placed in one draft area; with the micro-batch pipeline the decode scheduler's input
 // copies (on the host, outside the card's stream, after a wait for its OWN events only) overwrote the catch-up graph's row ids while it still ran: k_set_rows
-// "Out of range Address" on card 1 (Qwen3.8 + MTP on 2 x 3090 at the night cap, 2026-12-02). The pool's own records (owners per block, --moe ledger=1) say who
+// "Out of range Address" on card 1 (Qwen3.8 + MTP on 2 x 3090 at the night cap). The pool's own records (owners per block, --moe ledger=1) say who
 // owns bytes, not until when the GPU still uses them.
 // Pure (no ggml types): ranges are absolute addresses per device, fences and owners opaque pointers; the scheduler waits and records (ggml-backend.cpp).
 #include <cstdint>
@@ -22,7 +22,7 @@ struct fence_ledger {
     // range outside [lo, hi) stay as they were. The owner's own earlier ranges need no wait: its own stream order and copy events order its graphs.
     // side: the bytes are written by a queue of its own (a staging slot's upload), which no order of the scheduler's queue covers: it waits for every fence on them, the
     // slot's own last reader and the scheduler's own last graph too. One rule for every writer: who used these bytes last? (Gemma 4 31B, garbage in warm requests: the
-    // slots had moved over memory the graph before still used, and only the fence of the same slot number was waited for, 2026-12-27)
+    // slots had moved over memory the graph before still used, and only the fence of the same slot number was waited for)
     void claim(const void * dev, uintptr_t lo, uintptr_t hi, const void * owner, fence f, std::vector<hit> & wait, const void * group = nullptr, bool side = false) {
         if (group == nullptr) { group = owner; }
         if (hi <= lo) { return; }

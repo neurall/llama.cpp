@@ -216,7 +216,7 @@ void mtmd_split_cards::keep(size_t j, size_t bytes) {
 }
 
 // The graphs were measured with every part on its way. With parts that stay the others lie differently, and that may take more: 356 instead of 350 MiB, the split
-// was given up in its first step (Wan 2.2 on two 2 GB cards, 2026-12-28). So the parts take their place first, each graph is cut in what they leave, and a card that
+// was given up in its first step (Wan 2.2 on two 2 GB cards). So the parts take their place first, each graph is cut in what they leave, and a card that
 // has too little for one keeps a part less
 bool mtmd_split_cards::place() {
     open(); // the memory of the measured graphs goes back to the pools

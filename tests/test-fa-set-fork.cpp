@@ -42,7 +42,7 @@ int main() {
     const std::string any = kvx_fa_spec(kvx_fa_dims({ {}, { { 128, 128 } } }), {}, kvx_allowed(KVX_DEFAULT));
     CHECK(fa_set_has_fork(any.c_str(), 576, 512, 1, 1) && fa_set_has_fork(any.c_str(), 128, 128, 2, 2) && !fa_set_has_fork(any.c_str(), 128, 128, 44, 44));
 
-    // this case (PC1 3090, merge build): every kernel 2068 MiB, every flash-attention instance 1982, the set's 114. The old rule (all instances) gave the tail
+    // this case (the two-card machine 3090, merge build): every kernel 2068 MiB, every flash-attention instance 1982, the set's 114. The old rule (all instances) gave the tail
     // 2068 MiB of kernels and a 1154 MiB tail on CUDA0; the set's kernels are 200
     const size_t all = 2068 * MiB, fa_all = 1982 * MiB, fa_set = 114 * MiB;
     CHECK(fa_kernels_bytes_fork(all, fa_all, fa_all) == all);   // the old rule: every instance

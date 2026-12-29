@@ -1,10 +1,8 @@
 // fork: lazy row tables read straight from the file instead of through the mapping.
-//
 // DeepSeek V4.1's Engram table holds 768M rows of 144 bytes (103 GiB). Each token reads 48 of them at hashed, random places. Through the mapping every row cost a
 // 4 KiB page of page cache (28x its size) next to the RAM pool, read by madvise(WILLNEED) or by a page fault with readahead (DS 13.5k-token call: about 115k major
-// faults of 24 KiB in its first 4 s; user 2026-11-10: "the pressure was caused by our mmap use"). Here the rows a pass needs are read as O_DIRECT pages in one batch
+// faults of 24 KiB in its first 4 s). Here the rows a pass needs are read as O_DIRECT pages in one batch
 // (ggml-read-fork.h sr_read_pages: kernel AIO on Linux, overlapped ReadFile on Windows) into a compact table that the graph gathers from. No page cache, nothing mapped is read.
-//
 // LLAMA_ROWREAD=0 keeps the mapping (A/B).
 
 #include "llama-impl.h"
@@ -69,8 +67,8 @@ bool llama_rowread_add_fork(const ggml_tensor * t, int fd_file, uint64_t off) {
     if (e && atoi(e) == 0) { return false; }
 #ifdef _WIN32
     // Windows: buffered overlapped reads, not FILE_FLAG_NO_BUFFERING. While the file is mapped (the loader keeps the shard's view), NTFS runs a file's
-    // unbuffered reads one at a time: W10 (Micron NVMe), random 4 KiB pages of Qwen3.8's PLE shard at 32 in flight: 61-65k reads/s unmapped, 5.2k mapped,
-    // 73k buffered while mapped (a PowerShell test of 20000 reads each way, 2026-12-03). A 14k layer-major prompt read its 100k PLE rows at 3.2k/s: 20 s of a cold call.
+    // unbuffered reads one at a time: the 8 GB laptop (Micron NVMe), random 4 KiB pages of Qwen3.8's PLE shard at 32 in flight: 61-65k reads/s unmapped, 5.2k mapped,
+    // 73k buffered while mapped (a PowerShell test of 20000 reads each way). A 14k layer-major prompt read its 100k PLE rows at 3.2k/s: 20 s of a cold call.
     // LLAMA_ROWREAD_DIRECT=1: unbuffered again (A/B)
     static const bool direct = [] { const char * x = getenv("LLAMA_ROWREAD_DIRECT"); return x && atoi(x) != 0; }();
     const int fd = direct ? open_direct_fd(fd_file) : reopen_fd(fd_file, FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS);

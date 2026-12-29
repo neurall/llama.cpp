@@ -108,7 +108,7 @@ int attn_layer(const ggml_tensor * t, const llama_model & model) {
 }
 
 // the state of `next` comes into force before its graph is built or runs, the one of the graph before goes to its place. Without this a kept graph's layers were served by the chains of
-// the graph built last (2026-12-26)
+// the graph built last
 void chains_in_force(state & s, const llm_graph_result * next) {
     if (s.chained == next) { return; }
     for (const llm_graph_result * r : { s.chained, next }) {
@@ -129,7 +129,7 @@ bool stays(const placed & p, size_t h) {
     return p.st.axis >= 0 && p.st.axis < GGML_MAX_DIMS && p.st.ne[h] == p.t->ne[p.st.axis] && p.part[h]->buffer == p.t->buffer;
 }
 
-constexpr size_t LAND = (size_t) 32 << 20;  // the landing memory in all (user 2026-12-08: 32 MB at most)
+constexpr size_t LAND = (size_t) 32 << 20;  // the landing memory in all (32 MB at most)
 
 struct chunk { const placed * p; int64_t r0, r1; };   // the rows (nb[1] bytes each) that go in one step
 
@@ -231,7 +231,7 @@ bool no_steps(const placed & p) {
 int64_t rows_in_use(const placed & p) {
     if (!p.kv) { return ggml_nrows(p.t); }
     int64_t u = 0;
-    // asked once a tensor and by reference: a copy of the cells (cells_get_fork) takes 2 ms at a million of them, 0.2 s of every change of place (Muse Glimmer 30B, 2026-12-26)
+    // asked once a tensor and by reference: a copy of the cells (cells_get_fork) takes 2 ms at a million of them, 0.2 s of every change of place (Muse Glimmer 30B)
     for (uint32_t st = 0; st < p.kv->get_n_stream(); ++st) { u = std::max<int64_t>(u, p.kv->get_cells((llama_seq_id) st).used_max_p1()); }
     return std::min(p.t->ne[1], u);
 }
@@ -490,7 +490,7 @@ ggml_context_ptr card_ctx(size_t n) { ggml_init_params ip = { n * ggml_tensor_ov
 // how a weight or a memory's tensor is cut over the cards
 ggml_msplit_state rule_of(state & s, const llama_model & model, const ggml_tensor * t) {
     // equal parts: a unit is cut only when every card's part is as large as the others' (even). The split of the layers is no share of a matrix: 34 and 31 layers of a 27B
-    // on two 8 GB cards cut every matrix but the attention's 0.52 to 0.48, and 455 of 13638 MiB were cut (2026-12-27)
+    // on two 8 GB cards cut every matrix but the attention's 0.52 to 0.48, and 455 of 13638 MiB were cut
     g_meta_equal_parts_fork = true;
     ggml_msplit_state st = llama_meta_device_get_split_state(t, &s.ud);
     g_meta_equal_parts_fork = false;
@@ -708,7 +708,7 @@ ggml_msplit_state leaf_of(const ggml_tensor * t, void * ud) {
     if (it != s.of.end()) { return it->second->st; }
     ggml_msplit_state st = { GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1 };   // a tensor in RAM: the same for every card
     // the expert cache's own (its slots and the table that names them, no tensor of the model): whole on its card, and what is made of it stays there up to the experts' result.
-    // Taken for the same on every card, the table sent the cut into the experts' chain (Qwen3.6 35B: "ggml op not implemented: MOE_BELL", 2026-12-26)
+    // Taken for the same on every card, the table sent the cut into the experts' chain (Qwen3.6 35B: "ggml op not implemented: MOE_BELL")
     if (const size_t j = lone_card(s, t); j < s.n) { st.axis = GGML_BACKEND_SPLIT_AXIS_NONE; st.ne[j] = 1; }
     return st;
 }
@@ -814,7 +814,7 @@ bool make_weights(matrix_split_ctx & c, state & s) {
     s.n = c.model.devices.size();
     if (s.n < 2 || c.backends.size() < s.n + 1) { return refuse(s, "one card"); }
     if (!llm_arch_supports_sm_tensor(c.model.arch)) { return refuse(s, "no rules how this model's matrices are cut"); }   // MiniMax-01: a rule for heads its layers do not have, divide by zero
-    // the model's cards in the model's order: the context has the card with the fastest link first (a PC whose first card sits in the slow slot kept whole layers, 2026-12-26)
+    // the model's cards in the model's order: the context has the card with the fastest link first (a PC whose first card sits in the slow slot kept whole layers)
     std::vector<ggml_backend_t> cards;
     s.bufts.clear();
     for (const auto & d : c.model.devices) {
@@ -847,7 +847,7 @@ bool make_weights(matrix_split_ctx & c, state & s) {
     s.cards = cards;
     s.host = c.backends.back();
     s.in.clear();
-    if (const char * q = llama_moe_get_opt("split-queues"); !q || atoi(q) != 1) {   // 22 GB/s of the 23 two cards on one PCIe root give, 17 with one queue (two RTX 3090, 2026-12-26)
+    if (const char * q = llama_moe_get_opt("split-queues"); !q || atoi(q) != 1) {   // 22 GB/s of the 23 two cards on one PCIe root give, 17 with one queue (two RTX 3090)
         for (ggml_backend_t b : s.cards) { s.in.emplace_back(ggml_backend_dev_init(ggml_backend_get_device(b), nullptr)); }
         if (std::any_of(s.in.begin(), s.in.end(), [](const ggml_backend_ptr & b) { return !b; })) { s.in.clear(); }
     }

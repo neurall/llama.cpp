@@ -21,7 +21,7 @@ static plx_pass pass_cost(const model & m, double c0, uint32_t p) {
     return r;
 }
 static std::vector<plx_pass> plan(const model & m, uint32_t n, uint32_t fit, uint32_t step = 1) { return plx_schedule(n, fit, 64, step, 0.0, [&](uint32_t d, uint32_t p) { return pass_cost(m, d, p); }); }
-// the search before 2026-12-26, whose borders lay anywhere: with a step of 1 today's must give the same passes
+// the search before, whose borders lay anywhere: with a step of 1 today's must give the same passes
 template <class F>
 static inline std::vector<plx_pass> plx_schedule_old(uint32_t n, uint32_t fit, uint32_t least, double back_us_tok, F && cost) {
     std::vector<plx_pass> best;
@@ -66,8 +66,8 @@ static void show(const char * what, const std::vector<plx_pass> & v) {
     printf("\n");
 }
 // Two models with the planner's own inputs, priced as llama_dsplit_pass_cost_fork prices a pass: one card, or the dense split x 1.25 (g_split_calib as it starts) where
-// that is under 0.80 of one card, plus every weight read once and the graph's build. Where the numbers come from: "log" is the server log in /p/bw/data/q5h of build
-// ernie_index_mask_filled_by_all_threads (2026-12-26), line numbers in brackets; "file" is the model file's header (weights a layer, experts used of all, bytes of experts)
+// that is under 0.80 of one card, plus every weight read once and the graph's build. Where the numbers come from: "log" is the server log in the run logs of build
+// ernie_index_mask_filled_by_all_threads, line numbers in brackets; "file" is the model file's header (weights a layer, experts used of all, bytes of experts)
 struct real_model { bool timed = true; const char * name; int L; double comp_us, att_us, rel, link, held_x, held_h, read_us, graph_us, win; std::vector<double> dense, act, E, row; std::vector<int> on; std::vector<char> swa; std::vector<ppx_att_kind> att; };
 static real_model glm53() {   // GLM 5.3 Flash 3.0bit, log ...-glm-5.3-flash-12k-60-records
     real_model m { true, "GLM 5.3 Flash", 45, 1538.494, 168.7, 464.6 / 1611.3, 26.5,       // compute a token [638], attention in it [405], the second card's speed: dense us a token of the two [641], link [14, 16]

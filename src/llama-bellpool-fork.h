@@ -1,13 +1,10 @@
 // fork: the decode bell's CPU experts on a pool of its own.
-//
 // The bell (src/llama-moecache-fork.cpp, bell_serve) computes a layer's missing experts on the host while the card computes the cached ones. Through
-// ggml_backend_graph_compute that host chain (up, gate, swiglu, down) took ~100 us for 1.7 experts on Qwen3.8 IQ3_S (2026-11-19), the card waited in
+// ggml_backend_graph_compute that host chain (up, gate, swiglu, down) took ~100 us for 1.7 experts on Qwen3.8 IQ3_S, the card waited in
 // 19 of 48 layers a token (1.49 ms); the bytes alone are ~25 us at 127 GB/s. The time is the pool's wake-up and the op-by-op barriers.
-//
 // Here: workers stay up (spin, then sleep after spin_us idle), the input is quantized once, the rows of all missing experts are split over all
 // workers in one phase (up, gate and swiglu of a row by one worker), the down rows in a second phase (each worker quantizes the hidden vectors it
-// reads). Two waits a layer; the single-thread swiglu + quantize step (9-14 us a layer, 2026-11-19) is gone.
-//
+// reads). Two waits a layer; the single-thread swiglu + quantize step (9-14 us a layer) is gone.
 // Pure: no ggml backend calls. The dot and quantize functions come in as pointers (ggml's CPU type traits in the engine; plain float in the test,
 // tests/test-bellpool-fork.cpp).
 #pragma once
@@ -51,7 +48,7 @@ template <typename T> struct bell_al64 {
 #endif
 
 // one check of a spin wait: the core's pipeline goes to its SMT sibling meanwhile (x86 pause, Arm yield). A bare spin that read the clock on every
-// check took 57% of a worker's samples in clock_gettime (perf, Qwen3.8 MTP depth 2, 2026-11-29) and the issue slots of the sibling, where the
+// check took 57% of a worker's samples in clock_gettime (perf, Qwen3.8 MTP depth 2) and the issue slots of the sibling, where the
 // decode thread may run
 static inline void bellpool_pause() {
 #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
@@ -111,7 +108,7 @@ struct bellpool_layer {
 // the rows a worker claims at once in a phase of `total` rows over n workers: about 8 claims a worker, even (down's row pairs stay in one claim).
 // Rows were split ahead (bellpool_split): one worker on a shared core (the decode thread's sync spin, an SMT sibling) held the layer at the phase
 // wait: pinned with a free core, the caller's own up/gate share fell 128 -> 72 us a layer and the wait for the slowest rose 1 -> 26 us (Qwen3.8 MTP
-// depth 2, 2026-11-29). Claimed in chunks, a slow worker holds only its last chunk
+// depth 2). Claimed in chunks, a slow worker holds only its last chunk
 static inline int64_t bellpool_chunk(int64_t total, int n) {
     const int64_t c = total / ((int64_t) std::max(1, n) * 8);
     return std::max<int64_t>(2, (c + 1) & ~(int64_t) 1);
@@ -139,7 +136,7 @@ struct bellpool {
     int n_workers = 1;   // worker 0 is the caller
     int active = 1;      // workers of the current layer (L.threads, set before gen moves): the others stay out of it and go to sleep after spin_us
     std::vector<int> cpus;   // the CPU of each thread, [0] the caller's; -1 or past the end: not pinned
-    std::atomic<int64_t> spin_us{20000};   // idle spin before a worker sleeps (--moe bell-spin-us=N; not measured: spin against sleep, user 2026-12-10)
+    std::atomic<int64_t> spin_us{20000};   // idle spin before a worker sleeps (--moe bell-spin-us=N; not measured: spin against sleep)
     std::vector<std::thread> th;
     std::atomic<uint64_t> gen{0};
     std::atomic<int> arrived{0};

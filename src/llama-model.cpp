@@ -2108,7 +2108,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         for (size_t i = 0; i < n_devices(); ++i) { size_t f, t; ggml_backend_dev_memory(devices[i].dev, &f, &t); free_b += (double) f; }
         bw_default = model_b > 0.9 * free_b;
     }
-    // the default for a MoE model that does not fit is split=dec since 2026-10-14 (below): split=bw only when asked for
+    // the default for a MoE model that does not fit is split=dec now (below): split=bw only when asked for
     if (all_zero && o_split && strcmp(o_split, "bw") == 0) {   // overrides the plan above: split=bw is the explicit request (the plan is computed and logged either way)
         bool ok = n_devices() > 1;
         std::vector<float> bw(n_devices(), 0.0f);
@@ -2167,7 +2167,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     // layers and the slower cards the later ones. The models here have their flattest layers first (the hottest half of a layer's experts covers 80-87% of its
     // uses in the first layers and up to 97% later: saved hot maps of Qwen3.8-Flash-Next, MiMo, GLM), so the card that refills slowly holds the layers that
     // swap least. Why not split=bw for decode: a card on a slow link gets few layers, caches every expert of them and leaves the rest of its memory unused
-    // (plan98, 2026-10-14: Qwen3.8-Flash-Next 8 layers on the x4 card, 8.1 GB pool, 15.9 GB of the card free; MiMo 7 layers, 8.5 GB free) while the fast
+    // (plan98: Qwen3.8-Flash-Next 8 layers on the x4 card, 8.1 GB pool, 15.9 GB of the card free; MiMo 7 layers, 8.5 GB free) while the fast
     // card holds a fifth to a half of its layers' experts. Qwen3.8-Flash-Next game4c, one run each: 54.1 decode t/s with 50/50 and the x16 card first,
     // 46.5 with split=bw. The order lives here only: the -dev list and every other per-device rule keep the user's order.
     std::vector<size_t> order(n_devices());
@@ -2181,7 +2181,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             const auto * r = llama_gpu_probe_find_fork(devices[i].dev);
             link[i] = r ? r->h2d_gbs : 0.0;
         }
-        // links within 10% are one speed (PC1, two x16 cards: 26.4 against 26.3 GB/s swapped which card took the first layers from run to run, and with it the
+        // links within 10% are one speed (the two-card machine, two x16 cards: 26.4 against 26.3 GB/s swapped which card took the first layers from run to run, and with it the
         // output card's pool: 5810 or 5510 MiB, a pass ceiling of 5632 or 5056 tokens): the device order decides then
         const double fastest = *std::max_element(link.begin(), link.end());
         for (auto & l : link) { if (l >= 0.9 * fastest) { l = fastest; } }
@@ -2231,7 +2231,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     bool even_on = false;
     {   // fork: a model whose layers all lie on several cards: as many layers a card as its speed asks for, within what its memory holds (llama_pipe_layers). --moe pipe-even=0:
         // by free memory, as stock places them. An expert model that fits the cards runs the same pipeline (Qwen4 35B by free memory: 21 and 19 of its 40 layers, 1340 and 1124 ms of
-        // work for a 13.7k prompt, the second card stood still 31 % of it, 2026-12-26); --moe pipe-even-experts=0: that one by free memory
+        // work for a 13.7k prompt, the second card stood still 31 % of it); --moe pipe-even-experts=0: that one by free memory
         const auto opt_is = [](const char * key, char c) { const char * e = llama_moe_get_opt(key); return e && e[0] == c; };
         const bool cards_only = std::all_of(devices.begin(), devices.end(), [](const llama_device & d) { return ggml_backend_dev_type(d.dev) == GGML_BACKEND_DEVICE_TYPE_GPU; });
         if (all_zero && !apply_plan && !dec_on && cards_only && n_devices() > 1 && i_gpu_start == 0 && act_gpu_layers == n_layer_all + 1 && split_mode == LLAMA_SPLIT_MODE_LAYER &&
@@ -2585,7 +2585,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 #if defined(__linux__)
                 if (host_cache) { host_cache(0, nullptr); }
 #endif
-                // fork: a draft bigger than what the card has left ended the server (GLM 5.3's 4.4 GB draft on 8 GB, 2026-12-23), though its weights leave the card
+                // fork: a draft bigger than what the card has left ended the server (GLM 5.3's 4.4 GB draft on 8 GB), though its weights leave the card
                 // for host memory anyway before the target's pool takes them (llama_model_dev_weights_out_fork): read there at once
                 const char * dl = llama_moe_get_opt("draft-loading");
                 ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft);
@@ -2756,11 +2756,11 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     if (pin_defer.f) { pin_defer.f(0); pin_defer.f = nullptr; }   // before anything copies from the host weights
     }
 
-    {   // fork: Windows too (it was Linux only: on W10 no expert had a file location, so no direct reads and no RAM pool; every expert came from the
-        // pageable mapping with one upload worker, Qwen3.8 14k on the 8 GB 4060 at 3-15 i/s, 2026-11-28). ggml-read-fork.h reads these descriptors on both.
+    {   // fork: Windows too (it was Linux only: on the 8 GB laptop no expert had a file location, so no direct reads and no RAM pool; every expert came from the
+        // pageable mapping with one upload worker, Qwen3.8 14k on the 8 GB 4060 at 3-15 i/s). ggml-read-fork.h reads these descriptors on both.
         std::vector<int> fd_of(ml.files.size(), -1);
         for (auto & layer : layers) {
-            for (ggml_tensor * t : { layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps, layer.ffn_gate_up_exps }) {   // fused gate_up too: its split views read the file (2026-11-30)
+            for (ggml_tensor * t : { layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps, layer.ffn_gate_up_exps }) {   // fused gate_up too: its split views read the file
                 const auto * w = t ? ml.get_weight(ggml_get_name(t)) : nullptr;
                 if (!w) {
                     continue;
@@ -2781,7 +2781,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             }
         }
         // a dense weight the loader put in the no-access space (past the RAM budget, no mapping): its file place too, read when a card computes with it
-        // (dense_passes, user 2026-12-05; the expert cache registers it for the scheduler's file reads)
+        // (dense_passes; the expert cache registers it for the scheduler's file reads)
         for (auto & [name, t] : tensors_by_name) {
             if (!t || !t->data || t->ne[2] > 1 || !llama_loader_noaccess_fork(t->data) || exps_file_locs.count(t)) { continue; }
             const auto * w = ml.get_weight(name.c_str());
@@ -3046,7 +3046,7 @@ void llama_model_base::load_tensors_hadamard() {
 
             ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(weight->buffer);
             // fork: a card layer that comes and goes in the pool lies in the card's pinned RAM type only while it loads (dense_movable_pattern, common/moe-place-fork.h): its rotation
-            // belongs on the card. Taken from the weight's buffer it stayed in RAM and the CPU rotated the input of every matmul of 30 card layers (Bonsai 27B, 2026-12-23: decode
+            // belongs on the card. Taken from the weight's buffer it stayed in RAM and the CPU rotated the input of every matmul of 30 card layers (Bonsai 27B: decode
             // graph 294 splits, 7.4 o/s, 9.5 without the pool)
             int il = -1;
             if (sscanf(weight_name.c_str(), "blk.%d.", &il) == 1 && il >= 0 && il < (int) hparams.n_layer_all && ggml_backend_dev_type(dev_layer(il)) != GGML_BACKEND_DEVICE_TYPE_CPU && params.tensor_buft_overrides) {
@@ -3313,12 +3313,12 @@ bool llama_model::no_host() const {
     return params.no_host;
 }
 
-// fork: a draft model's weights move into the target's expert pool (user 2026-12-21: "no vram outside pool"; src/llama-context.cpp draft_weights_*). Out: the bytes
+// fork: a draft model's weights move into the target's expert pool (src/llama-context.cpp draft_weights_*). Out: the bytes
 // of every GPU weight go to host memory and their buffers back to the card, so the pool is sized with that VRAM. The tensors have no buffer until they are placed.
 void llama_model_dev_weights_out_fork(const llama_model & model, std::vector<llama_dev_weight_fork> & out) {
     const std::shared_ptr<llama_model_loader> ml = model.ml_keep;   // --moe draft-check: its files, to compare with
     // LLAMA_ASYNC_LOAD: every read has landed first. Copied under the reads, the draft's experts left the card unread and it guessed nothing (NemoChonk, 0 of 18
-    // accepted, 2026-12-22); the thread would also go on writing into buffers that are freed below
+    // accepted); the thread would also go on writing into buffers that are freed below
     const_cast<llama_model &>(model).wait_loaded();
     const char * co    = llama_moe_get_opt("draft-check");
     const bool   check = co && atoi(co) != 0;

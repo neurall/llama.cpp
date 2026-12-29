@@ -1,4 +1,4 @@
-// fork: a draft model given as the main model (llama-cli -m dspark-Inkling-2-Mini-Q8_0.gguf, W10 2026-12-18) failed the fit and three placement
+// fork: a draft model given as the main model (llama-cli -m dspark-Inkling-2-Mini-Q8_0.gguf, the 8 GB laptop) failed the fit and three placement
 // retries as "out of memory". common_arch_draft_only_fork names the architectures that only run beside a target.
 #include "draft-arch-fork.h"
 

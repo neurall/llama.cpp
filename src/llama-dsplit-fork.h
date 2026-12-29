@@ -61,9 +61,9 @@ llama_dsplit_plan_fork llama_dsplit_plan_get_fork(const llama_model & model, int
 int llama_dsplit_experts_mode_fork();
 int llama_dsplit_experts_mode_set_fork();   // the switch as given, the force window not applied
 // --moe force-from=Y,force-len=N (tokens of the prompt call; 0 = no bound): a forced option (pp-path, dense-split=1, split-experts=1, layer-major) holds only for
-// calls of Y..Y+N tokens, the planner decides the others. Many options gain only past some call size and lose again past a larger one (user 2026-12-15).
+// calls of Y..Y+N tokens, the planner decides the others. Many options gain only past some call size and lose again past a larger one.
 static inline bool force_window_in(double from, double to, double n) { return (from <= 0.0 || n >= from) && (to <= 0.0 || n <= to); }
-// Crossover records (user 2026-12-15: in memory, written to stats.log only at the request's end, -dbg runs only): one per prompt call and decision kind, its
+// Crossover records (in memory, written to stats.log only at the request's end, -dbg runs only): one per prompt call and decision kind, its
 // pick and time; tools/crossover_db.py reads the XOC lines (and the server log where there are none).
 void llama_xo_rec_fork(const char * kind, int64_t tokens, const std::string & pick, bool forced, double us);   // a decision of a call (us 0: added by its passes)
 void llama_xo_add_us_fork(const char * kind, double us);   // a pass of the last call of that kind

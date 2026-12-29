@@ -1,7 +1,7 @@
 #pragma once
 // test: tests/test-hotship-fork.cpp (no GPU)
-// fork: where the shipped hot map of a model is read (user 2026-11-28: the release ships hotmaps/<state section>.ini beside the program; a switch points
-// elsewhere, e.g. a copy in another folder on W10). opt = --moe hot-ship=PATH: "0" no shipped map, a path ending in ".ini" that file, else a folder holding
+// fork: where the shipped hot map of a model is read (the release ships hotmaps/<state section>.ini beside the program; a switch points
+// elsewhere, e.g. a copy in another folder on the 8 GB laptop). opt = --moe hot-ship=PATH: "0" no shipped map, a path ending in ".ini" that file, else a folder holding
 // <name>.ini; no opt: <exe dir>hotmaps/<name>.ini. name = the state section with characters other than letters, digits, '-', '.', '_' as '_'.
 
 #include <cctype>
@@ -26,7 +26,7 @@ static inline std::string llama_hotship_path_fork(const std::string & exe_dir, c
 }
 
 // own = the per-layer expert counts a start found (empty: none). While they hold fewer uses than the shipped map they get it added, so a thin or old profile
-// does not hide it (user 2026-12-11: "otherwise shipped maps are useless"); the sum is saved as the user's own and then holds more, so it is added once.
+// does not hide it; the sum is saved as the user's own and then holds more, so it is added once.
 // true: own changed.
 static inline bool llama_hotship_mix_fork(std::vector<std::vector<uint64_t>> & own, const std::vector<std::vector<uint64_t>> & ship) {
     if (ship.empty()) { return false; }

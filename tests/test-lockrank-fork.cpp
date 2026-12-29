@@ -1,7 +1,7 @@
 // The planner's checked mutexes (src/llama-lockrank-fork.h). The order is learned from the locks the process takes: a lock taken while another is held
 // records "held before taken"; a lock that closes a cycle of these (B under A once, A under B now, also through others and on other threads) is a
 // deadlock two threads can hit, and logs one "moe-cache: INV lock order" line, which fails the row (run.py ENGINE_CHECK). No order is declared by hand:
-// the hand-declared ranks of 2026-11-14 had g_dsf_mu and g_pp_mu the wrong way round and failed every row of their first run.
+// the hand-declared ranks had g_dsf_mu and g_pp_mu the wrong way round and failed every row of their first run.
 // A second lock of a mutex the thread holds aborts at once with its name (a std::mutex hangs there for good: build lp_not_under_xsplit, the server
 // hung at start for 600 s with g_pp_mu taken again on one thread).
 // build: cmake --build <dir> --target test-lockrank-fork;  run: ctest -R test-lockrank-fork   (no GPU, no model)

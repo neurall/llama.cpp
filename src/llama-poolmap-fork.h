@@ -1,5 +1,5 @@
 #pragma once
-// fork (pool v2, user 2026-11-22): the pool map as it lives on the card: one vector of entries that tile the pool in address order, each
+// fork (pool v2): the pool map as it lives on the card: one vector of entries that tile the pool in address order, each
 // {type: free, moe, kv, wrk; size; heat counter} (+ id, unit, offset). The alloc and defrag kernels read and update it on the card and report what they
 // did (pv2_alloc_result); the host applies the report to its mirror (pv2_alloc_apply). With --moe map-check=1 the host reads the vector back after every
 // alloc and compares (pm_same). The reference of the kernel is pv2_alloc_do on the same map (pm_to_heap / pm_from_heap).
@@ -14,7 +14,7 @@
 #include <atomic>
 #include "llama-poolv2-fork.h"
 
-// the card writes the flag in mapped host memory: a volatile read each spin, then acquire (GCC's __atomic_load_n is not in MSVC, the W10 host compiler)
+// the card writes the flag in mapped host memory: a volatile read each spin, then acquire (GCC's __atomic_load_n is not in MSVC, the 8 GB laptop host compiler)
 static inline uint32_t pm_load_acquire(const volatile uint32_t * p) { const uint32_t v = *p; std::atomic_thread_fence(std::memory_order_acquire); return v; }
 
 enum : uint8_t { PM_FREE = 0, PM_MOE = 1, PM_KV = 2, PM_WRK = 3 };
@@ -37,7 +37,7 @@ static_assert(sizeof(pm_entry) == 40, "pm_entry layout is shared with the kernel
 struct pm_mv { uint64_t from, to, n; int32_t id; uint32_t u; };   // u: the mover's unit (its table entry = to / u)
 struct pm_fr { uint64_t s, n; int32_t id; int32_t pad; };
 static constexpr int PM_MAX_MV = 64, PM_MAX_FR = 128;
-// user 2026-11-22: one list per size class on the card, kept in order (heat, then address; coldest at the head) by every change, never sorted whole:
+// one list per size class on the card, kept in order (heat, then address; coldest at the head) by every change, never sorted whole:
 // a take pops the head, a leaving expert's element is marked dead in place (found by binary search), a newcomer waits in its class's pending buffer and
 // the pending ones merge into the list in one pass (each element moves once). Element: heat, and (start << 24) | (id << 1) | dead.
 static constexpr int PM_NC = 4;               // size classes (bytes, unit) with a list; a request of another size scans the map
@@ -117,7 +117,7 @@ static inline bool pm_canonical(const std::vector<pm_entry> & v, size_t lo, size
     }
     return at == hi;
 }
-// user 2026-11-22: alloc asks a size and gets a pointer. alloc(r) returns at once a fake pointer (PM_FAKE | its number); buffered = true leaves it
+// alloc asks a size and gets a pointer. alloc(r) returns at once a fake pointer (PM_FAKE | its number); buffered = true leaves it
 // in the open batch, else the batch goes at once (submit: one launch for every queued request). place(p) gives the real offset (UINT64_MAX: no
 // place); it waits only when that request's report has not landed, then replays the reports in order on the host (mirror, tables, owners), every
 // finished one of the batch with it. The ring holds cap requests: a full ring first resolves its oldest

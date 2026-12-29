@@ -1,5 +1,4 @@
-// fork: small-object slabs on top of the pool heap (user 2026-12-10: "optimize the heap more", "make sota heap. use space efficiently", "not only space
-// perf too", "is mutex needed?", "mutexes per block size so there is no narrow chokepoint").
+// fork: small-object slabs on top of the pool heap.
 // Every allocation of up to 32 KiB goes to a size class (16-byte steps to 128, then 8 classes per doubling: at most 12.5% of a block unused) and is served
 // from a page of its class owned by the calling thread: no head per object (the pool heap's is 16 bytes and its least block 48: a 16-byte malloc took 48),
 // no lock on the owner's malloc and free (a list pop / push). A free by another thread pushes onto the page's atomic list (one CAS); into a page that was

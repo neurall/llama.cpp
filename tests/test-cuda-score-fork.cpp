@@ -21,7 +21,7 @@ int main() {
     CHECK(cuda_arch_level_fork(cuda_arch_list_parse_fork("75-virtual"), 120) == 1);
     CHECK(cuda_arch_level_fork(cuda_arch_list_parse_fork("120a-real"), 121) == 0); // arch-specific: exact only
     CHECK(cuda_arch_level_fork(cuda_arch_list_parse_fork("121a-real"), 121) == 3);
-    // PC1, two RTX 3090: the sm86 module beats the fat one (both native, fewer targets), the sm89 module cannot run
+    // the two-card machine, two RTX 3090: the sm86 module beats the fat one (both native, fewer targets), the sm89 module cannot run
     const std::vector<int> pc1 = { 86, 86 };
     CHECK(cuda_variant_score_fork("86-real", pc1) > cuda_variant_score_fork(fat, pc1));
     CHECK(cuda_variant_score_fork("89-real", pc1) == 0);

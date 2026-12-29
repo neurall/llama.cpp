@@ -1074,7 +1074,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
     // its passes only keep their last rows in a ring here (the target copies out only those, llama_set_embeddings_layer_inp_last, so its
     // prompt passes hold no extra VRAM or pinned RAM for the draft either), and they go into the draft's K/V cache when the answer starts
     // (begin()). The answer's steps go in at once, as before. Injecting every prompt row instead copied all of them through host RAM and ran
-    // the draft over them (DeepSeek-V4.1, 16k prompt: ~0.8 GB of target features gathered per pass and a 16k-row draft pass, 2026-10-27).
+    // the draft over them (DeepSeek-V4.1, 16k prompt: ~0.8 GB of target features gathered per pass and a 16k-row draft pass).
     // 0: every row is injected at once (drafts with full or interleaved attention).
     int32_t n_keep = 0;
     struct kept_rows {
@@ -1107,7 +1107,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
     bool    pass_failed    = false;
     int64_t pass_rows_fed  = 0;
 
-    // fork, --moe draft-overlap=1 (user 2026-12-14: "draft cpu overlapped"): the lagged block. The draft runs one round behind, on its own thread,
+    // fork, --moe draft-overlap=1: the lagged block. The draft runs one round behind, on its own thread,
     // while the target verifies: overlap_start() (right before the verify decode) injects the rows of the rounds before into the draft's
     // cache and drafts the whole block from the newest known anchor; draft() of the next round verifies the block's guesses after the tokens
     // the verify confirmed, when they match them (else the round runs without a draft). The target never waits for the draft: a draft on the
@@ -1182,7 +1182,7 @@ protected:
             // the DSV4 backbone (hyper-connections) makes every stage a sliding window; another draft keeps its window when all its layers have one, else every row
             char buf[16] = {};
             const bool ring = llama_model_meta_val_str(model_dft, "dflash.hyper_connection.count", buf, sizeof(buf)) >= 0 && std::atoi(buf) > 0;
-            // fork, --moe draft-prompt-rows=N (user 2026-11-26): a draft without the DSV4 window keeps only the last N prompt rows too (no draft work while the prompt runs)
+            // fork, --moe draft-prompt-rows=N: a draft without the DSV4 window keeps only the last N prompt rows too (no draft work while the prompt runs)
             const char * o = llama_moe_get_opt("draft-prompt-rows");
             n_keep = spec_dft_keep_rows_fork(ring, llama_model_n_swa(model_dft), llama_model_n_layer(model_dft), llama_model_n_layer_swa(model_dft),
                     llama_prompt_wants_draft_out_fork(ctx_tgt), o ? std::atoi(o) : 0);
@@ -1300,8 +1300,8 @@ protected:
             const bool ascending = std::adjacent_find(target_layer_ids, target_layer_ids + target_layer_ids_n,
                     [](int32_t a, int32_t b) { return a >= b; }) == target_layer_ids + target_layer_ids_n;
 
-            // fork: never with the DSpark ring (n_keep > 0): the device buffer replaces the host copies the ring reads. On by default (2026-12-14,
-            // Inkling 16k: the host copies of every prompt row cost the pass 0.7 s and the catch-up gathered them on the host again); its buffer
+            // fork: never with the DSpark ring (n_keep > 0): the device buffer replaces the host copies the ring reads. On by default
+            // (Inkling 16k: the host copies of every prompt row cost the pass 0.7 s and the catch-up gathered them on the host again); its buffer
             // (target layers x n_embd x n_batch on the target's card) takes the start of the pool (h_nextn_front_fork). LLAMA_DFLASH_DEV=0 turns it off
             use_dev_features = opt.dev_features && n_keep == 0 && ascending && (env == nullptr || atoi(env) != 0);
             // fork: one sequence, no window bound: the target hands the draft each pass's rows right after the pass (feed_pass), so the buffer holds one
@@ -2526,7 +2526,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     int32_t n_call_tgt  = 0;   // fork: tokens of the last target decode, for h_nextn_tail_row
     std::vector<int32_t> verify_row0; // [n_seq] device row of the first verify row, see verify_h_rows
 
-    // fork, --moe draft-prompt-rows=N (user 2026-11-26: "no hogging vram during prefill"): a prompt pass runs no draft; its last N rows (token k with the
+    // fork, --moe draft-prompt-rows=N: a prompt pass runs no draft; its last N rows (token k with the
     // target's h of row k - 1) wait here and go into the draft when the answer starts (begin). The draft then runs no prompt-size graph and takes no
     // pool memory or time while the prompt runs; it attends to those N rows of the prompt only. 0 (default): every prompt row goes into the draft.
     int32_t n_keep_prompt = 0;
@@ -2595,7 +2595,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
 
         // fork: ctx_other also lends a draft the target's embeddings and head, so it alone does not say the KV is shared. Taken as shared, the
         // Qwen3.8 MTP draft skipped the prompt catch-up (its layer saw none of the prompt) and put every draft step at one position (the second step
-        // failed: 'inconsistent sequence positions', 1143 times in one 2k-token run; acceptance 0.50-0.57, 2026-11-26)
+        // failed: 'inconsistent sequence positions', 1143 times in one 2k-token run; acceptance 0.50-0.57)
         is_mem_shared = llama_get_ctx_other(ctx_dft) == ctx_tgt && llama_kv_shared_fork(ctx_dft);
         chain_heads   = n_mtp_layers > 1 && !is_mem_shared;
 
@@ -2617,7 +2617,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 c.reserve((size_t) (this->params.n_max + 1) * n_embd);
             }
         }
-        // fork 2026-11-28: the default cap (3) became the bell's room: a verify call of depth + 1 tokens rings each layer once up to
+        // fork: the default cap (3) became the bell's room: a verify call of depth + 1 tokens rings each layer once up to
         // llama_bell_max_tok_fork tokens (Qwen3.8 10 picks: 6, depth 5); the server's depth tuner measures which depth is fastest within it.
         // shortcut: an explicit --spec-draft-n-max equal to the default counts as unset.
         if (!chain_heads && !fold) {
@@ -2647,11 +2647,11 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         n_batch_tgt = (int32_t) llama_n_batch(ctx_tgt);
         verify_row0.assign(n_seq, -1);
 
-        // fork: a prompt pass keeps its last rows and runs no draft, by default (2026-11-28, Qwen3.8 12k one 3090, same session: the full catch-up
+        // fork: a prompt pass keeps its last rows and runs no draft, by default (Qwen3.8 12k one 3090, same session: the full catch-up
         // 1834/2123 i/s 54.9/57.8 o/s, accepted 78.5/76.1%; the last 512 rows 1929/2224 i/s 55.8/60.2 o/s, 82.0/69.3%). The rows kept: the draft's own
         // catch-up pass (its n_ubatch, the pass its compute area is sized for), so they go into the draft in one call. --moe draft-prompt-rows=N forces N
         // (0: the full catch-up, the test arm). Not for shared memory or several sequences: those keep the full catch-up. Chained heads read the kept rows once a head
-        // (MiMo V2.6 Flash, 2026-12-23: its three heads each read all 2905 rows of the prompt, 280 ms of a 3700 ms prompt)
+        // (MiMo V2.6 Flash: its three heads each read all 2905 rows of the prompt, 280 ms of a 3700 ms prompt)
         {
             const char * o   = llama_moe_get_opt("draft-prompt-rows");
             const bool   can = !is_mem_shared && n_seq == 1 && !fold;
@@ -3177,7 +3177,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 }
                 // fork: and only a draft that raises the expected tokens per ms of the round (the first too: a weak one costs the verify call a row).
                 // LLAMA_SPEC_CUM=0 (A/B of mtp_cum_window): every draft above p_min is offered up to the depth, as before
-                // default off: measured 2026-12-20 on Qwen3.8 MTP, on loses (pf12k 59-62 vs 67-70 o/s, tetrisc 39-52 vs 92-110); LLAMA_SPEC_CUM=1 turns it on
+                // default off: measured on Qwen3.8 MTP, on loses (pf12k 59-62 vs 67-70 o/s, tetrisc 39-52 vs 92-110); LLAMA_SPEC_CUM=1 turns it on
                 static const bool cum_on = [] { const char * e = getenv("LLAMA_SPEC_CUM"); return e && atoi(e) != 0; }();
                 if (cum_on) {
                     auto & pr = cum_probs[seq_id];
@@ -3210,7 +3210,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
 
                 // fork: the round's own cap too (dp.n_max: the depth the server asked for this round). Only the configured maximum stopped the chain: at depth 1
                 // it decoded draft steps up to that maximum (or until a weak one) and the caller cut them off again ("truncating draft"). CUPTI trace,
-                // Qwen3.8 Flash Next, depth 1, 2026-11-28: two draft decodes with a vocabulary-wide head a round where one is read
+                // Qwen3.8 Flash Next, depth 1: two draft decodes with a vocabulary-wide head a round where one is read
                 if (params.n_max <= (int) result.size() || (dp.n_max > 0 && dp.n_max <= (int) result.size()) || (dp.n_max_model >= 0 && dp.n_max_model <= (int) result.size())) {
                     drafting[seq_id] = false;
                     n_drafting--;
@@ -3876,7 +3876,7 @@ void common_speculative_catch_up_fork(common_speculative * spec) {
 void common_speculative_filled_fork(common_speculative * spec, llama_seq_id seq_id) { spec->impl_last[seq_id] = nullptr; }
 
 // fork: a request ended: the copier takes the whole text. It reads the text only when asked for a proposal, so what was written while copying rested was
-// never kept: the same answer again had 99 of its 480 tokens to copy from, 19.8 o/s against 45.5 (DeepSeek V4.1, 2026-12-29)
+// never kept: the same answer again had 99 of its 480 tokens to copy from, 19.8 o/s against 45.5 (DeepSeek V4.1)
 void common_speculative_remember_fork(common_speculative * spec, llama_seq_id seq_id, const llama_tokens & text) {
     for (auto & impl : spec->impls) {
         if (auto * m = dynamic_cast<common_speculative_impl_ngram_mod *>(impl.get()); m && m->longest) { m->lookup[seq_id].sync(text.data(), text.size()); }
@@ -4195,7 +4195,7 @@ common_params common_base_params_to_speculative(const common_params & params) {
         result.n_gpu_layers          = params_spec.n_gpu_layers;
         result.tensor_buft_overrides = params_spec.tensor_buft_overrides;
         // fork: a tensor split that fit made for the target is not the draft's: fit measured the draft at its own layout (all on CUDA0 for Inkling 2's
-        // DSpark), the inherited 11/37 split put its 1.8 GiB KV on the card fit had filled (release build, 2 cards: cudaMalloc failed, 2026-11-26)
+        // DSpark), the inherited 11/37 split put its 1.8 GiB KV on the card fit had filled (release build, 2 cards: cudaMalloc failed)
         if (common_fit_made_ts_fork()) {
             std::fill(std::begin(result.tensor_split), std::end(result.tensor_split), 0.0f);
         }

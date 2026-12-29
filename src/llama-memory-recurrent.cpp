@@ -1574,7 +1574,7 @@ bool llama_memory_recurrent_context::get_rs_plain() const {
     for (uint32_t i = 0; i < mem->n; ++i) {
         n_rep = std::max(n_rep, get_rs_rep(i));
     }
-    static const bool one = [] { const char * o = llama_moe_get_opt("rs-plain-one"); return !o || atoi(o) != 0; }();   // --moe rs-plain-one=0: single tokens save it too. Each of the two graph shapes keeps a plan of its own (tgt_park_key); first answers, Qwen4 / Qwen3.6, saved only when needed against always: story 146.5 / 171.2 against 140.1 / 174.9 o/s, code edit 127.8 / 168.3 against 120.0 / 166.8, drawing 179.3 / 244.6 against 181.1 / 239.5 (2026-12-27)
+    static const bool one = [] { const char * o = llama_moe_get_opt("rs-plain-one"); return !o || atoi(o) != 0; }();   // --moe rs-plain-one=0: single tokens save it too. Each of the two graph shapes keeps a plan of its own (tgt_park_key); first answers, Qwen4 / Qwen3.6, saved only when needed against always: story 146.5 / 171.2 against 140.1 / 174.9 o/s, code edit 127.8 / 168.3 against 120.0 / 166.8, drawing 179.3 / 244.6 against 181.1 / 239.5
     return llama_rs_plain_pass_fork(true, get_ubatch().n_seq_tokens, mem->n_rs_seq, n_rep, one);
 }
 

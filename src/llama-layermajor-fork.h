@@ -184,7 +184,7 @@ static inline lm_plan lm_pick(const lm_in & in, uint32_t granule) {
 // The drive bytes a pass reads, on average over the call's k passes. The first pass reads the drive-only bytes M; the RAM pool keeps `hold` of them, every read past
 // that evicts a RAM resident the passes also use (R: the call's expert bytes the RAM pool holds, uploaded from it). A pass walks every layer in order, so the evicted
 // ones are read again by the next pass and evict others in turn (a cyclic walk over more than the cache): every later pass reads M + min(R, M - hold).
-// `fix` (> 0): measured later-pass bytes over this model's (lm_churn_feed). W10 Qwen3.8 13782 tokens, 3 passes, M 35.8 GB, R 15 GB, hold 1.38 GB: M alone
+// `fix` (> 0): measured later-pass bytes over this model's (lm_churn_feed). the 8 GB laptop Qwen3.8 13782 tokens, 3 passes, M 35.8 GB, R 15 GB, hold 1.38 GB: M alone
 // estimated 2.06 ms a token against 2.16 layer by layer, measured 7.4 against 3.3.
 static inline double lm_passes_later_b(double M, double R, double hold) { return M + std::min(std::max(0.0, R), std::max(0.0, M - std::max(0.0, hold))); }
 static inline double lm_passes_drive_b(double M, double R, double hold, uint32_t n, uint32_t cap, double fix = 1.0) {
@@ -201,7 +201,7 @@ static inline double lm_churn_feed(double prev, double all, double M, double lat
     return 0.5 * prev + 0.5 * r;
 }
 static inline double lm_passes_time(const lm_in & in, uint32_t cap, int extra) {
-    // each card's link uploads its own layers' experts beside the others': a pass's upload is the slowest card's sum, not all cards' (PC1 2x3090 Qwen3.8 14k at
+    // each card's link uploads its own layers' experts beside the others': a pass's upload is the slowest card's sum, not all cards' (the two-card machine 2x3090 Qwen3.8 14k at
     // 8 GB / 24 GB: the sum gave 4.79 ms a token, measured 2.48, and the default took layer-major at 4.4)
     std::vector<double> up_card(std::max<size_t>(1, in.cards.size()), 0.0);
     double M = 0.0, R = 0.0, Df = 0.0;
@@ -246,7 +246,7 @@ static inline size_t lm_pos_rows(int32_t p_window, int32_t p_all, uint32_t ratio
 // The end (bytes from the pool's start) the FFN half's lend may reach with the layer held: its class (blocks of B bytes from gbase, ring_hi of them in front of the
 // tail area, where the stream writes) keeps E + slack blocks past the lend and the KV zone (zone_b bytes). Both cover every class block they reach; the zone lies
 // behind the lend or wherever an earlier, larger lend left it, the same blocks either way. <= 0: the class has fewer than E + slack blocks in front of the tail
-// area (Kimi K3.1 on PC1: CUDA1's 6.15 MiB class 721 against 896 experts), no lend holds the layer.
+// area (Kimi K3.1 on the two-card machine: CUDA1's 6.15 MiB class 721 against 896 experts), no lend holds the layer.
 static inline double lm_hold_lend_end(double gbase, double B, int32_t ring_hi, int32_t E, int32_t slack, double zone_b) {
     slack = std::max(0, slack);
     if (B <= 0.0 || E <= 0 || ring_hi < E + slack) { return -1.0; }
@@ -265,11 +265,11 @@ static inline uint32_t lm_hold_super(uint32_t n, double room_b, double b_tok, do
 
 // The default's pick (--moe layer-major unset): layer by layer when the prompt takes more than one pass and the experts on the drives only (drive_b: no card
 // block and no RAM pool block holds them) are more than the RAM pool can still keep (hold_b); the passes read those bytes again every pass, a layer walk once.
-// Else passes: a model that fits RAM gains nothing and pays the layer walk (Qwen3.8 on PC1 forced on: 289 vs 393 i/s, 2026-12-03).
+// Else passes: a model that fits RAM gains nothing and pays the layer walk (Qwen3.8 on the two-card machine forced on: 289 vs 393 i/s).
 // t_layer_us / t_passes_us: both estimators' time for the call (estimate_layermajor_time, lm_passes_time; <= 0: not known): with both known the passes stay when
-// they are estimated faster (PC1 2x3090 Qwen3.8 14k at 8 GB / 24 GB: two passes over both cards' links 2.48 ms a token, layer by layer 4.4; the bytes alone took it)
+// they are estimated faster (the two-card machine 2x3090 Qwen3.8 14k at 8 GB / 24 GB: two passes over both cards' links 2.48 ms a token, layer by layer 4.4; the bytes alone took it)
 // The faster estimate wins: the passes' estimate holds the RAM pool's churn (lm_passes_drive_b), so no margin (the 1.3 margin that stood in for it took the layer
-// walk on PC1 Ergo where it measured slower: estimated 4.80 against 3.77 ms a token, measured 44-59 against 60-72 i/s, 2026-12-05)
+// walk on the two-card machine Ergo where it measured slower: estimated 4.80 against 3.77 ms a token, measured 44-59 against 60-72 i/s)
 static inline bool lm_default_take(double drive_b, double hold_b, uint32_t passes, double t_layer_us = 0.0, double t_passes_us = 0.0) {
     if (passes <= 1 || drive_b <= hold_b) { return false; }
     // a tie keeps the passes (no layer walk for nothing; Qwen4 32k rel_q5f 12-05: estimates 0.565 = 0.565 ms a token took the walk, 1186 i/s against the
@@ -332,7 +332,7 @@ static inline std::vector<lm_step> lm_run_order(const std::vector<lm_group> & gr
     return out;
 }
 
-// ---- re-planning at layer boundaries (user 2026-12-05: "implement it from the start properly") ----------------------------------------------------------------
+// ---- re-planning at layer boundaries ----------------------------------------------------------------
 // A layer-major walk re-decides at the start of every layer's attention half: all tokens of the call sit at that layer, so the remaining layers can change mode
 // with no read lost (cutting the call would read every expert again). The choice for the next layer and the rest, from measurements:
 //   LM_NEXT_LM     layer-major, the FFN half on the layer's card
@@ -383,12 +383,12 @@ static inline lm_next_mode lm_next_pick(const lm_next_in & in) {
     return kind;
 }
 
-// ---- fewest passes the resources allow (user 2026-12-05: "write robust unit case measuring we are not wasting time on unnecessary passes given vram ubatch space,
-// lm or not"). Outside layer-major every pass re-reads and re-uploads the experts, so a pass smaller than the resources allow is waste. A pass of u tokens needs:
+// ---- fewest passes the resources allow.
+// Outside layer-major every pass re-reads and re-uploads the experts, so a pass smaller than the resources allow is waste. A pass of u tokens needs:
 //   VRAM: the graph at u tokens (vram_fixed + vram_per_tok x u) within vram_room (the card's room beside its pool's floor);
 //   RAM:  the host buffer at u tokens (host_fixed + host_per_tok x u) within ram_room + pool_lend (the RAM pool lends before a pass is cut, rp_give).
-// Layer-major counts its chunks the same way: it reads the experts once, but each chunk costs an attention half, a graph and an entry per layer (user
-// 2026-12-05: "less passes with lm is faster too"), so its chunks are as large as the same resources allow.
+// Layer-major counts its chunks the same way: it reads the experts once, but each chunk costs an attention half, a graph and an entry per layer,
+// so its chunks are as large as the same resources allow.
 struct pass_room {
     uint32_t n_tokens = 0, granule = 256, ub_max = 0;   // the call's tokens, the pass granule, the context's n_ubatch (0: none)
     double vram_room = 0.0, vram_fixed = 0.0, vram_per_tok = 0.0;
@@ -411,7 +411,7 @@ static inline uint32_t passes_min(const pass_room & r) {
 // The walk under an expert split (--moe prefill-split; reserved at load, g_split_enabled): every card holds and uploads its share of each layer's experts
 // (one entry a card, llama_moe_cache_lm_one_entry_fork). The plan's inputs as one card does it: the card with the least room, the slowest link, a layer's
 // upload bytes at its share; the drive bytes stay whole (one drive feeds every card). Plain inputs priced a K3.1 layer (5.9 GB) against a card's 4.7 GB:
-// "cannot run", passes taken, while each card's half fits (user 2026-12-07: "planner shall consider it if normal lm doesnt fit").
+// "cannot run", passes taken, while each card's half fits.
 // n_split <= 1 or no card: the inputs as they are.
 static inline lm_in lm_in_split(const lm_in & in, int n_split) {
     if (n_split <= 1 || in.cards.empty()) { return in; }
@@ -427,9 +427,9 @@ static inline lm_in lm_in_split(const lm_in & in, int n_split) {
     for (auto & x : o.layers) { x.card = 0; x.S /= (double) n_split; }
     return o;
 }
-// The expert split chosen at the cache's start (user 2026-12-07, "yes add fix B"): on when a layer cannot stay on any card even alone (no chunk at which it
+// The expert split chosen at the cache's start: on when a layer cannot stay on any card even alone (no chunk at which it
 // fits beside the graph: the walk would stream it again every chunk) while its share over n_split cards can. A model whose layers fit one card keeps one card
-// (MiMo: the split measured 17-24% slower there, 2026-10-23). The split is reserved at the cache's reserve, so this runs once, before it.
+// (MiMo: the split measured 17-24% slower there). The split is reserved at the cache's reserve, so this runs once, before it.
 static inline bool lm_split_needed(const lm_in & in, int n_split) {
     return n_split > 1 && lm_chunk_max(in, 1) == 0 && lm_chunk_max(lm_in_split(in, n_split), 1) > 0;
 }

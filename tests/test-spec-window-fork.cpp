@@ -35,7 +35,7 @@ static double run(double base_us, double row_us, double qk, int prop, bool polic
     return n_meas / (t_meas / 1e3);
 }
 
-// an Inkling 2 Mini + DSpark-like slot at 100 W (2026-12-14): round time of t rows (us), the chance of draft k while the ones before held; the first
+// an Inkling 2 Mini + DSpark-like slot at 100 W: round time of t rows (us), the chance of draft k while the ones before held; the first
 // round of a size captures its graph. Runs `rounds` rounds on w, returns tokens per ms over them.
 static double run_world(spec_window_fork & w, const double * cost_t, const double * qk, int rounds, unsigned seed, const double * qk2 = nullptr, int seg = 0, bool tell = true) {
     std::mt19937 rng(seed); std::uniform_real_distribution<double> u(0.0, 1.0); std::normal_distribution<double> noise(0.0, 0.03);
@@ -74,7 +74,7 @@ static double run_conf(spec_window_fork & w, const double * cost_t, int rounds, 
     return tok / (t / 1e3);
 }
 
-// the warm-up's rounds: the widest one a request can make is among them (Bonsai on 8 GB, 2026-12-23: a 13-token copy after 1 .. 4 had set the KV's room)
+// the warm-up's rounds: the widest one a request can make is among them (Bonsai on 8 GB: a 13-token copy after 1 .. 4 had set the KV's room)
 static int test_warm_rounds() {
     const auto r = spec_warm_rounds_fork(4, 17), alone = spec_warm_rounds_fork(1, 17), none = spec_warm_rounds_fork(1, 1), wide = spec_warm_rounds_fork(4, 200), deep = spec_warm_rounds_fork(9, 9);
     const bool ok = r == std::vector<int>{1, 2, 3, 4, 17} && r.back() >= 13 && alone == std::vector<int>{1, 17} && none == std::vector<int>{1} && wide.back() == 63 && deep.size() == 9 && deep.back() == 9;
@@ -115,7 +115,7 @@ int main() {
         assert(last >= 5);
     }
     // the answer's first rounds run cold (the decode-start refill, the thread search): its first 8 rounds take 3x their time, whatever the size. A size measured
-    // once then kept that cost: W10 Qwen4 + MTP (2026-12-06) measured the 1-row round once, in the refill, and drafted at 32 o/s against 50 without (q 0.8).
+    // once then kept that cost: the 8 GB laptop Qwen4 + MTP measured the 1-row round once, in the refill, and drafted at 32 o/s against 50 without (q 0.8).
     // Here a 2-row round costs 2.1x a 1-row one at q 0.6: verifying the draft loses (1.6 / 2.1 < 1), the policy must settle on no drafts
     {
         spec_window_fork w; std::mt19937 rng(5); std::uniform_real_distribution<double> u(0.0, 1.0);
@@ -134,7 +134,7 @@ int main() {
         assert(last == 0 && n0 >= 270);
     }
     // the 1-row round measured once while the answer starts cold (its first 3 rounds take 8x), every other size measured warm later: a row costs about a
-    // token here (20 ms a row, about as W10 Qwen4 + MTP, 2026-12-06), so drafts at q 0.6 lose; the policy must measure the 1-row round again and drop them
+    // token here (20 ms a row, about as the 8 GB laptop Qwen4 + MTP), so drafts at q 0.6 lose; the policy must measure the 1-row round again and drop them
     {
         spec_window_fork w; std::mt19937 rng(6); std::uniform_real_distribution<double> u(0.0, 1.0);
         int64_t now = 1000000; int n_gen = 0, last = -1, n0 = 0;
@@ -175,7 +175,7 @@ int main() {
     // a size change costs its first two rounds (the graph taken again: the KV grew past a pad step since the size last ran, or its CUDA graph was evicted;
     // the backend runs it node by node once and captures it on the next pass), and the answer's first 3 rounds run at a third of the speed (the decode-start
     // refill). Once the window drafts, the 1-row round is measured again only between drafting rounds, so each of its samples was a first round after a
-    // change: fold, Qwen4 14k at W10 limits (2026-12-07), 1-row rounds 93 ms against 72 ms for 2 rows and 47-49 ms a token without drafts. A 2-row round of
+    // change: fold, Qwen4 14k at the 8 GB laptop limits, 1-row rounds 93 ms against 72 ms for 2 rows and 47-49 ms a token without drafts. A 2-row round of
     // 100 ms at q 0.85 loses (54 ms a token against 47): the policy must leave the drafts; at 72 ms they win (39 ms a token) and it must keep them
     for (const double two_us : { 100000.0, 72000.0 }) {
         spec_window_fork w; std::mt19937 rng(9); std::uniform_real_distribution<double> u(0.0, 1.0);
@@ -235,7 +235,7 @@ int main() {
             if (i == 1) { assert(r[ARBITER] > 1.05 * r[FIRST]); }
         }
     }
-    // copies beside a model draft (Nano, long real source, 2026-12-22: 3 copies kept, 4066 dropped): the copy window timed the round without a draft first,
+    // copies beside a model draft (Nano, long real source: 3 copies kept, 4066 dropped): the copy window timed the round without a draft first,
     // was then worth just that round, lost to the model draft and never ran again. Its round times now start from the model draft's window (beside) and its
     // chances from the match length. Long copies must run in most rounds, short ones that rarely hold must not
     {
@@ -284,7 +284,7 @@ int main() {
         }
     }
     // the answer's opening rounds are slow (the decode-start refill after the prompt): one 2-row sample from them must not keep drafting off for the ~90
-    // rounds it takes to age. W10 Qwen4 + folded MTP (2026-12-18): 1 row 20.7 ms, 2 rows 24.1 ms, draft 1 holds 0.55; the first 2-row sample was 31.4 ms
+    // rounds it takes to age. the 8 GB laptop Qwen4 + folded MTP: 1 row 20.7 ms, 2 rows 24.1 ms, draft 1 holds 0.55; the first 2-row sample was 31.4 ms
     // and 95 of 355 rounds ran without a draft (+6.8% against +20% possible)
     {
         const auto sim = [](bool policy, unsigned seed) {
@@ -298,7 +298,7 @@ int main() {
                 w.why[0] = 0;   // the server prints the reason and clears it every round
                 if (!policy) { w.cur_t = j + 1; }
                 int acc = 0;
-                if (j > 0) { acc = n_draft++ < 3 ? 0 : (u(rng) < 0.55 ? 1 : 0); }   // the opening drafts miss, as they did on W10
+                if (j > 0) { acc = n_draft++ < 3 ? 0 : (u(rng) < 0.55 ? 1 : 0); }   // the opening drafts miss, as they did on the 8 GB laptop
                 static const double warm[3] = { 23000.0, 10000.0, 7300.0 };       // a size's first rounds: 47, 34, 31 ms for 2 rows
                 const int k = ran[j]++;
                 const double dt = (j == 0 ? 20700.0 : 24100.0) + (j == 1 && k < 3 ? warm[k] : 0.0);   // the 1-row graph is warm from the answer before
@@ -311,7 +311,7 @@ int main() {
         printf("slow answer start, 20 answers: always 1 draft %.4f t/ms, policy %.4f t/ms (%.1f rounds an answer without a draft)\n", r_all / 20, r_pol / 20, rows1 / 20.0);
         assert(r_pol >= 0.97 * r_all);
     }
-    // a size never run is priced off the line through the measured ones. W10 Inkling 12k + DSpark (2026-12-14): 1 row 31.5 ms and 3 rows 59.7 ms measured,
+    // a size never run is priced off the line through the measured ones. the 8 GB laptop Inkling 12k + DSpark: 1 row 31.5 ms and 3 rows 59.7 ms measured,
     // so the line put 4 rows at 73.8 ms, a tie with 3 rows at q 0.85, and 4 to 6 rows were never run in 1500 rounds. A size the line puts within its own
     // error of the best is run once to measure it (an error not known yet counts as large): here 4 rows must be tried
     {
@@ -404,7 +404,7 @@ int main() {
         const double cheap[7] = { 0, 50000, 60000, 70000, 80000, 90000, 100000 }, dear[7] = { 0, 50000, 110000, 170000, 230000, 290000, 350000 };
         const double good[6] = { 0, 0.85, 0.8, 0.75, 0.7, 0.65 }, bad[6] = { 0, 0.08, 0.05, 0.05, 0.05, 0.05 };
         spec_window_fork none; assert(none.pays() == 0);
-        {   // Glimmer 30B + DFlash, two cards at 100 W, 2026-12-23, two answers of 794 tokens: the best window promises more than the 92.0 ms round once the draft is
+        {   // Glimmer 30B + DFlash, two cards at 100 W, two answers of 794 tokens: the best window promises more than the 92.0 ms round once the draft is
             // gone, the answers took 91.9 ms a token, the prompts 9.4 s more. At full power a draft that wins the answers by a third carries the same share of a prompt
             spec_window_fork o; o.cost[1] = 130200.0; o.cw[1] = 1.0; o.own1 = 38200.0; o.cost[2] = 150000.0; o.cw[2] = 1.0; o.seen[2] = 1000; o.n_off[1] = 500; o.n_acc[1] = 390;
             o.on_n = 380; o.on_tok = 760.0; o.on_us = 760.0 * 91900.0; o.all_tok = 794.0;
@@ -449,7 +449,7 @@ int main() {
             for (int i = 0; i < 40; ++i) { const int rows = i % 8 == 7 ? 2 : 1; o.cur_t = rows; o.own += rows == 1 ? 11000.0 : 40000.0; t += 50000; n += 1; o.round(t, n); }
             assert(std::fabs(o.own_us() - 11000.0) < 1.0 && std::fabs(o.base_us(0.0) - 39000.0) < 1.0);
         }
-        for (const double own : { 6200.0, 16700.0 }) {   // W10 Nano, request 1: 54.2 and 73 ms rounds, draft 1 holds 0.77, the experts would save 4.1 ms: only the catch-up call counted kept the draft, the guess (10.5 ms) too drops it
+        for (const double own : { 6200.0, 16700.0 }) {   // the 8 GB laptop Nano, request 1: 54.2 and 73 ms rounds, draft 1 holds 0.77, the experts would save 4.1 ms: only the catch-up call counted kept the draft, the guess (10.5 ms) too drops it
             spec_window_fork o; o.cost[1] = 54200.0; o.cost[2] = 73000.0; o.cw[1] = o.cw[2] = 1.0; o.own1 = own; o.seen[2] = 1000; o.n_off[1] = 100; o.n_acc[1] = 77;
             assert(o.pays(4100.0) == (own < 10000.0 ? 1 : -1));
         }
@@ -465,7 +465,7 @@ int main() {
             spec_window_fork f = e; f.own1 = 20000.0 * f.cw[1]; assert(f.pays() != 1 && std::fabs(f.base_us(0.0) - (f.cost[1] / f.cw[1] - 20000.0)) < 1.0);
         }
     }
-    {   // MiMo V2.6 Flash + MTP, two requests (2026-12-23): 18.3 ms a token with the draft, 19.3 without it; the 1-row round 22.4 ms, 4.0 of them the draft's own call
+    {   // MiMo V2.6 Flash + MTP, two requests: 18.3 ms a token with the draft, 19.3 without it; the 1-row round 22.4 ms, 4.0 of them the draft's own call
         spec_window_fork m;
         m.cw[1] = m.cw[2] = 1.0; m.cost[1] = 22400.0; m.cost[2] = 28700.0; m.own1 = 4000.0; m.seen[2] = 100;
         m.n_off[1] = 100; m.n_acc[1] = 79; m.on_n = 2315; m.on_tok = 3994.0; m.on_us = 3994.0 * 18300.0; m.all_tok = 3994.0;
@@ -474,7 +474,7 @@ int main() {
         m.start1_us = 30000.0; assert(std::fabs(m.base_us(0.0) - 22400.0) < 1.0);          // a slow start check: never above the round timed with the draft
         m.start1_us = 20300.0; m.on_us = 3994.0 * 21000.0; assert(m.pays(0.0, 54000.0) == -1);   // a draft that loses still goes
     }
-    {   // the draft's verdict at the start: measured cells (ms), 2026-12-23
+    {   // the draft's verdict at the start: measured cells (ms)
         const double glimmer[] = { 170.2, 222.5 }, ergo[] = { 420.1 }, glm24[] = { 150.0, 187.9, 227.4 }, glm8[] = { 170.6, 234.0, 288.1 }, ds4[] = { 199.5, 231.0, 266.8 }, none[] = { 0.0 };
         assert(!spec_start_pays_fork(92.5, glimmer, 2));
         assert(!spec_start_pays_fork(177.3, ergo, 1));
@@ -512,7 +512,7 @@ int main() {
         assert(w.seen[3] == 12 && w.measured(3) && std::fabs(w.cost[3] / w.cw[3] - 23000.0) < 1.0);
         assert(w.n_off[1] == 12 && w.n_acc[1] == 12 && w.n_off[2] == 12 && w.n_acc[2] == 0);
     }
-    {   // --prefer: NemoChonk Flash, 12.7k prompt, 280 W, 2026-12-23: 11.4 s without the draft, 15.2 with it; NemoChonk Nano on 8 GB: 25.2 s and 25.3 s
+    {   // --prefer: NemoChonk Flash, 12.7k prompt, 280 W: 11.4 s without the draft, 15.2 with it; NemoChonk Nano on 8 GB: 25.2 s and 25.3 s
         double flash = 3.8e6, nano = 0.1e6, none = 0.0, d = flash;
         assert(spec_prefer_drops_fork(true, false, flash, 15.2e6) && flash == 3.8e6);
         assert(!spec_prefer_drops_fork(true, false, nano, 25.3e6) && !spec_prefer_drops_fork(true, false, none, 0.0));
@@ -551,7 +551,7 @@ int main() {
         fprintf(stderr, "times from the start: %d of 200 rounds copied where nothing holds\n", copies);
         assert(copies >= 1 && copies <= 12);
     }
-    {   // a size timed while the experts came back after the prompt: DeepSeek V4.1, 2026-12-29, every copy right. Its second 9-row round took 591 ms, 217 later, and
+    {   // a size timed while the experts came back after the prompt: DeepSeek V4.1, every copy right. Its second 9-row round took 591 ms, 217 later, and
         // that one sample held the answer at 5 rows of 161 ms. Rows of 9 can not cost more than 9/5 of the 5-row round. A size that really is that dear is not tried for ever
         double us[spec_window_fork::T_MAX + 1] = {}, real[spec_window_fork::T_MAX + 1] = {};
         us[1] = 53900; us[2] = 94400; us[3] = 108500;
@@ -573,7 +573,7 @@ int main() {
         }
     }
     {   // copies come scattered: one round in six has a proposal, each of another length, so no size of 2 rows and more ever runs three times in a row. Its time was
-        // never booked and the size was tried again at every proposal: GLM 5.3 3.5-bit, 2026-12-27: 130 of 175 copy rounds were such trials, the answer 4 to 6 % slower
+        // never booked and the size was tried again at every proposal: GLM 5.3 3.5-bit: 130 of 175 copy rounds were such trials, the answer 4 to 6 % slower
         const auto answer = [](bool scattered, int & trials) {
             spec_window_fork w; w.scattered = scattered; w.begin();
             std::mt19937 rng(7); std::uniform_real_distribution<double> u(0.0, 1.0);

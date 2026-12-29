@@ -1,4 +1,4 @@
-// fork: the process's malloc goes through here (user 2026-12-05: "redir malloc to our func so we catch all allocs that we didnt redir to pool yet").
+// fork: the process's malloc goes through here.
 // libggml-base defines malloc & co., so the dynamic linker binds every caller in the process to these, and they forward to glibc's __libc_* entry points.
 // LLAMA_MALLOC_TRACK=1: every live allocation of at least 1 MiB (LLAMA_MALLOC_TRACK_MIN bytes) is kept with its call stack; ggml_malloc_track_report_fork() names
 // the callers by bytes still held. Off: one flag test per call. Linux/glibc only; elsewhere nothing is replaced.
@@ -58,7 +58,7 @@ struct mt_guard { mt_guard() { while (g_lock.test_and_set(std::memory_order_acqu
 size_t mt_h(const void * p) { return ((uintptr_t) p >> 4) * 0x9E3779B97F4A7C15ull >> 48; }
 
 }
-// a debugger's breakpoint target (user 2026-12-05: "put dbg bpx to it run from dbg"): every allocation of at least 1 MiB calls it, tracking on or off.
+// a debugger's breakpoint target: every allocation of at least 1 MiB calls it, tracking on or off.
 // gdb: break ggml_malloc_big_fork, commands: bt 12, continue
 extern "C" __attribute__((noinline, visibility("default"))) void ggml_malloc_big_fork(void * p, size_t n) { asm volatile("" :: "r"(p), "r"(n) : "memory"); }
 namespace {
@@ -312,13 +312,13 @@ inline slab::page * sl_page(const void * p) { return g_sl_on.load(std::memory_or
 inline void sl_free(void * p, slab::page * pg) { slab::tstate * t = t_sl; slab::release(g_sl, t == SL_DEAD ? nullptr : t, p, pg); }
 size_t libc_usable(void * p) { const size_t h = ((size_t *) p)[-1]; return (h & ~(size_t) 7) - ((h & 2) ? 16 : 8); }   // glibc's chunk head: size | flags, bit 1 = mmapped
 
-// ---- outside the RAM pool (ggml-outside-fork.h; bug-log 30, user 2026-12-07: "spot allocs outside so we can catch and prevent or redir") ----
+// ---- outside the RAM pool (ggml-outside-fork.h; bug-log 30) ----
 // From the pool's fill on (ggml_pheap_outside_on_fork: the pool's smallest block, an expert slice of the model) every allocation of at least that size
 // the pool heap did not serve, and every anonymous mmap, is kept with its call stack. A caller's first one is named at once on stderr (the server log:
 // size, why the heap did not take it, the caller); the request's end names the live ones (ggml_pheap_outside_report_fork) and llama-moecache-fork.cpp
 // fails the cell on what is still live outside the pool's account (INV pool-owner). Allocations made while the pool has given their bytes first
 // (ggml_pheap_lent_fork(true) ... (false) around them, on the allocating thread) are kept apart: inside the account.
-// Why these layers and not the syscalls (user 2026-12-07: "or common syscall if faster and simpler"): glibc maps its arenas and big chunks through its own
+// Why these layers and not the syscalls: glibc maps its arenas and big chunks through its own
 // internal mmap and brk, which no interposed symbol sees, and a seccomp trap on them costs a signal a call. Every glibc allocation passes the malloc hooks
 // above (the pool heap needs them anyway, and glibc's own functions call them), other code's mappings pass mmap and munmap, and the driver's pinned pages
 // (cudaHostAlloc, mapped from its device file) are told by ggml-cuda (ggml_pheap_outside_note_fork).

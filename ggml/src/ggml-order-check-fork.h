@@ -1,5 +1,5 @@
 #pragma once
-// fork: the order check. A race between two queues of a card shows only when the timing is right (Gemma 4 31B, 2026-12-27: 2 of 3 warm requests; the unit test of the bug before it,
+// fork: the order check. A race between two queues of a card shows only when the timing is right (Gemma 4 31B: 2 of 3 warm requests; the unit test of the bug before it,
 // bug-log 65, checked one writer's rule and could not see another writer). This finds the missing fence itself: every queue, event and the host carry a vector clock, every access to
 // bytes of a card is kept with its queue's tick, and a later access over the same bytes, one of the two a write, must know that tick.
 // Pure (no ggml types): queues and events are opaque pointers, the host is the null queue. All threads count as one host: their own hand-overs are not modelled, so none is reported.

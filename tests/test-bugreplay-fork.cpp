@@ -17,7 +17,7 @@ static void check(const char * what, bool ok) {
 
 int main() {
     const double GiB = 1073741824.0;
-    // the joint device, a target and its draft on one KV buffer (rows 56632-34 and 56643-45 of 2026-12-25: GGML_ASSERT(bcj.nodes[i]) at the draft's second
+    // the joint device, a target and its draft on one KV buffer (rows 56632-34 and 56643-45: GGML_ASSERT(bcj.nodes[i]) at the draft's second
     // one-row call). The calls in order: target prompt pass (allocation 1), draft (2), target one row (3), draft again: its graph is of allocation 2
     check("joint device: the draft's graph of allocation 2 after the target's allocation 3 is built again", !joint_graph_reusable(true, 2, 3));
     check("joint device: the target's one-row graph, nothing allocated since: run again", joint_graph_reusable(true, 3, 3));
@@ -25,7 +25,7 @@ int main() {
     check("whole layers per card: the graph runs again whatever was allocated since", joint_graph_reusable(false, 2, 3));
     // placement. Release b16903 placed Qwen3.6 (11.4 GiB, 2 x 3090 46.6 GiB free) "fits VRAM (stock)": a static context, no pool (bug-log: MoE model that fits the VRAM placed stock)
     check("Qwen3.6 fits 2 x 3090: the cache, the pool always", moe_place_pick(2, false, "", true, 4.0 * GiB, 46.6 * GiB).cache);
-    // Inkling 2 Mini (merged gate_up): stock until the cache split it in place (0db36b5fbb, 2026-11-25, ran stock); now cacheable, the pool always
+    // Inkling 2 Mini (merged gate_up): stock until the cache split it in place (0db36b5fbb, ran stock); now cacheable, the pool always
     const bool ink = moe_cache_holds_tensor("blk.0.ffn_gate_up_exps.weight");
     check("Inkling 2 Mini merged gate_up: a layer the cache holds", ink);
     check("Inkling 2 Mini merged gate_up, automatic: the cache, the pool always", moe_place_pick(2, false, "", ink, 4.0 * GiB, 46.6 * GiB).cache);
@@ -47,7 +47,7 @@ int main() {
         check("Qwen3.6 2 x 3090, pipeline off, nothing measured, 6000 + 600: one card", moe_cards_estimate(q, 6000, 600).one);
     }
 
-    // pass count / report (INV fix 240abd51a1): Qwen3.6 12k 2026-11-26 (runs.db 36155-36158), the planner said 1 pass of 6912, the context ran 2 of 3456
+    // pass count / report (INV fix 240abd51a1): Qwen3.6 12k (runs.db 36155-36158), the planner said 1 pass of 6912, the context ran 2 of 3456
     {
         const double U = 164e3;
         const rls_plan plan{ 6912, 1, 6912, U };
@@ -55,10 +55,10 @@ int main() {
         check("Qwen3.6 6912: decision line passes=2 pass_tokens=3456 (the passes that ran)", q.P == 2 && q.ub == 3456);
         check("Qwen3.6 6912: no INV phi at the report", !rls_report_phi_off(3456.0, 6912.0 / q.P, 0, true));
         check("Qwen3.6 6912: the old rule (the planner's count) reads INV phi", rls_report_phi_off(3456.0, 6912.0 / plan.P, 0, true));
-        // K3 2026-11-15 (split_ab-k3-1pass.server.log): the KV retry cut 2436 to 1824 + 612
+        // K3 (split_ab-k3-1pass.server.log): the KV retry cut 2436 to 1824 + 612
         const rls_plan k = rls_plan_ran({ 2436, 1, 2436, 20.5e6 }, { 2436, 2, 1824, 41e6 }, 2436);
         check("K3 2436 cut to 1824 + 612: passes=2 pass_tokens=1824", k.P == 2 && k.ub == 1824);
-        // GLM two Vulkan cards 2026-11-16: 6 passes ran as planned
+        // GLM two Vulkan cards: 6 passes ran as planned
         check("GLM 9472 in 6 passes: unchanged, 6", rls_plan_ran({ 9472, 6, 1536, 6 * U }, { 9472, 6, 1664, 6 * U }, 9472).P == 6);
     }
 
@@ -88,8 +88,8 @@ int main() {
         else        { printf("  KNOWN FAIL now passes: remove the marker and count it\n"); }
     }
 
-    // bug-log 2026-12-06, W10 Qwen3.6 12k (k31rel_w10 rows 42477 / 42484): the stream measured here 5.9 s a pass; k x1..x4 came from a stored posterior
-    // (n 5, another session, cold and warm passes mixed) with lower means, and the trial took them (8.9-18.9 s a pass). No stored state (user): a k arm that
+    // bug-log, the 8 GB laptop Qwen3.6 12k (k31rel_w10 rows 42477 / 42484): the stream measured here 5.9 s a pass; k x1..x4 came from a stored posterior
+    // (n 5, another session, cold and warm passes mixed) with lower means, and the trial took them (8.9-18.9 s a pass). No stored state: a k arm that
     // never ran here has the stream's posterior as its prior (pp_rls), a tie: the stream, or k x1 tried once at the tie; a higher k only after k x1 ran.
     {
         double mu[PP_PATHS], var[PP_PATHS];
@@ -111,7 +111,7 @@ int main() {
         for (int i = 0; i < 3; ++i) { const int p = (int) PP_K + i; mu[p] = mu[PP_RING]; var[p] = var[PP_RING]; }
         pp_path_rules(13740, 256, true, false, mu, runs, kn, ok, known, tonly);
         const pp_pick_out o = pp_pick(mu, var, ok, known, tonly, 2.0, nullptr);
-        check("Qwen3.6 12k W10: no stored posteriors, the stream or one tie trial of k x1 (never k x2 / k x4, which the stored ones picked)",
+        check("Qwen3.6 12k 8 GB laptop: no stored posteriors, the stream or one tie trial of k x1 (never k x2 / k x4, which the stored ones picked)",
               (o.pick == PP_RING || o.pick == PP_K) && bad.pick > PP_K && bad.pick < PP_K + PP_KN);
     }
 

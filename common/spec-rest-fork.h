@@ -1,6 +1,6 @@
 #pragma once
 // fork: what a resting model draft has not read yet (common/spec-joint-fork.h). While several users answer without the draft it does not follow the main model: a call of its own
-// every round cost 4.4 ms of 12.6 (Qwen3.6 35B, two users, 2026-12-29). Each user's last `most` rows wait here; they go into the draft in one call when it is wanted again,
+// every round cost 4.4 ms of 12.6 (Qwen3.6 35B, two users). Each user's last `most` rows wait here; they go into the draft in one call when it is wanted again,
 // and before the user's text is saved, copied, shifted or dropped. A row is a token with the main model's state of the row before it.
 #include <cstddef>
 #include <cstdint>

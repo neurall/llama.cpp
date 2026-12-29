@@ -1,19 +1,16 @@
 #include "ggml-fork-api.h"   // fork: GGML_FORK_API
 // The RAM pool (--moe rampool=1): expert slices in pinned host memory chosen by heat, read straight from the SSD, no mmap read and no page cache.
-//
 // Why. A model that does not fit pinned RAM used to be pinned in tensor order: the first tensors pinned, the rest mapped. So cold experts of the first layers held RAM while hot
 // experts of the last layers came from the SSD. Here the pool holds the experts expected back soonest (the caller's heat callback: the revisit ring of each expert), the GPU
 // cache holds the hottest, and the rest stays on the SSD (fork/docs/rampool.md).
-//
 // What it is. A store of small equal fragments, one per expert slice (up, gate, down each their own): a class per (slice bytes, type), blocks of a class in pinned chunks, a table
 // element -> block, and "free" is a change of owner. An element's record is its tensor's file handle and offset plus its index: a block can always be dropped, the bytes are on the SSD.
-//
 // Rules.
 //   - One writer function, rp_read, and it writes only inside the block it owns.
 //   - Check and load BEFORE the kernel (ggml_rampool_need_fork), never on a memory access.
 //   - A block is taken from an element only when nobody can still read it: not asked by this graph or the one before it (a copy of the previous graph can still run), no holds.
 //   - Eviction: of 64 sampled evictable blocks of the class the one expected back last, and every demanded element gets one. Refusing the newcomers expected back later than
-//     that block (until 2026-11-08) refused every expert never seen before, and its caller read it from the mapping: GLM 3.5 12k, 4899 of 12871 cold misses per request,
+//     that block (earlier) refused every expert never seen before, and its caller read it from the mapping: GLM 3.5 12k, 4899 of 12871 cold misses per request,
 //     16 GiB of page cache next to a 101 GiB pool, 1000 major faults per second and swapping through the decode. The read into the pool costs the same SSD bytes and leaves nothing behind.
 //   - Elements of a class lie behind each other as the file has them after the fill, so one DMA serves a run. A matmul that reads past a slice needs the real next expert's
 //     bytes there (llama-moecache-fork.cpp, expert_past): such tensors are not given to the pool.
@@ -68,7 +65,7 @@ namespace {
 
 enum : uint8_t { RP_OUT = 0, RP_READING = 1, RP_IN = 2 };
 
-// one tier per expert (user 2026-12-04, 2026-12-18 "make sure vram move works so ssd dont need to be revisited"): an element the run had in RAM or on a card is
+// one tier per expert ("make sure vram move works so ssd dont need to be revisited"): an element the run had in RAM or on a card is
 // never read from the drive again. left = why it last left RAM; a drive read of an element with left != RP_LEFT_NEVER is a revisit, counted by that reason
 enum { RP_LEFT_NEVER = 0, RP_LEFT_HERE, RP_LEFT_CARD, RP_LEFT_EVICTED, RP_LEFT_REHOT, RP_LEFT_N };
 struct rp_rec {
@@ -82,7 +79,7 @@ struct rp_rec {
     uint8_t  exit    = 0;       // diag: the card path that dropped it last (ggml_rampool_card_exit_fork), for a lost revisit's count
     uint8_t  left    = 0;       // why it last left RAM (RP_LEFT_*): a drive read after that is a revisit of bytes this run had (rp_revisit)
     uint16_t rd_ep   = 0;       // the epoch of its last drive read (ggml_rampool_epoch_fork): read again in the same epoch = evicted and revisited (churn)
-    uint32_t hist    = 0;       // diag: its last 8 events (RH_*, 4 bits each, newest lowest), printed at a lost revisit (2026-12-18: 3 slices lost in Inkling request 2)
+    uint32_t hist    = 0;       // diag: its last 8 events (RH_*, 4 bits each, newest lowest), printed at a lost revisit (3 slices lost in Inkling request 2)
 };
 enum { RH_FREE_ASK = 1, RH_FREE_DONE, RH_PUT_IN, RH_PUT_READING, RH_PUT_TOOK, RH_PUT_OK, RH_PUT_FAIL, RH_READ, RH_EVICT, RH_REHOT, RH_CARD_EXIT, RH_FILL, RH_PUT_NOBLOCK };
 static inline void rp_hist(rp_rec & r, int ev) { r.hist = (r.hist << 4) | (uint32_t) (ev & 15); }
@@ -202,7 +199,7 @@ rp_tensor * rp_find(const void * key) {
     return it == g_rp->by_key.end() ? nullptr : it->second;
 }
 
-// The size of one read request: what the device takes in one command (queue/max_sectors_kb). PC1, a Gen4 x4 SSD, 32 threads: 512 KiB requests 5.2 GB/s, 2.4 MB requests (an expert slice in
+// The size of one read request: what the device takes in one command (queue/max_sectors_kb). the two-card machine, a Gen4 x4 SSD, 32 threads: 512 KiB requests 5.2 GB/s, 2.4 MB requests (an expert slice in
 // one pread, split by the kernel anyway) 4.0 GB/s at any thread count. 0: not known, one request per read.
 size_t rp_request_bytes(int fd) {
 #ifdef __linux__
@@ -218,8 +215,8 @@ size_t rp_request_bytes(int fd) {
         }
     }
 #elif defined(_WIN32)
-    // the adapter's largest transfer (IOCTL_STORAGE_QUERY_PROPERTY) of the volume holding the file. 0 here made the bounce buffer one 4 KiB sector: W10 filled
-    // Inkling's pool through 532646 reads of 4 KiB (its IQ3_S slices start on 2-byte offsets, so most go through the bounce buffer), 0.09 GB/s (2026-12-01)
+    // the adapter's largest transfer (IOCTL_STORAGE_QUERY_PROPERTY) of the volume holding the file. 0 here made the bounce buffer one 4 KiB sector: the 8 GB laptop filled
+    // Inkling's pool through 532646 reads of 4 KiB (its IQ3_S slices start on 2-byte offsets, so most go through the bounce buffer), 0.09 GB/s
     const HANDLE h = (HANDLE) _get_osfhandle(fd);
     wchar_t path[MAX_PATH + 1];
     const DWORD n = h == INVALID_HANDLE_VALUE ? 0 : GetFinalPathNameByHandleW(h, path, MAX_PATH, VOLUME_NAME_GUID);   // \\?\Volume{...}\dir\file
@@ -241,7 +238,7 @@ size_t rp_request_bytes(int fd) {
 }
 
 // The drives the pool reads from: the most any of its files is read from (--multissd, ggml-read-fork.h sr_srcs_of). Each drive wants its own depth, so the fill
-// threads and the readers count them all: Kimi K3.1 2026-11-20, a second drive with one drive's 4 of each read 4.1 + 3.4 GB/s in the fill and 4.0 + 3.2 in
+// threads and the readers count them all: Kimi K3.1, a second drive with one drive's 4 of each read 4.1 + 3.4 GB/s in the fill and 4.0 + 3.2 in
 // the prompt stream where fio reads the files at 6.1 + 4.3 (one reader alone tops out near 2.7 GB/s, the read-direct probe)
 static int rp_drives(const rp_pool * p) {
     int n = 1;
@@ -279,7 +276,7 @@ bool rp_read(rp_pool * p, int dfd, int fd, char * dst, size_t n, uint64_t off, c
         const bool direct = whole && ((uintptr_t) d & (ma - 1)) == 0;
         if (!direct) { want = std::min(want, std::min(bounce_n, p->rq > 0 ? p->rq / RP_SECTOR * RP_SECTOR : bounce_n)); }
         // the platform's async engine (ggml-read-fork.h: kernel AIO, io_uring or overlapped I/O, the stored rd_blk_kb / rd_qd shape) for a whole-sector span straight into the block
-        // (user 2026-11-08: the pool reads through the one reader wrapper, at the measured shape, not 512 KiB preads); one read at a time only for the sectors shared with a neighbour
+        // (the pool reads through the one reader wrapper, at the measured shape, not 512 KiB preads); one read at a time only for the sectors shared with a neighbour
         ptrdiff_t r = direct && want > RP_SECTOR ? (sr_read(dfd, d, pos, want, want) ? (ptrdiff_t) want : (ptrdiff_t) -1) : sr_pread1(dfd, direct ? d : bounce, want, pos);
         { const int k = direct && want > RP_SECTOR ? 0 : direct ? 1 : 2; g_rd_n[k].fetch_add(1, std::memory_order_relaxed); g_rd_b[k].fetch_add(want, std::memory_order_relaxed); }
         if (r < 0 && errno == EINVAL && direct) {   // this file system or device wants more alignment than dma_alignment says: the bounce buffer from now on
@@ -352,20 +349,20 @@ void rp_drop_owner(rp_pool * p, rp_class & c, uint32_t s) {
 // back last. With an admission rule (ggml_rampool_admit_fork, the VRAM cache's: uses in the last 64 tokens, expected back before the victim) a newcomer that fails it is on
 // probation: it takes the oldest probation block nobody reads, so a one-off miss pushes out another one-off miss, not a resident that keeps coming back. Without such a
 // block a CPU demand (cpu: its kernel reads the bytes from the pool) still takes the victim; an upload is refused and reads the file into its own buffer.
-// Kimi K3.1 12k decode, every miss admitted (2026-11-10): 834k reads and 834k evictions in 432 tokens (1708 GiB), the pool served 21% of the misses.
-// where a new block came from (decode diagnostic, 2026-12-04): 0 free, 1 a resident (admitted or sampled), 2 a probation block, 3 none (refused); [0] demand, [1] ahead
+// Kimi K3.1 12k decode, every miss admitted: 834k reads and 834k evictions in 432 tokens (1708 GiB), the pool served 21% of the misses.
+// where a new block came from (decode diagnostic): 0 free, 1 a resident (admitted or sampled), 2 a probation block, 3 none (refused); [0] demand, [1] ahead
 static thread_local int t_take_kind = 3;
 static std::atomic<uint64_t> g_take[2][4];
 void rp_take_stats(uint64_t * out8, bool reset) {
     for (int a = 0; a < 2; ++a) { for (int k = 0; k < 4; ++k) { out8[a * 4 + k] = g_take[a][k].load(); if (reset) { g_take[a][k] = 0; } } }
 }
-// --moe rp-ahead-res=0 (A/B, decode only): a read ahead takes a free or a probation block, never an admitted resident's (W10 Qwen3.8 decode bursts: reads ahead
+// --moe rp-ahead-res=0 (A/B, decode only): a read ahead takes a free or a probation block, never an admitted resident's (the 8 GB laptop Qwen3.8 decode bursts: reads ahead
 // took 22-28k residents a request against 5-8k in the fast runs)
 static thread_local bool t_take_ahead = false;
 static std::atomic<bool> g_ahead_nores{false};   // set by the engine: decode only (ggml_rampool_ahead_nores_fork), a prompt's reads ahead keep the old rule
 static bool rp_ahead_nores() { return g_ahead_nores.load(std::memory_order_relaxed); }
-// --moe rp-ahead-wait=0 (A/B, decode only): a read ahead the admission declines gets no block, as an upload on probation. That rule (2026-12-05) was made for the uploads and took
-// the reads ahead of the next layer's predicted picks with it: the CPU reads those from the pool, so without a block nothing was read. Kimi K3.1 12k, 2026-12-26: 253336 of 297098
+// --moe rp-ahead-wait=0 (A/B, decode only): a read ahead the admission declines gets no block, as an upload on probation. That rule was made for the uploads and took
+// the reads ahead of the next layer's predicted picks with it: the CPU reads those from the pool, so without a block nothing was read. Kimi K3.1 12k: 253336 of 297098
 // slices asked ahead were refused, 217 of a token's 401 ms waited for the drive. Now such a read takes the oldest probation block, never a resident's
 static std::atomic<bool> g_ahead_wait{true};
 static std::atomic<bool> g_ahead_qcap{false};   // --moe rp-ahead-q=1 (ggml_rampool_ahead_qcap_fork): decode's reads-ahead queue capped at 2 ledger windows
@@ -386,7 +383,7 @@ static int32_t rp_walk_pick(rp_pool * p, rp_class & c, const rp_tensor & nt) {
     for (const auto & x : busy) { c.walk.push_back(x); std::push_heap(c.walk.begin(), c.walk.end()); }
     // no finished layer has a block (the walk's first layers): the farthest next use goes, a resident of the last layer still to come. One read later, one read saved for
     // every remaining chunk. Without it each chunk read these layers again, their own residents went to the layers behind them, and with every prompt one more layer at
-    // the front was empty (test-rampool-walk-fork, 2026-12-26: 1.2 layers over the need in walk 1, 10.9 in walk 6; with it 0.6 in all six)
+    // the front was empty (test-rampool-walk-fork: 1.2 layers over the need in walk 1, 10.9 in walk 6; with it 0.6 in all six)
     if (s >= 0) { return s; }
     int32_t il = -1;
     for (const auto & tp : p->tensors) {
@@ -454,8 +451,8 @@ int32_t rp_take_block(rp_pool * p, rp_class & c, bool force, bool cpu, const rp_
         } else {
             prob = true;
             p->st_declined++;
-            // an upload on probation reads straight from the drive into its own buffer and on to the card, no RAM block (user 2026-12-05: "direct ssd to vram are
-            // moes in probation that didnt earn their ram hot place", "implement that way so ram is not churned"): its uses still count, the next admission check
+            // an upload on probation reads straight from the drive into its own buffer and on to the card, no RAM block:
+            // its uses still count, the next admission check
             // can let it in. A CPU demand still takes a probation block (its kernel reads the pool). GGML_RAMPOOL_PROB_RAM=1: the old way, probation in RAM
             static const bool prob_ram = [] { const char * e = getenv("GGML_RAMPOOL_PROB_RAM"); return e && atoi(e) != 0; }();
             const bool ahead_wait = t_take_ahead && p->decode.load(std::memory_order_relaxed) && g_ahead_wait.load(std::memory_order_relaxed);
@@ -487,7 +484,7 @@ static void rp_tin(rp_class & c, int32_t s) {
     c.t_in[s] = rp_now_us();
 }
 // a hit on element r of tensor t: its bytes, and whether its block still holds what came in first (the hot set that never left). The caller holds the lock.
-// GGML_RAMPOOL_CHUNK_MB: the pool's chunk size (default 1024). A give-back frees whole chunks: on W10 (31 GiB) 1 GiB chunks gave 5.05 GiB for 2.30 asked over
+// GGML_RAMPOOL_CHUNK_MB: the pool's chunk size (default 1024). A give-back frees whole chunks: on the 8 GB laptop (31 GiB) 1 GiB chunks gave 5.05 GiB for 2.30 asked over
 // one request; smaller chunks give back closer to the ask at more register calls (the A/B switch)
 static size_t rp_chunk_bytes() {
     static const size_t b = [] { const char * e = getenv("GGML_RAMPOOL_CHUNK_MB"); const long long m = e ? atoll(e) : 1024; return (size_t) std::max(16LL, m) << 20; }();
@@ -556,7 +553,7 @@ static void rp_bw_roll(rp_pool * p) {
 }
 
 // The drive's rate the decode ledger splits between demand reads and reads ahead: the larger of the fill's saturated windows and the machine probe's best shape.
-// The fill reads 0.67 MiB slices a few at a time, so its windows show the reads' latency, not the drive (W10 Qwen3.8: fill 1.89 GB/s, probe 3.69): read-ahead got
+// The fill reads 0.67 MiB slices a few at a time, so its windows show the reads' latency, not the drive (the 8 GB laptop Qwen3.8: fill 1.89 GB/s, probe 3.69): read-ahead got
 // 0.9 x 1.89 - 0.84 demand = 0.86 GB/s while decode waited 158 ms a token on its own misses.
 // the drive's rate at its best read shape (the machine probe, ggml_rampool_drive_gbs_fork), GB/s
 static std::atomic<double> g_rp_drive_gbs{0.0};
@@ -615,9 +612,9 @@ void rp_reader(rp_pool * p) {
             r.claimed = true;
             if (from_pf) { p->pf_busy++; pfd.on = true; }
             // neighbours of this element queued within the next 64 jobs (the queue interleaves a layer's tensors: e of up, gate, down, then e + 1): ONE read of the run into the
-            // reader's buffer, then a copy to each block, instead of one 0.7 MiB read each (W10 4060: 0.6 GB/s; the drive does 2.0 at 4 MiB blocks, 8 in flight)
+            // reader's buffer, then a copy to each block, instead of one 0.7 MiB read each (the 8 GB laptop 4060: 0.6 GB/s; the drive does 2.0 at 4 MiB blocks, 8 in flight)
             run.assign(1, j);
-            const size_t cap_run = rr_run_cap(sr_blk(), sr_qd());   // one run fills the drive's measured queue (was one block: 0.7 MiB experts never joined, W10 filled at 0.89 GB/s of 3.7)
+            const size_t cap_run = rr_run_cap(sr_blk(), sr_qd());   // one run fills the drive's measured queue (was one block: 0.7 MiB experts never joined, the 8 GB laptop filled at 0.89 GB/s of 3.7)
             rp_tensor & t0 = *j.t;
             if (t0.dfd >= 0 && t0.fst == t0.esz && (t0.esz + t0.pad) * 2 <= cap_run) {   // strided elements are not neighbours in the file: one read each
                 std::vector<rr_cand> cand;
@@ -755,7 +752,7 @@ bool ggml_rampool_open_fork(size_t bytes, ggml_rampool_alloc_t alloc, ggml_rampo
     uint64_t total = 0;
     for (const auto & c : p->cls) { total += c.elems * c.size; }
     // a class gets at least a layer's worth (3 x its largest tensor: gate, up, down), the rest is shared: a layer-major prompt reads the running layer again for each
-    // super-chunk, and a class of one layer at the common share (W10: 18.4 of 55.4 GiB, 33%) held a third of it: layer 2 came from the SSD 18 times a prompt (21 GiB of 59)
+    // super-chunk, and a class of one layer at the common share (the 8 GB laptop: 18.4 of 55.4 GiB, 33%) held a third of it: layer 2 came from the SSD 18 times a prompt (21 GiB of 59)
     std::vector<uint64_t> floor_e(p->cls.size(), 0);
     for (const auto & t : p->tensors) { if (t->cls >= 0 && (size_t) t->cls < floor_e.size()) { floor_e[(size_t) t->cls] = std::max<uint64_t>(floor_e[(size_t) t->cls], 3 * (uint64_t) t->n); } }
     double share = total > bytes ? (double) bytes / (double) total : 1.0;   // every class the same share of its elements
@@ -846,7 +843,7 @@ void ggml_rampool_fill_fork(void) {
         }
         rp_fill_pick(v, c.free.size());
         for (const rp_fill_el & x : v) { n_card_in += x.h == HUGE_VAL; }   // 0: the check that no card's slice is read
-        // by heat (user 2026-12-05: "keep heap at start but fill hottest moes from bottom", "no need to keep sorted"): the hottest take the highest blocks, the
+        // by heat: the hottest take the highest blocks, the
         // coldest the lowest, where the front heap grows: it eats the coldest without a swap
         std::stable_sort(v.begin(), v.end(), [](const rp_fill_el & a, const rp_fill_el & b) { return a.h < b.h; });
         std::sort(c.free.begin(), c.free.end());   // pop_back: the highest block first
@@ -869,19 +866,19 @@ void ggml_rampool_fill_fork(void) {
     for (size_t i = 0; i < p->cls.size(); ++i) { ck0[i + 1] = ck0[i] + (uint32_t) p->cls[i].chunks.size(); }
     std::unique_ptr<std::atomic<uint32_t>[]> ck_left(new std::atomic<uint32_t>[ck0.back() + 1]);   // fill jobs not yet done per chunk
     for (uint32_t i = 0; i <= ck0.back(); ++i) { ck_left[i] = 0; }
-    // the heat picks part of each tensor (W10 Qwen3.8: 18.8 of 55.4 GiB), so its picked experts have holes and a range ended at each: one 0.7 MiB read an expert,
+    // the heat picks part of each tensor (the 8 GB laptop Qwen3.8: 18.8 of 55.4 GiB), so its picked experts have holes and a range ended at each: one 0.7 MiB read an expert,
     // 0.89 GB/s of the drive's 3.7. A range with holes of at most one drive block reads through them, up to the run cap, as the readers' runs do (rr_pick_next)
     const size_t cap_run = rr_run_cap(sr_blk(), sr_qd());
     size_t pad_max = 0, esz_max = 0;
     for (const auto & tp : p->tensors) { pad_max = std::max(pad_max, tp->pad); esz_max = std::max(esz_max, (size_t) tp->esz); }
     // a run holds at least one whole element: an element larger than the run cap (Ergo IQ2_XXS: 8.65 MB slices, cap 4 MiB) failed every read of the fill and the
-    // pool dropped its blocks (decode then read them: SIGSEGV in bell_split_cb, 2026-12-04)
+    // pool dropped its blocks (decode then read them: SIGSEGV in bell_split_cb)
     const size_t cap_buf = std::max(cap_run, esz_max) + pad_max + 2 * RP_SECTOR;
     for (auto & tp : p->tensors) {
         rp_tensor & t = *tp;
         rp_class & c = p->cls[t.cls];
         // every element of a plain tensor goes through a run: ONE sector-aligned read of the run into the thread's buffer, then a copy per element. Slices that start off
-        // the sector grid (IQ3_S: 2-byte offsets) could not go straight into their blocks and went through the bounce buffer one by one (W10 Inkling 0.67 GB/s of 3.03)
+        // the sector grid (IQ3_S: 2-byte offsets) could not go straight into their blocks and went through the bounce buffer one by one (the 8 GB laptop Inkling 0.67 GB/s of 3.03)
         const bool runs = t.esz > 0 && t.dfd >= 0, plain = t.fst == t.esz;   // strided elements (the file holds the other half between them): a run of one each
         const int64_t skip = runs && plain ? (int64_t) (g_sr_hole / t.esz) : 0;   // the hole a run reads through (rr_hole_bytes)
         for (int64_t e = 0; e < t.n; ) {
@@ -1032,7 +1029,7 @@ void ggml_rampool_fill_fork(void) {
             n_fill, sr_blk() >> 10, sr_qd(), p->rq >> 10, p->tensors.empty() || p->tensors[0]->dfd >= 0 ? "" : ", no O_DIRECT here", (unsigned long long) n_card_in, (unsigned long long) n_card);
     // readers: a reader reads one slice at a time, its pieces in flight together, so the drive's measured depth (sr_qd blocks of sr_blk) needs depth / pieces
     // readers. Qwen3.6 slices of about 0.5 MiB on the 4 stored read threads kept 8 blocks in flight: stream passes read 1.5-1.9 GB/s where fio read the same file
-    // at 5.2-5.4 (2026-11-13); K3's slices of several MiB keep 4
+    // at 5.2-5.4; K3's slices of several MiB keep 4
     size_t esz_min = SIZE_MAX;
     for (const auto & t : p->tensors) { esz_min = std::min(esz_min, t->esz); }
     const size_t pieces = esz_min == SIZE_MAX ? 1 : std::max<size_t>(1, (esz_min + sr_blk() - 1) / sr_blk());
@@ -1085,7 +1082,7 @@ GGML_API void ggml_rampool_admit_fork(bool (*admit)(const void * key, int64_t e,
 // A layer-by-layer prompt (the walk) runs the layers [lo, hi) from now on, last: its last chunk of tokens; lo < 0: no walk. layer_of: a tensor's layer (-1: none), asked
 // once a walk. The caller has synchronized the graphs before a new lo and reaped their uploads' holds. The finished layers' blocks may go then whatever their stamp says:
 // the graph counter does not move inside a walk (the call is one step), so a layer's blocks stayed stamped to the call's end, after about 60 % of the layers no block
-// was evictable, and every later layer was read from the drive in full by each of its chunks (Kimi K3.1 2026-12-26: layers 59-91 at 3.0 x their bytes, 817 GiB a prompt)
+// was evictable, and every later layer was read from the drive in full by each of its chunks (Kimi K3.1: layers 59-91 at 3.0 x their bytes, 817 GiB a prompt)
 GGML_API void ggml_rampool_walk_fork(int lo, int hi, bool last, int (*layer_of)(const void * key, void * ud)) {
     rp_pool * p = g_rp;
     if (p == nullptr) { return; }
@@ -1117,7 +1114,7 @@ GGML_API void ggml_rampool_admit_stats_fork(uint64_t * admitted, uint64_t * decl
     if (reset && g_rp) { g_rp->st_admitted = 0; g_rp->st_declined = 0; }
 }
 
-// Reads ahead for a later layer the predictor expects (--moe pred-top): queued behind every demand, no wait (user 2026-11-10: the SSD reads layer after layer, nonstop;
+// Reads ahead for a later layer the predictor expects (--moe pred-top): queued behind every demand, no wait (the SSD reads layer after layer, nonstop;
 // the step waits only for what its own layer still lacks). A block only as the admission allows (else a probation block), never a resident's for a guess; an element
 // starts in all of its tensors or in none, as in rp_need. Returns the elements refused (no block). upto: stop at the first refusal (the stream's reads ahead,
 // one class: the rest would be refused too, and each refusal samples 64 victims under the lock while the scheduler thread waits; 30% slower passes, rdahead rd2)
@@ -1132,9 +1129,9 @@ GGML_API int ggml_rampool_ahead_fork(const void * const * keys, int nk, const in
     int started = 0, refused = 0;
     std::lock_guard<std::mutex> lk(p->mu);
     // --moe rp-ahead-q=1 (A/B): during decode the queue of reads ahead holds at most what the ledger lets read in 2 windows. A queued read takes its block (a
-    // resident's, stamped unevictable) now, its read starts only inside the budget: W10 Qwen3.8 decode bursts queued 13-28k reads ahead per 100 tokens, 2-4k normally
+    // resident's, stamped unevictable) now, its read starts only inside the budget: the 8 GB laptop Qwen3.8 decode bursts queued 13-28k reads ahead per 100 tokens, 2-4k normally
     // --moe rp-dec-ahead=0: no read ahead during decode, refused before it takes a block (the reader's gate alone left them queued: their blocks taken, residents
-    // evicted, the reads never ran; W10 Qwen3.8 rel_lm15 noahead run 2: 15k free and 33k resident blocks). Here, not in rp_start: the decode start's re-hot reads stay
+    // evicted, the reads never ran; the 8 GB laptop Qwen3.8 rel_lm15 noahead run 2: 15k free and 33k resident blocks). Here, not in rp_start: the decode start's re-hot reads stay
     if (p->decode.load(std::memory_order_relaxed) && !g_rp_dec_ahead.load(std::memory_order_relaxed)) { return n; }
     const bool qon = g_ahead_qcap.load(std::memory_order_relaxed) && p->decode.load(std::memory_order_relaxed) && p->bw_total > 0;
     if (qon) { rp_bw_roll(p); }
@@ -1183,7 +1180,7 @@ GGML_API void ggml_rampool_ahead_stats_fork(uint64_t * started, uint64_t * used,
     if (reset && g_rp) { g_rp->st_ahead = 0; g_rp->st_ahead_used = 0; }
 }
 
-// the blocks of elements a card took, once no graph can read them any more (rp_evictable's window): one tier per expert, the RAM copy is dead weight (user 2026-12-04)
+// the blocks of elements a card took, once no graph can read them any more (rp_evictable's window): one tier per expert, the RAM copy is dead weight
 static void rp_free_on_card(rp_pool * p) {
     auto & v = p->on_card;
     size_t k = 0;
@@ -1211,7 +1208,7 @@ void ggml_rampool_free_fork(const void * key, int64_t e) {
     g_rp->on_card.emplace_back(t, e);
     rp_free_on_card(g_rp);
 }
-// a card gives an element back (its VRAM block goes to another expert): the bytes move into a RAM block, never dropped (one tier per expert, user 2026-12-04).
+// a card gives an element back (its VRAM block goes to another expert): the bytes move into a RAM block, never dropped (one tier per expert).
 // begin: a block for it (a free one, else the coldest evictable), NULL when it is in already or no block can be had; the caller copies esz bytes in, then end.
 // diag: a card dropped element e (site: the moe-cache path); a later drive read of it is counted by this site when no card holds it then
 GGML_FORK_API void ggml_rampool_card_exit_fork(const void * key, int64_t e, int site) {
@@ -1225,7 +1222,7 @@ GGML_FORK_API void ggml_rampool_exit_stats_fork(uint64_t * out16, bool reset) {
     if (g_rp == nullptr) { return; }
     for (int i = 0; i < 16; ++i) { out16[i] = reset ? g_rp->st_exit[i].exchange(0) : g_rp->st_exit[i].load(); }
 }
-// diag: an element's pool state (0 out, 1 reading, 2 in, -1 unknown), for the card -> RAM moves' refusal reasons (2026-12-18)
+// diag: an element's pool state (0 out, 1 reading, 2 in, -1 unknown), for the card -> RAM moves' refusal reasons
 GGML_FORK_API int ggml_rampool_state_fork(const void * key, int64_t e) {
     rp_tensor * t = rp_find(key);
     if (t == nullptr || e < 0 || e >= t->n || g_rp == nullptr) { return -1; }
@@ -1240,7 +1237,7 @@ char * ggml_rampool_put_begin_fork(const void * key, int64_t e) {
     rp_rec & r = t->rec[e];
     if (r.state != RP_OUT) {
         // in RAM still because its free after the upload waits for the graphs reading it (ggml_rampool_free_fork, on_card): the card gives it back now, so the
-        // free is cancelled and RAM keeps it. Kept pending, it went free after this eviction and the expert was nowhere (W10 Inkling 2026-12-18: 84 slices in request 2)
+        // free is cancelled and RAM keeps it. Kept pending, it went free after this eviction and the expert was nowhere (the 8 GB laptop Inkling: 84 slices in request 2)
         auto & v = g_rp->on_card;
         v.erase(std::remove_if(v.begin(), v.end(), [&](const std::pair<rp_tensor *, int64_t> & x) { return x.first == t && x.second == e; }), v.end());
         if (r.state == RP_IN) { r.left = RP_LEFT_HERE; }
@@ -1295,9 +1292,9 @@ void ggml_rampool_graph_fork(void) {
 static int rp_need(const void * const * keys, int nk, const int32_t * ids, int n, bool force, bool cpu = true, bool wait = true);
 void ggml_rampool_need_fork(const void * const * keys, int nk, const int32_t * ids, int n) { rp_need(keys, nk, ids, n, false); }
 // The stream's misses are uploads: one the admission declines takes no RAM block (the caller reads it from the drive straight to the card). As a CPU demand it took a
-// resident's block, and a pass that uses every expert once read that resident again later (Kimi K3.1 4k edit, 2026-12-22: 130 GB read on top of the 305 it needs)
+// resident's block, and a pass that uses every expert once read that resident again later (Kimi K3.1 4k edit: 130 GB read on top of the 305 it needs)
 GGML_API void ggml_rampool_need_up_fork(const void * const * keys, int nk, const int32_t * ids, int n) { rp_need(keys, nk, ids, n, false, false); }   // declared where it is used, no header edit
-// A CPU kernel's demand: the element is read into the pool whatever the fill's set or the eviction switch (DeepSeek 12k map-guard, build short-paths 2026-11-08:
+// A CPU kernel's demand: the element is read into the pool whatever the fill's set or the eviction switch (DeepSeek 12k map-guard, build short-paths:
 // the tail call's missed experts found no VRAM block, the CPU computed them, and 22 of 123 GiB of experts were out of the pool with eviction off, so
 // ggml_vec_dot_iq1_m read blk.3's down tensor through the mapping). The block comes from the sampled coldest of the class.
 void ggml_rampool_demand_fork(const void * const * keys, int nk, const int32_t * ids, int n) { rp_need(keys, nk, ids, n, true); }
@@ -1474,8 +1471,8 @@ GGML_FORK_API const char * ggml_rampool_hold_fork(const void * key, int64_t e) {
     return t->ptr[e].load(std::memory_order_relaxed);
 }
 
-// ---- async readers: the RAM side of the pool's one door (bug-log class "uncoordinated access to pool memory", G2; user 2026-12-08: "do it properly then we
-// will solve the bugs we didnt even found yet"). A copy queued on a backend's stream (a ring upload, a JIT or chain upload on the compute stream, the
+// ---- async readers: the RAM side of the pool's one door (bug-log class "uncoordinated access to pool memory", G2).
+// A copy queued on a backend's stream (a ring upload, a JIT or chain upload on the compute stream, the
 // scheduler's weight upload) reads its element's block after the call returns. The graph stamp did not cover it: the counter moves at launches and at the
 // double ticks between requests and lends, not when a copy lands, so a reader could refill the block (a shrink move it, a lend free it) under a DMA still
 // queued, and the card got another expert's bytes. Such a reader holds the block like take_fork (every eviction, shrink, lend and free checks holds) until
@@ -1675,7 +1672,7 @@ GGML_FORK_API void ggml_rampool_async_stats_fork(uint64_t * out5) {
     out5[4] = live;
 }
 
-// The pool's size follows the RAM the system leaves (llama-moecache-fork.cpp rp_resize, between requests; user 2026-11-02: grow while the floor holds, give back when pressure
+// The pool's size follows the RAM the system leaves (llama-moecache-fork.cpp rp_resize, between requests: grow while the floor holds, give back when pressure
 // shows). A class's pressure: bytes it read from the file since the last resize per byte it holds.
 static double rp_pressure(const rp_class & c) { return (double) c.cold / (double) std::max<uint64_t>(c.size, (uint64_t) c.n_slots * c.size); }
 
@@ -1752,9 +1749,9 @@ GGML_API void ggml_rampool_grow_end_fork(void) {   // a grow in steps ended: the
 // The loan of a prompt pass back before decode (llama-moecache-fork.cpp rp_repay): the chunks as rp_grow(repay), then their empty blocks queued as reads ahead of the
 // elements expected back soonest (the heat, as the first fill picks them; none a card holds). Readers take them behind every demand, and a demand for one still
 // queued moves it to the front (ggml_rampool_need_fork): decode never waits for the refill, its misses find the given-away experts in RAM again instead of on the
-// SSD (W10 Inkling 12k with the loan kept: 27% of decode misses from the SSD). *queued: elements queued.
+// SSD (the 8 GB laptop Inkling 12k with the loan kept: 27% of decode misses from the SSD). *queued: elements queued.
 // queued == nullptr: the chunks come back empty, no refill: a prompt pass about to borrow again takes them at once (a queued read holds its block, RP_READING,
-// so the borrow found nothing to give: W10 Qwen3.8 14k 2026-12-15, the repay at request start then 0.00 of 0.21 GiB given, the pass cut from 3776 to 32 tokens)
+// so the borrow found nothing to give: the 8 GB laptop Qwen3.8 14k, the repay at request start then 0.00 of 0.21 GiB given, the pass cut from 3776 to 32 tokens)
 GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued) {   // declared where it is used, no header edit
     if (queued) { *queued = 0; }
     const size_t added = rp_grow(bytes, alloc, true);
@@ -1783,7 +1780,7 @@ GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc
     return added;
 }
 
-// Decode start after a layer-major prompt (fork, 2026-12-03): decode's experts the cards do not hold (score below 0; HUGE_VAL: a card holds it) replace the pool's
+// Decode start after a layer-major prompt (fork): decode's experts the cards do not hold (score below 0; HUGE_VAL: a card holds it) replace the pool's
 // coldest evictable residents (rp_rehot_pairs), queued as reads ahead behind decode's own demands. *queued: reads queued.
 GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_t e, void * ud), void * ud, uint64_t * queued) {   // declared where it is used, no header edit
     *queued = 0;
@@ -1827,7 +1824,7 @@ GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_
     return swaps;
 }
 
-// The reads ahead still queued (no reader took them) are dropped, their blocks freed (user 2026-12-03: "stop lm read-ahead on decode start"): a layer-major walk
+// The reads ahead still queued (no reader took them) are dropped, their blocks freed: a layer-major walk
 // queues the next layers' experts by the thousand, decode's demands then wait behind them and its hot experts lose their blocks to them. Returns the count.
 GGML_API void ggml_rampool_dec_ahead_set_fork(bool on) { g_rp_dec_ahead.store(on); }   // declared where it is used, no header edit
 GGML_API void ggml_rampool_phase_fork(bool decode) {   // declared where it is used, no header edit: the cache's step says which phase runs
@@ -1837,7 +1834,7 @@ GGML_API void ggml_rampool_phase_fork(bool decode) {   // declared where it is u
     if (!decode) { p->work_cv.notify_all(); }   // the readers held back by the cap may go
 }
 
-// The decode refill pass (user 2026-12-04: "decode needs refill pass"): the reads the re-hot queued run at the drive's rate with the decode cap lifted, and
+// The decode refill pass: the reads the re-hot queued run at the drive's rate with the decode cap lifted, and
 // the caller waits for them before decode goes on; returns the reads still in flight at the timeout (0: all landed)
 GGML_API size_t ggml_rampool_reads_wait_fork(int64_t timeout_us) {   // declared where it is used, no header edit
     rp_pool * p = g_rp;
@@ -1854,7 +1851,7 @@ GGML_API size_t ggml_rampool_reads_wait_fork(int64_t timeout_us) {   // declared
             for (auto & tp : p->tensors) { for (int64_t e = 0; e < tp->n; ++e) { n += tp->rec[e].state == RP_READING ? 1 : 0; } }
         }
         if (n == 0 || ggml_time_us() - t0 > timeout_us) { break; }
-        if (g_rp_wait_hook) { g_rp_wait_hook(); }   // a card's eviction into RAM (put_begin) stays RP_READING until the moecache drains it: the same wait as rp_need's (Ergo lm 12k stall 2026-12-05)
+        if (g_rp_wait_hook) { g_rp_wait_hook(); }   // a card's eviction into RAM (put_begin) stays RP_READING until the moecache drains it: the same wait as rp_need's (Ergo lm 12k stall)
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     p->decode.store(dec, std::memory_order_relaxed);
@@ -1880,7 +1877,7 @@ GGML_API size_t ggml_rampool_ahead_drop_fork(void) {   // declared where it is u
 }
 
 // A chunk goes back whole: its experts first move into free blocks of their class below it (a RAM copy), so a shrink with free blocks drops nothing (one tier per
-// expert, user 2026-12-04: "all must be swapped to ram", "otherwise they go from ssd next time"; rel_q4t Ergo: the guard and a resize dropped 2.8 GiB while the pool had
+// expert: "all must be swapped to ram", "otherwise they go from ssd next time"; rel_q4t Ergo: the guard and a resize dropped 2.8 GiB while the pool had
 // 25.7 GiB free, the next request read them from the SSD). Pass 0 takes only chunks whose experts all find a free block below; pass 1 (still short) drops the rest of
 // a chunk as before. shortcut: pass 1 drops the chunk's experts, not the class's coldest; upgrade: evict the coldest below (rp_take_block's sample) and move into them.
 // idle: no graph ran yet and no reader holds a block (the trim after the fill): every block in RAM may move.
@@ -1921,7 +1918,7 @@ static size_t rp_shrink(size_t bytes, void (*free_chunk)(void * chunk, void * ud
             std::sort(below.begin(), below.end());   // the lowest first: the experts pack down, the next shrink finds its top chunk emptier
             std::vector<uint8_t> took(nres ? base : 0, 0);
             size_t bi = 0;
-            // no free block left below: the coldest experts below give their blocks to hotter ones of the top chunk (user 2026-12-05: the fill puts the hottest
+            // no free block left below: the coldest experts below give their blocks to hotter ones of the top chunk (the fill puts the hottest
             // at the top, a shrink dropped them; "replacing coldest moes ... prior eating them")
             std::vector<std::pair<double, uint32_t>> cold;
             if (pass == 1 && below.size() < nres) {
@@ -2018,7 +2015,7 @@ GGML_API size_t ggml_rampool_trim_idle_fork(size_t bytes, void (*free_chunk)(voi
 // what shrinks did to the experts in their chunks: moved down into free blocks, dropped (none while the class has free blocks below)
 // the hook rp_need runs while it waits (llama-moecache-fork.cpp: evict_drain, the card -> RAM copies' put_end)
 GGML_API void ggml_rampool_wait_hook_fork(void (*f)(void)) { g_rp_wait_hook = f; }
-// The pool heap grows into the pool's lowest blocks (ggml-malloc-track-fork.cpp ph_grow; user 2026-12-05: "grow from mini heap ... by eating from pool
+// The pool heap grows into the pool's lowest blocks (ggml-malloc-track-fork.cpp ph_grow: "grow from mini heap ... by eating from pool
 // start", the fill put the coldest there). Called under the heap's lock with a malloc in flight: only try_lock here (a thread that holds the pool's lock
 // and allocates gets 0 and glibc serves it), and no allocation. Each block's expert moves into a free block above it, else it is dropped (the coldest).
 // Returns the bytes given from `at` on (whole blocks, contiguous), 0 when `at` is not a block start or the first block is being read.
@@ -2134,7 +2131,7 @@ GGML_FORK_API void ggml_rampool_map_fork(uint64_t * kept, uint64_t * prob) {
     }
 }
 
-// the live map (GET /moe/stats, user 2026-11-11: "rampool how many are being swapped frequently and how many stick around longer"): the pool's blocks class by
+// the live map (GET /moe/stats): the pool's blocks class by
 // class as n cells, each the kind of most of its bytes: K kept (the element that came in first, never left), E there churn_us or longer, e newer (the churn),
 // p probation, f free. parts: bytes of K E e p f and the pool; rd: bytes served since open by source (kept hits, all hits, file reads, prompt misses to the SSD path).
 GGML_FORK_API void ggml_rampool_live_fork(char * cells, int n, uint64_t * parts, uint64_t * rd, int64_t churn_us) {
@@ -2212,7 +2209,7 @@ GGML_API uint64_t ggml_rampool_key_read_fork(const void * key, bool reset) {
 
 } // extern "C"
 
-// ---- rows of lazy row tables (PLE, Engram) as pool entries (user 2026-11-14) ----
+// ---- rows of lazy row tables (PLE, Engram) as pool entries ----
 // A row is 90-144 bytes at a hashed place of a 27-103 GiB table, a 12k pass needs 90k-310k of them. Through the mapping each cost a 4 KiB page of page cache; read
 // straight from the file at every pass they cost 0.3-1.5 s of seek reads before layer 0 (qni4 / DS). Here a row read once can stay: an entry per row with its three
 // last-10 histories (ggml-hist-fork.h), kept for cold rows too, and a row-sized block for the ones in RAM. A free block takes anyone; else the newcomer must expect

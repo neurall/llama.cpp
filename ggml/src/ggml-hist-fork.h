@@ -1,5 +1,5 @@
 #pragma once
-// fork: the three last-10 histories of a cached element and the admission rule built on them (user 2026-11-14), one copy for every tier: the RAM pool's experts and the
+// fork: the three last-10 histories of a cached element and the admission rule built on them, one copy for every tier: the RAM pool's experts and the
 // rows of lazy row tables (ggml-rampool-fork.cpp), the VRAM expert cache (llama-moecache-fork.cpp). Kept also while the element is out, served by seek reads: an element
 // that is forgotten when it leaves looks new at every recall, and admitted blindly it pushes out one that pays ("persistent amnesia" thrashes the tier).
 //   recall: when it was needed (the tier's clock), its last 10

@@ -2,7 +2,7 @@
 // fork: when fit's memory measure of an extra model (a draft) fails, may it retry against a dry target context?
 // A draft that borrows the target's embeddings/head (Qwen3.8 MTP, DSpark, DFlash, EAGLE3) cannot make a context alone.
 // llama_init_from_model logs that error ("... requires ctx_other ...") and returns null, so fit throws FIT_ERR_NO_CTX;
-// a check for "requires ctx_other" alone never fired (2026-11-25: Qwen3.8 MTP and Inkling DSpark drafts counted 0 MiB).
+// a check for "requires ctx_other" alone never fired (Qwen3.8 MTP and Inkling DSpark drafts counted 0 MiB).
 // test: tests/test-fit-retry-fork.cpp
 
 #include <cstring>

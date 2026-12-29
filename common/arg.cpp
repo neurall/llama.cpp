@@ -1514,7 +1514,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     } else if (ex == LLAMA_EXAMPLE_SERVER) {
         params.n_parallel = -1;     // auto by default
         // fork: the sampler chain runs on the device where its samplers can (the rest of the chain on the CPU, as before): the CPU no longer reads the whole
-        // vocabulary's logits per output row (Qwen3.8 MTP verify of 3 rows: sampling 1.52 -> 0.03 ms a round, the pass +0.26 ms, 2026-11-29). Off for a
+        // vocabulary's logits per output row (Qwen3.8 MTP verify of 3 rows: sampling 1.52 -> 0.03 ms a round, the pass +0.26 ms). Off for a
         // request with grammar, a reasoning budget, pre-sampling n_probs or TTS (common_sampler_init, server), and with --fork off or --embeddings
         params.sampling.backend_sampling = true;
     } else if (ex == LLAMA_EXAMPLE_TOKENIZE) {
@@ -2817,7 +2817,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     add_opt(common_arg(
         {"--refresh-ssd"},
         "rewrite every file of the model in place with its own bytes before loading it, so the SSD reads it at its fresh-data speed: data written long ago reads slower "
-        "on many SSDs (PC1: a model written two months before read at 5.4 GB/s, a fresh file at 7.2 GB/s on the same drive). Takes about the file size over the drive's "
+        "on many SSDs (measured: a model written two months before read at 5.4 GB/s, a fresh file at 7.2 GB/s on the same drive). Takes about the file size over the drive's "
         "write speed; the content and the mtime stay the same (Linux; same as --moe refresh-ssd=1)",
         [](common_params &) { llama_moe_set_opt("refresh-ssd", "1"); }
     ).set_env("LLAMA_ARG_REFRESH_SSD"));
@@ -3013,7 +3013,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             /**/ if (value == "auto")       { params.load_mode = LLAMA_LOAD_MODE_AUTO;       }
             else if (value == "none")       { params.load_mode = LLAMA_LOAD_MODE_NONE;       }
-            else if (value == "pin")        { params.load_mode = LLAMA_LOAD_MODE_AUTO; params.pin_explicit = true; } // fork: = auto with pinning on in every tool: the same fit check and budget (a bare `none` pinned all of Ergo, the experts the cards hold too: OOM, 2026-12-04)
+            else if (value == "pin")        { params.load_mode = LLAMA_LOAD_MODE_AUTO; params.pin_explicit = true; } // fork: = auto with pinning on in every tool: the same fit check and budget (a bare `none` pinned all of Ergo, the experts the cards hold too: OOM)
             else if (value == "mmap")       { params.load_mode = LLAMA_LOAD_MODE_MMAP;       }
             else if (value == "mlock")      { params.load_mode = LLAMA_LOAD_MODE_MLOCK;      }
             else if (value == "mmap+mlock") { params.load_mode = LLAMA_LOAD_MODE_MMAP_MLOCK; }

@@ -15,7 +15,7 @@ inline bool moe_state_is_heat_key(const std::string & key) {
 }
 
 // A speed of this machine that a start measures itself: links, drives, kernels, passes, the values tuned on them. Read back it is wrong as soon as a cooler, a clock, a power limit or a card
-// changed (user 2026-12-26), so only what the running process wrote counts. Not among them: how the model is used (hot, run), what a crash taught, memory needs, and what only requests
+// changed, so only what the running process wrote counts. Not among them: how the model is used (hot, run), what a crash taught, memory needs, and what only requests
 // can teach (a draft's gain). The key may stand behind a place prefix ("place.<cards>.v3.link.."): each name is looked for at the start of any part
 inline bool moe_state_is_speed_key(const std::string & key) {
     static const char * const names[] = { "dsf.", "dsplit_calib", "dsplit_arm", "dsplit_tune", "dsplit_zw", "pp.rls.", "pp.dec", "batch.cost", "link.", "ssd_max_gbs.", "ssd_fill_pct.", "rd_qd.", "rd_blk_kb.",

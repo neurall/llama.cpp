@@ -228,7 +228,7 @@ def gpu_kernels(build, out, kind, archs, jobs, reuse_dirs=(), unpacked=False):
     os.makedirs(top, exist_ok=True)
     keys, deps = read_keys(top)
     missing = [r for r in reuse_dirs if not os.path.isdir(os.path.join(r, "kernels", kind))]
-    if missing:   # a reuse folder that cannot be read would compile every file in silence (a build container without the folder mounted: 90 min, 2026-12-17)
+    if missing:   # a reuse folder that cannot be read would compile every file in silence (a build container without the folder mounted: 90 min)
         sys.exit(f"{kind}: --reuse folder without kernels/{kind}: {', '.join(missing)}")
     reuse = [(os.path.join(r, "kernels", kind),) + read_keys(os.path.join(r, "kernels", kind)) for r in reuse_dirs]
     version = compiler_version(split(ents[0]["command"])[0].strip('"'))
@@ -286,7 +286,7 @@ def gpu_kernels(build, out, kind, archs, jobs, reuse_dirs=(), unpacked=False):
                 print("FAILED", err, flush=True)
             if (k + 1) % 10 == 0:
                 print(f"{kind}: {k + 1}/{len(jobs_list)}", flush=True)
-                write_keys(top, dict(keys), dict(deps))   # a run stopped later keeps these files (2026-12-22: a stopped sm70 run recorded none, every next one compiled all 289 again)
+                write_keys(top, dict(keys), dict(deps))   # a run stopped later keeps these files (a stopped sm70 run recorded none, every next one compiled all 289 again)
     write_keys(top, keys, deps)
     if bad:
         sys.exit(f"{kind}: {len(bad)} files failed; they are compiled again on the next run")

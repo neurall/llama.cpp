@@ -134,7 +134,7 @@ static double simulate_experts(const sr_srcs & S, const std::vector<double> & gb
 }
 
 static void test_schedule() {
-    printf("Testing the issue order as a schedule (PC1's drives: 6.1 and 4.3 GB/s, sum 10.4):\n");
+    printf("Testing the issue order as a schedule (two-card box's drives: 6.1 and 4.3 GB/s, sum 10.4):\n");
     const std::vector<double> two = { 6.1, 4.3 };
     const size_t total = (size_t) 2 << 30;
     const int n_exp = 384; const uint64_t esz = total / n_exp;   // one tensor of experts, 5.3 MiB each
@@ -211,7 +211,7 @@ static void test_files(const char * dirs) {
 #endif
 
 #if defined(__linux__)
-// a read that reaches the end of the file returns fewer bytes than asked, off the 4096 grid: complete when it holds every byte needed (W10, 2026-11-27:
+// a read that reaches the end of the file returns fewer bytes than asked, off the 4096 grid: complete when it holds every byte needed (the 8 GB laptop:
 // the Windows loader's chunk at the file's end, 37472 of 40960 bytes, counted as failed and the model did not load)
 static void test_tail_read() {
     printf("Testing a read up to the end of the file:\n");

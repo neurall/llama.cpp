@@ -5,10 +5,9 @@
 //   time of a round at depth d   = the measured round time at the depth in use, plus or minus what one more draft costs a round (the difference seen at
 //                                  each change of depth).
 // A depth is left only for a neighbour whose estimate is GAIN faster; the change is then measured, and taken back when it lost.
-//
 // Why estimates and not trials: a change of depth changes the size of the target's verify call and of the draft's catch-up call, and a call of another
 // size builds its graph again (the CUDA backend then runs it node by node once and captures it on the call after): 137 ms entering one-token calls, 175 ms
-// entering two-token calls (CUPTI trace, Qwen3.8 Flash Next IQ4_XS with its MTP draft, one RTX 3090, 2026-11-28). The tuner before this one compared two
+// entering two-token calls (CUPTI trace, Qwen3.8 Flash Next IQ4_XS with its MTP draft, one RTX 3090). The tuner before this one compared two
 // depths in alternating blocks of 8 rounds, 128 tokens an arm: about 30 changes a comparison. Both arms measured rebuilds ("depth 0 36.0 t/s vs depth 1
 // 35.0 t/s" where depth 0 alone ran 56 and depth 1 alone 63), the pick was noise, and a 1024-token reply lost 15 o/s against a pinned depth
 // (48 o/s with the tuner, 63-68 pinned).
@@ -31,7 +30,7 @@ static inline int spec_depth_start_fork(double ratio, bool drafts) {
 // the deepest draft an MTP head may offer: its verify call of depth + 1 tokens has to fit the target's bell (bell_tok tokens) and the outputs the target
 // context was created for (n_out a sequence; 0: not known). n_max: the configured cap; unset: nobody set it, the bell's room replaces it.
 // Before, the room replaced the cap whatever the context could output: depth 4 and 5 asked a context created for 4 outputs (the default cap + 1) for 5
-// and 6: GGML_ASSERT(n_outputs_max <= cparams.n_outputs_max) at the first verify call (Qwen3.8 Flash Next, bell room 6, 2026-11-28)
+// and 6: GGML_ASSERT(n_outputs_max <= cparams.n_outputs_max) at the first verify call (Qwen3.8 Flash Next, bell room 6)
 static inline int spec_depth_cap_fork(int n_max, bool unset, int bell_tok, int n_out) {
     int d = unset && bell_tok - 1 > n_max ? bell_tok - 1 : n_max;
     if (n_out > 0) { d = std::min(d, n_out - 1); }
@@ -42,7 +41,7 @@ static inline int spec_depth_cap_fork(int n_max, bool unset, int bell_tok, int n
 // active type may offer (n_cap: an MTP head's cap with the room it takes once the target exists). No speculative type (need 0): none.
 // Before, the need followed the configured cap alone (3): a draft of 4 or 5 tokens was longer than the snapshots and the server rewound through a
 // checkpoint of the whole state instead: 123 MiB saved every round (17 ms), restored on a rejected token (11 ms) and the accepted tokens decoded again
-// (Qwen3.8 Flash Next pinned at depth 4: 29 o/s where depth 3 gave 64, 2026-11-28)
+// (Qwen3.8 Flash Next pinned at depth 4: 29 o/s where depth 3 gave 64)
 static inline uint32_t spec_rs_seq_fork(uint32_t need, int n_cap) {
     return need > 0 ? std::max(need, (uint32_t) std::max(0, n_cap)) : 0u;
 }
@@ -50,7 +49,7 @@ static inline uint32_t spec_rs_seq_fork(uint32_t need, int n_cap) {
 // The rounds the server's warm-up runs before the first request: every size a draft makes (1 .. n_draft tokens) and the widest round of all, a copy's (n_widest:
 // the longest proposal and the token before it). The pool counts what the KV may take from the largest round that ran, the draft on the card: with 4 tokens as
 // the widest, Ternary-Bonsai on an 8 GB card got a Q8 KV for 14848 tokens in a pool of 906 MiB, and the first copy (13 tokens, 436 MiB with the draft's 238)
-// did not fit behind it: HTTP 500 (2026-12-23). A round of 64 tokens or more is sized as a prompt pass.
+// did not fit behind it: HTTP 500. A round of 64 tokens or more is sized as a prompt pass.
 static inline std::vector<int> spec_warm_rounds_fork(int n_draft, int n_widest) {
     std::vector<int> r;
     for (int n = 1; n <= std::max(1, n_draft); ++n) { r.push_back(n); }
@@ -110,7 +109,7 @@ struct spec_depth_fork {
     }
     // us that draft d adds to a round: measured, or for a draft after the first the nearest measured one of those (one draft more costs about the same at
     // any depth past the first). The first draft also pays for having a draft at all (the catch-up call, the fixed parts of the draft's calls): 9-11 ms
-    // against 5.6 for draft 2 (Qwen3.8 Flash Next IQ4_XS, one RTX 3090, 2026-11-28); taken as draft 2's cost it kept depth 2 from being tried. < 0: none
+    // against 5.6 for draft 2 (Qwen3.8 Flash Next IQ4_XS, one RTX 3090); taken as draft 2's cost it kept depth 2 from being tried. < 0: none
     double inc_est(int d) const {
         if (d <= 1) { return d == 1 && inc[1] > 0.0 ? inc[1] : -1.0; }
         for (int o = 0; o <= D_MAX; ++o) {
@@ -288,9 +287,9 @@ struct spec_depth_fork {
 // proposal. Before, the depth tuner above (made for an MTP head, where a change rebuilt the graph) held lookup drafts at 1-2 tokens.
 // The first round of a size captures its graph: not measured. A size with no measured time: its cost from the measured ones (the line through the two
 // nearest, never below the next smaller), and while fewer than two are measured the smallest unmeasured size within the proposal is tried.
-// does a model draft pay, by round times measured at the server's start (user 2026-12-23: decided once, before request 1)?
+// does a model draft pay, by round times measured at the server's start (decided once, before request 1)?
 // base: a 1-row round without the draft in VRAM; t[i]: a round of i + 2 rows with the draft's own calls. It has to win 8% at no more than 70% accepted: a close one
-// goes (user 2026-12-23: "if it is close then rather not load", "assume 70"), its prompts cost more than its answers win (MiMo V2.6 Flash: answers +1 to 4%,
+// goes, its prompts cost more than its answers win (MiMo V2.6 Flash: answers +1 to 4%,
 // prompts -7 to 11%). Not more than 8%: Qwen3-Next 80B came out at 9% on one start and wins 25% in the answers
 // q: the share of drafts accepted. replay: the state cannot be cut back, a round with a rejected draft decodes twice
 static inline bool spec_start_pays_fork(double base, const double * t, int n, double q = 0.8, bool replay = false) {
@@ -304,14 +303,14 @@ static inline bool spec_start_pays_fork(double base, const double * t, int n, do
     }
     return false;
 }
-// the share accepted: 70% (user 2026-12-23: "assume 70"; the answers of 2026-12-23 took 64 to 73%). The few drafts checked at the start say little: Nano had 6 of 15
+// the share accepted: 70% (the answers took 64 to 73%). The few drafts checked at the start say little: Nano had 6 of 15
 // right there and 70 to 73% in its answers, which it won by 32%. Only when under a third of them held does their own share count: such a draft does not fit its target.
 // n counts only the drafts after a word the model would have written itself, and under 5 of them say nothing: on the check's text without the chat template
-// Gemma 4 31B had 4 of 15 right (3 of the 15 words were its own), was unloaded at every start, and takes 69% in its answers (31.3 s a request against 39.1,
-// 2026-12-23). The check now asks through the model's template (spec_start_check_fork, server-context.cpp)
+// Gemma 4 31B had 4 of 15 right (3 of the 15 words were its own), was unloaded at every start, and takes 69% in its answers (31.3 s a request against 39.1).
+// The check now asks through the model's template (spec_start_check_fork, server-context.cpp)
 static inline double spec_start_accept_fork(int held, int n) { return n >= 5 && 3 * held < n ? (double) held / n : 0.7; }
 
-// --prefer input | output on the model draft (user 2026-12-23: lost prompt speed is expensive). draft_us: what the draft's own passes added to the prompts so far,
+// --prefer input | output on the model draft (lost prompt speed is expensive). draft_us: what the draft's own passes added to the prompts so far,
 // all_us: what the prompts took with them. input: a draft that slows the prompts by over 10% goes and the copies stay, whatever its answers gain; one that costs
 // the prompts little stays. output: the prompts' time does not count, the draft goes only when the answers are slower with it. Neither or both: the whole
 // request, as measured. Returns true when the draft goes; draft_us is what spec_window_fork::pays gets
@@ -335,14 +334,14 @@ struct spec_window_fork {
     static int bucket(int match) { return match >= 16 ? 3 : match >= 8 ? 2 : match >= 4 ? 1 : 0; }
     double  mtested[NB] = {}, mtaken[NB] = {};          // [b] drafts of proposals of bucket b offered with the drafts before them accepted / and accepted
     int     cur_b = -1;                                 // bucket of the window running now; -1: its proposal gave no match length
-    // the text's class at the round (user 2026-12-14: "per token classification prose code"): a draft holds about twice as long inside code as in prose, and
+    // the text's class at the round: a draft holds about twice as long inside code as in prose, and
     // one chance for both lagged about 50 rounds behind each switch. The caller sets cls before pick() (0 prose, 1 code: inside a markdown code fence);
     // each class keeps its own chance per draft position, the round time is shared (it does not depend on the text)
     static constexpr int NC = 2;
     int     cls = 0, cur_c = 0;
     double  ctested[NC][T_MAX + 1] = {}, ctaken[NC][T_MAX + 1] = {};
-    // the draft's own confidence of each drafted token (its top-1 probability; user 2026-12-14: "let the tuner learn the threshold instead of the window
-    // size"): how often a draft of each confidence holds is learned, and each round's window is weighed with the chances of ITS drafts. A confident run
+    // the draft's own confidence of each drafted token (its top-1 probability):
+    // how often a draft of each confidence holds is learned, and each round's window is weighed with the chances of ITS drafts. A confident run
     // of drafts (code, a copy, boilerplate) gets a long window, the first unsure draft ends it, round by round and position by position. The caller sets
     // conf / n_conf before pick() (n_conf 0: the drafter does not say, the chance by position and class stands in)
     static constexpr int NPB = 8;
@@ -355,7 +354,7 @@ struct spec_window_fork {
     int     n0 = 0;
     // a round's time counts from the STEADY-th round in a row of its size on: the rounds right after a size change carry the change (a graph built or taken
     // again, the CUDA backend runs it node by node once and captures it on the next pass). The 1-row round is measured again only between drafting rounds,
-    // so every sample of it was such a first round: fold, Qwen4 14k at W10 limits (2026-12-07), 1-row rounds 93 ms against 72 ms for 2 rows and 47-49 ms a
+    // so every sample of it was such a first round: fold, Qwen4 14k at the 8 GB laptop limits, 1-row rounds 93 ms against 72 ms for 2 rows and 47-49 ms a
     // token without drafts; the separate draft context settled on 4-row rounds of 122-138 ms for 2.4 tokens, slower than no draft
     static constexpr int STEADY = 3;
     int     prev_t = 0, streak = 0;                     // rows of the last round that ended; rounds in a row at that size
@@ -369,13 +368,13 @@ struct spec_window_fork {
     int     agree[T_MAX + 1] = {};
     static double decay_of(int a) { static const double d2 = std::sqrt(DECAY), d3 = std::cbrt(DECAY); return a >= 2 ? d3 : a == 1 ? d2 : DECAY; }
     char    why[200] = "";
-    // a size never run is priced off the line through the measured ones, and that line can be far off (W10 Inkling 12k + DSpark, 2026-12-14: 1 and 3 rows
+    // a size never run is priced off the line through the measured ones, and that line can be far off (the 8 GB laptop Inkling 12k + DSpark: 1 and 3 rows
     // measured, 4 rows put at a tie with 3, never run). est_at[t]: what the line said when size t was picked unmeasured; xerr: how far off the line was the last
     // time a size it priced got measured (share of the measured time; < 0: not known yet, the next near size is run to learn it)
     double  est_at[T_MAX + 1] = {};
     double  xerr = -1.0;
     // the prior of an earlier run of this model and draft (common_spec_state_key): each window size's round time as a ratio to the 1-row round, and the chance
-    // of each draft position. Request 1 of a process started from nothing and explored sizes it then dropped: Inkling 2 Mini + DSpark 16k, 100 W, 2026-12-14:
+    // of each draft position. Request 1 of a process started from nothing and explored sizes it then dropped: Inkling 2 Mini + DSpark 16k, 100 W:
     // 51 rounds of 2 rows and 76 of 6 rows before 4-row rounds won, decode 9% under request 2 of the same server. Times are stored only as ratios (the 1-row
     // round's level depends on the context length and the power limit, it is measured live); the chances as PRIOR_W rounds, so a live text that differs
     // outweighs them within about 20 rounds
@@ -431,13 +430,13 @@ struct spec_window_fork {
 
     // a round boundary: the window that ran ended with the request at n_gen tokens (the next round starts now)
     // built_us: time spent building graphs so far (llama_graph_built_us_fork). A size whose graph had to be built again is priced without that: it is paid once and
-    // not a round. A 3-row copy of 22 ms read 54 (Qwen4, 2026-12-27), so copies looked dear where they were rare. A size that builds in every round keeps it
+    // not a round. A 3-row copy of 22 ms read 54 (Qwen4), so copies looked dear where they were rare. A size that builds in every round keeps it
     int64_t built0 = 0;
     bool    doubted[T_MAX + 1] = {};   // [t] the last sample of t rows was left out as too dear for its rows
     bool    built_last[T_MAX + 1] = {};
     void round(int64_t now_us, int n_gen, int64_t built_us = 0) {
         // no token yet: a model whose state cannot be cut back (recurrent layers) restores it after a rejected draft and decodes the accepted part again. That is
-        // one round, and the second decode is its price. Qwen3-Next 80B + MTP (2026-12-23): only the rounds without a rejection were counted, 137 of 871, 4.0 ms a
+        // one round, and the second decode is its price. Qwen3-Next 80B + MTP: only the rounds without a rejection were counted, 137 of 871, 4.0 ms a
         // token believed against 8.6 real, and the draft stayed at 117 o/s against 171 without it
         if (cur_t > 0 && t0 != 0 && n_gen == n0) { return; }
         if (t0 != 0 && n_gen > n0) { all_tok += n_gen - n0; since++; }
@@ -465,7 +464,7 @@ struct spec_window_fork {
             const bool stall = cw[cur_t] >= 4.0 && dt > 5.0 * cost[cur_t] / cw[cur_t];   // another slot, a context shift: no round of this size
             if (!stall && since > 16) { on_us += raw; on_tok += n_gen - n0; on_n++; }
             // every size's samples age each round, run or not: a size measured once while the answer started cold kept that time for the whole answer
-            // (W10 Qwen4 + MTP, 2026-12-06: the 1-row round measured once at 155 ms, then 354 rounds of 4 rows at 98 ms for 2.8 tokens, 28 o/s against 48
+            // (the 8 GB laptop Qwen4 + MTP: the 1-row round measured once at 155 ms, then 354 rounds of 4 rows at 98 ms for 2.8 tokens, 28 o/s against 48
             // without drafts). Under one round's weight a size counts as not measured: best() measures the 1-row round again
             for (int t = 1; t <= T_MAX; ++t) { const double d = decay_of(agree[t]); cost[t] *= d; cw[t] *= d; if (t == 1) { own1 *= d; } }
             streak = cur_t == prev_t ? streak + 1 : 1;
@@ -500,12 +499,12 @@ struct spec_window_fork {
         t0 = now_us; n0 = n_gen; cur_t = 0; cur_b = -1; own = 0.0; built0 = built_us;
     }
     // a round without drafts still makes the first guess (dropped by pick) and has the draft compute the token it kept: that time (us) ends with the draft (pays).
-    // W10 Nano, 2026-12-22: the guess left out put the round without the draft at 44 ms, real 36: a draft that lost was kept
+    // the 8 GB laptop Nano: the guess left out put the round without the draft at 44 ms, real 36: a draft that lost was kept
     double own = 0.0, own1 = 0.0;   // of the round that runs; summed over the 1-row rounds, weighed as cost[1]
     double own_us() const { return cw[1] > 1e-9 ? own1 / cw[1] : 0.0; }
     // round times measured at the server's start: us[t] of t rows (0: not run). They stand in until an answer has timed a size itself, so no copy is made only to
     // time it. A longer prompt changes the plan of every size once, and that size's next round is slow: it is left out. A 2-row round of 9.1 ms read 18.0, five
-    // sizes were tried in the first 25 tokens, and a code edit of 232 tokens lost 17 % (Qwen4, 2026-12-27)
+    // sizes were tried in the first 25 tokens, and a code edit of 232 tokens lost 17 % (Qwen4)
     bool known[T_MAX + 1] = {};
     void warmed(const double * us) {
         if (!(us[1] > 0.0)) { return; }
@@ -526,7 +525,7 @@ struct spec_window_fork {
     double q_match(int match) const {
         if (match <= 0) { return -1.0; }
         const int b = bucket(match);
-        // beside a model draft (beside set) a length starts from what copies of it held in six recorded answers (Nano, Qwen3.8, real source, 2026-12-22:
+        // beside a model draft (beside set) a length starts from what copies of it held in six recorded answers (Nano, Qwen3.8, real source:
         // 3 tokens 0.5-0.6, 6+ 0.86, 12+ 0.97, 24+ 0.99, set a little lower here), weighed as 4 drafts: at one of two a 40-token match lost to the model
         // draft and was never verified, so its chance was never learned
         static const double M0[NB] = { 0.50, 0.65, 0.85, 0.95 };
@@ -552,7 +551,7 @@ struct spec_window_fork {
     const spec_window_fork * beside = nullptr;
     // a copy's window comes in a few lengths: each keeps a graph of its own on the card and has to be timed. A proposal between two takes the shorter
     // Copies that come scattered: lengths by doubling, 2, 3, 5, 9 and 17 rows. Each size's graph is built again whenever the KV grows a step and at a new request,
-    // 14 to 28 ms, more than a copy round itself, and nine sizes shared some 20 copy rounds an answer (Qwen4, 2026-12-27)
+    // 14 to 28 ms, more than a copy round itself, and nine sizes shared some 20 copy rounds an answer (Qwen4)
     bool size_ok(int j) const {
         if (scattered) { return j <= 2 || j == 4 || j == 8 || j == 16; }
         return !beside || j <= 4 || j == 6 || j == 8 || j == 12 || j == 16;
@@ -627,7 +626,7 @@ struct spec_window_fork {
             }
         }
         // drafting is ruled out only once the 2-row round has run past its warm-up into steady samples: the opening rounds of an answer are slow (a graph
-        // of a new size, the decode-start refill) and their first drafts often miss. W10 Qwen4 + folded MTP (2026-12-18): 2-row rounds of 47, 34, 31 ms
+        // of a new size, the decode-start refill) and their first drafts often miss. the 8 GB laptop Qwen4 + folded MTP: 2-row rounds of 47, 34, 31 ms
         // then 24.1, the first 3 drafts missed, and that one 31 ms sample with draft 1 at 0.20 kept 95 of 355 rounds without a draft (+6.8% for +20%)
         if (b == 0 && n_prop > 0 && !why[0] && seen[2] < 2 * STEADY + 2) {
             b = 1;
@@ -642,17 +641,17 @@ struct spec_window_fork {
     // all_tok: every token, copies too: the prompts' extra time is spread over them
     double on_us = 0.0, on_tok = 0.0, all_tok = 0.0;
     int    on_n = 0, since = 0;
-    // does drafting pay by the rounds measured so far (user 2026-12-21: a draft is on or off: measured once against no draft, unloaded once when it does not
+    // does drafting pay by the rounds measured so far (a draft is on or off: measured once against no draft, unloaded once when it does not
     // pay)? 1: the best drafting window gives more tokens per time than the 1-row round, -1: none does, 0: not known (the 1-row round, or the 2-row round past
     // its warm-up, not measured yet). Aged samples count: only the ratios matter. The 1-row round was timed with the draft's VRAM taken and its own call in it
-    // (W10 Nano 2026-12-22: 52.8 ms, 11.5 of them that call, against 36-40 without the draft):
+    // (the 8 GB laptop Nano: 52.8 ms, 11.5 of them that call, against 36-40 without the draft):
     // save_us is what a round would gain with the experts back in it (llama_draft_price_ms_fork), at most half the round is believed
     // start1_us: that round measured by the start check with the draft out of the pool (0: not measured). It beats the subtraction, which promised MiMo V2.6 Flash
-    // 18.4 ms where the start check had measured 20.3 and the answers without the draft took 19.3, so a draft that won 5% was unloaded (2026-12-23). Never above c1:
+    // 18.4 ms where the start check had measured 20.3 and the answers without the draft took 19.3, so a draft that won 5% was unloaded. Never above c1:
     // the draft only adds to the round it was timed in
     double start1_us = 0.0;
     double base_us(double save_us) const { const double c1 = cost[1] / cw[1]; return std::max({ 0.5 * c1, c1 - own_us() - std::max(0.0, save_us), std::min(start1_us, c1) }); }   // a round once the draft is gone; needs a timed 1-row round
-    // prompt_us: what the draft added to the prompts so far. The best window's rate is a promise: Glimmer + DFlash at 100 W (2026-12-23) "paid" by it at 92.0 ms a
+    // prompt_us: what the draft added to the prompts so far. The best window's rate is a promise: Glimmer + DFlash at 100 W "paid" by it at 92.0 ms a
     // token without the draft, took 92.4 with it, and its prompts ran at 228 i/s against 335. The draft has to win 3% over all it cost
     int pays(double save_us = 0.0, double prompt_us = 0.0) const {
         const int best = pays_best(save_us);
@@ -675,7 +674,7 @@ struct spec_window_fork {
     double rate(int n_prop, int match = 0) const {
         n_prop = std::max(0, std::min(n_prop, T_MAX - 1));
         double r = -1.0;
-        bool drafts = n_prop == 0;   // only the round without a draft is timed: nothing is known of this source yet (Nano, 2026-12-22: 3 copies kept, 4066 dropped)
+        bool drafts = n_prop == 0;   // only the round without a draft is timed: nothing is known of this source yet (Nano: 3 copies kept, 4066 dropped)
         for (int j = 0; j <= n_prop; ++j) {
             const double c = size_ok(j) ? cost_est(j + 1) : -1.0;
             if (c > 0.0) { r = std::max(r, tokens(j, match) / c); drafts = drafts || j > 0; }
@@ -686,10 +685,10 @@ struct spec_window_fork {
 
 // How many of a prompt's last rows a DFlash / DSpark draft can ever see: its window when every one of its layers has one, 0 (every row) otherwise. A prompt then runs
 // no draft and the draft reads only these rows when the answer starts. Muse Glimmer's draft (5 layers, all with a window of 2048) read every row after every pass:
-// each pass waited for the one before, so two cards took turns (12.7k prompt: 1344 tokens/s against 2435 without the draft, 2026-12-23).
+// each pass waited for the one before, so two cards took turns (12.7k prompt: 1344 tokens/s against 2435 without the draft).
 // out: the prompt gains from it. Its passes overlap (the pipeline), or the target's weights do not all fit its card: the draft's 1.8 GB then cut a pass of 4096 tokens to 384
-// (simulated 8 GB card, 12.7k prompt, 2026-12-23). A target that fits one card gains nothing: reading every row cost 30 ms a pass, sitting the prompt out 0.68 s in request 1
-// and 0.31 s in request 2 (the draft leaves, comes back and reads its window: 1309 tokens/s against 1440, rows 55470 and 55441, 2026-12-23).
+// (simulated 8 GB card, 12.7k prompt). A target that fits one card gains nothing: reading every row cost 30 ms a pass, sitting the prompt out 0.68 s in request 1
+// and 0.31 s in request 2 (the draft leaves, comes back and reads its window: 1309 tokens/s against 1440, rows 55470 and 55441).
 // forced: --moe draft-prompt-rows=N, for a draft without the DSV4 ring.
 static inline int32_t spec_dft_keep_rows_fork(bool ring, int32_t n_swa, int32_t n_layer, int32_t n_layer_swa, bool out, int32_t forced) {
     if (!ring && forced > 0) { return forced; }
@@ -702,7 +701,7 @@ static inline int32_t spec_dft_keep_rows_fork(bool ring, int32_t n_swa, int32_t 
 // sequence, else the position to drop from. One rule for the kept prompt rows (inject_kept) and for the pass-by-pass feed (feed_pass), which had none:
 // the server's warm-up decodes 1, 2, .. n_max + 1 tokens from position 0 and clears the target's memory after each, so its 2-token call met the
 // draft's position 0 of the 1-token call ("inconsistent sequence positions: X = 0, Y = 0"), the feed failed, and the first request answered HTTP 500
-// (Inkling 2 Mini + DSpark, 16k prompt, PC1 2026-12-21, rc_1220_ppswitch and the three builds beside it).
+// (Inkling 2 Mini + DSpark, 16k prompt, the two-card machine, rc_1220_ppswitch and the three builds beside it).
 static inline int32_t spec_dft_drop_from_fork(int32_t p_end, int32_t first) {
     if (p_end >= first) { return first; }
     return p_end >= 0 && p_end + 1 < first ? -1 : -2;
@@ -711,7 +710,7 @@ static inline int32_t spec_dft_drop_from_fork(int32_t p_end, int32_t first) {
 // fork: is this batch of the target a step of the running answer (the sampled token and a round's drafts), or a prompt pass, whose rows a draft keeps for the next answer's
 // start? n_max: the draft's own depth, n_round: the longest proposal of any drafter beside it. By n_max alone a copy of 8 tokens beside an MTP draft of 3 was a prompt pass: the
 // draft's KV missed its rows, every call after it failed ("inconsistent sequence positions") and the answer went on without the draft (GLM 5.3 row 54963: 47 drafts in 228
-// tokens; Nano with copies, 2026-12-22: 1884 failed calls in one log)
+// tokens; Nano with copies: 1884 failed calls in one log)
 static inline bool spec_answer_step_fork(bool answering, int64_t p0, int64_t answer_pos0, int32_t n_rows, int32_t n_max, int32_t n_round) {
     return answering && p0 >= answer_pos0 && n_rows <= std::max(n_max, n_round) + 1;
 }

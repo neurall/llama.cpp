@@ -11,7 +11,7 @@ static void check(const char * what, bool ok) {
     if (!ok) { n_failed++; }
 }
 
-// a request as PC1 measured MiMo 12k: 12454 prompt tokens at 0.54 ms, 1024 output tokens at 19 ms of which the CPU experts take 26%
+// a request as the two-card machine measured MiMo 12k: 12454 prompt tokens at 0.54 ms, 1024 output tokens at 19 ms of which the CPU experts take 26%
 static fb_time mimo_like() {
     fb_time t;
     t.tok[FB_PROMPT] = 12454; t.tok[FB_OUT] = 1024;
@@ -128,11 +128,11 @@ int main() {
             { "K1", "kernel-dots",   FB_BIDS, FB_AT_START, 1, 7, nullptr, bid_dots,   "toy" },
             { "K2", "kernel-tables", FB_BIDS, FB_AT_START, 1, 7, nullptr, bid_tables, "toy" },
         };
-        // PC1: dots 160 / 32 = 5.0 ms; tables: bytes 0.9 GB / 124 GB/s = 7.3 ms whatever the threads. The dots at 32 threads win
+        // the two-card machine: dots 160 / 32 = 5.0 ms; tables: bytes 0.9 GB / 124 GB/s = 7.3 ms whatever the threads. The dots at 32 threads win
         fb_time t = mimo_like(); t.ms[FB_OUT][FB_CPU] = 9.0;   // what ran before: something slower than both
         auto r = fb_solve(F, nobody, t, pc1, no_hist, MIN, NOISE);
         check("124 GB/s of RAM: the dots on 32 threads", r[0].on && !r[1].on && r[0].params == "kernel=dots,threads=32" && r[1].why.find("excluded by kernel-dots") != std::string::npos);
-        // ten times the RAM rate (user 2026-12-21: "many people have 10 times bigger mem bw"): tables 0.9 / 1240 = 0.73 ms need 40 / 0.73 = 56 threads, capped at 32: 1.25 ms
+        // ten times the RAM rate: tables 0.9 / 1240 = 0.73 ms need 40 / 0.73 = 56 threads, capped at 32: 1.25 ms
         fb_facts wide = pc1; wide.v["ram_gbs"] = 1240;
         r = fb_solve(F, nobody, t, wide, no_hist, MIN, NOISE);
         check("1240 GB/s of RAM: the tables", !r[0].on && r[1].on && r[1].params == "kernel=tables,threads=32");

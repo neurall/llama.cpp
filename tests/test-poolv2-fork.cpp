@@ -1288,7 +1288,7 @@ static void test_coldest() {
     size_t c2 = 0;
     check("coldest: a start off the newcomer's unit skipped", pv2_coldest(h, ord, c2, 100, 7, all).s == 0);
 }
-// user 2026-11-22: alloc asks a size (kind optional) and gets a fake pointer at once; buffered ones go in one submit; place() waits only for its own
+// alloc asks a size (kind optional) and gets a fake pointer at once; buffered ones go in one submit; place() waits only for its own
 // report and replays the reports in order. A fake card runs pv2_alloc_do per slot; places and the mirror must equal one direct alloc after another
 static void test_pm_queue() {
     pv2_heap card = pv2_make(0, 4000), mirror = card, direct = card;
@@ -1651,8 +1651,8 @@ int main(int argc, char ** argv) {
         std::vector<std::string> pos;
         std::string mode = "own";
         for (int i = 2; i < argc; ++i) { if (strncmp(argv[i], "--heat=", 7) == 0) { mode = argv[i] + 7; } else { pos.push_back(argv[i]); } }
-        const std::string dir = pos.size() > 0 ? pos[0] : "/p/bw/data/hot/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf";
-        const std::string log = pos.size() > 1 ? pos[1] : "/p/bw/data/q5h/ring_early_switch-q1-p14k-re0.server.log";
+        const std::string dir = pos.size() > 0 ? pos[0] : "";
+        const std::string log = pos.size() > 1 ? pos[1] : "";
         return run_sim(dir, log, pos.size() > 2 ? strtoull(pos[2].c_str(), nullptr, 10) : 1, mode);
     }
     return unit_tests();

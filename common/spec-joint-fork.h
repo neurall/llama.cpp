@@ -1,5 +1,5 @@
 #pragma once
-// fork: does the model draft pay while several users answer (user 2026-12-29: "calculating that threshold ... pays when it pays")? Users share every round, so the whole round is
+// fork: does the model draft pay while several users answer? Users share every round, so the whole round is
 // weighed: the tokens all of them got, by its time, against rounds in which the model draft rests, timed with the same number of users. Per user the check saw a plain round of
 // 19.1 ms where it takes 8.2 (the other user's drafts were in it) and kept a draft that cost 29 % (Qwen3.6 35B, two users). Copies are not asked: their guesses cost nothing to
 // make, and a round with one of them says nothing about the draft.

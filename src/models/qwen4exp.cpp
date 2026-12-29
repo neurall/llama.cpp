@@ -45,8 +45,8 @@ LLAMA_API bool llama_mtp_fold_on_fork(const llama_model * model) {
     return o && atoi(o) != 0 && model->arch == LLM_ARCH_QWEN4EXP && model->hparams.n_layer_nextn == 1;
 }
 // this request drafts (--moe draft-req, set by the server at the request's start; unset: every request does). A request that runs without the draft builds
-// no MTP layer: folded, it ran in every call anyway, its 256 experts on the CPU (W10 4060, Qwen4 35B IQ4_XS llama-cli: 9 t/s against 32-43 with spec-auto=0,
-// 2026-12-18). llama_context builds the graph again when this changes (a reused graph keeps the old choice).
+// no MTP layer: folded, it ran in every call anyway, its 256 experts on the CPU (the 8 GB laptop 4060, Qwen4 35B IQ4_XS llama-cli: 9 t/s against 32-43 with spec-auto=0).
+// llama_context builds the graph again when this changes (a reused graph keeps the old choice).
 // shortcut: the MTP cells of an answer without the draft stay unwritten; a later drafting request whose prompt comes from the cache drafts worse over them.
 bool llama_mtp_fold_req_fork();
 LLAMA_API bool llama_mtp_fold_req_fork() {
@@ -93,7 +93,7 @@ public:
     }
     // its tensor depends on the call's token count only (the outputs and the rows are compared by the graph's own reuse check). Without this the
     // default (false) made every folded call build its graph again: "graphs reused = 0" over 1100 rounds, about 75 ms of host time a round before the
-    // card's wait (Qwen4 14k + --moe mtp-fold=1, W10 limits, 2026-12-07)
+    // card's wait (Qwen4 14k + --moe mtp-fold=1, the 8 GB laptop limits)
     bool can_reuse(const llm_graph_params & params) override {
         return next != nullptr && next->ne[0] == (int64_t) params.ubatch.n_tokens;
     }
@@ -683,7 +683,7 @@ llama_model_qwen4exp::graph::build_hc_mix(
         // fork: into the graph here, so the normalized streams xn die before the block (attention or the experts): its only other reader comes after the
         // block (build_hc_combine), and xn ([n_embd, hc] a token) stayed alive across it, 0.039 MiB a token at a Qwen3.8 stream pass's peak (8 GB 4060)
         // --moe hc-inject-early: 1 (default) prompt passes only (the peak that needed it), 2 every graph, 0 never. Decode keeps the old order: with it on every
-        // graph Qwen3.8 decoded 3% slower (gate 2026-11-29: 78.0-78.9 against 80.4-81.6 o/s, two cards)
+        // graph Qwen3.8 decoded 3% slower (gate: 78.0-78.9 against 80.4-81.6 o/s, two cards)
         static const int early = [] { const char * e = llama_moe_get_opt("hc-inject-early"); return e ? atoi(e) : 1; }();
         if (early == 2 || (early == 1 && n_tokens > 1)) { ggml_build_forward_expand(gf, inject); }
     }
@@ -735,7 +735,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         llama_lm_window_fork(n_layer, lo, hi);
         const int il = lo;
         GGML_ASSERT(il < n_layer && hi == il + 1 && "layer-major: the FFN half runs one layer");
-        // --moe lm-split=1 (research, user 2026-12-05): the FFN half over both cards, each a token range of the super-chunk with its copies of the dense
+        // --moe lm-split=1 (research): the FFN half over both cards, each a token range of the super-chunk with its copies of the dense
         // weights (hc mix, router, shared expert, hc combine); the routed experts for all tokens on the layer's home card, where the walk holds the layer
         if (llama_lm_split_fork() && ds_plan(64)) {
             ggml_tensor * h = lm_rows_input_fork(*this, n_embd * hc);
@@ -853,7 +853,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     // there. Gathered at the MTP layer (the old place), the gather was a CPU split behind the last card's layers and its rows went up to that card at the tail
     // of its stream: the next pass's host-input wait (inputs settle / h2d_pending) waited for that upload, so the next pass was queued only after this one had
     // ended and the two cards of a layer split took the passes in turn (Qwen4 16k, 2 x 3090: 977 against 1542 t/s, main thread ~2 s a pass in
-    // cuEventSynchronize at the pass head, 2026-12-13). A verify call (fold_no == n_tokens) embeds the card's picks: that gather stays behind them.
+    // cuEventSynchronize at the pass head). A verify call (fold_no == n_tokens) embeds the card's picks: that gather stays behind them.
     // --moe mtp-fold-early=0: the old place.
     // shortcut: built before ds_done is known; a dense-split pass skips the fold and this gather runs unused (16 MiB at 2048 tokens), gate it if fold + dense split ever run together.
     llm_graph_input_mtp_fold_next * fold_in = nullptr;
@@ -895,7 +895,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     bool ds_done = false;
     {
         auto * ia = inp->get_attn();
-        // --moe rot-ranges=0: a rotated KV (a quantized cache) with block-sparse layers runs on one card, as before the branch below rotated (2026-12-26)
+        // --moe rot-ranges=0: a rotated KV (a quantized cache) with block-sparse layers runs on one card, as before the branch below rotated
         static const bool rot_ranges = [] { const char * o = llama_moe_get_opt("rot-ranges"); return !o || atoi(o) != 0; }();
         const bool ds_rot_qsa = !rot_ranges && inp_kpool != nullptr && std::any_of(ia->self_k_rot.begin(), ia->self_k_rot.end(), [](ggml_tensor * t) { return t != nullptr; });
         bool ds_ok = !lm_win && cparams.flash_attn && !ds_rot_qsa &&
@@ -916,7 +916,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
             std::vector<ggml_tensor *> x(NR), cr(NR), inj(NR), ple_r(NR, nullptr);
             // block-sparse attention (QSA): each range's rows of the attention mask as 2-D, ONE tensor for all layers. A reshape made per layer is a new input
             // tensor every layer, and the scheduler sent each card its rows again for every QSA layer: 12.5 copies per pass, 24 GB into the x4 card in one pass
-            // of Qwen3.8-Flash-Next at 63k cells (2026-10-24). One tensor goes to each card once per graph (ggml_backend_sched_copy_input).
+            // of Qwen3.8-Flash-Next at 63k cells. One tensor goes to each card once per graph (ggml_backend_sched_copy_input).
             std::vector<ggml_tensor *> kq_mask2d(NR, nullptr);
             const auto pos_r = ds_pos(inp_pos);
             for (size_t r = 0; r < NR; ++r) {
@@ -1070,7 +1070,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                         const int64_t nr = n_of(r);
                         ds_skip();
                         // fused weights (wqkv_z, ssm_beta_alpha_cat) as the one-card path reads them: the split ones are null then (Qwen4 GGUF: the dense split
-                        // crashed in ggml_mul_mat on a null wqkv / ssm_beta, 2026-12-05)
+                        // crashed in ggml_mul_mat on a null wqkv / ssm_beta)
                         if (L[r].wqkv_z) {
                             ggml_tensor * qkvz = build_lora_mm(L[r].wqkv_z, cr[r]);
                             const int64_t n_z = hparams.ssm_d_state * hparams.ssm_dt_rank, n_qkv = qkvz->ne[0] - n_z;
@@ -1093,7 +1093,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                         if (ggml_nbytes(z[r]) <= ((size_t) 4 << 20)) {
                             // a decode-sized graph (the CUDA two-stream planner takes graphs whose nodes are all within 4 MiB): the projections enter the graph
                             // here, ahead of the conv chain, so z's matmul (20 us on Qwen3.8 IQ3_S) runs beside the chain's small kernels. In the order the
-                            // output pulls them in it came after the delta net, and the gated norm waited for it (2026-11-19 trace)
+                            // output pulls them in it came after the delta net, and the gated norm waited for it (trace)
                             ggml_build_forward_expand(gf, qkv[r]);
                             ggml_build_forward_expand(gf, z[r]);
                             ggml_build_forward_expand(gf, beta[r]);
@@ -1116,7 +1116,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                             ds_pin(ds_r[r].b);
                             if (r + 1 == NR) {
                                 // the store copies the strided view itself (no CONT): CPY(VIEW(concat), VIEW(state)) is the conv state fuser's pattern
-                                // (a CONT in between left CONCAT and CPY alone in every delta-net layer, Qwen4 decode fuse-why 2026-12-12)
+                                // (a CONT in between left CONCAT and CPY alone in every delta-net layer, Qwen4 decode fuse-why)
                                 // over several cards the stored window comes from the projection: the join then has one reader, the conv, and both run in one launch
                                 const bool apart = NR > 1 && !ds_rep && llama_ds_conv_apart_fork();
                                 put(late, ds_rep ? rep_commit(in, n_of(r), k_conv - 1, channels, conv_all)
@@ -1127,7 +1127,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                                 tail = llama_ds_conv_tail_fork(ctx0, qkv[r], in, k_conv - 1);
                                 ggml_build_forward_expand(gf, tail);
                                 // this range's conv before the last range's store: the first one reads the stored window, and nothing else orders the two since the
-                                // next range's window comes from the projection (the first 3 tokens of every split pass read the new window, 2026-12-27)
+                                // next range's window comes from the projection (the first 3 tokens of every split pass read the new window)
                                 ds_skip();
                                 convs[r] = ggml_silu(ctx0, ggml_ssm_conv(ctx0, in, L[r].ssm_conv1d));
                                 ggml_build_forward_expand(gf, convs[r]);
@@ -1136,7 +1136,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                         }
                     }
                     // the convs before the state read: CONCAT, the store, SSM_CONV, SILU in a row is the conv state fuser's pattern (the state read in between
-                    // left CONCAT and CPY alone in every delta-net layer, Qwen4 decode fuse-why 2026-12-13)
+                    // left CONCAT and CPY alone in every delta-net layer, Qwen4 decode fuse-why)
                     ds_skip();
                     convs[NR - 1] = ggml_silu(ctx0, ggml_ssm_conv(ctx0, conv_in[NR - 1], L[NR - 1].ssm_conv1d));
                     ggml_build_forward_expand(gf, convs[NR - 1]);
@@ -1380,7 +1380,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                     for (ggml_tensor * t : late) { ggml_build_forward_expand(gf, t); }   // state-late: the memory writes, behind the experts
                     continue;
                 }
-                // The router and the experts PER RANGE, the ranges in token order (user 2026-10-24; dense only: every expert stays on the expert card). One expert
+                // The router and the experts PER RANGE, the ranges in token order (dense only: every expert stays on the expert card). One expert
                 // op over all ranges made every card wait, each layer, for every range's dense part and then the whole op, so the cards ran in turn: Qwen3.8-Flash-Next
                 // 60k prompt on x4 + x16, the x4 card idle 73-84% of every pass and the expert card waiting 28-45% (it waits for the x4 card's dense part, the x4
                 // card for the op). Per range, the expert card computes a range's experts as soon as that range arrives, and that range's card goes on to its next
@@ -1419,14 +1419,14 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                 res_hc = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, res_hc->ne[2]);
                 res_hc = ggml_get_rows(ctx0, res_hc, inp_out_ids);
                 res_hc = ggml_reshape_3d(ctx0, res_hc, n_embd, hc, res_hc->ne[1]);
-                cropped = true;   // cut a second time below, rows 512 to 1023 were read of the 512 that were left: perplexity 18 million against 1.22 (2026-12-26)
+                cropped = true;   // cut a second time below, rows 512 to 1023 were read of the 512 that were left: perplexity 18 million against 1.22
             }
             ds_done = true;
         }
     }
 
     // make sure hc_init is in the same graph split as the first layer (-sm tensor). Not in a dense split pass: its ranges build their own, and expanded before the
-    // split was decided it sat in the graph with no reader to the end (640 MiB at 16384 tokens on Qwen3.8, named by the graph planner's check, 2026-11-14)
+    // split was decided it sat in the graph with no reader to the end (640 MiB at 16384 tokens on Qwen3.8, named by the graph planner's check)
     if (!ds_done) { ggml_build_forward_expand(gf, res_hc); }
     for (int il = lm_lo; il < lm_hi && !ds_done; ++il) {
         const bool tap_layer_inp = (size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il];
@@ -1505,7 +1505,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     }
 
     // fork (layer-major, lm-experts): the head-only group runs no layer, so the crop above never ran: without it the head made logits for every token of
-    // the chunk (5184 x 262144 vocab, a 9.9 GiB graph the pool refused, which restarted the whole call; Qwen3.8 14k, 2026-12-02)
+    // the chunk (5184 x 262144 vocab, a 9.9 GiB graph the pool refused, which restarted the whole call; Qwen3.8 14k)
     if (!cropped && !fold && crop_before_nextn(inp_out_ids)) {
         GGML_ASSERT(res_hc->ne[2] == n_tokens && "the output rows are taken twice");
         res_hc = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, res_hc->ne[2]);
@@ -1553,8 +1553,8 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         ggml_tensor * pick = nullptr;
         if (fold_no > 0) {
             // the MTP layer drafts behind the token the answer goes on with: with backend sampling (-bs) that is the sampled one, else the card's top token.
-            // A sampled answer drafted behind the top token: every round the sampler took another token had no draft but paid the layer (W10 Qwen4,
-            // 2026-12-18: 140 of 375 calls). A row without a backend-sampled token (a CPU sampler in the chain) keeps the top token.
+            // A sampled answer drafted behind the top token: every round the sampler took another token had no draft but paid the layer (the 8 GB laptop Qwen4:
+            // 140 of 375 calls). A row without a backend-sampled token (a CPU sampler in the chain) keeps the top token.
             if (!samplers.empty() && [] { const char * o = llama_moe_get_opt("mtp-fold-sampled"); return !(o && atoi(o) == 0); }()) {
                 build_sampling();
                 if ((int64_t) res->t_sampled.size() >= fold_no &&
@@ -1682,7 +1682,7 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
     ggml_tensor * inp_pos     = build_inp_pos();
     // fork: a call with no output rows (the catch-up after a verify, the prompt's kept rows: every row output=false) only fills the layer's KV; with the
     // h rows masked nothing reads what follows attention. Before, it ran the layer's MoE and head on every row: up to 16k rows of layer 40's experts on
-    // the CPU, and galloc flagged ffn_moe_weighted-40 and ffn_moe_gate-40 (152 MiB) as computed for nothing (Qwen4 14k + MTP, 2026-12-07)
+    // the CPU, and galloc flagged ffn_moe_weighted-40 and ffn_moe_gate-40 (152 MiB) as computed for nothing (Qwen4 14k + MTP)
     const bool kv_only = cparams.embeddings_nextn_masked && n_outputs == 0;
     ggml_tensor * inp_out_ids = kv_only ? nullptr : build_inp_out_ids();   // an input no node reads asserts in set_input
     if (kv_only) {
@@ -1778,7 +1778,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_norm_gated(
     // the one numerical difference from Qwen3.5's GDN: sigmoid output gate, not silu
     ggml_tensor * normalized = build_norm(input, weights, nullptr, LLM_NORM_RMS, layer);
     // the gate in rows of all heads of a token: z is a view into the qkvz rows (heads packed, a qkvz row a token), which the fused sigmoid*mul
-    // (one row stride) takes as [heads * head_dim, tokens]; 4D it has two strides and ran as SIGMOID and MUL alone (Qwen4 decode fuse-why 2026-12-13)
+    // (one row stride) takes as [heads * head_dim, tokens]; 4D it has two strides and ran as SIGMOID and MUL alone (Qwen4 decode fuse-why)
     const size_t es = ggml_element_size(gate);
     if (gate->nb[0] == es && gate->nb[1] == gate->ne[0] * es && gate->nb[3] == gate->nb[2] * gate->ne[2] && ggml_is_contiguous(normalized)) {
         const int64_t w = gate->ne[0] * gate->ne[1], n = gate->ne[2] * gate->ne[3];
@@ -1811,7 +1811,7 @@ llama_model_qwen4exp::llm_graph_input_kpool * llama_model_qwen4exp::graph::build
 
     // set_input fills them all, so keep them allocated even when no op reads them
     // fork: k_idxs too: the MTP draft's graph of a few tokens reads none of it, it stayed unallocated and set_input_k_idxs hit GGML_ASSERT(buffer)
-    // (Qwen3.8 Flash Next + its MTP draft, every draft cell, 2026-11-25/26)
+    // (Qwen3.8 Flash Next + its MTP draft, every draft cell)
     ggml_build_forward_expand(gf, inp->k_idxs);
     ggml_build_forward_expand(gf, inp->pool_cells);
     ggml_build_forward_expand(gf, inp->pool_idxs);
@@ -1999,7 +1999,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
         pooled_new = pooled_new ? ggml_add(ctx0, pooled_new, slice) : ggml_cont(ctx0, slice);
     }
     // the rope's shape before the norm and a view (not a reshape) after it: norm, mul, rope, view and the store below run as one kernel (a reshape
-    // between them broke the backend's rms_norm+mul+rope+set_rows match: 3 lone kernels an attention layer, 2026-12-13 fuse-why)
+    // between them broke the backend's rms_norm+mul+rope+set_rows match: 3 lone kernels an attention layer fuse-why)
     pooled_new = ggml_scale(ctx0, ggml_reshape_3d(ctx0, pooled_new, idx_dim, 1, n_new), 1.0f/(float) kpool);
     pooled_new = build_norm(pooled_new, model.layers[il].index_k_norm, nullptr, LLM_NORM_RMS, il);
     pooled_new = build_rope(pooled_new, inp_kpool->new_pool_pos, il);
@@ -2300,7 +2300,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
     if (ggml_nbytes(z) <= ((size_t) 4 << 20)) {
         // a decode-sized graph (the CUDA two-stream planner takes graphs whose nodes are all within 4 MiB): z enters the graph right behind qkv, so
         // the plan puts it on the side stream while qkv holds the main one, and it runs beside the conv and delta-net kernels. In the order the
-        // output pulls it in it came after the delta net and the gated norm waited for it (18 us a GDN layer, Qwen3.8 IQ3_S, 2026-11-19 trace)
+        // output pulls it in it came after the delta net and the gated norm waited for it (18 us a GDN layer, Qwen3.8 IQ3_S trace)
         ggml_build_forward_expand(gf, qkv_mixed);
         ggml_build_forward_expand(gf, z);
     }
@@ -2342,7 +2342,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
         // the delta-net gates enter the graph here too, ahead of the conv chain, as in the dense split's builder. Pulled in by the delta net they came
         // after the conv chain: the alpha matvec ran at once on a side stream, but its add, softplus and the beta matvec waited there for buffers the
         // allocator had handed the conv chain before them (the plan keeps two units that touch the same memory in graph order), and the delta net
-        // started ~6 us after its q/k norms (Qwen3.8 IQ3_S one card, 36 GDN layers, 2026-11-20 trace q1tr4k)
+        // started ~6 us after its q/k norms (Qwen3.8 IQ3_S one card, 36 GDN layers trace q1tr4k)
         ggml_build_forward_expand(gf, beta);
         ggml_build_forward_expand(gf, gate);
     }

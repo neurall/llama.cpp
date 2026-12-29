@@ -17,8 +17,8 @@
 //  - nvcc's anonymous namespace (_GLOBAL__N__<hash>...) is clang's _GLOBAL__N_1; CUB's versioned namespace keeps its CCCL version, not the
 //    architecture list (_V_300403_SM_750_860 in a host build, SM_860 in an sm86 file);
 //  - libcu++'s __hidden namespace (_LIBCUDACXX_BEGIN_HIDDEN_FRIEND_NAMESPACE: reverse_iterator and other CPO friends) exists for some host
-//    compilers only (W10's nvcc with MSVC has it, the Linux kernel files do not): dropped.
-// Two kernels of one source with one form would be ambiguous: none in the release index (fork/xwin, 12-17: 11656 clang names, 0 missing)
+//    compilers only (the 8 GB laptop's nvcc with MSVC has it, the Linux kernel files do not): dropped.
+// Two kernels of one source with one form would be ambiguous: none in the release index (fork/xwin: 11656 clang names, 0 missing)
 static inline std::string ggml_kf_neutral(const std::string & n) {
     if (n.compare(0, 2, "_Z") != 0) {
         return n;   // a variable's plain name
@@ -84,7 +84,7 @@ static inline std::string ggml_kf_neutral(const std::string & n) {
 // the source file that holds every kernel of one .cu file: srcs, per kernel, the sources the index names for it (nullptr: not in the index). A kernel without a
 // source is left out of the choice: one no file has, or one only a single card type's folder has (the index then names "<folder>/<source>" alone: mmq.cuh's JIWZ
 // order for GB10). The second kind emptied the choice: with the release's kernels for all card types every MMQ file ran the embedded compute_75 PTX, on a 580
-// driver "unsupported toolchain" and the end of the process (2026-12-22). absent: the kernels left out. "": no source holds the others
+// driver "unsupported toolchain" and the end of the process. absent: the kernels left out. "": no source holds the others
 static inline std::string ggml_kf_common_source(const std::vector<const std::vector<std::string> *> & srcs, int & absent) {
     std::vector<std::string> common;
     bool first = true;

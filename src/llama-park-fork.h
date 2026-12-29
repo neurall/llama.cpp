@@ -7,8 +7,8 @@
 // tests/test-park-fork.cpp
 #include <cstdint>
 
-// spec_on is per request: the server holds a speculative decoder AND this request drafts (a request too big to run beside the draft runs without it,
-// user 2026-12-07). A request that does not draft never uses the park, started or not: its calls stay on the scheduler in place.
+// spec_on is per request: the server holds a speculative decoder AND this request drafts (a request too big to run beside the draft runs without it).
+// A request that does not draft never uses the park, started or not: its calls stay on the scheduler in place.
 static inline bool tgt_park_runs(bool started, bool spec_on, int32_t n_tokens, int32_t n_outputs, int32_t bell_max_tok) {
     if (!spec_on) { return false; }
     if (started) { return true; }
@@ -17,7 +17,7 @@ static inline bool tgt_park_runs(bool started, bool spec_on, int32_t n_tokens, i
 
 // The slot of a call: its size (0: larger than the bell runs, a prompt's pass), whether it has output rows, and whether its graph leaves a recurrent model's
 // undo rows out. The last one apart: beside copy steps a single token comes in both kinds, and one slot for both built its graph again at every change
-// (Qwen4 130 -> 112 o/s, Qwen3.6 156 -> 140, 2026-12-27). A slot is made at the first call of its kind, so a kind that never comes costs nothing.
+// (Qwen4 130 -> 112 o/s, Qwen3.6 156 -> 140). A slot is made at the first call of its kind, so a kind that never comes costs nothing.
 static const int TGT_PARK_PLAIN = 1 << 20;
 static inline int tgt_park_key(int n_tokens, int bell_max_tok, int has_output, bool rs_plain) {
     const int n = n_tokens <= bell_max_tok ? n_tokens : 0;

@@ -146,7 +146,7 @@ if (CUDAToolkit_FOUND)
                             )
 
     target_link_libraries(ggml-cuda PRIVATE ${CMAKE_DL_LIBS})
-    set_target_properties(ggml-cuda PROPERTIES LINKER_LANGUAGE CUDA)   # fork: kfile-fork.cpp would make it a C++ link (no CUDA library folder on W10)
+    set_target_properties(ggml-cuda PROPERTIES LINKER_LANGUAGE CUDA)   # fork: kfile-fork.cpp would make it a C++ link (no CUDA library folder on the 8 GB laptop)
     # fork: every .cu file's generated registration calls go to kfile-fork.cpp, which calls the runtime's own (kernels from kernels/nv/<arch>/*.fatbin).
     # To the host compiler directly: nvcc drops -D of names starting with __cuda
     set(GGML_KF_RENAMES __cudaRegisterFatBinary=ggml_kf_register_fatbin __cudaRegisterFatBinaryEnd=ggml_kf_register_fatbin_end

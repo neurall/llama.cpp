@@ -1,5 +1,5 @@
 // fork: the prompt cache's spare buffer. A saved state lands in a fresh allocation, and its first write faults in every page: Inkling 2 Mini's 103.6 MiB
-// prompt save paid 26576 page faults (4 KiB pages, no THP) inside the 72.5 ms copy that held request 2 back (2026-11-30). So when a request ends, the
+// prompt save paid 26576 page faults (4 KiB pages, no THP) inside the 72.5 ms copy that held request 2 back. So when a request ends, the
 // server prepares (allocates and touches, on a background thread) a spare of the slot's state size, and the next save of that state lands in it.
 // The spare is cache RAM: it counts in the cache's size and its limit, it is only made where llama_moe_ram_short_fork lets that RAM go, and no entry
 // is evicted to make room for it (the save itself still evicts as before).

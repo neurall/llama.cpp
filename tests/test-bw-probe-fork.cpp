@@ -8,7 +8,7 @@
 //     device-to-device copy, 256 MiB, bytes read plus written
 //   RAM read: the engine's probe (llama_moe_ram_probe_gbs_fork) against a second run of the same code (src/llama-ramprobe-fork.h: 1 GiB by 1/4, 1/2,
 //     3/4 and all hardware threads, started on a barrier, the fastest): the exported call measures what the engine measures, and it repeats
-// PC1 2026-11-17 (2x RTX 3090, PCIe 4.0 x16): the Vulkan link probe read 15.0-15.7 GB/s (a synchronous write into BAR-mapped VRAM is a CPU copy), the
+// the two-card machine (2x RTX 3090, PCIe 4.0 x16): the Vulkan link probe read 15.0-15.7 GB/s (a synchronous write into BAR-mapped VRAM is a CPU copy), the
 // stream 26.7 on both cards and both queues; CUDA 26.7 both ways.
 #include "ggml.h"
 #include "ggml-backend.h"
@@ -32,7 +32,7 @@ static double now_s() { return std::chrono::duration<double>(std::chrono::steady
 
 static int g_fails = 0;
 // ref2: the reference measured again after the probe (0: once). The probe passes within 10% of either: a machine whose load moves between the two
-// measurements (other builds beside a build's tests: the all-cards upload read 113% of a reference taken a minute earlier, 2026-12-16) moves the
+// measurements (other builds beside a build's tests: the all-cards upload read 113% of a reference taken a minute earlier) moves the
 // reference too, while a probe that measures something else stays outside both
 static void check(const std::string & who, const char * what, double probe, double ref, double ref2 = 0.0) {
     const double lo = ref2 > 0.0 ? std::min(ref, ref2) : ref, hi = std::max(ref, ref2);
@@ -166,8 +166,8 @@ static double vram_reference(ggml_backend_dev_t d, ggml_backend_t be) {
 
 int main() {
     ggml_backend_load_all();
-    // the settle rule (ram_probe_settled_fork): W10 starts read 30-44 GB/s against a median of 47.5 when other start work ran beside the probe
-    // (134 of 2311 server logs, 2026-12-18): a round that still lifts the best beyond its own spread is not the end
+    // the settle rule (ram_probe_settled_fork): the 8 GB laptop starts read 30-44 GB/s against a median of 47.5 when other start work ran beside the probe
+    // (134 of 2311 server logs): a round that still lifts the best beyond its own spread is not the end
     if (ram_probe_settled_fork(43.97, 47.40, 1.0)) { fprintf(stderr, "FAIL: a round that lifted 43.97 to 47.40 GB/s (spread 1.0) ended the probe\n"); return 1; }
     if (!ram_probe_settled_fork(47.40, 47.60, 0.9)) { fprintf(stderr, "FAIL: a round within its own spread did not end the probe\n"); return 1; }
     check("RAM", "read", llama_moe_ram_probe_gbs_fork(), ram_read_probe_fork());   // one code (llama-ramprobe-fork.h): the engine's call against a second run
@@ -210,7 +210,7 @@ int main() {
             check(nm, "PCIe upload, link probe", llama_moe_link_gbs_fork(ok[i]->dev), alone[i], alone2[i]);
             check(nm, "PCIe upload, GPU probe", probe[i].h2d_gbs, alone[i], alone2[i]);
 
-            // the reference again after the probe (ref2): a card coming out of idle ramps its memory clock during the first one (CUDA0 474 then 798 GB/s, 2026-12-18)
+            // the reference again after the probe (ref2): a card coming out of idle ramps its memory clock during the first one (CUDA0 474 then 798 GB/s)
             const double vref = vram_reference(ok[i]->dev, ok[i]->be);
             const double vprobe = llama_moe_vram_probe_gbs_fork(ok[i]->dev);
             check(nm, "VRAM read + write", vprobe, vref, vram_reference(ok[i]->dev, ok[i]->be));

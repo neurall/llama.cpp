@@ -1,17 +1,14 @@
 #pragma once
-// fork: matrix split by pass (user 2026-12-25: "prompt pipelined and decode dense split", "planner will decide and split matrices, distribute and collect and merge").
-//
+// fork: matrix split by pass.
 // A model whose layers lie whole on their cards sends a prompt through them card after card, several passes at once. One token of an answer then keeps one card
 // at work and the others waiting. Here a call of the answer runs on parts of every matrix, one on each card, all cards work on the same token.
 // The planner picks per call and uses two functions: matrix_split_fork (from the next pass on every matrix, and the KV, in parts) and matrix_merge_fork (whole layers
 // again). A layer lies on the cards whole or in parts, never both: the cards exchange the parts of twin layers, so every part lies in the memory of a whole matrix
 // (llama-halves-fork.h). A layer without a twin on the other cards stays whole. Beside the whole matrices lies only what cannot change places (matrices cut inside
 // blocks, the states of recurrent layers, the output matrix).
-//
 // The KV stays where the pool has it, its halves change places in its rows, and follows it when the pool moves it. A pass on the parts is not placed and run by the
 // scheduler: its graph is cut over the cards (matrix_split_cut_fork), lies where the pool lends to every graph, and runs there with the sums between the cards
 // (matrix_split_run_fork), by the functions of ggml/src/ggml-matrix-split-fork.h. No device stands between: the cards are the context's own backends.
-//
 // The model's and the cache's tensors stay the same objects on their whole places. While the parts run, the KV's whole place is stale: who reads the KV outside a
 // graph merges first.
 #include "ggml-cpp.h"

@@ -28,7 +28,7 @@ GGML_API void ggml_rampool_close_fork(void);   // the readers stop; the chunks b
 // true: a block may change owner during the run (eviction by heat). false (the default): the fill's set stays; a slice out of it is read the old way (mapping, page cache)
 GGML_API void ggml_rampool_evict_fork(bool on);
 // the drive's read shape (block, gap, reads in flight) for this library's readers. On Windows every DLL has its own copy of ggml-read-fork.h's g_sr_* (no
-// symbol merging as on Linux): until 2026-11-28 llama.dll set the probed 4096 KiB x 8 and the pool fill in ggml-base.dll read 256 KiB x 32 (W10: 0.5 against 2.0 GB/s)
+// symbol merging as on Linux): earlier llama.dll set the probed 4096 KiB x 8 and the pool fill in ggml-base.dll read 256 KiB x 32 (the 8 GB laptop: 0.5 against 2.0 GB/s)
 GGML_API void ggml_read_shape_set_fork(size_t blk, size_t gap, int qd, size_t hole);
 // the drive's rate at its best read shape (GB/s, the machine probe): the decode read-ahead budget's total when above the fill's windows; 0: the fill's alone
 GGML_API void ggml_rampool_drive_gbs_fork(double gbs);

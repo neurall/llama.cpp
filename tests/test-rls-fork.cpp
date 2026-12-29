@@ -81,12 +81,12 @@ int main() {
         const std::string s = rls_str(a);
         check("old format without off-diagonals loads", rls_parse(d, 4, s.substr(0, s.rfind('|'))) && d.P[1] == 0.0, d.P[1]);
     }
-    {   // two cards only beyond 3% (user 2026-12-21): split 2% faster stays one card, 5% faster splits
+    {   // two cards only beyond 3%: split 2% faster stays one card, 5% faster splits
         check("split 2% faster than one card: one card", !rls_split_wins(10.0, 9.8, 0.03), 9.8);
         check("split 5% faster than one card: split", rls_split_wins(10.0, 9.5, 0.03), 9.5);
         check("split slower: one card", !rls_split_wins(10.0, 10.5, 0.03), 10.5);
     }
-    {   // K3 1k prompt, request 2 (predmax1k, 2026-11-15): k x1 ran once on its prior (45.9 s estimated, 70.4 s took) and its model says 95.2 s; layer parallel,
+    {   // K3 1k prompt, request 2 (predmax1k): k x1 ran once on its prior (45.9 s estimated, 70.4 s took) and its model says 95.2 s; layer parallel,
         // mix and stream never ran and kept the prior (71.6, 71.6, 71.7 s); layer parallel won and took 77.4 s
         double mu[4]  = { 95.2, 71.6, 71.6, 71.7 }, var[4] = { 17.8 * 17.8, 6.3e5 * 6.3e5, 79.5 * 79.5, 2.4e4 * 2.4e4 };
         const int nsamp[4] = { 1, 0, 0, 0 };
@@ -100,7 +100,7 @@ int main() {
         rls_prior_cal(m2, v2, s2, 2, 0.0);
         check("no calibration yet: the priors stay", m2[0] == 10.0 && m2[1] == 20.0, m2[0]);
     }
-    {   // GLM 12k on one Vulkan card, request 2 (2026-11-17): layer parallel ran on its prior, built from the guessed compute (12 ms a token: 152.3 s), took 28.6 s
+    {   // GLM 12k on one Vulkan card, request 2: layer parallel ran on its prior, built from the guessed compute (12 ms a token: 152.3 s), took 28.6 s
         // (x0.19); the pass measured the compute (2.30 ms a token) and the stream, never run, was built again from it: 32.5 s, then x0.19 on top: 6.1 s. It won
         // and took 29.3 s. An old miss prices only the arms still built from the compute that prior had
         double mu[3] = { 28.56, 32.51, 160.0 }, var[3] = { 1.56 * 1.56, 28.9 * 28.9, 150.0 * 150.0 };
@@ -113,7 +113,7 @@ int main() {
         bool trial = false;
         check("the path that ran stays the pick", rls_voi_pick(mu, var, ok, 3, 3.0, &trial, known) == 0, mu[1]);
     }
-    {   // GLM 5.3 on 8 GB, request 2 (2026-12-23), 3178 tokens a pass: layer parallel (first) ran once, the stream, the mix and k x1 were built again from its compute
+    {   // GLM 5.3 on 8 GB, request 2, 3178 tokens a pass: layer parallel (first) ran once, the stream, the mix and k x1 were built again from its compute
         double mu[4] = { 18.893, 16.287, 16.182, 17.408 }, var[4] = { 0.879 * 0.879, 12.987 * 12.987, 12.955 * 12.955, 13.372 * 13.372 };
         const bool ok[4] = { true, true, true, true }, known[4] = { false, false, false, false }, fresh[4] = { false, true, true, true };
         bool trial = false;
@@ -124,7 +124,7 @@ int main() {
         rls_prior_anchor(m2, v2, f2, 2, 18.937, 16.181);
         check("a plan the formula prices well below it still wins", rls_voi_pick(m2, v2, ok, 2, 2.0, &trial, known) == 1, m2[1]);
     }
-    // one card against the split (dsf_pick, the split planner's pick): cases from logged calls (stats.db 2026-11-05..15), the engine's own PLN inputs, seconds.
+    // one card against the split (dsf_pick, the split planner's pick): cases from logged calls (stats.db..15), the engine's own PLN inputs, seconds.
     // Of 116 real one-vs-two losses with logged inputs: 63 lost trials (exploration), 33 estimates on the wrong side (GLM 3.0 cold one card ~ its upload alone:
     // 4.0 s against 5.5 measured at 2268 tokens), 2 coin flips (K3 995 cold, priors 0.1% apart); none a rule picking against estimates that were right.
     {
@@ -132,11 +132,11 @@ int main() {
         auto pass = [&](double T, double U, double mu1, double sd1, bool kn1, int n1, double mu2 = 0, double sd2 = 0) {
             dsf_arm_pass p; p.T = T; p.U = U * s; p.mu1 = mu1 * s; p.v1 = sd1 * sd1 * s * s; p.kn1 = kn1; p.n1 = n1; p.mu2 = mu2 * s; p.v2 = sd2 * sd2 * s * s; return p; };
         dsf_rls meas; meas.n = 3; meas.s2 = 0.01;   // a split measured three times, 10% noise
-        // K3 995 tokens cold (hot_tree8, 11-13): neither side ran; the plan's split / one ratio 1.31 is capped at 1 (above 1 the plan is wrong on most models:
+        // K3 995 tokens cold (hot_tree8): neither side ran; the plan's split / one ratio 1.31 is capped at 1 (above 1 the plan is wrong on most models:
         // median 1.45 on GLM 3.5, whose split measures 0.73-1.09 of one card), so the split's prior is one card's and a trial of it is the exploration (measured 87.1 s vs 77.4)
         dsf_call k3; k3.ratio = 1.0;
         const dsf_pick_out a = dsf_pick({ pass(995, 22.2, 81.1, 11.0, false, 1) }, k3);
-        {   // GLM 3.0 rotation, 270-token call (planner_rotations 2026-12-15 01:10): this pass one card 4.36 +- 0.47 s, split 5.33 +- 1.87 (n=1), and the
+        {   // GLM 3.0 rotation, 270-token call (planner_rotations): this pass one card 4.36 +- 0.47 s, split 5.33 +- 1.87 (n=1), and the
             // request's last call of 4 tokens priced on both arms (the split's model far below its samples there): "call 1.02 s for the split", picked, lost
             dsf_call g3; g3.ratio = 1.0; g3.split_prior = false; g3.split = &meas;
             const dsf_pick_out t = dsf_pick({ pass(270, 3.3, 4.36, 0.47, true, 1, 5.33, 1.87), pass(4, 0.1, 2.0, 0.5, true, 1, 0.28, 0.1) }, g3);
@@ -144,7 +144,7 @@ int main() {
             const dsf_pick_out t2 = dsf_pick({ pass(270, 3.3, 4.36, 0.47, true, 1, 5.33, 1.87), pass(270, 3.3, 4.36, 0.47, true, 1, 5.33, 1.87) }, g3);
             check("later passes the split can run still count", t2.np == 2, t2.np);
         }
-        {   // Hy4 12k, a 64-token call (planner_guardpass 2026-12-15): one card 0.92 +- 0.11 s, known; the split's model 0.27 +- 0.27 s (n=8, its fixed part
+        {   // Hy4 12k, a 64-token call (planner_guardpass): one card 0.92 +- 0.11 s, known; the split's model 0.27 +- 0.27 s (n=8, its fixed part
             // -1.48 s) and a fill of 0.30 s owed; the split's upload at 64 tokens 1.29 s (its prior's line at that size). Logged pick: trial of the split
             dsf_call h; h.ratio = 1.0; h.split_prior = false; h.split = &meas; h.f_mu = 0.30 * s; h.f_v = 0.03 * 0.03 * s * s;
             const dsf_arm_pass p64 = pass(64, 1.29, 0.92, 0.11, true, 8, 0.27, 0.27);
@@ -159,7 +159,7 @@ int main() {
         dsf_call k3m; k3m.ratio = 1.0; k3m.split_prior = false; k3m.split = &meas;
         const dsf_pick_out b = dsf_pick({ pass(995, 22.2, 77.4, 2.0, true, 3, 87.1, 3.0) }, k3m);
         check("K3 995, the split measured slower (87.1 vs 77.4 s): one card, no trial", b.choice == 0 && !b.trial, b.am[0] / s);
-        // GLM 3.0 2268 tokens cold (var1, 11-09): one card priced 4.02 +- 1.45 against its upload 3.99, fill 0.74 owed: upload-bound, no trial of the split, one card;
+        // GLM 3.0 2268 tokens cold (var1): one card priced 4.02 +- 1.45 against its upload 3.99, fill 0.74 owed: upload-bound, no trial of the split, one card;
         // measured one card 5.51, split 4.88 with its fill: the miss is the estimate (one card's compute left out), not the rule
         dsf_call g; g.ratio = 1.0; g.f_mu = 0.74 * s; g.f_v = 0.74 * 0.74 * s * s;
         const dsf_pick_out c = dsf_pick({ pass(2268, 3.99, 4.02, 1.45, false, 0) }, g);
@@ -173,11 +173,11 @@ int main() {
         dsf_call h; h.ratio = 1.0; h.f_mu = 0.2 * s; h.f_v = 0.04 * s * s;
         const dsf_pick_out e = dsf_pick({ pass(10144, 4.0, 14.0, 5.0, false, 1) }, h);
         check("GLM 3.0 12k, split prior one x 1.00 + fill above one card: a trial of the split", e.choice == 1 && e.trial, e.am[1] / s);
-        // the bench cap (MiMo 3k, 11-08): one card never measured, its cold prior 8.7 s against 4.0-4.3 measured: capped to max(upload, bench compute)
+        // the bench cap (MiMo 3k): one card never measured, its cold prior 8.7 s against 4.0-4.3 measured: capped to max(upload, bench compute)
         dsf_call mi; mi.ratio = 0.9; mi.c_one_bench = 4.2 * s / 3000.0;
         const dsf_pick_out f = dsf_pick({ pass(3000, 2.0, 8.7, 3.0, false, 0) }, mi);
         check("MiMo 3k: a never-measured one card is capped by the bench (8.7 -> 4.2 s)", std::fabs(f.mu1_0 / s - 4.2) < 1e-9, f.mu1_0 / s);
-        // crossover audit X4 (qn1m ns_probe_cells, 3536 tokens, 2026-11-12): the split's model said 2.06 +- 0.34 s against one card 2.09 +- 0.10, the split ran,
+        // crossover audit X4 (qn1m ns_probe_cells, 3536 tokens): the split's model said 2.06 +- 0.34 s against one card 2.09 +- 0.10, the split ran,
         // and this size had measured one card 1628 t/s (2.17 s) and the split 1389 t/s (2.55 s): the passes measured at this size price the pass, not the model
         dsf_call qn; qn.ratio = 0.96; qn.split_prior = false; qn.split = &meas;
         dsf_arm_pass q = pass(3536, 0.5, 2.09, 0.10, true, 4, 2.06, 0.34);
@@ -189,7 +189,7 @@ int main() {
         dsf_arm_pass r = pass(2442, 0.4, 1.62, 0.10, true, 4, 1.15, 0.20);
         r.m1 = 2442.0 / 1514.0 * s; r.nm1 = 1; r.m2 = 2442.0 / 1253.0 * s; r.nm2 = 1;
         check("qni3 2442, one sample of each at this size: the models decide (the split)", dsf_pick({ r }, qn).choice == 1, 0.0);
-        // GLM 12k on two Vulkan cards, request 2 (handoff_serial_cal_vk, 2026-11-17): the split measured once (28.38 +- 2.41 s, fill 1.94 +- 0.80 owed), one card
+        // GLM 12k on two Vulkan cards, request 2 (handoff_serial_cal_vk): the split measured once (28.38 +- 2.41 s, fill 1.94 +- 0.80 owed), one card
         // never ran; the plan's ratio 0.77 (the blocking hand-offs' bytes priced, the drains around them not) put the mirror at 28.38 / 0.77 = 37 s, above the
         // split: the split on every request (31.4 s with the fill; one card runs 26.5)
         dsf_rls once; once.n = 1; once.s2 = 0.01;
@@ -201,7 +201,7 @@ int main() {
         check("hand-offs that block: the plan's ratio, above 1 too", vg.ratio == 1.4 && dsf_prior_ratio(0.77, 1.0, true) == 0.77, vg.ratio);
         check("GLM 12k Vulkan request 2, the blocking ratio: one card runs", dsf_pick({ gp }, vg).choice == 0, dsf_pick({ gp }, vg).mu1_0 / s);
         check("hand-offs in stream order: the bench's ratio, at most 1", dsf_prior_ratio(0.77, 1.0, false) == 0.77 && dsf_prior_ratio(1.31, 1.0, false) == 1.0, 0.0);
-        // request 1 (user 2026-11-17: "there will be no second chance on same prompt. the first planner choice must be best one"): neither ran, one card
+        // request 1: neither ran, one card
         // 11.68 +- 4.20 s, upload 3.95 s; at the bytes-only 0.77 the split's prior won and took 31.6 s (one card 26.5); at a blocking ratio of 1 it was a trial
         dsf_call g1; g1.f_mu = 0.18 * s; g1.f_v = 0.18 * 0.18 * s * s;
         const dsf_arm_pass g1p = pass(12434, 3.95, 11.68, 4.20, false, 0);
@@ -219,7 +219,7 @@ int main() {
         check("GLM 12k Vulkan request 1 at 1.05, hand-offs block: one card, no trial", g1b.choice == 0 && !g1b.trial, g1b.am[1] / s);
         g1.ratio = 1.0; g1.blocks = false;
         check("the same at 1 in stream order: the split as a trial", dsf_pick({ g1p }, g1).trial, dsf_pick({ g1p }, g1).am[1] / s);
-        // DeepSeek 4.1 13571 tokens, fresh state (equal_prompt_passes relgate 2026-11-25): no token-range graph (deepseek41 is no mirror arch), so its "split" shortens
+        // DeepSeek 4.1 13571 tokens, fresh state (equal_prompt_passes relgate): no token-range graph (deepseek41 is no mirror arch), so its "split" shortens
         // no compute; the plan's ratio 0.56 priced it at 54.69 s against one card 97.18 +- 34.99 (upload 4.18): the split ran 90.6 s, one card runs 86.6 and was never tried
         dsf_call ds; ds.ratio = 0.56;
         const dsf_arm_pass dsp = pass(13571, 4.18, 97.18, 34.99, false, 0);
@@ -233,16 +233,16 @@ int main() {
         const dsf_pick_out m1o = dsf_pick({ pass(11011, 3.36, 4.00, 1.44, false, 0) }, m1);
         check("MiMo 11k CUDA request 1, bound by the upload, the lower mean: the split", m1o.choice == 1 && m1o.upload_bound && !m1o.trial, m1o.am[1] / s);
     }
-    {   // INV phi at a call's end (GLM, two Vulkan cards, 2026-11-16): 9472 tokens in 6 passes (trial passes of 1664, then 1536), features for 1536
+    {   // INV phi at a call's end (GLM, two Vulkan cards): 9472 tokens in 6 passes (trial passes of 1664, then 1536), features for 1536
         check("INV phi: the prompt's passes taught the arm, its end's average is no sample", !rls_report_phi_off(1536.0, 9472.0 / 6.0, 4, true), 9472.0 / 6.0);
         check("INV phi: no pass taught it, the end would teach 43 tokens off its features", rls_report_phi_off(1536.0, 9472.0 / 6.0, 0, true), 9472.0 / 6.0);
         check("INV phi: passes of the planned size", !rls_report_phi_off(1536.0, 3072.0 / 2.0, 0, true), 1536.0);
-        // the end of a prompt on a dense model's pipeline (2026-12-26): 174 tokens as 128 + 46 and 152 as 128 + 24 are the plan's own passes
+        // the end of a prompt on a dense model's pipeline: 174 tokens as 128 + 46 and 152 as 128 + 24 are the plan's own passes
         check("INV phi: 174 tokens in passes of 128, the last one shorter: as planned", !rls_report_phi_off(rls_plan_avg(128.0, 174.0), 174.0 / 2.0, 0, true) && rls_report_phi_off(128.0, 174.0 / 2.0, 0, true), rls_plan_avg(128.0, 174.0));
         check("INV phi: 152 tokens in passes of 128: as planned", !rls_report_phi_off(rls_plan_avg(128.0, 152.0), 152.0 / 2.0, 0, true), rls_plan_avg(128.0, 152.0));
         check("INV phi: 6912 tokens planned in passes of 3456 and run as one: still seen", rls_report_phi_off(rls_plan_avg(3456.0, 6912.0), 6912.0, 0, true), rls_plan_avg(3456.0, 6912.0));
     }
-    {   // the report's plan from the passes that ran (rls_plan_ran). Qwen3.6 12k, 2026-11-26 (runs.db 36155-36158, pipe_first_wait-fpw-12k-pipe.server.log): the planner
+    {   // the report's plan from the passes that ran (rls_plan_ran). Qwen3.6 12k (runs.db 36155-36158, pipe_first_wait-fpw-12k-pipe.server.log): the planner
         // planned call 1 as 1 pass of 6912, the context ran 2 of 3456 (features moved to 3456 by the repass); no pass taught the arm (learned 0), the report divided
         // by 1: "INV phi: stream, layer parallel: features for 3456 tokens, the pass had 6912", "prefill decision: ... passes=1 pass_tokens=6912"
         const double U = 164e3;
@@ -251,22 +251,22 @@ int main() {
         check("Qwen3.6 6912: the report divides by the 2 passes that ran", q.P == 2 && q.ub == 3456, q.P);
         check("Qwen3.6 6912: its average pass is its features' size, no INV phi", !rls_report_phi_off(3456.0, 6912.0 / q.P, 0, true), 6912.0 / q.P);
         check("Qwen3.6 6912: the compute fit counts both passes' uploads", q.Usum == 2 * U, q.Usum / 1e3);
-        // K3, 2026-11-15 (split_ab-k3-1pass.server.log): the KV retry cut the 2436-token call (planned as 1 pass) to 1824 + 612 ("passes=1 pass_tokens=2436")
+        // K3 (split_ab-k3-1pass.server.log): the KV retry cut the 2436-token call (planned as 1 pass) to 1824 + 612 ("passes=1 pass_tokens=2436")
         const rls_plan k = rls_plan_ran({ 2436, 1, 2436, 20.5e6 }, { 2436, 2, 1824, 41e6 }, 2436);
         check("K3 2436 cut to 1824 + 612: 2 passes, the largest 1824", k.P == 2 && k.ub == 1824, k.P);
         // the passes that ran are not this report's: the plan stays (a refused pass's rest ran as a call of its own, its tokens counted twice)
         const rls_plan r = rls_plan_ran({ 10368, 2, 6912, 2 * U }, { 6912, 2, 3456, 2 * U }, 3456);
         check("passes of another report: the plan as it was", r.P == 2 && r.n == 10368 && r.ub == 6912, r.P);
         check("nothing ran (no pass counted): the plan as it was", rls_plan_ran(plan, rls_plan{}, 6912).P == 1, 1);
-        // GLM two Vulkan cards, 2026-11-16 (the INV phi entry above): 6 passes planned and run, 1664 then 1536; the passes taught the arm
+        // GLM two Vulkan cards (the INV phi entry above): 6 passes planned and run, 1664 then 1536; the passes taught the arm
         const rls_plan g = rls_plan_ran({ 9472, 6, 1536, 6 * U }, { 9472, 6, 1664, 6 * U }, 9472);
         check("GLM 9472 in 6 passes: 6, no INV phi (the passes taught)", g.P == 6 && !rls_report_phi_off(1536.0, 9472.0 / g.P, 4, true), 9472.0 / g.P);
     }
-    {   // closed-loop pick simulator (user 2026-11-25: "use simulator to see how our curr code would behave without need for real run"): a fake machine with the
+    {   // closed-loop pick simulator: a fake machine with the
         // measured one-card and split times of a logged miss (fork/docs/bug-log.md), a cold start, six requests of the same size; dsf_pick decides each, the arm
         // that ran feeds its model (one card: the measured mean, known from 2 samples; the split: its RLS, the fill paid once). Pass: at most one losing request
         // (the trial) and the last three on the faster arm. Only cases a real OLMoE run (restricted VRAM, power limit) cannot make: an arch without token ranges, Vulkan
-        // hand-offs that block; the rest are real rows (user 2026-11-25: "real thing is always better").
+        // hand-offs that block; the rest are real rows.
         struct sim_case { const char * name; double T, U, one, split, prior1, sd1, ratio, fill; bool blocks, ranges, old = false; };   // old: the inputs before the fix, must lose
         const sim_case cases[] = {
             { "DeepSeek 4.1 13571, no token ranges (bug-log 2026-11-25)", 13571, 4.18, 86.6,  90.6, 97.18, 34.99, 0.56, 0.0,  false, false },
@@ -299,10 +299,10 @@ int main() {
         }
     }
     {   // the other one-vs-two pick: one card or the layer split for a model that fits one card. The placement is fixed before the load and one start
-        // runs one arm. Until 2026-11-26 each start read the records the starts before it wrote (place_one_card_pick: the other arm tried once, then the
+        // runs one arm. Earlier each start read the records the starts before it wrote (place_one_card_pick: the other arm tried once, then the
         // measured totals); records a 100 W night cap had written ran Inkling 2 Mini on the split at 41 o/s where one card runs 69 (release b16903). Now
         // every start runs this start's estimate (place_start_pick) and reads nothing earlier starts measured. The rates are the request totals from the
-        // server logs of 2026-11-25 (Qwen3.6 two 3090s: one card 5810.5 i/s 152.5 o/s, layer split 8207.5 i/s 162.0 o/s) and 2026-11-23 (Inkling 2 Mini 12k
+        // server logs (Qwen3.6 two 3090s: one card 5810.5 i/s 152.5 o/s, layer split 8207.5 i/s 162.0 o/s) and (Inkling 2 Mini 12k
         // chat: one card 1372 i/s 56.9 o/s, split 1074 i/s 33.9 o/s). Pass: the start's pick is the faster arm for every request of its case and no line says "measured".
         struct req { double n_p, n_g; };
         const req chat = { 700, 400 }, gate = { 13744, 1024 }, decode_bound = { 300, 4096 };

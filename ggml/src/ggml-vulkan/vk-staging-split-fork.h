@@ -1,7 +1,7 @@
 #pragma once
 // fork: host reads and writes of device-local Vulkan buffers go through a staging buffer of at most 32 MiB (the landing rule). The staging was
 // sized to the largest single region: the server's prompt save read one 195 MiB KV region on the Radeon 780M, the staging allocation failed
-// (ErrorOutOfDeviceMemory) and the uncaught exception ended the server (W10, 2026-11-25). Regions are split into pieces of at most the cap;
+// (ErrorOutOfDeviceMemory) and the uncaught exception ended the server (the 8 GB laptop). Regions are split into pieces of at most the cap;
 // the copy loop already submits whenever the staging is full.
 // test: tests/test-vk-staging-split-fork.cpp
 

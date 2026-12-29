@@ -51,7 +51,7 @@ llama_kv_cache_kpool::llama_kv_cache_kpool(
         LLAMA_LOG_INFO("%s: creating indexer KV cache, size = %u cells\n", __func__, kv_size);
 
         // fork: the rows (key | gate | pooled) stay plain in every type: the gates go through per-dimension ops (add, softmax, product with the keys)
-        // that a rotation does not commute with, and the graphs read them plain (a quantized cache claimed rotated rows: rotation trace, 2026-12-19)
+        // that a rotation does not commute with, and the graphs read them plain (a quantized cache claimed rotated rows: rotation trace)
         extern thread_local bool g_kv_no_tier_rot_fork;
         g_kv_no_tier_rot_fork = true;
         auto * c = new llama_kv_cache(
@@ -389,7 +389,7 @@ llama_kv_cache_kpool_context::llama_kv_cache_kpool_context(llama_kv_cache_kpool 
         const uint32_t n_pool_max = mem->kpool_n_max();
         // fork: a reserve the fork sizes (kpool_build_sizes: the override, or one growth step with the KV in the expert pool) keeps its pools. The whole context's
         // pools made every reserve score a pass at the context's end: Qwen3.8 262k, [65600, tokens] f32, the start-up probes 0.585 MiB per token where the passes
-        // lend 0.389, the host fit saw no growth with the cells (2026-11-12). Growth with the cells: llama_moe_cache_note_graph_cells_fork.
+        // lend 0.389, the host fit saw no growth with the cells. Growth with the cells: llama_moe_cache_note_graph_cells_fork.
         if (!llama_kv_reserve_override_get_fork() && idx->get_size_reserve() >= idx->get_size()) {
             st.n_pool_real = std::max(st.n_pool_real, uint32_t(n_pool_max));
         }
@@ -536,7 +536,7 @@ ggml_tensor * llama_kv_cache_kpool_context::kpool_access::scatter_pooled(ggml_te
 
 ggml_tensor * llama_kv_cache_kpool_context::kpool_access::gather_pooled(ggml_tensor * idxs) const {
     ggml_tensor * rows = ggml_get_rows(ctx, pooled, idxs);
-    // fork: the rows come out as f32, and the index's fast kernel takes f16: GLM 5.3's prompts in token ranges ran the vector kernel, 568 and 448 ms of a pass (2026-12-26).
+    // fork: the rows come out as f32, and the index's fast kernel takes f16: GLM 5.3's prompts in token ranges ran the vector kernel, 568 and 448 ms of a pass.
     // An f16 cache loses nothing. --moe index-keys-f16=0: as they come
     static const bool f16 = [] { const char * e = llama_moe_get_opt("index-keys-f16"); return !e || atoi(e) != 0; }();
     return f16 && pooled->type != GGML_TYPE_F32 && pooled->type != GGML_TYPE_BF16 ? ggml_cast(ctx, rows, GGML_TYPE_F16) : rows;
@@ -555,7 +555,7 @@ llama_kv_cache_kpool_context::kpool_access llama_kv_cache_kpool_context::get_kpo
     ggml_tensor * k = mem->get_cache()->get_k_storage(il);
     // fork: one stream: the views cover the cells this call can index (n_kv), not the whole storage. A context sized for the model's maximum
     // (kv-tail: 1048576 cells, only the zone's cells backed) gave a 20 GiB view; when the scheduler copied it to another backend, CUDA refused
-    // the 2D copy ("invalid argument", GLM-5.3 8 GiB warmup, cache_idx_k_l3, 2026-12-07). Pool indices point at cells below n_kv.
+    // the 2D copy ("invalid argument", GLM-5.3 8 GiB warmup, cache_idx_k_l3). Pool indices point at cells below n_kv.
     if (k->ne[2] == 1) {
         const int64_t n_kv = std::max<int64_t>(1, std::min<int64_t>(k->ne[1], (int64_t) get_idx()->get_n_kv()));
         if (n_kv < k->ne[1]) {
@@ -581,7 +581,7 @@ llama_kv_cache_kpool_context::kpool_state llama_kv_cache_kpool_context::kpool_bu
     } else if (const llama_kv_cache * idx = mem->get_cache()) {
         // the reserve: the pools of the cells the reserve's KV view holds (get_size_reserve: with the KV in the expert pool one growth step of it), as every other
         // tensor of the reserved graph. The layout's pool count is the whole context's: GLM 3.0's 1M cells gave 262208 pools, and the lightning indexer's score of a
-        // 16384-token reserve [262208, 16384] f32 was 16 GiB on its own (the reserve failed at 30 GiB, the micro-batch fell to 7520, 2026-10-24). A real pass
+        // 16384-token reserve [262208, 16384] f32 was 16 GiB on its own (the reserve failed at 30 GiB, the micro-batch fell to 7520). A real pass
         // scores the pools of the cells in use, and the pass planner sizes each pass from the graphs it measured.
         st.n_pool_real = std::min(st.n_pool_real, (idx->get_size_reserve() + kp - 1) / kp);
     }
@@ -614,7 +614,7 @@ void llama_kv_cache_kpool_context::kpool_build_state(const llama_ubatch & ubatch
     }
     st.is_new.resize(lay.n_pool_real, 0);
     // fork: per global cell, the generation that last marked a pool with that rep. It lived in the state, which dies with its context, and a decode call makes
-    // a new context: every token filled kv_size words on fresh pages (74 us, perf, Qwen3.8, 2026-11-19). The stamps live per thread instead: a call takes a
+    // a new context: every token filled kv_size words on fresh pages (74 us, perf, Qwen3.8). The stamps live per thread instead: a call takes a
     // generation no stamp holds, so what other calls and contexts left matches nothing.
     static thread_local std::vector<uint32_t> rep_gen;
     static thread_local uint32_t rep_generation = 0;
@@ -722,7 +722,7 @@ uint32_t llama_graph_reserve_tokens_fork();   // llama-context.cpp (no header ed
 uint32_t llama_kv_cache_kpool_context::get_n_kpool_new() const {
     const auto & st = kpool_cur();
     // fork: a reserve sizes the list for the pools a pass of its size can touch (apply's bound), not for every pool of the cache: the whole cache's pools
-    // re-pooled cost 678 B a cell of compute buffer no pass uses (test-llama-archs --graph-size, 2026-12-19)
+    // re-pooled cost 678 B a cell of compute buffer no pass uses (test-llama-archs --graph-size)
     const uint32_t u = st.reserve ? llama_graph_reserve_tokens_fork() : 0;
     return u ? kpool_new_reserve(st.n_new_g, u, mem->get_kpool(), st.n_seq_max) : st.n_new_g;
 }

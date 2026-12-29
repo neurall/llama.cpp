@@ -1,7 +1,7 @@
 // fork: the bell pool's own dot kernels (llama-iq2s-, -iq2x-, -iq3-, -iq4-, -kq-, -iq1-avx2-fork.h) built with AVX2, FMA and F16C whatever the rest of
 // libllama is built for (src/CMakeLists.txt gives this file its own flags). llama_bell_dots_fork hands them out only on a CPU that has all three.
 // Each is bit-identical to the AVX2 form of the CPU backend's vec_dot for its type (tests/test-*-avx2-fork.cpp). One thread, cold weights, Zen 2,
-// against the backend's own dot (2026-11-19): IQ3_XXS +46%, IQ3_S +44%, IQ2_XXS +47%, IQ2_XS +57%, Q2_K +11%, Q3_K +18%, Q4_K +16%, IQ4_XS +6%;
+// against the backend's own dot: IQ3_XXS +46%, IQ3_S +44%, IQ2_XXS +47%, IQ2_XS +57%, Q2_K +11%, Q3_K +18%, Q4_K +16%, IQ4_XS +6%;
 // two rows in one pass: IQ4_NL +9 to 19%, Q2_0 +19 to 23%, MXFP4 +8 to 20% (their single rows only match the backend's, so those stay the backend's).
 // IQ1_S and IQ1_M: 25 to 35 times the backend's default form on Zen 1 / Zen 2 (it builds its grid indices with pdep, microcoded there), 1.5 times its
 // form without pdep. Q8_0 has no kernel here (a pair was 5% slower than the backend's two rows).

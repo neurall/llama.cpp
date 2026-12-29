@@ -1,6 +1,6 @@
 // fork: which slices of one expert tensor form ONE file read (cstream's O_DIRECT reads of experts the RAM pool refused). Pure: no file, no GPU.
 // Experts e, e+1, ... lie nb[2] apart, so the slices a pass needs (ascending file offsets) mostly touch: one big read at the drive's probed shape
-// (ggml-read-fork.h: sr_blk x sr_qd in flight) instead of one small synchronous read per slice (W10 4060, 0.7 MiB slices: 0.6 GB/s against 2.0 GB/s for 4 MiB x 8).
+// (ggml-read-fork.h: sr_blk x sr_qd in flight) instead of one small synchronous read per slice (the 8 GB laptop 4060, 0.7 MiB slices: 0.6 GB/s against 2.0 GB/s for 4 MiB x 8).
 #pragma once
 #include <cstddef>
 #include <utility>
@@ -55,15 +55,15 @@ static inline std::vector<std::pair<int, int>> rr_touch_order(const std::vector<
 }
 
 // At pool 0 (no RAM pool, low RAM) the CPU kernels must get their expert bytes through the expert-pointer hook whenever an expert tensor has no host bytes:
-// `moved` tensors that left the file mapping just now, `with_loc` tensors that already carry a file location (the loader gave them no mapping at all: W10 Inkling
-// sim-ram=3000, 2026-12-02, with `moved` alone the hook stayed off and the CPU dot read no-access memory), or the --moe pool-nomap switch.
+// `moved` tensors that left the file mapping just now, `with_loc` tensors that already carry a file location (the loader gave them no mapping at all: the 8 GB laptop Inkling
+// sim-ram=3000, with `moved` alone the hook stayed off and the CPU dot read no-access memory), or the --moe pool-nomap switch.
 static inline bool rr_cpu_hook_wanted(bool pool_on, size_t moved, size_t with_loc, bool force) {
     return !pool_on && (moved > 0 || with_loc > 0 || force);
 }
 
 // The hole a read goes through instead of a request of its own: reading it costs less than one more request. From the measured shape: a request of b_small bytes at
 // r_small against the best rate r_max has a fixed cost of b_small/r_small - b_small/r_max seconds, in which the drive reads b_small x (r_max/r_small - 1) bytes. At most cap.
-// (W10 Micron 2026-12-01: the hole was one drive block, 16 MiB once the largest block won: 32 MiB read for two 0.49 MiB slices, the pool filled at 0.07 GB/s of 3.03)
+// (the 8 GB laptop Micron: the hole was one drive block, 16 MiB once the largest block won: 32 MiB read for two 0.49 MiB slices, the pool filled at 0.07 GB/s of 3.03)
 static inline size_t rr_hole_bytes(size_t b_small, double r_small, double r_max, size_t cap) {
     if (!(r_small > 0.0) || !(r_max > r_small)) { return 0; }
     const double h = (double) b_small * (r_max / r_small - 1.0);

@@ -57,7 +57,7 @@ int llama_cli(int argc, char ** argv) {
     }
 
     // pinned weights like llama-server when the model fits in RAM (auto mode only; -lm overrides): expert cache uploads
-    // read them by direct DMA (W10 Qwen3.6: CLI decode 47.4 t/s with mmap vs ~54 pinned in the server)
+    // read them by direct DMA (the 8 GB laptop Qwen3.6: CLI decode 47.4 t/s with mmap vs ~54 pinned in the server)
     params.auto_pin = true;
     llama_backend_init();
     llama_numa_init(params.numa);
