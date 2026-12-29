@@ -7,7 +7,7 @@ hot ones in a pinned RAM pool, the cold ones only on the SSD.
 
 ## v1 (this release)
 
-Switch: `--moe rampool=1` (default 0 until the cells below prove it; then on). Off: nothing changes.
+Switch: `--moe rampool=0|1`. Default today: on by itself when an expert model is larger than the free RAM (it was off when this note was written).
 
 Where it hooks:
 
@@ -77,7 +77,7 @@ Hypotheses, ranked:
 
 Next: per-token breakdown first (stats.log PAS/STA, -lv 3) of rp=0 vs rp=1 on the same pass, then 1 (revert one line), then 3 (counter), then 2.
 The first-pass slowness (46.8 s vs 16.7 s for 1938 tokens) shows in every rp=1 build: read that pass's breakdown beside rp=0's first.
-Until this passes, rampool stays off by default (it is: rampool=0) and leaves v1.
+Until this passed, rampool stayed off by default (rampool=0). It is on by itself today, see the top of this note.
 
 ## Root cause found (2026-11-07, rampool3 logs, q5h/rampool3-glm35-12k-rp{0,1}.{server,stats}.log)
 

@@ -1,5 +1,8 @@
 # kv-grow: forward KV records behind the compute lend, grown by a horizon
 
+> Design note. Since it was written the growing KV cache became the default for dense models and for several users (`-np N`) too:
+> [fork-knobs.md](fork-knobs.md#context-and-kv-cache).
+
 Design: fork/docs/kv-fit.md (branch auto-kv-ram-quant-fallback), sections "First version", "Each growth step", "Measured: the KV move is negligible".
 
 ## Layout per card

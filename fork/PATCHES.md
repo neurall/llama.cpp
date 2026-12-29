@@ -38,7 +38,7 @@ For MoE models bigger than VRAM: experts stay in RAM, the free VRAM becomes a ca
 
 ## 5. Placement and flags
 
-`--moe KEY=VAL,...`, `--fork on|off`, `-at on|off`, `--load-mode`. With no switch the fork decides per model: the cache where it measures faster than stock placement, stock placement otherwise (models that fit VRAM are placed exactly like upstream). A decode/prompt thread tuner and a draft-depth tuner for the server's speculative decoding. The decision and the tuner state are kept in `~/.cache/llama.cpp/moe-state.ini`.
+`--moe KEY=VAL,...`, `--fork on|off`, `-at on|off`, `--load-mode`. With no switch the fork decides per model: the cache where it measures faster than stock placement, stock placement otherwise. Dense models use the same VRAM pool (`--moe dense-pool=0` turns it off). A decode/prompt thread tuner and a draft-depth tuner for the server's speculative decoding. The decision and the tuner state are kept in `~/.cache/llama.cpp/moe-state.ini`.
 
 ## 6. MTP and models
 

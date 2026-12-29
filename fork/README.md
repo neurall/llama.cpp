@@ -13,7 +13,7 @@ Engine code stays where the build needs it: `src/llama-moecache-fork.*`, `src/ll
 | `bench/` | frozen prompts, run history (`run-history.csv`), stats, campaigns, GPU logs |
 | `sim/` | offline cache simulators and trace tools |
 | `cloud/`, `iobench/`, `charts/` | rented-box helpers, disk I/O micro-benchmarks, chart scripts |
-| `docs/` | fork documentation: [`fork-knobs.md`](docs/fork-knobs.md) (every flag, `--moe` setting and environment variable), the cache refactor design spec |
+| `docs/` | fork documentation: [`features.md`](docs/features.md) (what the program can do and how to use it), [`fork-knobs.md`](docs/fork-knobs.md) (flags, `--moe` settings and environment variables), the cache refactor design spec |
 | `experiments/` | one directory per experiment: README (question, method, tables, decision), scripts, small sample data |
 
 Run everything through `python3 fork/run.py ...` from the repository root.
