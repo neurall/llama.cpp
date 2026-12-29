@@ -18,7 +18,7 @@
 extern "C" GGML_API void ggml_backend_sched_reserve_size_placed_fork(ggml_backend_sched_t sched, struct ggml_cgraph * measure_graph, size_t * sizes);
 
 LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev); // src/llama-moecache-fork.cpp
-void llama_pool_who_fork(int kind, const char * who);
+LLAMA_API void llama_pool_who_fork(int kind, const char * who);
 
 static constexpr int d_head = 128, n_head = 4, n_embd = d_head * n_head, n_layer = 2, n_ff = 4 * n_embd, n_text_embd = 48, n_values = 16;
 

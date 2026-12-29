@@ -1086,7 +1086,7 @@ struct mtmd_logger_state {
     void * log_callback_user_data;
 };
 
-extern struct mtmd_logger_state g_logger_state;
+struct mtmd_logger_state & mtmd_logger_fork(); // a function and not the variable: Windows exports no data to the server and the picture program
 
 static void mtmd_log_internal_v(enum ggml_log_level level, const char * format, va_list args) {
     if (format == NULL) {
@@ -1097,12 +1097,12 @@ static void mtmd_log_internal_v(enum ggml_log_level level, const char * format, 
     char buffer[128];
     int len = vsnprintf(buffer, 128, format, args);
     if (len < 128) {
-        g_logger_state.log_callback(level, buffer, g_logger_state.log_callback_user_data);
+        const auto & log = mtmd_logger_fork(); log.log_callback(level, buffer, log.log_callback_user_data);
     } else {
         char * buffer2 = (char *) calloc(len + 1, sizeof(char));
         vsnprintf(buffer2, len + 1, format, args_copy);
         buffer2[len] = 0;
-        g_logger_state.log_callback(level, buffer2, g_logger_state.log_callback_user_data);
+        const auto & log = mtmd_logger_fork(); log.log_callback(level, buffer2, log.log_callback_user_data);
         free(buffer2);
     }
     va_end(args_copy);

@@ -15513,8 +15513,8 @@ static moe_cache * g_open = nullptr;   // never freed: the process keeps its poo
 enum { POOL_RUN = 0, POOL_KV = 1, POOL_WEIGHTS = 2 };
 static thread_local int t_pool_kind = POOL_RUN;   // what this thread asks for next; POOL_RUN: it comes and goes
 static thread_local const char * t_pool_who = "a graph";
-void llama_pool_who_fork(int kind, const char * who);   // declared where it is called, no header edit
-void llama_pool_who_fork(int kind, const char * who) { t_pool_kind = kind; t_pool_who = who; }
+LLAMA_API void llama_pool_who_fork(int kind, const char * who);   // declared where it is called, no header edit
+LLAMA_API void llama_pool_who_fork(int kind, const char * who) { t_pool_kind = kind; t_pool_who = who; }
 GGML_FORK_API ggml_backend_buffer_t ggml_backend_buffer_part_fork(ggml_backend_buffer_t parent, size_t off, size_t size);   // ggml-backend.cpp
 GGML_FORK_API void ggml_backend_pool_calls_fork(ggml_backend_buffer_t (*take)(ggml_backend_buffer_type_t, size_t, ggml_tensor **, int), void (*give)(ggml_backend_buffer_t),
                                                 size_t (*left)(ggml_backend_dev_t));

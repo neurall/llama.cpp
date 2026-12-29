@@ -6597,6 +6597,7 @@ mtmd_input_chunks * mtmd_test_create_input_chunks() {
 }
 
 struct mtmd_logger_state g_logger_state = {mtmd_log_callback_default, NULL};
+struct mtmd_logger_state & mtmd_logger_fork() { return g_logger_state; }
 
 void mtmd_log_set(ggml_log_callback log_callback, void * user_data) {
     g_logger_state.log_callback = log_callback ? log_callback : mtmd_log_callback_default;

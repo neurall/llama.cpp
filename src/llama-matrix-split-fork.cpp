@@ -23,7 +23,7 @@
 #include <set>
 #include <string_view>
 
-void llama_pool_who_fork(int kind, const char * who);   // llama-moecache-fork.cpp: what the next allocation is for (1 a KV, 2 weights, 0 a graph)
+LLAMA_API void llama_pool_who_fork(int kind, const char * who);   // llama-moecache-fork.cpp: what the next allocation is for (1 a KV, 2 weights, 0 a graph)
 void * llama_moe_cache_tgt_state_new_fork();              // llama-moecache-fork.cpp: the expert cache's state of one graph (its bells' host chains) while another one's is in force
 void   llama_moe_cache_tgt_state_swap_fork(void * st);
 void   llama_moe_cache_tgt_state_free_fork(void * st);
