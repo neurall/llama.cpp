@@ -29,6 +29,12 @@ endforeach()
 
 license_generate(${TARGET})
 
+# fork: the same program under its own name
+add_executable(sparky llama.cpp download.cpp service.cpp ${CMAKE_BINARY_DIR}/license.cpp)
+get_target_property(APP_LIBS ${TARGET} LINK_LIBRARIES)
+target_link_libraries(sparky PRIVATE ${APP_LIBS})
+target_compile_features(sparky PRIVATE cxx_std_17)
+
 if(LLAMA_TOOLS_INSTALL)
-    install(TARGETS ${TARGET} RUNTIME)
+    install(TARGETS ${TARGET} sparky RUNTIME)
 endif()

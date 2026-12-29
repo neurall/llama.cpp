@@ -1,5 +1,6 @@
 #include "build-info.h"
 #include "server-service.h"
+#include "sparky-fork.h"
 
 #include "llama.h"
 
@@ -105,7 +106,10 @@ static int licenses(int /*argc*/, char ** /*argv*/) {
 static int help(int argc, char ** argv) {
     const bool show_all = argc >= 2 && std::string(argv[1]) == "all";
 
-    printf("Usage: %s <command> [options]\n\nAvailable commands:\n", progname);
+    printf("Usage: %s -m <model files> [options]                  chat\n"
+           "       %s -m <model files> -p <text> -o <file>        picture, clip or speech, by what the model makes\n"
+           "       %s -m <model files> --port 8080 [options]      server\n"
+           "       %s <command> [options]\n\nAvailable commands:\n", progname, progname, progname, progname);
 
     for (const auto & cmd : cmds) {
         if (show_all || !cmd.hidden) {
@@ -140,7 +144,8 @@ static bool matches(std::string arg, const command & cmd) {
 int main(int argc, char ** argv) {
     progname = argv[0];
 
-    const std::string arg = argc >= 2 ? argv[1] : "help";
+    const char * deduced = sparky_command(argc, argv);   // options without a command
+    const std::string arg = deduced ? deduced : argc < 2 || std::string(argv[1]) == "-h" ? "help" : argv[1];
 
     for (const auto & cmd : cmds) {
         if (matches(arg, cmd)) {
@@ -150,7 +155,7 @@ int main(int argc, char ** argv) {
 #else
             setenv("LLAMA_APP_CMD", cmd.name, 1);
 #endif
-            return cmd.func(argc - 1, argv + 1);
+            return deduced ? cmd.func(argc, argv) : cmd.func(argc - 1, argv + 1);
         }
     }
 
