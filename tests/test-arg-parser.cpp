@@ -1,6 +1,8 @@
 #include "arg.h"
 #include "common.h"
 #include "download.h"
+#include "ggml-cpp.h"
+#include "gguf.h"
 #include "llama.h"
 #include "speculative.h"
 
@@ -16,6 +18,42 @@
 
 #undef NDEBUG
 #include <cassert>
+
+void common_models_split_fork(common_params & params); // common/arg.cpp
+
+// -m with all files of a sound model; those of a picture model stay together
+static void test_model_files() {
+    auto write = [](const char * path, const char * arch, const char * has) {
+        gguf_context_ptr g(gguf_init_empty());
+        gguf_set_val_str(g.get(), "general.architecture", arch);
+        if (has) { gguf_set_val_bool(g.get(), has, true); }
+        assert(gguf_write_to_file(g.get(), path, true));
+    };
+    const std::string text = "test-files-text.gguf", speak = "test-files-speak.gguf", hear = "test-files-hear.gguf", packed = "test-files-packed.gguf", net = "test-files-net.gguf", vae = "test-files-vae.safetensors";
+    write(text.c_str(), "kokoro", nullptr);
+    write(speak.c_str(), "clip", "clip.has_gen_audio_encoder");
+    write(hear.c_str(), "clip", "clip.has_audio_encoder");
+    write(packed.c_str(), "clip", "clip.has_gen_image_encoder");
+    write(net.c_str(), "flux", nullptr);
+    std::ofstream(vae) << "no gguf";
+    auto split = [](const std::string & m, const std::string & mmproj = "") {
+        common_params p;
+        p.model.path = m; p.mmproj.path = mmproj;
+        common_models_split_fork(p);
+        return p.model.path + "|" + p.mmproj.path;
+    };
+    assert(split(text + "," + speak) == text + "|" + speak);
+    assert(split(hear + "," + text) == text + "|" + hear);
+    assert(split(text) == text + "|");
+    for (const auto & list : { net + "," + text + "," + vae, text + "," + packed, net + "," + text, text + "," + speak + "," + hear }) {
+        assert(split(list) == list + "|");
+    }
+    assert(split(text + "," + speak, hear) == text + "," + speak + "|" + hear);   // given by hand: as it is
+    bool refused = false;
+    try { split(text + ",test-files-missing.gguf"); } catch (const std::invalid_argument & e) { refused = std::string(e.what()).find("missing") != std::string::npos; }
+    assert(refused);
+    for (const auto & f : { text, speak, hear, packed, net, vae }) { std::filesystem::remove(f); }
+}
 
 static void test_config_and_data_dirs() {
     namespace fs = std::filesystem;
@@ -592,6 +630,7 @@ static void test(void) {
 
 int main(void) {
     try {
+        test_model_files();
         test();
     } catch (std::exception & e) {
         fprintf(stderr, "test-arg-parser: exception: %s\n", e.what());

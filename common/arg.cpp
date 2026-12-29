@@ -9,6 +9,8 @@
 #include "../src/llama-moeopts-fork.h"   // fork: the --moe items, the engine's rule too
 #include "../src/llama-kvtier-fork.h"   // fork: --prefer (kvx_prefer_parse)
 #include "download.h"
+#include "ggml-cpp.h"
+#include "gguf.h"
 #include "http.h"
 #include "json-schema-to-grammar.h"
 #include "json.h"
@@ -34,6 +36,7 @@
 #include <numeric>
 #include <regex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <thread> // for hardware_concurrency
@@ -488,6 +491,37 @@ static std::vector<common_download_task> build_url_tasks(const common_params_mod
     return tasks;
 }
 
+// fork: -m takes all files of a sound model, in any order: the text model and the file that hears or speaks. The second one goes where --mmproj would put it.
+// The files of a picture or video model stay together, the picture mode of the server reads them (server-pictures-fork.cpp)
+void common_models_split_fork(common_params & params);
+void common_models_split_fork(common_params & params) {
+    std::error_code ec;
+    const std::string list = params.model.path;
+    if (list.find(',') == std::string::npos || !params.mmproj.path.empty() || std::filesystem::exists(std::filesystem::u8path(list), ec)) {
+        return;
+    }
+    std::string text, sound;
+    std::stringstream in(list);
+    for (std::string path; std::getline(in, path, ',');) {
+        if (path.empty()) { continue; }
+        if (!std::filesystem::exists(std::filesystem::u8path(path), ec)) {
+            throw std::invalid_argument("no such file: " + path + " (of -m " + list + ")");
+        }
+        gguf_context_ptr g(gguf_init_from_file(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
+        if (!g) { return; }   // no GGUF: a picture model's VAE
+        const int64_t arch = gguf_find_key(g.get(), "general.architecture");
+        const bool    clip = arch >= 0 && std::string(gguf_get_val_str(g.get(), arch)) == "clip";
+        if (clip && gguf_find_key(g.get(), "clip.has_gen_image_encoder") >= 0) { return; }
+        std::string & to = clip ? sound : text;
+        if (!to.empty()) { return; }
+        to = path;
+    }
+    if (!text.empty() && !sound.empty()) {
+        params.model.path  = text;
+        params.mmproj.path = sound;
+    }
+}
+
 void common_models_handler_apply(common_models_handler & handler, common_params & params, common_download_callback * callback) {
     std::vector<common_download_task> tasks;
 
@@ -748,6 +782,7 @@ void common_models_handler_apply(common_models_handler & handler, common_params 
             task.on_done();
         }
     }
+    common_models_split_fork(params);
 }
 
 //
@@ -3328,7 +3363,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         {"-m", "--model"}, "FNAME",
         ex == LLAMA_EXAMPLE_EXPORT_LORA
             ? "model path from which to load base model"
-            : "model path to load",
+            : "model path to load. Of a sound, picture or video model all its files, separated by commas, in any order",
         [](common_params & params, const std::string & value) {
             params.model.path = value;
         }

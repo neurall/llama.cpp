@@ -96,7 +96,7 @@ int main(int argc, char ** argv) {
         return 1;
     }
     if (params.mmproj.path.empty()) {
-        LOG_ERR("no mmproj provided, use --mmproj\n");
+        LOG_ERR("the model needs a second file, the one that speaks: -m MODEL,MMPROJ\n");
         return 1;
     }
 
