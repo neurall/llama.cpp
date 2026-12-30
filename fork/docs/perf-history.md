@@ -441,6 +441,10 @@ Models without experts, with their draft model and copying. Two RTX 3090 (350 W 
 
 Muse Glimmer 30B on an RTX 4060 laptop (8 GB), a prompt of about 13,000 tokens: 269 → **447 i/s (1.65x)** against stock.
 
+### A dense text model on one and two GPUs
+
+Qwen3.8 27B with its draft model and copying from the text, a chat prompt of 12,700 to 15,800 tokens, 1,024 tokens of answer, RTX 3090 (350 W, the second 280 W), development build of b20502: one GPU 1,497 i/s, 89.7 o/s, whole request 20.6 s; two GPUs 2,463 i/s, 81.5 o/s, 18.1 s. Stock b13515, one GPU 1,481 i/s, 44.3 o/s, 32.4 s; two GPUs with `-sm tensor` 1,771 i/s, 60.9 o/s, 24.6 s.
+
 ### Pictures and clips, server against server
 
 Server against server, the model loaded in both before the first request: seconds from sending the request to the finished picture or clip, the third request of three with different prompts. Same model files, size, steps and seed, on RTX 3090 cards. Each two-GPU gain compares with stable-diffusion.cpp on one GPU. Rows marked *next* were measured on the build of the next release: b20502 is slower there.
