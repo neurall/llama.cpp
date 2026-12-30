@@ -17,7 +17,7 @@
 
 namespace fs = std::filesystem;
 
-static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or sound", "Speech", "Pictures and clips", "LoRA", "Larger pictures and clips" };
+static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or sound", "Speech", "Pictures and clips", "LoRA", "Larger pictures and clips", "Music" };
 
 static std::vector<named_model> g_known; // set once, before the first chat
 
@@ -59,7 +59,7 @@ struct file_facts {
     unsigned long long size = 0;
     fs::file_time_type time {};
     mtmd_file_kind kind = MTMD_FILE_UNKNOWN;
-    bool chats = false, sees = false, hears = false, speaks = false, makes_pictures = false, makes_clips = false;
+    bool chats = false, sees = false, hears = false, speaks = false, makes_pictures = false, makes_clips = false, makes_music = false;
     bool whole = false; // a network that has its text encoder and VAE in the same file
     int scale = 0;      // of an upscaler's network or decoder: so many times larger
     long long width = 0; // of a text model's rows, of what a projector gives
@@ -82,6 +82,7 @@ static file_facts read_facts(const std::string & path) {
         for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()) && !res.whole; i++) {
             const std::string name = gguf_get_tensor_name(gguf.get(), i);
             res.whole = holds(name, "first_stage_model.");
+            res.makes_music = res.makes_music || name == "decoder.proj_in.1.weight"; // ACE-Step
             for (const char * of : { "patch_embedding.weight", "patchify_proj.weight", "video_patch_proj.weight" }) { res.makes_clips = res.makes_clips || (holds(name, of) && !holds(name, "audio_")); } // Wan, LTX, MiniMax H3
         }
         return res;
@@ -246,7 +247,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
             const std::string other = mtmd_noise_other(f.path);
             if (std::any_of(files.begin(), files.end(), [&](const found_file & x) { return x.path == other; })) { continue; }
         }
-        listed_model m { TYPES[3], f.name, "", f.path, "", f.size, f.facts.makes_clips };
+        listed_model m { TYPES[f.facts.makes_music ? 6 : 3], f.name, "", f.path, "", f.size, f.facts.makes_clips };
         if (lower(m.name).rfind("mmproj-", 0) == 0) { m.name = m.name.substr(7); }
         if (!f.facts.whole) {
             const bool packed = f.facts.kind == MTMD_FILE_PACKED; // it has its VAE
@@ -256,9 +257,10 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
                 if (x.path == f.path || (x.folder != f.folder && x.folder.rfind(f.folder + "/", 0) != 0 && x.folder.rfind(f.folder + "\\", 0) != 0)) { continue; }
                 const bool writes = x.facts.kind == MTMD_FILE_TEXT || x.facts.kind == MTMD_FILE_TEXT_TO_ROWS;
                 if ((writes && text) || (!writes && packed)) { continue; }
+                if (f.facts.makes_music && (writes ? x.facts.width != 1024 : x.facts.kind != MTMD_FILE_SOUND)) { continue; } // the language model that plans songs lies there too
                 if (!writes && x.facts.kind != MTMD_FILE_VAE && x.facts.kind != MTMD_FILE_TO_ROWS && x.facts.kind != MTMD_FILE_SOUND) { continue; }
                 text = text || writes;
-                vae  = vae  || x.facts.kind == MTMD_FILE_VAE;
+                vae  = vae  || x.facts.kind == MTMD_FILE_VAE || (f.facts.makes_music && x.facts.kind == MTMD_FILE_SOUND);
                 list += "," + x.path;
                 m.size += x.size;
                 if (writes) { parts.insert(x.path); }
@@ -314,7 +316,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         }
     }
     const auto file_of = [](const std::string & path) { return path.substr(path.find_last_of("/\\") + 1); };
-    const auto pictures = [](const std::string & type) { return type == TYPES[3] || type == "Clips"; };
+    const auto pictures = [](const std::string & type) { return type == TYPES[3] || type == TYPES[6] || type == "Clips"; };
     for (const auto & k : g_known) { // by its first file: the text encoder of a picture model may be here as a text model
         if (std::any_of(res.begin(), res.end(), [&](const listed_model & m) { return m.acronym == k.acronym; })) { continue; }
         for (auto & m : res) {

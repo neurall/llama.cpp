@@ -1928,6 +1928,8 @@ static void test_ace_texts(testing & t) {
     t.assert_equal("the lyrics", std::string("# Languages\nunknown\n\n# Lyric\n[Verse 1]\nit rains<|endoftext|><|endoftext|>"), a.lyrics);
     const auto b = music_texts_of("a loud [live] band", 10);
     t.assert_true("a bracket inside a line begins no lyrics", b.about.find("a loud [live] band") != std::string::npos && b.lyrics.find("[Instrumental]") != std::string::npos);
+    const auto c = music_texts_of("slow jazz [Verse 1] it rains / all day [Chorus] oh", 10);
+    t.assert_true("lyrics on one line", c.about.find("# Caption\nslow jazz\n") != std::string::npos && c.lyrics.find("\n[Verse 1]\nit rains\nall day [Chorus]\noh<") != std::string::npos);
     t.assert_true("nothing at all", music_texts_of("", 10).lyrics.find("[Instrumental]") != std::string::npos && music_texts_of("\n  \n", 10).lyrics.find("[Instrumental]") != std::string::npos);
     const int n = mtmd_graph_ace::window + 3;
     const auto mask = mtmd_graph_ace::near_rows(n);

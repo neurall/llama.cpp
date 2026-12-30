@@ -1,6 +1,8 @@
 // the list of models of a chat (tools/server/server-models-list-fork.h): short names and what a word means, no model needed
 #include "ca-certs-fork.h"
 #include "server-models-list-fork.h"
+#include "ggml.h"
+#include "gguf.h"
 #undef NDEBUG
 #include <algorithm>
 #include <fstream>
@@ -82,6 +84,28 @@ int main() {
             assert(m.type == "Larger pictures and clips" && m.missing.empty() && m.path == d + "/up/net" + scale + ".safetensors," + d + "/up/a-decoder" + scale + ".safetensors");
         }
         std::filesystem::remove_all(d + "/up");
+    }
+    {   // music: its network with its sound decoder and its own text model, not the larger language model beside them
+        const auto write = [&](const std::string & name, const char * arch, uint32_t width, const char * tensor) {
+            gguf_context * g = gguf_init_empty();
+            gguf_set_val_str(g, "general.architecture", arch);
+            if (width) { gguf_set_val_u32(g, "qwen3.embedding_length", width); gguf_set_val_str(g, "tokenizer.ggml.model", "gpt2"); }
+            ggml_context * ctx = ggml_init({ 4096, nullptr, false });
+            ggml_tensor * x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 2, 2, 2);
+            ggml_set_name(x, tensor);
+            gguf_add_tensor(g, x);
+            assert(gguf_write_to_file(g, (d + "/music/" + name).c_str(), false));
+            gguf_free(g);
+            ggml_free(ctx);
+        };
+        std::filesystem::create_directories(d + "/music");
+        write("net.gguf", "acestep-dit", 0, "decoder.proj_in.1.weight"); write("sound.gguf", "acestep-vae", 0, "decoder.conv1.weight_v");
+        write("a-language-model.gguf", "qwen3", 2560, "token_embd.weight");
+        const auto music = [&] { for (const auto & m : models_find({ d + "/music" })) { if (m.type == "Music") { return m; } } return listed_model {}; };
+        assert(music().missing == "its text encoder");
+        write("text.gguf", "qwen3", 1024, "token_embd.weight");
+        assert(music().missing.empty() && music().path.find("sound.gguf") != std::string::npos && music().path.find("text.gguf") != std::string::npos && music().path.find("language") == std::string::npos);
+        std::filesystem::remove_all(d + "/music");
     }
     const auto k = models_ini_read(d);
     assert(k.size() == 2 && k[0].acronym == "muse" && !k[0].lora && k[0].files.size() == 2 && k[0].urls[1] == "https://h/1/v.safetensors" && k[1].lora && k[1].files[0] == d + "/p.safetensors");
