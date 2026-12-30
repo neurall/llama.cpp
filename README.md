@@ -6,7 +6,7 @@
 
 [Download](https://github.com/neurall/llama.cpp/releases/latest) · [Start](#start) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
 
-![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp](fork/docs/img/sparky-times-faster.svg)
+![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp](fork/docs/img/sparky-times-faster-server.svg)
 
 ## Text models against stock llama.cpp
 
@@ -158,17 +158,23 @@ Muse Glimmer 30B on an RTX 4060 laptop with 8 GB reads a prompt of about 13,000 
 
 ## Pictures and clips against stable-diffusion.cpp
 
-Same model files, steps and seed, on RTX 3090 cards. Seconds from the prompt to the finished picture or clip, without the program's start, against stable-diffusion.cpp build 1352.
+Server against server, the model loaded in both before the first request: seconds from sending the request to the finished picture or clip, the third request of three with different prompts. Same model files, size, steps and seed, on RTX 3090 cards. Each two-GPU gain compares with stable-diffusion.cpp on one GPU. Rows marked *next* were measured on the build of the next release: b20502 is slower there.
 
-| model | size, steps | stable-diffusion.cpp, one GPU | Sparky, one GPU | Sparky, two GPUs | Sparky build |
-|---|---|---|---|---|---|
-| FLUX.2 klein 4B | 1024x1024, 4 | 4.9 s | **2.4 s** (**2.0x**) | **1.7 s** (**2.9x**) | b20361 |
-| Stable Diffusion 1.5 | 512x512, 20 | 3.3 s | **1.7 s** (**1.9x**) | – | b20366 |
-| Stable Diffusion 2.1 | 768x768, 20 | 5.1 s | **3.1 s** (**1.6x**) | – | b20366 |
-| FLUX.3 klein | 1024x1024, 16 | 13.0 s | **8.4 s** (**1.5x**) | – | b20374 |
-| Stable Diffusion XL | 1024x1024, 20 | 10.8 s | **7.2 s** (**1.5x**) | – | b20366 |
-| Wan 2.2 14B, picture to clip | 832x480, 33 frames, 4 | 49.0 s | **34.7 s** (**1.4x**) | **18.6 s** (**2.6x**) | b20361 |
-| Krea 2 Turbo | 1024x1024, 8 | 15.4 s | **11.3 s** (**1.4x**) | **5.9 s** (**2.6x**) | b20361 |
+| model | size, steps | stable-diffusion.cpp server, one GPU | Sparky server, one GPU | Sparky server, two GPUs | Sparky build | stable-diffusion.cpp build |
+|---|---|---|---|---|---|---|
+| Wan 2.2 14B, text to clip | 832x480, 33 frames, 4 with guidance | 72.8 s | **59.8 s** (**1.2x**) | **30.4 s** (**2.4x**) | next | 1352 |
+| Krea 2 Turbo | 1024x1024, 8 | 12.6 s | **11.9 s** (**1.1x**) | **6.27 s** (**2.0x**) | b20502 | 1352 |
+| Stable Diffusion XL | 1024x1024, 20 | 8.80 s | **7.38 s** (**1.2x**) | **4.42 s** (**2.0x**) | b20502 | 1352 |
+| Stable Diffusion 2.1 | 768x768, 20 | 3.82 s | **3.08 s** (**1.2x**) | **1.93 s** (**2.0x**) | b20502 | 1352 |
+| Stable Diffusion 1.5 | 512x512, 20 | 2.00 s | **1.74 s** (**1.1x**) | **1.03 s** (**1.9x**) | b20502 | 1352 |
+| FLUX.3 klein | 1024x1024, 16 | 10.4 s | **8.43 s** (**1.2x**) | **5.63 s** (**1.9x**) | b20502 | 1352 |
+| FLUX.2 klein 4B | 1024x1024, 4 | 2.84 s | **2.45 s** (**1.2x**) | **1.70 s** (**1.7x**) | b20502 | 1352 |
+| LTX 2.5, with sound * | 768x512, 33 frames, 8 | 13.5 s | **10.8 s** (**1.3x**) | **8.22 s** (**1.6x**) | next | 1352 |
+| MiniMax H3, with sound | 864x480, 56 frames, 6 | 29.9 s | **27.9 s** (**1.1x**) | **19.2 s** (**1.6x**) | next | 1352 |
+| LTX 2.3, with sound * | 768x512, 33 frames, 8 | 12.6 s | **11.0 s** (**1.1x**) | **8.64 s** (**1.5x**) | next | 1352 |
+| Wan 2.2 14B, picture to clip | 832x480, 33 frames, 4 | measuring again | measuring again | measuring again | | |
+
+\* The sound of LTX clips comes with the next release; b20502 makes them without it.
 
 Wan 2.2 14B also runs with [2 GB of graphics memory](fork/docs/perf-history.md#wan-22-14b-on-small-cards). [All picture, clip and speech models we tested](fork/docs/perf-history.md#every-picture-clip-and-speech-model-we-tested).
 

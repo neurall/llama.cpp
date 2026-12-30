@@ -441,7 +441,30 @@ Models without experts, with their draft model and copying. Two RTX 3090 (350 W 
 
 Muse Glimmer 30B on an RTX 4060 laptop (8 GB), a prompt of about 13,000 tokens: 269 → **447 i/s (1.65x)** against stock.
 
+### Pictures and clips, server against server
+
+Server against server, the model loaded in both before the first request: seconds from sending the request to the finished picture or clip, the third request of three with different prompts. Same model files, size, steps and seed, on RTX 3090 cards. Each two-GPU gain compares with stable-diffusion.cpp on one GPU. Rows marked *next* were measured on the build of the next release: b20502 is slower there.
+
+| model | size, steps | stable-diffusion.cpp server, one GPU | Sparky server, one GPU | Sparky server, two GPUs | Sparky build | stable-diffusion.cpp build |
+|---|---|---|---|---|---|---|
+| Wan 2.2 14B, text to clip | 832x480, 33 frames, 4 with guidance | 72.8 s | **59.8 s** (**1.2x**) | **30.4 s** (**2.4x**) | next | 1352 |
+| Krea 2 Turbo | 1024x1024, 8 | 12.6 s | **11.9 s** (**1.1x**) | **6.27 s** (**2.0x**) | b20502 | 1352 |
+| Stable Diffusion XL | 1024x1024, 20 | 8.80 s | **7.38 s** (**1.2x**) | **4.42 s** (**2.0x**) | b20502 | 1352 |
+| Stable Diffusion 2.1 | 768x768, 20 | 3.82 s | **3.08 s** (**1.2x**) | **1.93 s** (**2.0x**) | b20502 | 1352 |
+| Stable Diffusion 1.5 | 512x512, 20 | 2.00 s | **1.74 s** (**1.1x**) | **1.03 s** (**1.9x**) | b20502 | 1352 |
+| FLUX.3 klein | 1024x1024, 16 | 10.4 s | **8.43 s** (**1.2x**) | **5.63 s** (**1.9x**) | b20502 | 1352 |
+| FLUX.2 klein 4B | 1024x1024, 4 | 2.84 s | **2.45 s** (**1.2x**) | **1.70 s** (**1.7x**) | b20502 | 1352 |
+| LTX 2.5, with sound * | 768x512, 33 frames, 8 | 13.5 s | **10.8 s** (**1.3x**) | **8.22 s** (**1.6x**) | next | 1352 |
+| MiniMax H3, with sound | 864x480, 56 frames, 6 | 29.9 s | **27.9 s** (**1.1x**) | **19.2 s** (**1.6x**) | next | 1352 |
+| LTX 2.3, with sound * | 768x512, 33 frames, 8 | 12.6 s | **11.0 s** (**1.1x**) | **8.64 s** (**1.5x**) | next | 1352 |
+
+\* The sound of LTX clips comes with the next release; b20502 makes them without it.
+
+LTX clips without sound in Sparky, with sound in stable-diffusion.cpp, same size and steps: LTX 2.3 12.5 s, Sparky 8.42 s with one GPU and 6.25 s with two; LTX 2.5 13.4 s, Sparky 8.38 s and 6.19 s.
+
 ### Pictures and clips: gains against stable-diffusion.cpp
+
+These are single commands: stable-diffusion.cpp's times below include loading its weights, which it does inside each request, ours do not. For a server that keeps the model loaded, see the table above.
 
 Same model files, steps and seed. One RTX 3090 at 280 W against stable-diffusion.cpp **build 1352**, and ours on two. Seconds from the prompt to the finished picture or clip, without the program's start.
 
