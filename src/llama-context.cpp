@@ -1,4 +1,5 @@
 #include "llama-liveopt-fork.h"
+#include "llama-atthook-fork.h"
 #include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #include "../ggml/src/ggml-sim-fork.h"
 #include "llama-poolalloc-fork.h"
@@ -138,6 +139,32 @@ static void pass_att_set(const llama_model & model, ggml_type type_k) {
     }
     llama_moe_cache_pass_att_fork(k.data(), (int) k.size());
     llama_planmod_att_fork(kl.data(), (int) kl.size());
+}
+// The attention types of the target's prompt graph as built (llama-atthook-fork.h), said once and again when they change. Window: the layers' own caches say it
+static std::vector<att_seen> g_att_seen;
+static void att_graph_note(const llama_model & model, ggml_cgraph * g, int64_t n_tokens, int64_t context) {
+    static const char * const name[] = { "full", "window", "selection", "with another visit's cache", "scoring" };
+    const auto & hp = model.hparams;
+    g_att_seen = att_read_graph(g, n_tokens, context, [&](int il) { return il >= 0 && il < (int) hp.n_layer_all && hp.is_swa(il); });
+    std::string t;
+    for (const auto & a : g_att_seen) {
+        t += format("%s%d %s", t.empty() ? "" : " | ", a.node.n, name[a.node.type]);
+        if (a.node.type == ATT_SELECT) { t += format(", flat from %lld cells", (long long) a.node.flat); }
+        if (a.node.type == ATT_WINDOW) { t += a.node.block < n_tokens ? std::string(", in blocks") : std::string(", whole passes"); }
+    }
+    int64_t llama_dsplit_att_block_layer_fork(const llama_model & model, int il);   // llama-dsplit-fork.cpp (no header edit)
+    int64_t block = 0;
+    for (int il = 0; il < (int) hp.n_layer() && block == 0; ++il) { if (hp.is_swa(il)) { block = llama_dsplit_att_block_layer_fork(model, il); } }
+    static std::string warned;   // the last deviation said: the same types again only when they differ
+    std::string dev;
+    for (const auto & a : g_att_seen) {
+        const std::string d = att_deviation(att_card(), a, context - n_tokens, n_tokens, hp.n_swa, block);
+        if (!d.empty()) { dev += format("%s%s", dev.empty() ? "" : ",", name[a.node.type]); if (warned.find(name[a.node.type]) == std::string::npos) {
+            LLAMA_LOG_WARN("attention differs from the calculation: %d %s calls, tokens [%lld, %lld): %s\n", a.node.n, name[a.node.type], (long long) (context - n_tokens), (long long) context, d.c_str()); } }
+    }
+    if (!dev.empty()) { warned = dev; }
+    static std::string said;
+    if (t != said) { said = t; LLAMA_LOG_WARN("attention calls of a prompt pass, from the graph: %s\n", t.empty() ? "none" : t.c_str()); }
 }
 extern "C" {   // the joint device (ggml-backend-meta.cpp, no header edit)
     bool           ggml_backend_is_meta(ggml_backend_t backend);
@@ -7422,6 +7449,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
             LLAMA_LOG_ERROR("process_ubatch: failed to build graph: %s\n", err.what());
         }
         if (g && cparams.moe_cache) { llama_moe_cache_bell_expand_fork(g); }   // --moe bell=1: the bells' host chains go behind everything else
+        if (g && ubatch.n_tokens > 1 && cparams.ctx_other == nullptr) { att_graph_note(model, g, ubatch.n_tokens, (ubatch.pos ? (int64_t) ubatch.pos[0] : 0) + ubatch.n_tokens); }
         return g;
     };
     // fork: a pass on the matrices' parts (llama-matrix-split-fork.h). The scheduler neither places nor runs it: the graph is cut over the cards, each card runs

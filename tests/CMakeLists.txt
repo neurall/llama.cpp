@@ -298,6 +298,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-planner-replay-fork.cpp)   # the planner's replay gate (built-in GLM 12k medians; fork/planner_events.py for the logs)
     llama_build_and_test(test-planner-ppdi-fork.cpp)     # the planner replay on the live decision code: PPDI records of every known model (tools/planner_fixtures.py)
     llama_build_and_test(test-estimate-fork.cpp)         # the planner's strategy estimators, each alone (src/llama-estimate-fork.h)
+    llama_build_and_test(test-attention-fork.cpp)        # attention cost per type against recorded passes, types and faults read from a graph
     llama_build_and_test(test-pp-decide-fork.cpp)        # the prompt planner's real decision (pp_decide) over synthetic machines: picks and crossovers against the estimators
     llama_build_and_test(test-crossover-fork.cpp)        # the planner's crossover picks in closed loop on measured times (fork/docs/planner-crossovers.md X2-X5), no GPU
     if (NOT GGML_BACKEND_DL)   # it calls the CPU backend's ggml_graph_plan/compute directly: no such symbols to link when the CPU backends load at run time (release recipe)
