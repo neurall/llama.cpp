@@ -349,11 +349,11 @@ static inline void ppx_run_miss(const std::vector<ppx_run> & runs, uint32_t n, c
         if (cap[i] == 0 || est[i] <= 0.0) { continue; }
         // of the counts that ran the nearest speaks for this one (as near: the one with more parts), of its runs the last: what an estimate leaves out of a part shows once more with
         // every part. Ergo, 4096 tokens: 6 parts ran at x2.03 of their estimate, 7 took the x1.02 of 1 part, the last to run, and 25.6 s
-        int near = -1;
+        int nearest = -1;
         const auto nearer = [&](int j) {
-            const int d = std::abs(chunks[j] - chunks[i]), d0 = near < 0 ? d : std::abs(chunks[near] - chunks[i]);
-            if (d > d0 || (near >= 0 && d == d0 && chunks[j] < chunks[near])) { return false; }
-            near = j;
+            const int d = std::abs(chunks[j] - chunks[i]), d0 = nearest < 0 ? d : std::abs(chunks[nearest] - chunks[i]);
+            if (d > d0 || (nearest >= 0 && d == d0 && chunks[j] < chunks[nearest])) { return false; }
+            nearest = j;
             return true;
         };
         for (const auto & r : runs) {
@@ -361,7 +361,7 @@ static inline void ppx_run_miss(const std::vector<ppx_run> & runs, uint32_t n, c
                 if (own(j, r) && r.passes == (n + cap[i] - 1) / cap[i] && nearer(j)) { miss[i] = r.us * (double) n / (double) r.n / est[j]; }
             }
         }
-        if (c == nullptr || near >= 0) { continue; }
+        if (c == nullptr || nearest >= 0) { continue; }
         for (const auto & r : runs) {
             if (r.n == 0 || r.passes != (n + cap[i] - 1) / cap[i] || r.n > 2 * n || n > 2 * r.n) { continue; }
             for (int j = 0; j < n_cand; ++j) {
