@@ -98,6 +98,9 @@ static inline void pp_sums_add(pp_sums & s, double n, double S, double Sm, bool 
 // The predictions' k arms rank the experts a pass will ask for and upload those ahead of it. Where the fastest card holds every expert there is nothing to upload, and
 // the ranking and its ids read back are all they add (Qwen3.6 one card, every expert on it: k x1 and k x2 trials on the second request's calls).
 static inline bool pp_k_arms_apply(const pp_sums & s) { return s.n_off > 0; }
+// A prediction shortens the upload and nothing else: with its calculated upload no shorter than the whole layers' it cannot win, and is no trial. A long call touches every
+// expert (Hy 4.1, 9216 tokens: 1.99 of 2.00 s, x 1.3 for the late fixes): the trials took 1.2 times the stream. Of 32 such passes in the stored logs 31 lost, one won by 4%.
+static inline bool pp_k_arm_pays(double up_k, double up_stream) { return up_k < up_stream; }
 // Layers on two or more cards (`layers_on_cards`), each card holding every expert of its own layers: the stream, the mix and the predictions copy the other cards'
 // layers to the fastest card for nothing, the dense split copies them to its helpers. Layer parallel computes each layer where it sits, as the plain layer split does
 // (Qwen3.6 -ts 1,1, every expert in VRAM: the stream and the mix copied CUDA1's layers to CUDA0, 3888 MiB a request, 4602 against 6132 prompt i/s off).

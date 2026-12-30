@@ -1100,6 +1100,8 @@ int main() {
         if (pp_k_arms_apply(all_on))     { printf("FAIL k arms: every expert on the fastest card, nothing to predict\n"); g_fail++; }
         if (!pp_k_arms_apply(one_off))   { printf("FAIL k arms: an expert off the card is a prediction's to upload\n"); g_fail++; }
         if (!pp_k_arms_apply(no_rate))   { printf("FAIL k arms: an unknown link rate does not hide an expert off the card\n"); g_fail++; }
+        if (pp_k_arm_pays(1.3 * 1.99e6, 2.00e6))    { printf("FAIL k arms: a call that touches every expert (Hy 4.1, 9216 tokens) has no upload to save\n"); g_fail++; }
+        if (!pp_k_arm_pays(1.3 * 0.148e6, 2.41e6))  { printf("FAIL k arms: a few tokens' experts (Hy 4.1, 2 tokens) are far fewer than whole layers\n"); g_fail++; }
         if (!pp_k_arms_apply(slow_card)) { printf("FAIL k arms: an expert on the slower card counts as off the fastest\n"); g_fail++; }
         // layers on two cards, each holding every expert of its own layers (Qwen3.6 -ts 1,1): the stream and the mix copied CUDA1's layers to CUDA0,
         // 3888 MiB a request, 4602 against 6132 prompt i/s off; each layer where it sits is the plain layer split

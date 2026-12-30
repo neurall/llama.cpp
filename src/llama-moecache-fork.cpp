@@ -26400,6 +26400,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     // long prompt where every expert is touched, a fraction at a short one. x PP_K_LATE: what the forced sweep shows it pays beyond that (late fixes, the ranking nodes).
     // Was the stream's upload x (1 - 2^i x picks / experts), upside down: k x32 cost nothing, the planner tried it first (rows: 57 k x32 picks against 5 k x1).
     for (int i = 0; k_auto && pp_k_arms_apply(sums) && i < PP_KN && (double) mc->n_expert_used * (double) (1 << i) < (double) n_expert; ++i) {
+        if (!pp_k_arm_pays(pp_up_of(pm, PP_K + i, drop_us, PP_K_LATE), pp_up_of(pm, PP_RING, drop_us, PP_K_LATE))) { break; }   // a higher k uploads no less
         cand(PP_K + i, pp_up_of(pm, PP_K + i, drop_us, PP_K_LATE));
     }
     const char * pick_why = "";   // the learned planner's reason (pp_pick)
