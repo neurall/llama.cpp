@@ -705,7 +705,7 @@ static void test_ratio_search() {
     for (int it = 0; it < 300; ++it) {
         const double c0 = 100.0 + rng() % 400, c1 = 100.0 + rng() % 400, a0 = rng() % 50000, a1 = rng() % 50000;
         dsb_ratio_search q;
-        q.T = 1024; q.T_max = 16384;
+        q.T = 1024; q.T_max = 16384; q.grain = 128;
         std::vector<double> s = { 0.5, 0.5 };
         for (bool more = true; more; ) {
             const auto n = dsb_counts(q.T, s, 1, 1);
@@ -723,6 +723,18 @@ static void test_ratio_search() {
         ok &= t(13696.0 * y[0]) <= t(n0) * 1.02;
     }
     ok &= loss < 0.1 * even;
+    {   // MiMo V2.6 at 280 + 100 W, two starts of one build: the cuts asked for, 4096 and 16384 tokens at the end before
+        for (const std::vector<double> & ask : { std::vector<double>{ 0.195, 0.2025, 0.1755, 0.164, 0.227, 0.145 }, std::vector<double>{ 0.195, 0.1875, 0.183, 0.183 } }) {
+            dsb_ratio_search m;
+            m.T = 1024; m.T_max = 16384; m.grain = 128;
+            double ran = 0.25;
+            for (double a : ask) {
+                if (!m.step({ ran, 1.0 - ran }, { a, 1.0 - a })) { break; }
+                ran = std::round(a * (double) m.T / 128.0) * 128.0 / (double) m.T;
+            }
+            ok &= m.passes == 4 && m.T == 4096;
+        }
+    }
     dsb_ratio_search q;   // a cut that stands: two lengths, the second twice
     q.T = 1024; q.T_max = 16384;
     ok &= q.step({ 0.5, 0.5 }, { 0.5, 0.5 }) && q.T == 2048 && q.step({ 0.5, 0.5 }, { 0.5, 0.5 }) && q.T == 2048 && !q.step({ 0.5, 0.5 }, { 0.5, 0.5 }) && q.passes == 3;

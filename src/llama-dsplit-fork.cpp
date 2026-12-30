@@ -3352,6 +3352,7 @@ void llama_dsplit_pass_done_fork() {
 }
 
 void llama_dsplit_rot_set_fork(int choice);   // below
+int64_t llama_split_step_fork();              // llama-context.cpp: the step of a card's share of a pass
 void llama_moe_preheat_timed_fork(bool on);   // llama-moecache-fork.cpp
 // The cards' ratio before the first request: called before the first pass (first) and after each one; the tokens of the pass to run next, 0: done. n_max: the longest pass
 // the context takes, min_tok: the shortest range of a card
@@ -3365,7 +3366,7 @@ int64_t llama_dsplit_ratio_next_fork(bool first, int64_t n_max, int64_t min_tok,
         if (n < 2 || n_max < (int64_t) n * min_tok) { return 0; }
         g_found  = {};
         g_search = {};
-        g_search.T = (int64_t) n * min_tok; g_search.T_max = n_max;
+        g_search.T = (int64_t) n * min_tok; g_search.T_max = n_max; g_search.grain = llama_split_step_fork();
         g_searching = true;
         llama_moe_preheat_timed_fork(true);
         llama_dsplit_rot_set_fork(1);

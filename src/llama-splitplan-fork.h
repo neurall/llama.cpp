@@ -262,12 +262,15 @@ static inline std::vector<double> dsb_shares_after_pass(const std::vector<double
     return s;
 }
 // The search for the cards' ratio before the first request (found live in a few token passes, nothing stored): each pass gives the next cut and the length doubles, until a
-// cut moves no less than the one before: from there on it is noise. That length runs once more and its times stand: the first run of a length builds its graph and reads a card up to 6% slower
+// cut moves no less than the one before (from there on it is noise), or three lengths in a row ask for less than one step of the cut (two: the first is so short that a step is an eighth of it). On the noise alone MiMo
+// V2.6 stopped at 4096, 8192 or 16384 tokens from start to start, 84 to 121 s until the server was ready. That length runs once more and its times stand: the first run of a length builds its graph and reads a card up to 6% slower
 struct dsb_ratio_search {
     int64_t T = 0, T_max = 0;
     int     passes = 0;
     double  moved = -1.0;
     bool    last = false;
+    int64_t grain = 0;     // the step a card's tokens are cut in, 0: not known
+    int     held = 0;      // the lengths in a row whose cut stood
     // the tokens of the pass that ran. Fewer than asked for (the pools took the length in several passes): no longer pass fits, so this one's times stand
     void ran(int64_t n) { if (n > 0 && n < T) { T = T_max = n; last = true; } }
     // the pass of T tokens ran with the shares s and asks for next. false: the search is done
@@ -278,7 +281,8 @@ struct dsb_ratio_search {
         for (size_t i = 0; i < s.size() && i < next.size(); ++i) { d = std::max(d, std::fabs(next[i] - s[i])); }
         const bool noise = moved >= 0.0 && d >= moved;
         moved = d;
-        if (noise || T * 2 > T_max) { last = true; return true; }
+        held = d * (double) T < (double) grain ? held + 1 : 0;
+        if (noise || held >= 3 || T * 2 > T_max) { last = true; return true; }
         T *= 2;
         return true;
     }
