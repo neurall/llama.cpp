@@ -366,7 +366,8 @@ inline std::vector<std::pair<std::string, std::string>> chat_commands_in(const s
         // a model forgets the first separator at times: "sd-v1 .. a red fox" (Qwen3.6). A line that begins with the name of a model is meant
         if (const size_t at = line.find_first_not_of(" \t"), end = line.find_first_of(" \t", at); end != std::string::npos) {
             const size_t next = line.find_first_not_of(" \t", end);
-            if (next != std::string::npos && line.compare(next, sep.size(), sep) == 0 && named(line.substr(at, end - at)) != 0) { line.insert(at, sep + " "); }
+            const bool settings = next != std::string::npos && line[next] == '-' && line.find(" " + sep + " ", next) != std::string::npos; // "ace --seconds 20 .. a song"
+            if (next != std::string::npos && (settings || line.compare(next, sep.size(), sep) == 0) && named(line.substr(at, end - at)) != 0) { line.insert(at, sep + " "); }
         }
         const auto begins = [&](size_t i) { // a command stands here, not in backticks
             std::string text = line.substr(i), command;

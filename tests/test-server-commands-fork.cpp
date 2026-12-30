@@ -256,6 +256,7 @@ int main() {
         // the first separator forgotten: a line that begins with the name of a model
         assert(in("sdxl .. a red fox\nolmo .. What is in it?") == "[.. sdxl .. a red fox][.. olmo .. What is in it?]");
         assert(in("well .. ok\nI like sdxl .. a lot\nsdxl\nsdxl draws .. well\n`sdxl .. a fox`").empty());
+        assert(in("sdxl --steps 20 -W 512 .. a red fox") == "[.. sdxl --steps 20 -W 512 .. a red fox]" && in("sdxl --steps 20 is slow").empty() && in("cats --steps 20 .. dogs").empty());
         assert(chat_without_commands("sdxl .. a red fox\ncats .. dogs", chat_commands_in("sdxl .. a red fox", "..", known)) == "\ncats .. dogs");
         const std::string acted = "Look:\n.. sdxl .. a fox\n\n`.. sdxl .. a fox`\n\npicture-1-a.png";
         assert(chat_without_commands(acted, chat_commands_in(acted, "..", known)) == "Look:\n\n\n\n\npicture-1-a.png");

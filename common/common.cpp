@@ -4050,6 +4050,10 @@ common_gguf_info common_get_gguf_info(const std::string & fname) {
         /* .ctx      = */ nullptr,
     };
 
+    if (std::error_code ec; fname.find(',') != std::string::npos && !std::filesystem::exists(std::filesystem::u8path(fname), ec)) {
+        return info; // the files of a picture model, one behind the other
+    }
+
     gguf_context_ptr gguf_ctx(gguf_init_from_file_long_names(fname.c_str(), gguf_params)); // the server asks about picture models too
     if (!gguf_ctx) {
         return info; // missing or unreadable file

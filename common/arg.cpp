@@ -518,7 +518,7 @@ void common_models_split_fork(common_params & params) {
         if (!std::filesystem::exists(std::filesystem::u8path(path), ec)) {
             throw std::invalid_argument("no such file: " + path + " (of -m " + list + ")");
         }
-        gguf_context_ptr g(gguf_init_from_file(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
+        gguf_context_ptr g(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
         if (!g) { return; }   // no GGUF: a picture model's VAE
         const int64_t arch = gguf_find_key(g.get(), "general.architecture");
         const bool    clip = arch >= 0 && std::string(gguf_get_val_str(g.get(), arch)) == "clip";
