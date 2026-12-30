@@ -427,7 +427,8 @@ static void test_nc_plan() {
         const auto o = dsxn_plan(in);
         const auto fx = dsxn_expert_shares(in);
         const double tx = dsxn_split_x_us(in, o.s, fx);
-        report("equal cards, experts held on both: even shares, the pass faster than the dense split alone", std::fabs(fx[0] - 0.5) < 1e-9 && tx < 0.9 * o.t_split,
+        report("equal cards, experts held on both: even shares, the pass faster than the dense split alone", std::fabs(fx[0] - 0.5) < 1e-9 && tx < 0.9 * o.t_split && dsxn_split_best_us(in, o) == tx,   // the pass planner's price is the split as it runs
+              
                fmt("fx %.2f, %.0f vs %.0f", fx[0], tx, o.t_split));
     }
     {   // the helper holds none of the experts and its link is slow: its share is small and the experts on it gain nothing worth a mode
@@ -437,7 +438,7 @@ static void test_nc_plan() {
         const auto o = dsxn_plan(in);
         const auto fx = dsxn_expert_shares(in);
         const double tx = dsxn_split_x_us(in, o.s, fx);
-        report("helper on a slow link without the experts: small share, no real gain", fx[0] < 0.2 && tx > 0.95 * o.t_split, fmt("fx %.2f, %.0f vs %.0f", fx[0], tx, o.t_split));
+        report("helper on a slow link without the experts: small share, no real gain", fx[0] < 0.2 && tx > 0.95 * o.t_split && dsxn_split_best_us(in, o) == std::min(tx, o.t_split), fmt("fx %.2f, %.0f vs %.0f", fx[0], tx, o.t_split));
     }
     {   // whole layers: the helper holds the experts of half the layers, a slow link: it takes those (no uploads), not the others
         auto in = model_n(8000, 2);
@@ -682,6 +683,29 @@ static void test_arch_caps() {
     const size_t rot = model.find("\n    load_tensors_hadamard();"), cop = model.find("\n    llama_dsplit_mirror_build_fork(*this);");
     report("the rotations are loaded before the copies take them over (Bonsai 27B split: perplexity 99196 for 1.577)", rot != std::string::npos && cop != std::string::npos && rot < cop);
     const size_t G = (size_t) 1 << 30;
+    {   // GLM 5.4 on two cards, 12k prompts, the passes as they ran: context, tokens, us a token on the second and on the expert card
+        const double X[5] = { 2496, 5696, 9406, 3200, 9406 }, T[5] = { 4992, 1408, 6012, 6400, 6012 }, c1[5] = { 7489, 8351, 9707, 8409, 10104 }, c0[5] = { 1744, 2330, 2919, 1965, 3038 };
+        std::vector<dsb_cost_pt> a, b;
+        double lag = 0.0, pos = 0.0;
+        for (int i = 0; i < 5; ++i) {
+            const double best = c0[i] / (c0[i] + c1[i]);
+            if (i > 2) {
+                const double ca = dsb_cost_at(a, X[i], 0.0), cb = dsb_cost_at(b, X[i], 0.0);
+                lag = std::max(lag, std::fabs(c0[i - 1] / (c0[i - 1] + c1[i - 1]) - best)); pos = std::max(pos, std::fabs(cb / (ca + cb) - best));
+            }
+            a.push_back({ X[i], c1[i], T[i] }); b.push_back({ X[i], c0[i], T[i] });
+        }
+        report("the token share at the pass's own position: the second request's passes within 1.5 points of their best, the last pass's share misses by over 4 (GLM 5.4)", pos < 0.015 && lag > 0.04);
+        report("one pass measured: the probe's slope carries its cost along the prompt; no slope: the cost stays", std::fabs(dsb_cost_at({ { 2496, 1744, 4992 } }, 9406, 0.2) - 3126.0) < 1.0 &&
+               dsb_cost_at({ { 2496, 1744, 4992 } }, 9406, 0.0) == 1744.0 && dsb_cost_at({}, 100, 1.0) == 0.0);
+    }
+    {   // a window of 128 cells beside a full-attention layer: us a token
+        const auto us_at = [](int64_t p) { return 2.0 * (double) std::min<int64_t>(p, 128) + 0.01 * (double) p; };
+        att_sums A; A.grow(512, us_at);
+        double by_hand = 0.0; for (int64_t p = 0; p < 256; ++p) { by_hand += us_at(p); }
+        report("attention summed token by token: exact over the bend, where the price at the mean position is over 25% high", std::fabs(A.us(0, 256) - by_hand) < 1e-6 && 256.0 * us_at(128) > 1.25 * by_hand &&
+               std::fabs(A.us(0, 100) + A.us(100, 512) - A.us(0, 512)) < 1e-6 && A.us(300, 300) == 0.0);
+    }
     report("a dense model's copies of 7 in a pool of 12 GiB: with a pass of 2 yes, with one of 6 no", split_copies_fit_fork(7*G, 12*G, true, 2*G, 2) && !split_copies_fit_fork(7*G, 12*G, true, 6*G, 2));
     report("copies beside experts, no fixed share of the pool: GLM 5.4 on two 24 GB cards may split (7722 MiB, room 12660, pass 4382), Ergo's copies do not fit (10466, room 7090)",
            split_copies_fit_fork(7722, 12660, false, 4382, 2) && split_copies_fit_fork(6910, 12461, false, 4634, 2) && !split_copies_fit_fork(10466, 7090, false, 4000, 2));
@@ -763,6 +787,52 @@ static void test_ratio_search() {
     c.ran(8192);
     ok &= c.T == 4096;
     report("the ratio search ends near equal finish in a few passes", ok);
+}
+// a layer's experts in parts: what a card computes for the others leaves it once, however many parts
+static void test_part_sums_join() {
+    bool ok = true;
+    std::string why;
+    for (int cards = 1; cards <= 3; ++cards) {
+        for (int parts = 1; parts <= 8; ++parts) {
+            for (int ranges = 0; ranges < 2; ++ranges) {
+                std::vector<int> card;
+                for (int c = 0; c < cards; ++c) { card.insert(card.end(), (size_t) parts, c); }   // helpers first, the owner last
+                for (int owner = cards - 1; owner <= cards; ++owner) {   // the last card, or one that computes no expert (Ergo: a layer of the other card)
+                    const auto join = part_sums_join(card, owner, ranges != 0);
+                    int sums = 0, own = 0;
+                    for (size_t i = 0; i < card.size(); ++i) { (card[i] == owner && !ranges ? own : sums) += !join[i]; }
+                    const int want = ranges || owner == cards ? cards : cards - 1;
+                    if (sums != want || own != (owner == cards || ranges ? 0 : parts) || join.back()) { ok = false; why = fmt("%d cards, %d parts each, owner %d: %d sums cross, %d expected", cards, parts, owner, sums, want); }
+                }
+            }
+        }
+    }
+    report("a card's parts add up there: one sum of a card crosses, with 1 part or 8", ok, why);
+}
+// the shares from each layer's times: never slower than equal totals, the best of all cuts, and equal totals where every layer has the same ratio
+static void test_shares_by_layer() {
+    std::mt19937 rng(5);
+    bool ok = true;
+    for (int it = 0; it < 200; ++it) {
+        std::vector<std::vector<double>> seg(2);
+        for (int l = 0; l < 45; ++l) { for (auto & c : seg) { c.push_back(1.0 + rng() % 400); } }
+        const std::vector<double> hop = { (double) (rng() % 40), 0.0 };
+        const auto s = dsb_shares_by_layer(seg, hop);
+        double best = 1e99;
+        for (int k = 0; k <= 1000; ++k) { best = std::min(best, dsb_layers_us(seg, hop, { k / 1000.0, 1.0 - k / 1000.0 })); }
+        ok &= s.size() == 2 && std::fabs(s[0] + s[1] - 1.0) < 1e-9 && dsb_layers_us(seg, hop, s) <= best + 1e-6;
+    }
+    // full-attention layers slow on card 0, the others slow on card 1: equal totals leave a wait in both kinds
+    std::vector<std::vector<double>> two(2);
+    for (int l = 0; l < 44; ++l) { two[0].push_back(l % 4 == 3 ? 40.0 : 5.0); two[1].push_back(l % 4 == 3 ? 12.0 : 9.0); }
+    const auto e = dsb_shares_after_pass({ 605.0, 429.0 }, {}), s = dsb_shares_by_layer(two, {});
+    ok &= s.size() == 2 && dsb_layers_us(two, {}, s) < 0.95 * dsb_layers_us(two, {}, e);
+    const auto same = dsb_shares_by_layer({ { 2.0, 4.0 }, { 3.0, 6.0 } }, {});
+    ok &= same.size() == 2 && std::fabs(same[0] - 0.6) < 1e-6;
+    const auto three = dsb_shares_by_layer({ { 2.0, 4.0 }, { 2.0, 4.0 }, { 4.0, 8.0 } }, {});
+    ok &= three.size() == 3 && std::fabs(three[0] - 0.4) < 1e-6 && std::fabs(three[2] - 0.2) < 1e-6;
+    ok &= dsb_shares_by_layer({ { 1.0, 2.0 }, { 1.0 } }, {}).empty() && dsb_shares_by_layer({ { 0.0 }, { 1.0 } }, {}).empty();
+    report("the shares by layer have the shortest dense time", ok);
 }
 // measured on GLM 5.3 (3203, 2317, 270 tokens) and MiMo: the split's stream over both links against the prompt chain
 static void test_shared_stream() {
@@ -1161,7 +1231,81 @@ static void test_gpu_planner() {
     }
 }
 
+// 94 GB of experts over two links of 26 GB/s, half each: 1.81 s, but 2.61 s where the RAM gives 36 GB/s in all; a RAM of 140 GB/s changes nothing
+static bool test_ram_shared() {
+    dsxn_in in;
+    in.T = 512; in.L = 1; in.w = { 1.0 }; in.xf = { 1.0 }; in.E = { 94e9 }; in.kv_b = { 0.0 }; in.att_w = { 0.0 }; in.lcard = { 0 }; in.lB = { 26.0 };
+    in.w_sum = 1.0; in.c_base = 1.0; in.rel = { 1.0, 1.0 }; in.B = { 26.0, 26.0 }; in.held = { { 0.0 }, { 0.0 } }; in.x = 1;
+    const auto t = [&](double ram) { in.ram = ram; return dsxn_layer_x_us(in, 0, { 0.5, 0.5 }, { 1.0, 1.0 }, { 0.5, 0.5 }) / 1e6; };
+    const bool ok = std::fabs(t(0.0) - 1.808) < 0.01 && std::fabs(t(140.0) - 1.808) < 0.01 && std::fabs(t(36.0) - 2.611) < 0.01;
+    printf("the cards' uploads share the RAM: %s\n", ok ? "OK" : "FAIL");
+    return ok;
+}
+
+// what each card does by the calculation (the PASSPARTS line of a pass that ran): whatever the shares, the parts of equal cards add up to the whole pass's compute and uploads, a pass that
+// is not cut is all on the card that holds the layers, and a card twice as fast needs half the time for the same share
+static bool test_pass_parts_add_up() {
+    printf("Testing the parts of a pass per card:\n");
+    bool ok = true; std::string why;
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> u(0.05, 1.0);
+    for (int it = 0; it < 200; ++it) {
+        const int n = 2 + it % 4;
+        dsxn_in in = model_n(4096, n);
+        in.att_tok = 30.0 * u(rng);   // c0 stays unknown: every token at the pass's average, so the attention adds up too
+        std::vector<double> s(n), fx(n); double a = 0.0, b = 0.0;
+        for (int i = 0; i < n; ++i) { s[i] = u(rng); fx[i] = u(rng); a += s[i]; b += fx[i]; }
+        for (int i = 0; i < n; ++i) { s[i] /= a; fx[i] /= b; }
+        double dense = 0.0, experts = 0.0, up = 0.0;
+        for (int il = 0; il < in.L; ++il) {
+            const double c = in.c_base * (double) in.T * in.w[il] / in.w_sum;
+            dense += c * (1.0 - in.xf[il]) + in.att_tok * in.att_w[il] * (double) in.T; experts += c * in.xf[il]; up += in.E[il] / (24.0 * 1e3);
+        }
+        auto sum = [&](const std::vector<dsxn_part> & c, const char * what) {
+            dsxn_part t;
+            for (const auto & q : c) { t.dense += q.dense; t.experts += q.experts; t.up += q.up; }
+            const bool good = std::fabs(t.dense / dense - 1.0) < 1e-9 && std::fabs(t.experts / experts - 1.0) < 1e-9 && std::fabs(t.up / up - 1.0) < 1e-9;
+            if (!good) { ok = false; if (why.empty()) { why = fmt("%s, %d cards: dense %.0f of %.0f us", what, n, t.dense, dense); } }
+        };
+        const auto cut = dsxn_parts(in, s, fx), whole = dsxn_parts(in, {}, {});
+        sum(cut, "cut"); sum(whole, "whole");
+        // the dense split alone: every layer's experts on one card, the expert card or the one that holds them
+        const auto alone = dsxn_parts(in, s, {});
+        sum(alone, "dense split alone");
+        if (alone[n - 1].fx != 1.0) { ok = false; why = "dense split alone: experts beside the expert card"; }
+        dsxn_in h = in;
+        for (int il = 0; il < h.L; ++il) { h.home.push_back(il % n); }
+        const auto at_home = dsxn_parts(h, s, {});
+        sum(at_home, "dense split alone, experts at home");
+        if (!(at_home[0].fx > 0.0) || at_home[n - 1].fx > 0.99) { ok = false; why = "experts at home: all on the expert card"; }
+        // the time of a cut with given shares is the plan's own where the shares are the plan's
+        const auto o = dsxn_plan(in);
+        if (std::fabs(dsxn_cut_us(in, o.s, {}) / o.t_split - 1.0) > 1e-9) { ok = false; why = fmt("dense split with the plan's shares: %.0f us, the plan %.0f", dsxn_cut_us(in, o.s, {}), o.t_split); }
+        for (int i = 0; i < n - 1; ++i) { if (whole[i].dense != 0.0 || whole[i].experts != 0.0) { ok = false; why = "whole: work on a card that holds nothing"; } }
+        in.rel[0] = 2.0;
+        const auto fast = dsxn_parts(in, s, fx);
+        if (std::fabs(2.0 * fast[0].dense / cut[0].dense - 1.0) > 1e-9 || std::fabs(2.0 * fast[0].experts / cut[0].experts - 1.0) > 1e-9 || fast[1].dense != cut[1].dense) { ok = false; why = "a card twice as fast"; }
+    }
+    report("the cards' parts add up to the pass, 200 random cuts over 2 to 5 cards", ok, why);
+    {   // a recorded pass calculates again to the same times
+        dsxn_in in = model_n(4096, 3);
+        in.att_tok = 31.25; in.c0 = 8192; in.ram = 134.9;
+        for (int il = 0; il < in.L; ++il) { in.w[il] = u(rng); in.att_w[il] = u(rng); in.kv_b[il] = 1e6 * il; in.lcard[il] = il % 3; in.home.push_back(il % 7 == 0 ? -1 : il % 3); for (auto & h : in.held) { h[il] = il % 5 ? 0.0 : u(rng); } }
+        in.w_sum = 0.0; for (double v : in.w) { in.w_sum += v; }
+        in.rel = { 0.41, 0.73, 1.0 }; in.B = { 6.5, 26.0, 13.0 };
+        const std::string l = dsxn_save(in);
+        const dsxn_in b = dsxn_load("PASSIN way=2 us=1 calc=5 card0=CUDA1,0.5 " + l);
+        const auto o = dsxn_plan(in), p = dsxn_plan(b);
+        const std::vector<double> fx = dsxn_expert_shares(in);
+        const bool same = dsxn_save(b) == l && std::fabs(p.t_one / o.t_one - 1.0) < 1e-7 && std::fabs(p.t_split / o.t_split - 1.0) < 1e-7 && std::fabs(dsxn_split_x_us(b, o.s, fx) / dsxn_split_x_us(in, o.s, fx) - 1.0) < 1e-7;
+        report("a pass's inputs written to the log and read back give the same times", same, fmt("%.0f and %.0f us", o.t_split, p.t_split)); ok &= same;
+    }
+    return ok;
+}
+
 int main(int argc, char ** argv) {
+    if (!test_ram_shared()) { return 1; }
+    if (!test_pass_parts_add_up()) { return 1; }
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
     test_plan_shape();
@@ -1178,6 +1322,8 @@ int main(int argc, char ** argv) {
     test_shared_stream();
     test_own_one_card();
     test_expert_shares_after_pass();
+    test_part_sums_join();
+    test_shares_by_layer();
     test_shares_after_pass();
     test_no_start_factor();
     test_cs_bytes_counted();

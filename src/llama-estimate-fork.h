@@ -77,7 +77,12 @@ struct pp_sums {
 // picks; r0, rl, rc the fastest link's, its layer's link's and the CPU's rate in bytes per us (0: not known, the term is left out); card its layer's card (index of its link).
 // rl prices the misses (one expert at a time), rb the layer's link in bulk (layer parallel streams a card's layers like the stream: its probed rate; the per-expert
 // average of decode's uploads is 2 against 22 GB/s on Vulkan, and layer parallel was priced at 39.6 s for an 11.07 s pass)
-static inline void pp_sums_add(pp_sums & s, double n, double S, double Sm, bool on_card, bool fastest, double p1, double r0, double rl, double rb, double rc, size_t card) {
+// runs: how often a pass runs the layer. A stream gives a repeated layer's blocks back after its first run and uploads every expert again for each later one, also what the
+// card held before (GLM 5.4: 28 of 102 runs, 7.1 s calculated for 10.2 s of uploads).
+static inline void pp_sums_add(pp_sums & s, double n, double S, double Sm, bool on_card, bool fastest, double p1, double r0, double rl, double rb, double rc, size_t card, int runs = 1) {
+    const double again = (double) (std::max(1, runs) - 1) * S;
+    if (r0 > 0.0) { s.U += again / r0; s.Um += again / r0; }
+    if (card < s.Ul.size() && rb > 0.0) { s.Ul[card] += again / rb; }
     if (card < s.Lb.size()) {
         s.Lb[card] += S;
         if (!on_card && rb > 0.0) { s.Ul[card] += S / rb; s.Ml[card] += Sm; }
@@ -89,7 +94,7 @@ static inline void pp_sums_add(pp_sums & s, double n, double S, double Sm, bool 
         s.U += S / r0; s.M += Sm;
         for (size_t i = 0; i < s.Uk.size(); ++i) {
             const double hit = 1.0 - std::exp(n * std::log1p(-std::min(1.0, p1 * (double) (1 << i))));
-            s.Uk[i] += hit * S / r0; s.Mk[i] += hit * Sm;
+            s.Uk[i] += hit * (S + again) / r0; s.Mk[i] += hit * Sm;
         }
     }
     if (r0 > 0.0 && !on_card) { s.Um += S / r0; s.Mm += Sm; }   // the mix: computed on its home card if a card holds it
@@ -206,6 +211,8 @@ static inline double estimate_eviction_cost(double copy_bytes, double free_bytes
 // call runs again at the same pass size on the others; a refusal of the last resort halves the passes of every path, as before.
 struct pp_refusal { uint64_t tc; bool path_only; uint32_t retry_pass; };
 static inline pp_refusal pp_refusal_of(bool has_fallback, uint32_t n_tokens, uint64_t cells, double share, uint32_t smaller_pass) {
+    // suspect: one step of 10 % down when the pool did not say how much is missing: the next pass can be refused again, or be far too short. The pool knows the missing bytes:
+    // calculate the pass from them.
     const uint64_t tc = (uint64_t) ((double) n_tokens * (double) std::max<uint64_t>(cells, 1) * std::min(share, 0.9));   // tokens x cells this path may ask for
     return has_fallback ? pp_refusal{ tc, true, n_tokens } : pp_refusal{ tc, false, smaller_pass };
 }
@@ -517,6 +524,8 @@ struct thread_plan {
 };
 
 struct drift_watch {
+    // suspect: 64 tokens, two windows, 10 % slower, 25 % alike were chosen: a machine with noisier tokens drifts for no reason, a quiet one notices late. The window's own
+    // spread should set them.
     int n = 64, need = 2; double slow = 1.10, comparable = 0.25;
     int wn = 0, drift = 0; double wsum = 0.0, wwork = 0.0, best = 0.0, best_work = 0.0;
     double last_m = 0.0, last_best = 0.0;   // the window and the best when it last fired (for the log line)
@@ -569,6 +578,7 @@ static inline tune_verdict tune_decide(const std::vector<std::vector<double>> & 
         const double mi = avg(s[inc]);
         bool worse = true;
         for (size_t c = 0; c < nv; ++c) {
+            // suspect: one sample each and 6 % between them end the trial: one disturbed token can do that. The spread of the tokens measured so far should decide.
             if (c != inc && !(avg(s[c]) > 1.06 * mi)) { worse = false; }
         }
         if (worse) { n_min = max_s; }   // falls into the verdict below with the incumbent
@@ -690,6 +700,7 @@ static inline uint32_t ub_climb_step(const std::map<uint32_t, double> & tps, uin
     if (skip_tps) { *skip_tps = 0.0; }
     double bt = tps.count(base) ? tps.at(base) : 0.0;
     if (bt <= 0.0) { return base; }   // the base is measured first
+    // suspect: a size has to be 5 % faster than the one before: three sizes, each 4 % faster, are never taken. It should be the measured spread.
     for (const auto & kv : tps) { if (kv.first <= ceil && kv.second > bt * 1.05) { base = kv.first; bt = kv.second; } }
     if (base * 2 <= ceil && n_tokens >= 4 * base && !tps.count(base * 2)) {
         const double pb = std::ceil((double) n_tokens / base), pn = std::ceil((double) n_tokens / (base * 2));
@@ -917,6 +928,8 @@ enum { PP_RING = 0, PP_MIX = 1, PP_CHAIN = 2, PP_DENSE = 3, PP_DEC = 4, PP_K = 5
 // A path's share of that floor: the mix and layer parallel compute on two cards, so one card's compute bounds them by half (Qwen-Next IQ4_XS 303 tokens:
 // the mix took 1250 ms against 1348 ms of one card's measured compute at that size). shortcut: two cards assumed (both paths need a slower card); with
 // three cards the bound is a third: count the cards the path runs on when a third card joins these paths.
+// suspect: a half holds for two equal cards. Beside a card at a lower power limit the floor is too low and a path is tried that cannot win. It should be the fastest card's
+// speed over the sum of the speeds.
 static inline double pp_compute_floor_of(int path, double floor_us) { return path == PP_MIX || path == PP_LP ? 0.5 * floor_us : floor_us; }
 static constexpr double PP_MIX_COLD = 4096.0;   // below it the prompt mix competes on its mean from the first request, above it only a trial (shortcut: a fixed size, the data has wins to 4.5k and losses at 12k; compute it from the cross-card traffic when 5-10k is measured)
 static constexpr double PP_MIN_BATCH = 32.0;   // GGML_OP_OFFLOAD_MIN_BATCH's default: under it a pass's experts run on the CPU, whichever path was planned

@@ -16,6 +16,7 @@
 #include <cassert>
 #include <chrono>
 #include "../src/llama-passplan-fork.h"
+#include "../src/llama-predlist-fork.h"
 #include "../src/llama-kvpad-fork.h"
 #include "../src/llama-poolalloc-fork.h"
 #include "../src/llama-kvzone-fork.h"
@@ -331,6 +332,7 @@ static void test_dense_prefetch() {
         const auto p = r.plan(r.need(1), 16);
         size_t n = 0;
         for (size_t i = 0; i < r.it.size(); i++) { n += r.ahead(p, i); }
+        report("parts: 16 for 256 experts, 20 for 384, 1 for a layer of 2: a further one saves less than a block", ppx_parts_most(256) == 16 && ppx_parts_most(384) == 20 && ppx_parts_most(128) == 11 && ppx_parts_most(2) == 1);
         report("a weight read again much later does not hold up the others", !r.ahead(p, 2) && n >= 57, fmt("%zu of 60 go ahead", n));
     }
     {
@@ -637,10 +639,34 @@ static void test_equal_passes() {
 }
 
 static void test_split_class() {
-    printf("Testing the card stamps' expert/dense class of a split (by its first node):\n");
+    printf("Testing the card stamps' expert/dense class of a split:\n");
     // Qwen3.8 IQ4_XS 12k staging=0: the stream part's reduce over all tokens (ffn_moe_cs_rel) read as dense on the expert card, 324 us/token against staged's 270
     report("a stream part's reduce (ffn_moe_cs_rel) is expert time", ggml_sched_split_moe(false, true, false, "ffn_moe_cs_rel-12"));
     report("a stream part's start (ffn_moe_cs_slots) is expert time", ggml_sched_split_moe(false, true, false, "ffn_moe_cs_slots-3"));
+    {   // whatever op stands in front of (or behind) an expert matmul, the split is expert time in a stream pass or over an expert range; without one it is dense
+        ggml_init_params ip = { 64 * ggml_tensor_overhead(), nullptr, true };
+        ggml_context * c = ggml_init(ip);
+        ggml_tensor * mm = ggml_new_tensor_1d(c, GGML_TYPE_F32, 1), * mr = ggml_new_tensor_1d(c, GGML_TYPE_F32, 1), * o = ggml_new_tensor_1d(c, GGML_TYPE_F32, 1);
+        mm->op = mr->op = GGML_OP_MUL_MAT_ID;
+        ggml_fork_mmid_set_range(mr, 0, 8);
+        int bad = 0;
+        for (int op = 1; op < GGML_OP_COUNT; op++) {
+            if (op == GGML_OP_MUL_MAT_ID) { continue; }
+            o->op = (ggml_op) op;
+            for (ggml_tensor * m : { mm, mr }) {
+                ggml_tensor * front[] = { o, o, m }, * back[] = { m, o, o };
+                for (bool cs : { false, true }) {
+                    const bool want = cs || m == mr;
+                    bad += ggml_sched_split_moe_nodes(front, 3, cs, "any") != want;
+                    bad += ggml_sched_split_moe_nodes(back,  3, cs, "any") != want;
+                }
+            }
+            ggml_tensor * none[] = { o, o };
+            bad += ggml_sched_split_moe_nodes(none, 2, true, "any");
+        }
+        ggml_free(c);
+        report("an expert matmul anywhere in a split makes it expert time, whatever op comes first", bad == 0);
+    }
     report("an expert matmul first in a stream pass is expert time", ggml_sched_split_moe(true, true, false, "ffn_moe_up-3"));
     report("an expert matmul over an expert range is expert time", ggml_sched_split_moe(true, false, true, "ffn_moe_up-3"));
     report("an expert matmul first in a cache pass without a range is dense", !ggml_sched_split_moe(true, false, false, "ffn_moe_up-3"));
@@ -1093,6 +1119,12 @@ static void test_run_miss() {
     ppx_run_add(seen, { 3178, 6, 1, 18.9e6 });
     ppx_run_add(seen, { 3178, 3, 2, 22.6e6 });
     const ppx_costs costs = { extra, 4041e3, 3887, 389, wait };
+    {   // GLM 5.4 at token 4096 on one card (100 W, upload 9.96 s a pass, a further part 230 ms at 512 tokens and 295 at 1024 for all layers): measured 512 tokens in 1, 2, 3, 4 parts
+        // 11.6, 11.3, 11.6, 11.9 s, 1024 tokens 17.4, 17.8, 18.2, 18.5 s. A further part's price does not follow the token's compute: 10 % of it would be 1.1 and 1.7 s
+        const ppx_entry e(65e3 / 512, 165e3);
+        const double u4 = ppx_stream_us(1024, 1024, 9.96e6, 17.31e6 / 1024 + 3 * e.tok_us, nullptr, 0.0, 3 * e.pass_us), u1 = ppx_stream_us(1024, 1024, 9.96e6, 17.31e6 / 1024);
+        if (std::abs(u4 - u1 - 885e3) > 2e3) { printf("test_run_miss: three further parts of 1024 tokens cost %.0f ms, measured 885\n", (u4 - u1) / 1e3); n_failed++; }
+    }
     int bo[2];
     for (int k = 0; k < 2; ++k) {
         (void) ppx_pick_chunks(2900, cap, extra, 5, 4041e3, 3887, 389, us, nullptr, wait);
@@ -1116,6 +1148,30 @@ static void test_run_miss() {
             g[k] = ppx_pick_chunks(11457, gc, ge, 4, 4043e3, 803, 80, us, nullptr, gw, miss);
         }
         if (g[0] != 0 || g[1] == 0 || miss[0] != 1.0) { printf("test_run_miss: untried pass count: picks %d %d, miss %.2f\n", g[0], g[1], miss[0]); n_failed++; }
+    }
+    {   // Ergo, 4096 tokens at cell 4096, two cards: a layer in 1 to 6 parts took 12.1, 14.0, 15.7, 18.1, 20.8, 23.6 s, 1 part the last to run; 7 parts were tried next and took 25.6
+        const int N = 8;
+        const uint32_t ec[N] = { 8032, 10304, 10368, 10016, 9696, 9408, 9120, 8832 };
+        const int ek[N] = { 1, 2, 3, 4, 5, 6, 7, 8 }, ee[N] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+        const double ew[N] = { 0.08 }, took[6] = { 12.1e6, 14.0e6, 15.7e6, 18.1e6, 20.8e6, 23.6e6 };
+        double eu[N], em[N];
+        std::vector<ppx_run> er;
+        const ppx_entry none(0.0, 0.0, false);   // the start timed no further part
+        const auto next = [&](const ppx_entry & e) {
+            const ppx_costs ec_costs = { ee, 11.625e6, 519, e, ew };
+            (void) ppx_pick_chunks(4096, ec, ee, N, 11.625e6, 519, e, eu, nullptr, ew);
+            ppx_run_miss(er, 4096, ec, ek, eu, N, em, &ec_costs, true);
+            return ppx_pick_chunks(4096, ec, ee, N, 11.625e6, 519, e, eu, nullptr, ew, em);
+        };
+        const int first = next(none);
+        for (int i = 5; i >= 0; --i) { ppx_run_add(er, { 4096, ek[i], 1, took[i] }); }
+        const int after = next(none), seven = next(ppx_entry(0.0));   // the second: a price of nothing, the times of the counts that ran must do
+        if (first != 0 || after != 0) { printf("test_run_miss: a further part without a price: %d and %d parts picked, 1 is right\n", first + 1, after + 1); n_failed++; }
+        if (seven != 0 || em[6] < 1.9) { printf("test_run_miss: 7 parts, never run, beside 6 at x2.03 of their estimate: priced x%.2f, %d parts picked\n", em[6], seven + 1); n_failed++; }
+        // where one part cannot hold the call, the parts that make the passes fewer are still taken without a price (Kimi K3.1: a layer of 5.5 GiB, pools of 6.3 GiB)
+        const uint32_t kc[4] = { 64, 1024, 4416, 4544 };
+        const int kk = ppx_pick_chunks(4096, kc, ee, 4, 20.5e6, 3000, none);
+        if (kk != 2) { printf("test_run_miss: a layer that only fits in parts: candidate %d picked, 2 is right\n", kk); n_failed++; }
     }
     ppx_run_miss(runs, 6000, cap, chunks, us, 5, miss);   // another size: the estimates alone
     if (b2 != 1 || b3 != 3 || !other || b4 != 1 || runs.size() != 2 || miss[1] != 1.0) {
@@ -1390,7 +1446,6 @@ static void test_pass_uploads() {
     report("one card after the other: 0.26 s of 17.7 s without a kernel", std::fabs(w1 - 257.4e3) < 1e3, fmt("%.0f ms", w1 / 1e3));
     report("cut over the cards: 4.04 s of 11.9 s, 1.91 s of a pass of 3456 tokens", std::fabs(w2 - 4042.8e3) < 1e3 && std::fabs(w3 - 1911.0e3) < 1e3, fmt("%.0f and %.0f ms", w2 / 1e3, w3 / 1e3));
     report("one card alone: its wall time less its kernels", ppx_card_wait_us(5.0e6, one, 1, true) == 110.0e3 && ppx_card_wait_us(5.0e6, one, 1, false) == 110.0e3);
-    report("never more than the upload, nothing before a pass was measured", ppx_upload_seen_us(3311114.0, w2, 84424.0) == 3311114.0 && ppx_upload_seen_us(3311114.0, -1.0, 84424.0) == 0.0);
     {   // one card: the whole upload is in the price of every pass (4047 ms), so GLM stays in one pass there with and without the wait
         const ppx_att_kind g[1] = { { 0.0641, 9145.0, 0.0, 1024.0 } };
         report("one card, GLM 11457 tokens: one pass", ppx_pass_pick(11457, 0, 16384, 4047.0e3, 0.0, g, 1).k == 1);
@@ -1422,6 +1477,14 @@ static void test_graph_next() {
     assert(graph_next_fork(2000, true, false, n_weights) == GRAPH_REFUSE);   // it ends
     assert(graph_next_fork(3, false, true, n_weights) == GRAPH_AGAIN && graph_next_fork(4, false, true, n_weights) == GRAPH_RUN);   // a wish alone never refuses
 }
+// 3 tokens, 4 experts, 2 lookaheads a row (the second must not count), 2 picks a token: expert 2 three votes, 0 two, 3 one, 1 none
+static void test_predlist() {
+    const float x[3 * 8] = { 5, 0, 9, 1, 99, 99, 99, 99,   4, 1, 8, 2, 99, 99, 99, 99,   0, 1, 7, 6, 99, 99, 99, 99 };
+    // room for all four: the one without a vote follows once each token votes for twice as many; no room: nothing
+    if (predlist_by_votes(x, 3, 8, 4, 2, 3) != std::vector<int32_t>({ 2, 0, 3 }) || predlist_by_votes(x, 3, 8, 4, 2, 4) != std::vector<int32_t>({ 2, 0, 3, 1 }) ||
+        predlist_by_votes(x, 3, 8, 4, 2, 99).size() != 4 || predlist_by_votes(x, 3, 8, 4, 1, 99) != std::vector<int32_t>({ 2, 0, 3 }) /* never beyond twice */ || !predlist_by_votes(x, 3, 8, 4, 2, 0).empty() || !predlist_by_votes(x, 3, 8, 4, 0, 4).empty()) { printf("test_predlist: wrong list\n"); n_failed++; }
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -1455,6 +1518,7 @@ int main(int argc, char ** argv) {
     test_call_lend_keep();
     test_ssd_rate();
     test_first_wait_copies();
+    test_predlist();
     test_run_miss();
     test_graph_next();
     test_att_rows();

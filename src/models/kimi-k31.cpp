@@ -8,6 +8,8 @@
 
 // fork (llama-graph.cpp): the index in ds_r of the expert card's range (as ergo.cpp)
 size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
+std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_dev_t> & range_devs, const ggml_tensor * cache);   // llama-dsplit-fork.cpp
+ggml_tensor * llama_ds_k_on_card_fork(ggml_context * ctx, ggml_tensor * k, ggml_backend_dev_t dev);   // llama-graph.cpp
 
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
 int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
@@ -464,14 +466,15 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
     // ---- fork: dense split (token ranges, one per card; the shared kit in llama-graph.cpp, as glm5-next.cpp) -----------------------------------------------
     // Every card computes its token range of every layer with its own copies of the dense weights (llama_dsplit_layer_fork): the checkpoint mixes and norms,
     // the KDA layers (projections, conv and scan per range; the conv window and the recurrent state go from range to range, the last range writes both to the
-    // memory, so the scan is sequential over the ranges), the dense-lead FFN, router, latent down / up, routed norm and shared expert. The DSA layers (indexer
-    // and MLA) run for all tokens on the layer's card (first version, as GLM's dense-split-attn=0). The routed experts in range mode (build_moe_ffn with
+    // memory, so the scan is sequential over the ranges), the DSA layers (indexer and MLA; every range's rows go into the caches first), the dense-lead FFN,
+    // router, latent down / up, routed norm and shared expert. The routed experts in range mode (build_moe_ffn with
     // moe_ranges). The residual checkpoints are banked per range. Not inside a layer-major window and not in a pass short enough to be rolled back (n_rs_seq).
     bool ds_done = false;
     if (!lm_win && n_seqs == 1 && (cparams.n_rs_seq == 0 || (cparams.rs_replay && (int64_t) ubatch.n_seq_tokens > (int64_t) cparams.n_rs_seq + 1)) && ds_plan(4 * d_conv)) {
         ds_done = true;
         const size_t NR = ds_r.size();
         const size_t xr = llama_ds_xr_fork(ds_r);
+        std::vector<ggml_tensor *> sel_r(NR);   // each range's DSA mask, kept for the layers that share it
         std::vector<ggml_tensor *> x(NR), cr(NR), ps(NR), stk(NR, nullptr);
         std::vector<int64_t> nr(NR);
         ds_skip();
@@ -600,21 +603,66 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
                     ds_pin(ds_r[r].b);
                 }
             } else {
-                // DSA (indexer + MLA), first version: all tokens on the layer's own card, the output cut back into the ranges
-                ggml_backend_t bl = ds_backend(model.dev_layer(il));
-                ds_skip();
-                ggml_tensor * all = cr[0];
-                for (size_t r = 1; r < NR; ++r) { all = ggml_concat(ctx0, all, cr[r], 1); }
-                ds_pin(bl);
-                dsa_out dsa = build_dsa_layer(all, layer, mctx_idx, inp_attn, prev_sel,
-                                              n_embd_head_k_mla, kv_lora_rank,
-                                              n_embd_head_qk_rope, n_embd_head_qk_nope, kq_scale_mla, il);
-                prev_sel = dsa.sel;
-                ds_pin(bl);
+                // DSA (indexer + MLA), as build_dsa_layer: per range the projections; every range's rows into the caches; per range the picks and the attention
+                const auto *  mla    = inp_attn->mctx;
+                const bool    picks  = hparams.is_indexer_full(il) && layer.indexer_attn_q_b;
+                const int64_t n_ih   = hparams.indexer_n_head;
+                const int64_t n_id   = hparams.indexer_head_size;
+                ggml_tensor * mask   = inp_attn->self_attn_mask.raw;
+                ggml_tensor * k_rot  = nullptr;
+                std::vector<ggml_tensor *> q(NR), k(NR), iq(NR), ik(NR), iw(NR), att(NR);
+                std::vector<ggml_backend_dev_t> cards;
+                for (const auto & rr : ds_r) { cards.push_back(rr.dev); }
                 for (size_t r = 0; r < NR; ++r) {
-                    cr[r] = ggml_cont(ctx0, ggml_view_2d(ctx0, dsa.out, n_embd, nr[r], dsa.out->nb[1], ds_r[r].t0 * dsa.out->nb[1]));
+                    ds_skip();
+                    ggml_tensor * qr = build_norm(build_lora_mm(L[r].wq_a, cr[r]), L[r].attn_q_a_norm, nullptr, LLM_NORM_RMS, il);
+                    ggml_tensor * qa = build_lora_mm(L[r].wq_b, qr);
+                    const size_t row = ggml_row_size(qa->type, n_embd_head_k_mla);
+                    ggml_tensor * q_nope = ggml_view_3d(ctx0, qa, n_embd_head_qk_nope, n_head, nr[r], row, row * n_head, 0);
+                    ggml_tensor * q_pe   = ggml_view_3d(ctx0, qa, n_embd_head_qk_rope, n_head, nr[r], row, row * n_head, ggml_row_size(qa->type, n_embd_head_qk_nope));
+                    ggml_tensor * kv = build_lora_mm(L[r].wkv_a_mqa, cr[r]);
+                    const size_t row_kv = ggml_row_size(kv->type, kv_lora_rank + n_embd_head_qk_rope);
+                    ggml_tensor * kc   = build_norm(ggml_view_2d(ctx0, kv, kv_lora_rank, nr[r], row_kv, 0), L[r].attn_kv_a_norm, nullptr, LLM_NORM_RMS, il);
+                    ggml_tensor * k_pe = ggml_view_3d(ctx0, kv, n_embd_head_qk_rope, 1, nr[r], row_kv, row_kv, ggml_row_size(kv->type, kv_lora_rank));
+                    q_nope = ggml_permute(ctx0, build_lora_mm(L[r].wk_b, ggml_permute(ctx0, q_nope, 0, 2, 1, 3)), 0, 2, 1, 3);
+                    q[r] = ggml_concat(ctx0, q_nope, q_pe, 0);   // no RoPE
+                    k[r] = ggml_concat(ctx0, ggml_reshape_3d(ctx0, kc, kv_lora_rank, 1, nr[r]), k_pe, 0);
+                    if (picks) {
+                        iq[r] = ggml_reshape_3d(ctx0, build_lora_mm(L[r].indexer_attn_q_b, qr), n_id, n_ih, nr[r]);
+                        ik[r] = build_norm(build_lora_mm(L[r].indexer_attn_k, cr[r]), L[r].indexer_k_norm, L[r].indexer_k_norm_b, LLM_NORM, il);
+                        ik[r] = ggml_reshape_3d(ctx0, ik[r], n_id, 1, nr[r]);
+                        build_attn_k_rotate(mctx_idx, &iq[r], &ik[r], il);
+                        iw[r] = ggml_scale(ctx0, build_lora_mm(L[r].indexer_proj, cr[r]), 1.0f / sqrtf(float(n_id * n_ih)));
+                    }
+                    k_rot = build_attn_k_rotate(mla, &q[r], &k[r], il);
+                    ds_pin(ds_r[r].b);
+                    for (ggml_tensor * t : { q[r], k[r], iq[r], ik[r], iw[r] }) { if (t) { ggml_build_forward_expand(gf, t); } }
                 }
-                ds_pin(bl);
+                ds_skip();
+                for (size_t r = 0; r < NR; ++r) {
+                    if (picks) { ggml_build_forward_expand(gf, mctx_idx->cpy_k(ctx0, ik[r], ds_rows(inp_attn->get_k_idxs(), r), il)); }
+                    ggml_build_forward_expand(gf, mla->cpy_k(ctx0, k[r], ds_rows(inp_attn->get_k_idxs(), r), il));
+                }
+                ds_skip();
+                const int64_t n_sel = std::min<int64_t>(mla->get_n_kv(), hparams.indexer_top_k);
+                for (size_t r : llama_dsplit_attn_order_fork(cards, mla->get_k(ctx0, il))) {   // the range on the cache's own card last (see there)
+                    ds_skip();
+                    if (picks) {
+                        ggml_tensor * m16 = ds_rows(mask, r);
+                        if (m16->type != GGML_TYPE_F16) { m16 = ggml_cast(ctx0, m16, GGML_TYPE_F16); }
+                        ggml_tensor * score = ggml_lightning_indexer(ctx0, iq[r], llama_ds_k_on_card_fork(ctx0, mctx_idx->get_k(ctx0, il), ds_r[r].dev), iw[r], m16);
+                        ggml_tensor * top_k = ggml_cont(ctx0, ggml_top_k(ctx0, score, (int) std::min<int64_t>(score->ne[0], hparams.indexer_top_k)));
+                        sel_r[r] = build_top_k_mask(ds_rows(mask, r), top_k, il);
+                    }
+                    GGML_ASSERT(sel_r[r] != nullptr && "shared indexer layer must follow a full indexer layer");
+                    att[r] = build_attn_k_out(llama_ds_k_on_card_fork(ctx0, mla->get_k(ctx0, il), ds_r[r].dev), q[r], k_rot, sel_r[r], nullptr, nullptr, nullptr,
+                            L[r].wv_b, kv_lora_rank, n_sel, kq_scale_mla, il);
+                    if (L[r].wqkv_gate) { att[r] = ggml_mul(ctx0, att[r], ggml_sigmoid(ctx0, build_lora_mm(L[r].wqkv_gate, cr[r]))); }
+                    att[r] = build_lora_mm(L[r].wo, att[r]);
+                    ds_pin(ds_r[r].b);
+                    ggml_build_forward_expand(gf, att[r]);
+                }
+                cr = att;
             }
 
             // the stream after the attention (a banked layer restarts it from the attention output alone), the FFN's checkpoint mix and norm

@@ -1420,6 +1420,21 @@ static void test_regress_coalesced_ring() {
 // thread launched nothing meanwhile (CUDA0's worker idled 344 ms with no job, both cards waited).
 static void test_regress_ring_depth() {
     printf("Testing the ring's depth on the upload worker (one job on the link, the next queued):\n");
+    {   // a layer's copies: those into free blocks do not wait for the layer still computing (GLM 5.4: one busy block held back the whole layer)
+        struct cp { int e, b; size_t at; };
+        std::vector<cp> c = { { 0, 0, 7 }, { 1, 1, 0 }, { 2, 2, 5 }, { 3, 3, 9 }, { 4, 4, SIZE_MAX }, { 5, 5, 0 } };
+        poolx_ring_copy_order(c, 5, 8);
+        std::string o; for (const auto & x : c) { o += std::to_string(x.e) + ":" + std::to_string(x.at) + " "; }
+        report("a layer's copies: free blocks first, then by the layer each waits for, none past the job's", o == "1:0 2:0 5:0 0:7 3:8 4:8 ", o);
+        // upload 100 a layer, compute 80, 30 of the 100 into the running layer's blocks
+        double all = 0.0, some = 0.0;
+        for (int early = 0; early < 2; ++early) {
+            double up = 0.0, done = 0.0;
+            for (int l = 0; l < 100; ++l) { const double run = done; up = early ? std::max(up + 70.0, run) + 30.0 : std::max(up, run) + 100.0; done = std::max(done, up) + 80.0; }
+            (early ? some : all) = done;
+        }
+        report("a layer's copies: only the busy blocks' share waits", some < 0.65 * all, std::to_string(all) + " " + std::to_string(some));
+    }
     report("nothing in flight: nothing to wait for", poolx_ring_retire(0, 2) == 0);
     report("one in flight: the next is queued behind it", poolx_ring_retire(1, 2) == 0);
     report("two in flight: the oldest lands before a third is queued", poolx_ring_retire(2, 2) == 1);

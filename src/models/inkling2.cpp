@@ -5,6 +5,10 @@
 
 // fork (llama-graph.cpp): the index in ds_r of the expert card's range (as ergo.cpp)
 size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
+ggml_tensor * llama_ds_conv_tail_fork(ggml_context * ctx, ggml_tensor * x, ggml_tensor * joined, int64_t cols);   // llama-dsplit-fork.cpp
+std::vector<ggml_tensor *> llama_ds_attn_rel_fork(const llm_graph_context & g, llm_graph_input_mem_hybrid_iswa_rel * inp, const std::vector<ggml_tensor *> & q,
+        const std::vector<ggml_tensor *> & k, const std::vector<ggml_tensor *> & v, const std::vector<ggml_tensor *> & tables, const std::vector<ggml_tensor *> & sinks,
+        float kq_scale, int il);   // llama-graph.cpp
 
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
 #include "../llama-memory-hybrid-iswa.h"
@@ -252,23 +256,29 @@ ggml_tensor * llama_model_inkling2::graph::convolve(
         ggml_tensor * state,
         ggml_tensor * history,
         llm_graph_input_rs * inp,
-        int64_t offset) {
+        int64_t offset,
+        ggml_tensor ** tail) {
     const int64_t n_conv       = hparams.n_shortconv_l_cache;
     const int64_t n_channels   = cur->ne[0];
-    const int64_t n_seq_tokens = ubatch.n_seq_tokens;
     const int64_t n_seqs       = ubatch.n_seqs;
+    const int64_t n_tokens     = cur->ne[1];   // of the pass or of one card's token range
+    const int64_t n_seq_tokens = n_tokens/n_seqs;
 
     // add the taps input first and the result right after the state store, so the conv ops are consecutive and backends can fuse them
     if (dynamic) {
         ggml_build_forward_expand(gf, dynamic);
     }
 
-    ggml_tensor * past = ggml_view_3d(ctx0, history, n_conv - 1, n_channels, n_seqs, history->nb[1], history->nb[2], offset*history->nb[1]);
+    ggml_tensor * past = tail && *tail ? *tail : ggml_view_3d(ctx0, history, n_conv - 1, n_channels, n_seqs, history->nb[1], history->nb[2], offset*history->nb[1]);
 
     ggml_tensor * x = ggml_transpose(ctx0, ggml_reshape_3d(ctx0, cur, n_channels, n_seq_tokens, n_seqs));
     x = ggml_concat(ctx0, past, x, 0);
 
-    build_conv_state_store(inp, state, x, n_conv - 1, offset*(n_conv - 1)*ggml_element_size(state));
+    if (state) {   // a range before the last stores nothing: the next one reads its window
+        build_conv_state_store(inp, state, x, n_conv - 1, offset*(n_conv - 1)*ggml_element_size(state));
+    } else {
+        *tail = llama_ds_conv_tail_fork(ctx0, ggml_reshape_3d(ctx0, cur, n_channels, n_seq_tokens, n_seqs), x, n_conv - 1);
+    }
 
     ggml_tensor * out = ggml_ssm_conv(ctx0, x, weight);
     ggml_build_forward_expand(gf, out);   // right after its state store, so the store, concat and conv are adjacent (one fused CUDA kernel)
@@ -406,12 +416,14 @@ void llama_model_inkling2::graph::build_walk(const std::vector<visit_plan> & pla
 
     // ---- fork: dense split (token ranges, one per card, any number of cards; the shared kit in llama-graph.cpp) --------------------------------------------
     // Per visit, for each card's token range with its copies of the dense weights: the depth mixes, the loop controllers, the input norms, the FFN norm and
-    // the router. The attention block (its short convs run over the tokens in order with the conv history in the recurrent state) and the FFN's output conv
-    // run for all tokens on the layer's card; the routed experts are shared by id range (build_moe_ffn in range mode). Not in a layer-major window, for a
+    // the router, the attention block (attn_ranges) and the FFN's output conv (the short convs take their window from the range before); the routed experts are shared by id range (build_moe_ffn in range mode). Not in a layer-major window, for a
     // draft's layer read-outs or several sequences in one pass.
-    const bool ds_ok = hi > lo && ubatch.n_seqs == 1 &&
+    const bool ds_ok = hi > lo && ubatch.n_seqs == 1 && cparams.flash_attn && inp->self_rel_pos &&
             std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
-    if (ds_ok && ds_plan(4 * hparams.n_shortconv_l_cache)) {
+    // the last range alone stores the convs' history: with rollback states it holds every token a rollback can return to
+    if (ds_ok && ds_plan(std::max<int64_t>(4 * hparams.n_shortconv_l_cache, (int64_t) cparams.n_rs_seq + hparams.n_shortconv_l_cache))) {
+        const std::vector<ggml_tensor *> taus = ds_slice(tau);
+        std::map<int64_t, std::vector<ggml_tensor *>> zeros;   // the zero sinks, by head count, one a card
         const size_t NR = ds_r.size();
         const size_t xr = llama_ds_xr_fork(ds_r);
         std::map<int, std::vector<ggml_tensor *>> XR;   // X_k per range: computed here, or a value from before the window (embeddings, state rows, carried rows) cut
@@ -429,7 +441,6 @@ void llama_model_inkling2::graph::build_walk(const std::vector<visit_plan> & pla
             const auto & layer = model.layers[il];
             std::vector<llama_layer> L;
             for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, layer, ds_r[r].dev)); }
-            ggml_backend_t bl = ds_backend(model.dev_layer(il));
             const bool    is_swa       = hparams.is_swa(il);
             const int64_t n_embd_k_gqa = hparams.n_embd_head_k(il)*hparams.n_head_kv(il);
             const bool    block_start  = p.phys % hparams.attn_res_block_size == 0;
@@ -483,25 +494,14 @@ void llama_model_inkling2::graph::build_walk(const std::vector<visit_plan> & pla
                 for (int j = 0; j < 3; ++j) { ins[j][r] = in3[j]; }
                 ds_pin(ds_r[r].b);
             }
-            // the attention block for all tokens on the layer's card
-            ds_skip();
-            ggml_tensor * in_all[3];
-            for (int j = 0; j < 3; ++j) {
-                in_all[j] = ins[j][0];
-                for (size_t r = 1; r < NR; ++r) { in_all[j] = ggml_concat(ctx0, in_all[j], ins[j][r], 1); }
-            }
-            if (is_swa && !msg[0]) { in_all[1] = in_all[2] = in_all[0]; }
-            ds_pin(bl);
-            ds_skip();
-            ggml_tensor * att = attn_core(il, in_all, state, history);
-            ds_pin(bl);
+            const std::vector<ggml_tensor *> att = attn_ranges(il, L, ins, state, history, taus, zeros[hparams.n_head(il)]);
 
             // per range: the residual (a block start banks the input and restarts the stream), the FFN's depth mix, controller, norm and router
             std::vector<ggml_tensor *> ffn_inp(NR), fx(NR), lg(NR);
             for (size_t r = 0; r < NR; ++r) {
                 ds_skip();
                 const int64_t nr = ds_r[r].t1 - ds_r[r].t0;
-                ggml_tensor * a = ggml_cont(ctx0, ds_rows(att, r));
+                ggml_tensor * a = att[r];
                 if (block_start) {
                     blocks[r].push_back(cur[r]);
                     ffn_inp[r] = a;
@@ -528,18 +528,12 @@ void llama_model_inkling2::graph::build_walk(const std::vector<visit_plan> & pla
             std::vector<ggml_tensor *> mo(NR);
             for (size_t r = 0; r < NR; ++r) { mo[r] = moe_ranges[r].out; }
             moe_ranges.clear();
-            // the FFN's output conv for all tokens on the layer's card (its history in the recurrent state), then the residual per range
-            ds_skip();
-            ggml_tensor * mo_all = mo[0];
-            for (size_t r = 1; r < NR; ++r) { mo_all = ggml_concat(ctx0, mo_all, mo[r], 1); }
-            ds_pin(bl);
-            ds_skip();
-            ggml_tensor * conv = convolve(mo_all, layer.ffn_post_conv, nullptr, state, history, recr, 2*n_embd_k_gqa + n_embd);
-            ds_pin(bl);
+            // the FFN's output conv, its window from range to range, and the residual
             std::vector<ggml_tensor *> out(NR);
+            ggml_tensor * tail = nullptr;
             for (size_t r = 0; r < NR; ++r) {
                 ds_skip();
-                out[r] = ggml_add(ctx0, ffn_inp[r], ggml_cont(ctx0, ds_rows(conv, r)));
+                out[r] = ggml_add(ctx0, ffn_inp[r], convolve(mo[r], L[r].ffn_post_conv, nullptr, r + 1 == NR ? state : nullptr, history, recr, 2*n_embd_k_gqa + n_embd, &tail));
                 ds_pin(ds_r[r].b);
                 ggml_build_forward_expand(gf, out[r]);
             }
@@ -608,9 +602,56 @@ void llama_model_inkling2::graph::build_walk(const std::vector<visit_plan> & pla
     build_output(get_x(head_in), blocks);
 }
 
+// attn_core over the token ranges of a dense split: every range on its card with its copies of the weights (L), the conv windows from range to range (the last
+// range stores them), the attention over the whole cache (llama_ds_attn_rel_fork). in[q, k, v][range]; zeros: the zero sinks of this head count, made here once
+std::vector<ggml_tensor *> llama_model_inkling2::graph::attn_ranges(int il, const std::vector<llama_layer> & L, const std::vector<ggml_tensor *> (& in)[3], ggml_tensor * state,
+        ggml_tensor * history, const std::vector<ggml_tensor *> & taus, std::vector<ggml_tensor *> & zeros) {
+    const bool    is_swa       = hparams.is_swa(il);
+    const int64_t n_head       = hparams.n_head(il);
+    const int64_t n_head_kv    = hparams.n_head_kv(il);
+    const int64_t n_embd_head  = hparams.n_embd_head_k(il);
+    const int64_t n_embd_k_gqa = n_embd_head*n_head_kv;
+    const size_t  NR           = ds_r.size();
+    std::vector<ggml_tensor *> q(NR), k(NR), v(NR), table(NR);
+    ggml_tensor * tail_k = nullptr, * tail_v = nullptr, * tail_o = nullptr;
+    const bool made = !zeros.empty();
+    for (size_t r = 0; r < NR; ++r) {
+        ds_skip();
+        const int64_t nr = ds_r[r].t1 - ds_r[r].t0;
+        ggml_tensor * store = r + 1 == NR ? state : nullptr;
+        q[r] = build_lora_mm(L[r].wq, in[0][r]);
+        k[r] = convolve(build_lora_mm(L[r].wk, in[1][r]), L[r].attn_k_conv, is_swa ? nullptr : build_lora_mm(L[r].attn_k_conv_proj, in[1][r]), store, history, recr, 0, &tail_k);
+        v[r] = convolve(build_lora_mm(L[r].wv, in[2][r]), L[r].attn_v_conv, is_swa ? nullptr : build_lora_mm(L[r].attn_v_conv_proj, in[2][r]), store, history, recr, n_embd_k_gqa, &tail_v);
+        ggml_tensor * rel = build_lora_mm(L[r].attn_rel, in[0][r]);
+        q[r] = clip(ggml_reshape_3d(ctx0, q[r], n_embd_head, n_head,    nr), L[r].attn_q_clip, hparams.f_qk_clip);
+        k[r] = clip(ggml_reshape_3d(ctx0, k[r], n_embd_head, n_head_kv, nr), nullptr,          hparams.f_qk_clip);
+        v[r] = ggml_rms_norm(ctx0, ggml_reshape_3d(ctx0, v[r], n_embd_head, n_head_kv, nr), hparams.f_norm_rms_eps);
+        rel  = clip(ggml_reshape_3d(ctx0, rel, hparams.n_relative, n_head, nr), L[r].attn_rel_clip, hparams.f_relative_clip);
+        if (!is_swa) {
+            q[r] = ggml_mul(ctx0, q[r], taus[r]);
+            rel  = ggml_mul(ctx0, rel,  taus[r]);
+        }
+        ggml_tensor * sinks = ggml_reshape_3d(ctx0, build_lora_mm(L[r].attn_sink_proj, in[0][r]), 1, n_head, nr);
+        ggml_build_forward_expand(gf, rel);   // PAD, MUL_MAT and SUB consecutive, as in attn_core
+        ggml_build_forward_expand(gf, sinks);
+        table[r] = ggml_sub(ctx0, ggml_mul_mat(ctx0, ggml_pad(ctx0, L[r].attn_rel_bias, 0, 1, 0, 0), rel), sinks);
+        ggml_build_forward_expand(gf, table[r]);
+        if (!made) { zeros.push_back(ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, n_head), 0.0f)); }
+        ds_pin(ds_r[r].b);
+    }
+    std::vector<ggml_tensor *> att = llama_ds_attn_rel_fork(*this, inp, q, k, v, table, zeros, 1.0f/sqrtf(n_embd_head), il);
+    for (size_t r = 0; r < NR; ++r) {
+        ds_skip();
+        att[r] = ggml_mul(ctx0, att[r], ggml_sigmoid(ctx0, build_lora_mm(L[r].wqkv_gate, in[0][r])));
+        att[r] = convolve(build_lora_mm(L[r].wo, att[r]), L[r].attn_post_conv, nullptr, r + 1 == NR ? state : nullptr, history, recr, 2*n_embd_k_gqa, &tail_o);
+        cb(att[r], "attn_out", il);
+        ds_pin(ds_r[r].b);
+    }
+    return att;
+}
+
 // the attention block of cache slot il on its normed inputs (q, k, v): projections, the short convs (their history in the recurrent state), relative-position
-// attention, gate, output projection and its conv. The conv state runs over the tokens in order, so the block takes all tokens of the pass (the dense split
-// runs it on the layer's card)
+// attention, gate, output projection and its conv, for all tokens of the pass (a dense split: attn_ranges)
 ggml_tensor * llama_model_inkling2::graph::attn_core(int il, ggml_tensor * const inputs[3], ggml_tensor * state, ggml_tensor * history) {
     const auto & layer = model.layers[il];
 

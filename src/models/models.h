@@ -1644,6 +1644,37 @@ struct llama_model_deepseek41 : public llama_model_deepseek4 {
                 ggml_tensor * cand_pin,
                 int il);
 
+        // fork: a layer's attention in three parts, for the whole pass or for one token range of a dense split pass
+        struct att41 {
+            int                 r = -1;            // the range (ds_r), -1: the whole pass
+            const llama_layer * layer = nullptr;   // the weights, a range's: its card's copies
+            ggml_tensor * cur = nullptr;           // the normed input of these tokens
+            ggml_tensor * pos = nullptr;           // and their positions
+            ggml_tensor * qr  = nullptr;           // the q latent
+            ggml_tensor * q   = nullptr;
+            ggml_tensor * kv  = nullptr;
+        };
+        ggml_tensor * rope41(ggml_tensor * t, ggml_tensor * pos, int64_t n_nope, int il, bool back = false) const;
+        void          att41_project(att41 & a, int il) const;
+        void          att41_compress(const llama_model_deepseek41 & model, llm_graph_input_dsv4 * inp_dsv4,
+                                     const std::function<ggml_tensor * (ggml_tensor * llama_layer::* w)> & of_input, int il);
+        ggml_tensor * att41_attend(const llama_model_deepseek41 & model, llm_graph_input_dsv4 * inp_dsv4, const att41 & a, ggml_tensor * cand_pin, int il);
+        std::vector<ggml_tensor *> build_attention41_ranges(
+                const llama_model_deepseek41 & model,
+                llm_graph_input_dsv4 * inp_dsv4,
+                const std::vector<llama_layer> & layer,
+                const std::vector<ggml_tensor *> & cur,
+                ggml_tensor * inp_pos,
+                ggml_tensor * cand_pin,
+                int il);
+        struct range41 {   // what a range's layers share (the members below: the whole pass's)
+            std::vector<ggml_tensor *> topk_of;
+            ggml_tensor * cand_sel    = nullptr;
+            int64_t       cand_n_comp = 0;
+            std::map<int32_t, ggml_tensor *> comp_of;   // the compressed rows of another card, copied once for all layers that read them
+        };
+        std::vector<range41> rng41;
+
         std::vector<ggml_tensor *> topk_of; // top-k of each index source layer
         std::vector<ggml_tensor *> comp_row_of; // [n_layer] new compressed rows of each kv source (for mirrors)
         ggml_tensor * cand_sel    = nullptr; // candidate blocks of the candidate source layer
@@ -2867,7 +2898,8 @@ struct llama_model_inkling2 : public llama_model_base {
                 ggml_tensor * state,
                 ggml_tensor * history,
                 llm_graph_input_rs * inp,
-                int64_t offset);
+                int64_t offset,
+                ggml_tensor ** tail = nullptr);
         ggml_tensor * control(ggml_tensor * cur, ggml_tensor * message, const loop_layer & loop, int ctrl);
 
         // block stacks for mix(), newest first, one per block prefix: a mix concats only the blocks added since
@@ -2898,6 +2930,8 @@ struct llama_model_inkling2 : public llama_model_base {
                 ggml_tensor * messages = nullptr, const loop_layer * loop = nullptr);
         void build_output(ggml_tensor * cur, const std::vector<ggml_tensor *> & blocks);
         ggml_tensor * attn_core(int il, ggml_tensor * const inputs[3], ggml_tensor * state, ggml_tensor * history);
+        std::vector<ggml_tensor *> attn_ranges(int il, const std::vector<llama_layer> & L, const std::vector<ggml_tensor *> (& in)[3], ggml_tensor * state,
+                ggml_tensor * history, const std::vector<ggml_tensor *> & taus, std::vector<ggml_tensor *> & zeros);
 
         llm_graph_input_mem_hybrid_iswa_rel * inp  = nullptr;
         llm_graph_input_rs                  * recr = nullptr;

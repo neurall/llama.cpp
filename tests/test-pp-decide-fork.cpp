@@ -339,6 +339,13 @@ int main() {
         check("floor: the stream's 178 ms fit is lifted to its measured bound", pp_floor_time(178e3, r, 1854e3) > 2300e3);
         check("floor: a mean above the floor stays", pp_floor_time(5000e3, r, 1854e3) == 5000e3);
         check("floor: a path with no upload has no floor", pp_floor_time(178e3, r, 0.0) == 178e3);
+        {   // a looped model: a layer that runs twice uploads twice, held or not
+            pp_sums a(1, 1), b(1, 1);
+            for (int l = 0; l < 74; ++l) { pp_sums_add(a, 512, 2.585e9, 0.0, false, true, 1.0, 25.7e3, 0.0, 25.7e3, 0.0, 0); pp_sums_add(b, 512, 2.585e9, 0.0, false, true, 1.0, 25.7e3, 0.0, 25.7e3, 0.0, 0, l < 28 ? 2 : 1); }
+            check("looped layers: GLM 5.4's uploads are 10.2 s a pass, once a layer gives 7.4", std::fabs(b.U / 10.26e6 - 1.0) < 0.01 && std::fabs(b.Ul[0] / b.U - 1.0) < 1e-9 && a.U < 7.5e6);
+            pp_sums h(1, 1); pp_sums_add(h, 512, 2.0e9, 0.0, true, true, 1.0, 20e3, 0.0, 20e3, 0.0, 0, 3);
+            check("looped layers: an expert the card holds is uploaded for the later runs only", std::fabs(h.U - 2.0 * 2.0e9 / 20e3) < 1.0);
+        }
         {   // GLM 5.4 on one card after three passes of 4096 tokens: the stream must stay for 2048 and 512 tokens (it was struck out: 32.3 s for 23.1, 18.6 for 12.9)
             double q = 0.0;
             for (double t : { 46524e3, 44920e3, 44907e3 }) { pp_lo_ratio_add(q, t, 7126e3, 10803.3 * 4096); }

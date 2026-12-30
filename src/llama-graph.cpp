@@ -3179,6 +3179,22 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     }
     const bool weight_before_ffn = arch == LLM_ARCH_LLAMA4; // for llama4, we apply the sigmoid-ed weights before the FFN
 
+    // fork: dense split: the rows a card hands to the other cards leave right behind its own dense part. Behind the selection, which needs every card's logits, the card that
+    // was done first sent only after the slower one, which then waited for the crossing on top (GLM-5.3-Flash 12k: 4.4 ms of a 127 ms layer). --moe split-send-first=0: as before
+    std::vector<ggml_tensor *> r16(moe_ranges.size(), nullptr);   // each range's rows as f16, on its card
+    const bool send_first = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-send-first"); return !e || atoi(e) != 0; });
+    if (moe_ranges.size() > 1 && sched && send_first && split_order_fork() != 0 && llama_dsplit_hop_mode_range_fork() != 0) {
+        const size_t xr = llama_ds_xr_fork(ds_r);
+        double fh = 0.0;   // the other cards' share of the experts: with none the expert card's rows stay where they are
+        for (size_t r = 0; r < ds_r.size(); ++r) { if (r != xr) { fh += std::max(0.0, llama_dsplit_card_f_fork(il, n_tokens, ggml_backend_get_device(ds_r[r].b))); } }
+        for (size_t r = 0; r < moe_ranges.size(); ++r) {
+            if (moe_ranges[r].cur->type != GGML_TYPE_F32 || (moe_ranges[r].b == ds_r[xr].b && fh <= 0.0)) { continue; }
+            r16[r] = ggml_cast(ctx0, moe_ranges[r].cur, GGML_TYPE_F16);
+            ggml_backend_sched_set_tensor_backend(sched, r16[r], moe_ranges[r].b);
+            ggml_build_forward_expand(gf, r16[r]);
+        }
+    }
+
     // fork (GGML_PRED_K, prompt passes without the cache chain): the early router. This layer's router is applied to the expert input GGML_PRED_LAG MoE layers back
     // (default 1), and the ranking of all experts (best first, per token) becomes a graph output named moe_pred_ids-<this layer>. The scheduler reads it while the
     // earlier layer is still computing and stages only the experts it ranks high (ggml_backend_sched_compute_splits, fire_prefetch). The attention's k/v writes have
@@ -4479,7 +4495,6 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // fork: dense split. Every card's expert chain reads the hidden state of ALL tokens: the ranges on its own card as they are, the other cards' ranges
         // copied over as f16 (cast once on the range's card, back to f32 on the reading card), concatenated in token order on the reading card.
         std::map<ggml_backend_t, ggml_tensor *> rin_cache;
-        std::vector<ggml_tensor *> r16(moe_ranges.size(), nullptr);
         auto range_in = [&](ggml_backend_t b) -> ggml_tensor * {
             auto it = rin_cache.find(b);
             if (it != rin_cache.end()) { return it->second; }
@@ -4510,6 +4525,16 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             rin_cache[b] = acc;
             return acc;
         };
+        // fork: what crosses the cards behind a layer's experts crosses under kernels. In one piece both cards stood still for each other's sums behind every layer's experts (MiMo V2.6,
+        // 12450 tokens: 4.7 ms of a 97 ms layer). --moe split-sums-first=3: up, gate and activation of all tokens, then the down matmul of the other cards' tokens, whose sums
+        // leave at once and cross while the card's own tokens take theirs (MiMo: no faster than one piece, 2530 against 2552 i/s). =2: all three matmuls in three token pieces, half of the own tokens first; the small pieces cost more than they
+        // hid (MiMo: experts 2.0 to 2.5 s of a pass, 2505 to 2334 i/s). =1: in two pieces, the other cards' tokens first. =0: one piece (default)
+        const int  sums_first = llama_live_opt([]() -> int { const char * e = moe_opt("split-sums-first"); return e ? atoi(e) : 0; });
+        const bool rg_pieces  = sums_first != 0 && moe_ranges.size() > 1 && parts.size() > 1 && hop_f16 && hop_f16_out && !post_exp_norm && !weight_before_ffn && !mc_mix_b &&
+                !up_exps_s && !gate_exps_s && !down_exps_s && n_expert_used > 1 && (int64_t) hparams.n_expert_used(il) == n_expert_used &&
+                std::all_of(parts.begin(), parts.end(), [&](const split_part & p) {
+                    return p.pc && std::count_if(parts.begin(), parts.end(), [&](const split_part & o) { return o.b == p.b; }) == 1 &&
+                           std::any_of(moe_ranges.begin(), moe_ranges.end(), [&](const moe_range_fork & g) { return g.b == p.b; }); });
         if (!moe_ranges.empty()) {
             // Every card's input is put in the graph BEFORE any expert chain, so the copies of the other cards' ranges are issued right behind their dense part.
             // Built next to its chain, the copy of the x4 card's range for the x16's chain was queued on the x4's stream behind the x4's whole chain (the read
@@ -4524,7 +4549,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 ggml_backend_sched_set_tensor_backend(sched, r16[r], moe_ranges[r].b);
                 ggml_build_forward_expand(gf, r16[r]);
             }
-            for (size_t i = 0; i < parts.size(); ++i) { ggml_build_forward_expand(gf, range_in(parts[i].b)); }
+            for (size_t i = 0; i < parts.size() && (!rg_pieces || sums_first == 3); ++i) { ggml_build_forward_expand(gf, range_in(parts[i].b)); }
         }
         // cstream part: the card's chain over its blocks. Its table holds only its range (-1 elsewhere: those rows are zeroed and skipped), so it reads every token's ids;
         // the table read starts the part's split, where cs_split_cb waits for the card's uploads ("-s": a shadow of the layer on that card)
@@ -4535,15 +4560,18 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             else { ggml_format_name(sl, "ffn_moe_cs_slots-%d-s%d", il, six); }   // cs_split_cb finds the ring entry by the shadow's index
             return ggml_reshape_2d(ctx0, sl, n_expert_used, n_tokens);
         };
+        // sel_own: the picks as the part's card holds them. act_only: up to the activation; act: that activation of all tokens, only the down matmul of [t0, t0 + nt) is left
         // sl_all, nt > 0: the chain of the tokens [t0, t0 + nt) only, over the part's table read sl_all (a token piece, below); no per-expert scales there
-        auto cs_chain = [&](const split_part & pt, ggml_tensor * x, ggml_tensor * sl_all = nullptr, int64_t t0 = 0, int64_t nt = 0) {
+        auto cs_chain = [&](const split_part & pt, ggml_tensor * x, ggml_tensor * sl_all = nullptr, int64_t t0 = 0, int64_t nt = 0,
+                ggml_tensor * sel_own = nullptr, ggml_tensor * act = nullptr, bool act_only = false) {
             // every op on the part's card (the expert chain pins through mm_id_backend): left free, a shadow's matmul ran beside its input and the scheduler
             // copied the whole class view there as an input (Qwen3.8 staging=0: an 8657 MiB graph at 3168 tokens against 3904 lent, passes cut to 384)
             auto pin = [&](ggml_tensor * t) { ggml_backend_sched_set_tensor_backend(sched, t, pt.b); return t; };
             ggml_tensor * sl = sl_all ? sl_all : cs_slots(pt);
-            ggml_tensor * sel = selected_experts;
+            ggml_tensor * sel = sel_own ? sel_own : selected_experts;
             if (nt > 0) {
-                x   = ggml_view_3d(ctx0, x, x->ne[0], x->ne[1], nt, x->nb[1], x->nb[2], t0 * x->nb[2]);
+                if (act) { act = ggml_view_3d(ctx0, act, act->ne[0], act->ne[1], nt, act->nb[1], act->nb[2], t0 * act->nb[2]); }
+                x   = !x || x->ne[2] == nt ? x : ggml_view_3d(ctx0, x, x->ne[0], x->ne[1], nt, x->nb[1], x->nb[2], t0 * x->nb[2]);   // the piece's rows themselves, or all rows
                 sl  = ggml_view_2d(ctx0, sl, sl->ne[0], nt, sl->nb[1], t0 * sl->nb[1]);
                 sel = ggml_view_2d(ctx0, sel, sel->ne[0], nt, sel->nb[1], t0 * sel->nb[1]);
             }
@@ -4563,8 +4591,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 if (w_s && !sc_ids) { sc_ids = ggml_reshape_2d(ctx0, cs_ids, n_expert_used, n_tokens); }
                 return moe_expert_scale_fork(ctx0, m, w_s, sc_ids, pin);
             };
+            if (act) { return sc(mm(pt.pc->view_of(pt.pc->c, down_exps), act), down_exps_s); }
             ggml_tensor * up_t   = sc(mm(pt.pc->view_of(pt.pc->c, up_exps),   x), up_exps_s);
             ggml_tensor * gate_t = gate_exps ? sc(mm(pt.pc->view_of(pt.pc->c, gate_exps), x), gate_exps_s) : nullptr;
+            if (act_only) { return pin(mc_act(gate_t, up_t)); }
             return sc(mm(pt.pc->view_of(pt.pc->c, down_exps), pin(mc_act(gate_t, up_t))), down_exps_s);
         };
         std::vector<ggml_tensor *> partial(parts.size());
@@ -4582,6 +4612,97 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 std::none_of(cur_part.begin(), cur_part.end(), [](const ggml_tensor * t) { return t != nullptr; }) &&
                 std::none_of(w_part.begin(), w_part.end(), [](const ggml_tensor * t) { return t != nullptr; });
         ggml_tensor * prog_sum = nullptr;   // cs_prog: the sum of the parts so far
+        if (rg_pieces) {
+            const size_t NR = moe_ranges.size(), NP = parts.size();
+            std::vector<ggml_tensor *> sl(NP, nullptr), sel(NP, nullptr), act(NP, nullptr);
+            std::vector<std::vector<ggml_tensor *>> sum_of(NP, std::vector<ggml_tensor *>(NR, nullptr));   // part i's sum for the range r: f32 on its own card, f16 for another
+            // the tokens [t0, t0 + nt) of the range r through the part i
+            auto piece = [&](size_t i, size_t r, int64_t t0, int64_t nt, bool last) {
+                const auto & rg = moe_ranges[r];
+                auto pin = [&](ggml_tensor * t) { ggml_backend_sched_set_tensor_backend(sched, t, parts[i].b); return t; };
+                mm_id_backend = parts[i].b;
+                mm_id_lo = (int32_t) parts[i].lo;
+                mm_id_hi = (int32_t) parts[i].hi;
+                ggml_tensor * x = rg.cur;
+                if (act[i]) {
+                    x = nullptr;
+                } else if (rg.b != parts[i].b) {
+                    x = pin(r16[r] ? ggml_cast(ctx0, r16[r], GGML_TYPE_F32) : ggml_cont(ctx0, x));
+                }
+                if (x) { x = ggml_view_3d(ctx0, x, n_embd, 1, nt, x->nb[1], x->nb[1], (t0 - rg.t0) * x->nb[1]); }
+                ggml_tensor * d = cs_chain(parts[i], x, sl[i], t0, nt, sel[i], act[i]);
+                ggml_tensor * w = w_part[i] ? w_part[i] : weights;
+                w = ggml_view_3d(ctx0, w, 1, n_expert_used, nt, w->nb[1], w->nb[2], t0 * w->nb[2]);
+                ggml_tensor * e = pin(ggml_mul(ctx0, d, w));   // not in place: see reduce
+                if (last) { ggml_format_name(e, "ffn_moe_cs_rel-%d", il); }   // the part's blocks are freed behind its last matmuls
+                ggml_tensor * sum = ggml_view_2d(ctx0, e, n_embd, nt, e->nb[2], 0);
+                for (int64_t k = 1; k < n_expert_used; ++k) { sum = pin(ggml_add(ctx0, sum, ggml_view_2d(ctx0, e, n_embd, nt, e->nb[2], k * e->nb[1]))); }
+                if (rg.b != parts[i].b) { sum = pin(ggml_cast(ctx0, sum, GGML_TYPE_F16)); }
+                sum_of[i][r] = sum_of[i][r] ? pin(ggml_concat(ctx0, sum_of[i][r], sum, 1)) : sum;
+                ggml_build_forward_expand(gf, sum_of[i][r]);
+                mm_id_backend = nullptr;
+                mm_id_lo = mm_id_hi = 0;
+            };
+            // the picks once on each card, before its first piece: read by every piece from the router's card, each read stood behind that card's kernels (5 ms a layer)
+            for (size_t i = 0; i < NP; ++i) {
+                sel[i] = ggml_cont(ctx0, selected_experts);
+                ggml_backend_sched_set_tensor_backend(sched, sel[i], parts[i].b);
+                ggml_build_forward_expand(gf, sel[i]);
+            }
+            for (size_t i = 0; i < NP; ++i) {
+                mm_id_backend = parts[i].b;
+                mm_id_lo = (int32_t) parts[i].lo;
+                mm_id_hi = (int32_t) parts[i].hi;
+                sl[i] = cs_slots(parts[i]);
+                if (sums_first == 3) {
+                    act[i] = cs_chain(parts[i], range_in(parts[i].b), sl[i], 0, 0, sel[i], nullptr, true);
+                    ggml_build_forward_expand(gf, act[i]);
+                }
+                mm_id_backend = nullptr;
+                mm_id_lo = mm_id_hi = 0;
+            }
+            for (int step = 0; step < 3; ++step) {   // a step of every card before the next step: each piece ends its card's split, and what it sends leaves there
+                for (size_t i = 0; i < NP; ++i) {
+                    for (size_t r = 0; r < NR; ++r) {
+                        const auto & rg = moe_ranges[r];
+                        const int64_t nr = rg.t1 - rg.t0, n0 = sums_first == 2 && nr > 1 ? nr / 2 : 0;
+                        if ((rg.b == parts[i].b) != (step != 1)) { continue; }
+                        if      (step == 1)           { piece(i, r, rg.t0, nr, false); }
+                        else if (step == 0 && n0 > 0) { piece(i, r, rg.t0, n0, false); }
+                        else if (step == 2)           { piece(i, r, rg.t0 + n0, nr - n0, true); }
+                    }
+                }
+            }
+            for (size_t r = 0; r < NR; ++r) {   // each range's sum on its card: its own part first
+                auto & rg = moe_ranges[r];
+                ggml_tensor * acc = nullptr;
+                for (int own = 1; own >= 0; --own) {
+                    for (size_t i = 0; i < NP; ++i) {
+                        if ((parts[i].b == rg.b) != (own == 1)) { continue; }
+                        ggml_tensor * v = sum_of[i][r];
+                        if (!own) {
+                            v = ggml_cast(ctx0, v, GGML_TYPE_F32);
+                            ggml_backend_sched_set_tensor_backend(sched, v, rg.b);
+                        }
+                        acc = acc ? ggml_add(ctx0, acc, v) : v;
+                        ggml_backend_sched_set_tensor_backend(sched, acc, rg.b);
+                    }
+                }
+                cb(acc, "ffn_moe_out", il);
+                rg.out = acc;
+            }
+            { static int said = 0; if (said++ < 1) { LLAMA_LOG_WARN("%s: split pieces: the experts' sums for another card leave before the own tokens are done (split-sums-first=%d, layer %d, %lld tokens)\n",
+                    __func__, sums_first, il, (long long) n_tokens); } }
+            return moe_ranges.back().out;
+        }
+        // a card's parts add up on that card, one sum crosses: every part's own sum crossed instead (Ergo, 4096 tokens, experts on one card for a layer of the other: 128 MiB a part and
+        // layer, 12 s a pass with 1 part, 29 s with 8)
+        std::vector<int> part_card(parts.size(), -1);
+        for (size_t i = 0; i < parts.size(); ++i) { for (size_t j = 0; j <= i && part_card[i] < 0; ++j) { if (parts[j].b == parts[i].b) { part_card[i] = (int) j; } } }
+        int part_owner = -1;
+        for (size_t i = 0; i < parts.size(); ++i) { if (owner_b && parts[i].b == owner_b) { part_owner = part_card[i]; } }
+        const std::vector<char> join = cs_prog ? std::vector<char>(parts.size(), 0) : part_sums_join(part_card, part_owner, moe_ranges.size() > 1);
+        ggml_tensor * card_sum = nullptr;
         for (size_t i = 0; i < parts.size(); ++i) {
             mm_id_backend = parts[i].b;
             mm_id_lo = (int32_t) parts[i].lo;
@@ -4613,6 +4734,13 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             partial[i] = reduce(parts[i].pc ? cs_chain(parts[i], chain_in) : expert_chain(chain_in, ids[i]), parts[i].b, w_part[i], parts[i].pc != nullptr);
             mm_id_backend = nullptr;
             mm_id_lo = mm_id_hi = 0;
+            if (join[i] || (i > 0 && join[i - 1])) {
+                card_sum = i > 0 && join[i - 1] ? ggml_add(ctx0, card_sum, partial[i]) : partial[i];
+                ggml_backend_sched_set_tensor_backend(sched, card_sum, parts[i].b);
+                ggml_build_forward_expand(gf, card_sum);
+                partial[i] = join[i] ? nullptr : card_sum;
+                if (join[i]) { continue; }
+            }
             if (cur_part[i] && hop_f16_out) {   // rule 5: the partial sum leaves the helper as f16 and becomes f32 again on the owner
                 ggml_tensor * p16 = ggml_cast(ctx0, partial[i], GGML_TYPE_F16);
                 ggml_backend_sched_set_tensor_backend(sched, p16, parts[i].b);
@@ -4638,7 +4766,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 ggml_tensor * acc = nullptr;
                 for (int pass = 0; pass < 2; ++pass) {
                     for (size_t i = 0; i < parts.size(); ++i) {
-                        if ((parts[i].b == rg.b) != (pass == 0)) { continue; }
+                        if ((parts[i].b == rg.b) != (pass == 0) || !partial[i]) { continue; }   // none: its sum is in the card's last part
                         ggml_tensor * v = ggml_view_2d(ctx0, partial[i], n_embd, nr, partial[i]->nb[1], rg.t0 * partial[i]->nb[1]);
                         if (parts[i].b != rg.b) {
                             v = hop_f16_out ? ggml_cast(ctx0, v, GGML_TYPE_F16) : ggml_cont(ctx0, v);
@@ -4670,7 +4798,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // helpers was computed on the second helper: one card's result crossed to another helper and only then to the owner.)
         ggml_tensor * moe_out = mc_mix_b ? reduce(down_g, owner_b, nullptr) : nullptr;
         auto add_part = [&](size_t i) {
-            if (!partial[i]) { return; }   // cs_prog: added into the last part's sum already
+            if (!partial[i]) { return; }   // cs_prog, join: added into the last part's sum already
             if (!moe_out) { moe_out = partial[i]; return; }
             moe_out = ggml_add(ctx0, moe_out, partial[i]);
             if (owner_b) { ggml_backend_sched_set_tensor_backend(sched, moe_out, owner_b); }
@@ -7987,6 +8115,10 @@ std::vector<ggml_tensor *> llm_graph_context::ds_attn_kv(llm_graph_input_attn_kv
                          (swa ? inp->self_k_rot_swa : inp->self_k_rot)[il], (swa ? inp->self_v_rot_swa : inp->self_v_rot)[il], kq_scale, il);
 }
 
+// the relative bias of the attention ds_attn_cache builds: each range's table [bins, n_head, tokens] and the pass's distances [n_kv, tokens]; null: none
+static thread_local const std::vector<ggml_tensor *> * g_ds_bias      = nullptr;
+static thread_local ggml_tensor *                      g_ds_bias_idxs = nullptr;
+
 std::vector<ggml_tensor *> llm_graph_context::ds_attn_cache(const llama_kv_cache_context * mctx_cur, ggml_tensor * k_idxs, ggml_tensor * v_idxs, ggml_tensor * kq_mask,
                                                              const std::vector<ggml_tensor *> & q, const std::vector<ggml_tensor *> & k, const std::vector<ggml_tensor *> & v,
                                                              const std::vector<ggml_tensor *> & sinks, ggml_tensor * k_rot, ggml_tensor * v_rot, float kq_scale, int il) const {
@@ -8039,8 +8171,8 @@ std::vector<ggml_tensor *> llm_graph_context::ds_attn_cache(const llama_kv_cache
         ds_skip();
         ggml_tensor * kc = mctx_cur->get_k(ctx0, il);
         ggml_tensor * vc = mctx_cur->get_v(ctx0, il);
-        const auto attend = [&](ggml_tensor * q_b, ggml_tensor * k_b, ggml_tensor * v_b, ggml_tensor * m_b) {
-            return build_attn_mha(q_b, k_b, v_b, m_b, nullptr, nullptr, nullptr, sinks.empty() ? nullptr : sinks[r], nullptr, 0, kq_scale, il,
+        const auto attend = [&](ggml_tensor * q_b, ggml_tensor * k_b, ggml_tensor * v_b, ggml_tensor * m_b, ggml_tensor * bias, ggml_tensor * idxs) {
+            return build_attn_mha(q_b, k_b, v_b, m_b, nullptr, bias, idxs, sinks.empty() ? nullptr : sinks[r], nullptr, 0, kq_scale, il,
                                   mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
         };
         if (b > 0 && vc->nb[1] <= vc->nb[2]) {   // a range shorter than a block too: it copies and reads the cells of its window only
@@ -8061,16 +8193,39 @@ std::vector<ggml_tensor *> llm_graph_context::ds_attn_cache(const llama_kv_cache
                     if (m->op != GGML_OP_CONCAT) { m = ggml_cont(ctx0, m); }   // the op takes a contiguous mask
                 }
                 ggml_tensor * q_b = ggml_view_3d(ctx0, q_r[r], q_r[r]->ne[0], q_r[r]->ne[1], nt, q_r[r]->nb[1], q_r[r]->nb[2], t0*q_r[r]->nb[2]);
-                outs.push_back(attend(q_b, llama_kv_runs_view_fork(ctx0, kc, 2, at), llama_kv_runs_view_fork(ctx0, vc, 2, at), m));
+                ggml_tensor * bias = nullptr, * idxs = nullptr;
+                if (g_ds_bias) {   // the block's queries' tables, its cells of the distances (cut once for all layers, as the mask)
+                    ggml_tensor * tb = (*g_ds_bias)[r];
+                    bias = ggml_view_3d(ctx0, tb, tb->ne[0], tb->ne[1], nt, tb->nb[1], tb->nb[2], t0*tb->nb[2]);
+                    ggml_tensor *& ix = ds_cut[{ g_ds_bias_idxs, ds_r.size()*(1 + t0/b) + r }];
+                    if (!ix) {
+                        ix = llama_kv_runs_view_fork(ctx0, ggml_view_2d(ctx0, g_ds_bias_idxs, g_ds_bias_idxs->ne[0], nt, g_ds_bias_idxs->nb[1], (ds_r[r].t0 + t0)*g_ds_bias_idxs->nb[1]), 0, c);
+                        if (ix->op != GGML_OP_CONCAT) { ix = ggml_cont(ctx0, ix); }
+                    }
+                    idxs = ix;
+                }
+                outs.push_back(attend(q_b, llama_kv_runs_view_fork(ctx0, kc, 2, at), llama_kv_runs_view_fork(ctx0, vc, 2, at), m, bias, idxs));
                 if (ds_r[r].t0 + t0 + nt == n_tokens) { llama_kv_block_note_fork(c.size(), kq_mask->ne[0]); }
             }
             out[r] = join_blocks(ctx0, outs);
         } else {
-            out[r] = attend(q_r[r], kc, vc, ds_rows(kq_mask, r));   // its rows of the mask, cut once for all layers
+            out[r] = attend(q_r[r], kc, vc, ds_rows(kq_mask, r), g_ds_bias ? (*g_ds_bias)[r] : nullptr, g_ds_bias ? ds_rows(g_ds_bias_idxs, r) : nullptr);   // its rows of the mask, cut once for all layers
         }
         if (v_rot) { out[r] = llama_mul_mat_hadamard(ctx0, out[r], v_rot); }
         ds_pin(ds_r[r].b);
         if (in_turn) { ggml_build_forward_expand(gf, out[r]); }   // in the graph before the next range's rows
     }
+    return out;
+}
+
+// ds_attn_kv with a relative bias (Inkling 2): each range's queries with their own tables
+std::vector<ggml_tensor *> llama_ds_attn_rel_fork(const llm_graph_context & g, llm_graph_input_mem_hybrid_iswa_rel * inp, const std::vector<ggml_tensor *> & q,
+        const std::vector<ggml_tensor *> & k, const std::vector<ggml_tensor *> & v, const std::vector<ggml_tensor *> & tables, const std::vector<ggml_tensor *> & sinks,
+        float kq_scale, int il) {
+    g_ds_bias      = &tables;
+    g_ds_bias_idxs = g.hparams.is_swa(il) ? inp->self_rel_pos_swa : inp->self_rel_pos;
+    auto out = g.ds_attn_kv(inp->get_attn(), q, k, v, sinks, kq_scale, il);
+    g_ds_bias      = nullptr;
+    g_ds_bias_idxs = nullptr;
     return out;
 }

@@ -412,6 +412,7 @@ void     llama_dsplit_bench_fork(const llama_model & model);   // llama-dsplit-f
 extern "C" { GGML_API void ggml_backend_sched_card_stats_all(bool on); GGML_API void ggml_backend_sched_send_early_fork(bool on); GGML_API void ggml_backend_sched_inputs_direct_fork(bool on); }   // ggml-backend.cpp (no header edit)
 void     llama_dsplit_note_pass_fork(int64_t pos0);   // llama-dsplit-fork.cpp (dsf): every prompt pass is timed for the split factors
 bool     llama_dsplit_pass_open_fork();
+void     llama_dsplit_pass_compute_fork();   // the pass's host work is done: its clock starts
 void     llama_dsplit_pass_end_fork();
 void     llama_dsplit_pass_abandon_fork();   // a pass that ran out of CUDA memory: no sample
 void     llama_dsplit_resident_fork(const llama_model & model, bool on);   // llama-dsplit-fork.cpp: no dense split while the micro-batch pipeline runs the layer split
@@ -2374,6 +2375,14 @@ static size_t pool_front_fork(ggml_backend_dev_t dev) { std::lock_guard<std::mut
 // + MTP: the 2-row rounds behind a change 20, 19, 16-27 ms against 10.3 steady; the window policy measured 26.6 ms and stopped drafting)
 static bool g_alias_keep_off = false;
 extern "C" GGML_API void ggml_backend_sched_set_dense_pf_fork(ggml_backend_sched_t sched, bool on);   // ggml-backend.cpp, no header edit
+extern "C" GGML_API void ggml_backend_sched_land_ahead_fork(ggml_backend_sched_t sched, bool on);     // ggml-backend.cpp, no header edit
+// --moe land-ahead=1: what a card reads from another one lands beside its kernels, not at the reader between them. Off: the copies slowed the experts' kernels and uploads more than
+// the cards had waited (MiMo V2.6, 12450 tokens: 2505 to 2080 i/s)
+static ggml_backend_sched_t sched_land_fork(ggml_backend_sched_t sched) {
+    const char * e = llama_moe_get_opt("land-ahead");
+    ggml_backend_sched_land_ahead_fork(sched, e && atoi(e) != 0);
+    return sched;
+}
 // the staging ring of a scheduler: n places for expert tensors, and for the dense weights that wait in RAM at least what they need (--moe dense-prefetch, default on, 0: off)
 static void sched_ring_on_fork(ggml_backend_sched_t sched, int n, bool dense) {
     const char * dp = llama_moe_get_opt("dense-prefetch");
@@ -2836,7 +2845,7 @@ void llama_context::sched_new(const sched_params & params) {
         : ggml_backend_sched_new(
                 backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), params.max_nodes, params.parallel, params.op_offload);
 
-    sched.reset(sched_next);
+    sched.reset(sched_land_fork(sched_next));
 
     ggml_backend_sched_set_copy_callback(sched.get(), sched_copy_experts, this);
     ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
@@ -7293,8 +7302,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
             if (gf_res_prev[o]->get_max_nodes() != (int64_t) sched_params_cur.max_nodes) { gf_res_prev[o]->set_max_nodes(sched_params_cur.max_nodes); active = false; }
             if (sched && s.place != place) { sched.reset(); }
             if (!sched) {   // a shape seen first: a scheduler of its own, placed in the draft's area as a new one is (apply_moe_alias)
-                sched.reset(ggml_backend_sched_new(backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), sched_params_cur.max_nodes,
-                                                   sched_params_cur.parallel, sched_params_cur.op_offload));
+                sched.reset(sched_land_fork(ggml_backend_sched_new(backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), sched_params_cur.max_nodes,
+                                                   sched_params_cur.parallel, sched_params_cur.op_offload)));
                 ggml_backend_sched_set_copy_callback(sched.get(), sched_copy_experts, this);
                 ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
                 apply_moe_alias();
@@ -7347,8 +7356,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
             if (gf_res_prev[o]->get_max_nodes() != (int64_t) sched_params_cur.max_nodes) { gf_res_prev[o]->set_max_nodes(sched_params_cur.max_nodes); active = false; }
             if (!sched) {   // a size seen first (or dropped): a scheduler of its own, placed in the pool as the context's (apply_moe_alias)
                 const int64_t t_sn = ggml_time_us();
-                sched.reset(ggml_backend_sched_new(backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), sched_params_cur.max_nodes,
-                                                   sched_params_cur.parallel, sched_params_cur.op_offload));
+                sched.reset(sched_land_fork(ggml_backend_sched_new(backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), sched_params_cur.max_nodes,
+                                                   sched_params_cur.parallel, sched_params_cur.op_offload)));
                 ggml_backend_sched_set_copy_callback(sched.get(), sched_copy_experts, this);
                 ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
                 g_alias_keep_off = true; apply_moe_alias(); g_alias_keep_off = false;
@@ -7811,7 +7820,8 @@ g_st_m[3] = ggml_time_us();     const int64_t t_fill0 = ggml_time_us();   // for
         }
     }
     if (cparams.moe_cache) { llama_moe_cache_verify_fork(sched.get(), (int32_t) ubatch.n_tokens); }   // --moe verify: the cached experts against the host's copy
-g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((double) (g_st_m[7] - t_graph0)); }
+g_st_m[7] = ggml_time_us();     if (!fork_resident && g_decode_pass && g_decode_depth <= 1 && ubatch.n_tokens > 1) { llama_dsplit_pass_compute_fork(); }
+    if (ubatch.n_tokens > 1) { lm_graph_us_add((double) (g_st_m[7] - t_graph0)); }
     if (ubatch.n_tokens >= 4096) {   // one line a big pass: the host time before its compute, by step (a draft's prompt pass started 0.39 s later than without)
         LLAMA_LOG_WARN("%s: pass of %u tokens: host %.1f ms before compute: apply+tail %.1f, decide %.1f, build+alloc %.1f (build %.1f, alloc %.1f, %lld attempts), fill %.1f, inputs %.1f, freeze %.1f, verify %.1f ms\n", __func__,
                 ubatch.n_tokens, (g_st_m[7] - g_st_m[0]) / 1e3, (g_st_m[1] - g_st_m[0]) / 1e3, (g_st_m[2] - g_st_m[1]) / 1e3, (g_st_m[3] - g_st_m[2]) / 1e3,
@@ -9754,13 +9764,17 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     }
     {   // --moe ds-check=2: every prompt call takes the next dense split choice in turn (planner, split, one card), DSROT names it.
         // =3: one card, the dense split with every expert on one card, the dense split with the experts on all cards
+        // =4, 5, 6: every call takes the first, second or third of those, to measure one part of the planner with the others held fixed
         const int ds_rot = llama_live_opt([]() -> int { const char * e = llama_moe_get_opt("ds-check"); return e ? atoi(e) : 0; });
+        static bool ds_rot_was = false;
+        if (ds_rot_was && ds_rot < 2) { llama_dsplit_rot_set_fork(-1); ds_rot_was = false; }   // switched off while the server runs: the planner picks again
         static int ds_rot_call = 0;
         if (ds_rot >= 2 && n_tokens_all >= 64) {
             static const int    parts[] = { 0, 2, 3 };
             static const char * name[]  = { "planner", "one", "split", "split-experts-on-one", "split-experts-on-all" };
-            const int r = ds_rot == 3 ? parts[ds_rot_call++ % 3] : pp_ds_rot_option(ds_rot_call);
+            const int r = ds_rot >= 4 ? parts[std::min(ds_rot, 6) - 4] : ds_rot == 3 ? parts[ds_rot_call++ % 3] : pp_ds_rot_option(ds_rot_call);
             llama_dsplit_rot_set_fork(r);
+            ds_rot_was = true;
             LLAMA_LOG_WARN("moe-cache: DSROT call %lld tokens: option %s\n", (long long) n_tokens_all, name[r + 1]);
         }
     }

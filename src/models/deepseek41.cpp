@@ -1,6 +1,7 @@
 #include "models.h"
 #include "llama-fork.h"   // fork API
 #include "../llama-dsplit-fork.h"
+#include "../llama-liveopt-fork.h"
 #include "../llama-dsv41-prune-fork.h"
 #include <atomic>
 #include "llama-impl.h"
@@ -10,6 +11,8 @@
 
 // fork (llama-graph.cpp): the index in ds_r of the expert card's range (as ergo.cpp)
 size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
+std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_dev_t> & range_devs, const ggml_tensor * cache);   // llama-dsplit-fork.cpp
+ggml_tensor * llama_ds_k_on_card_fork(ggml_context * ctx, ggml_tensor * k, ggml_backend_dev_t dev);   // llama-graph.cpp
 
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
 bool llama_lm_split_fork();   // fork: --moe lm-split (llama-graph.cpp)
@@ -566,27 +569,9 @@ static const char * dsv41_carry_name(int kind, int il) {   // kind 0: top-k of l
     return n.c_str();
 }
 
-ggml_tensor * llama_model_deepseek41::graph::build_attention41(
-        const llama_model_deepseek41 & model,
-        llm_graph_input_dsv4 * inp_dsv4,
-        ggml_tensor * cur,
-        ggml_tensor * inp_pos,
-        ggml_tensor * cand_pin,
-        int il) {
-    const auto & layer = model.layers[il];
-    llm_graph_input_dsv4_raw * inp_attn = inp_dsv4->get_raw();
-
-    const int64_t n_embd_head      = hparams.n_embd_head_k();
-    const int64_t n_embd_head_rope = hparams.n_rot();
-    const int64_t n_embd_head_nope = n_embd_head - n_embd_head_rope;
-    const int64_t n_groups         = hparams.dsv4_o_group_count;
-    const int64_t o_lora_rank      = hparams.dsv4_o_lora_rank;
-    const int64_t n_idx_embd       = hparams.indexer_head_size;
-    const int64_t n_idx_head       = hparams.indexer_n_head;
-    const int64_t nt               = cur->ne[1];
-    const float   kq_scale         = 1.0f/sqrtf(float(n_embd_head));
+ggml_tensor * llama_model_deepseek41::graph::rope41(ggml_tensor * t, ggml_tensor * pos, int64_t n_nope, int il, bool back) const {
     const int64_t ratio            = hparams.dsv4_compress_ratios[il];
-
+    const int64_t n_embd_head_rope = hparams.n_rot();
     const bool    comp_rope     = ratio != 0;
     const float   freq_base_l   = comp_rope ? hparams.dsv4_compress_rope_base : freq_base;
     const float   freq_scale_l  = comp_rope ? freq_scale : 1.0f;
@@ -596,22 +581,37 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
     const float   beta_slow_l   = comp_rope ? beta_slow : 0.0f;
     const int32_t n_ctx_orig_l  = comp_rope ? n_ctx_orig : 0;
 
-    const auto rope = [&](ggml_tensor * t, ggml_tensor * pos, int64_t n_nope) {
-        t = ggml_rope_ext(ctx0, t, pos, nullptr, n_embd_head_rope, rope_type, n_ctx_orig_l,
-                freq_base_l, freq_scale_l, ext_factor_l, attn_factor_l, beta_fast_l, beta_slow_l);
-        return ggml_rope_set_offset(t, n_nope);
-    };
+    t = (back ? ggml_rope_ext_back : ggml_rope_ext)(ctx0, t, pos, nullptr, n_embd_head_rope, rope_type, n_ctx_orig_l,
+            freq_base_l, freq_scale_l, ext_factor_l, attn_factor_l, beta_fast_l, beta_slow_l);
+    return ggml_rope_set_offset(t, n_nope);
+}
 
-    ggml_tensor * qr = build_norm(build_lora_mm(layer.wq_a, cur), layer.attn_q_a_norm, nullptr, LLM_NORM_RMS, il);
-    cb(qr, "qr_norm", il);
+// the queries and the window's K = V rows of the tokens of `a`
+void llama_model_deepseek41::graph::att41_project(att41 & a, int il) const {
+    const llama_layer & layer = *a.layer;
+    const int64_t n_embd_head = hparams.n_embd_head_k();
+    const int64_t nt          = a.cur->ne[1];
 
-    ggml_tensor * q = ggml_reshape_3d(ctx0, build_lora_mm(layer.wq_b, qr), n_embd_head, n_head, nt);
-    q = rope(q, inp_pos, n_embd_head_nope);
-    cb(q, "q", il);
+    a.qr = build_norm(build_lora_mm(layer.wq_a, a.cur), layer.attn_q_a_norm, nullptr, LLM_NORM_RMS, il);
+    cb(a.qr, "qr_norm", il);
 
-    ggml_tensor * kv = build_norm(build_lora_mm(layer.wkv, cur), layer.attn_kv_norm, nullptr, LLM_NORM_RMS, il);
-    kv = rope(ggml_reshape_3d(ctx0, kv, n_embd_head, 1, nt), inp_pos, n_embd_head_nope);
-    cb(kv, "kv", il);
+    a.q = ggml_reshape_3d(ctx0, build_lora_mm(layer.wq_b, a.qr), n_embd_head, n_head, nt);
+    a.q = rope41(a.q, a.pos, n_embd_head - n_rot, il);
+    cb(a.q, "q", il);
+
+    a.kv = build_norm(build_lora_mm(layer.wkv, a.cur), layer.attn_kv_norm, nullptr, LLM_NORM_RMS, il);
+    a.kv = rope41(ggml_reshape_3d(ctx0, a.kv, n_embd_head, 1, nt), a.pos, n_embd_head - n_rot, il);
+    cb(a.kv, "kv", il);
+}
+
+// the compressed rows this pass completes, and the compressor's running state: for all tokens at once, where the cache is
+void llama_model_deepseek41::graph::att41_compress(
+        const llama_model_deepseek41 & model, llm_graph_input_dsv4 * inp_dsv4,
+        const std::function<ggml_tensor * (ggml_tensor * llama_layer::* w)> & of_input, int il) {
+    const auto & layer = model.layers[il];
+    const int64_t n_embd_head = hparams.n_embd_head_k();
+    const int64_t n_idx_embd  = hparams.indexer_head_size;
+    const int64_t ratio       = hparams.dsv4_compress_ratios[il];
 
     const auto & ci         = ratio == 2 ? inp_dsv4->get_csa()             : inp_dsv4->get_hca();
     const auto * comp_ctx   = ratio == 2 ? inp_dsv4->mctx->get_csa()       : inp_dsv4->mctx->get_hca();
@@ -623,8 +623,8 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
         GGML_ASSERT(hparams.dsv41_kv_src[il] >= 0 && (int64_t) comp_state->get_ratio() == ratio);
 
         if (hparams.dsv41_kv_src[il] == il && ci.state_pos) {
-            ggml_tensor * state_kv    = build_lora_mm(layer.attn_comp_wkv, cur);
-            ggml_tensor * state_score = ratio > 1 ? build_lora_mm(layer.attn_comp_wgate, cur) : ggml_fill(ctx0, state_kv, 0.0f);
+            ggml_tensor * state_kv    = of_input(&llama_layer::attn_comp_wkv);
+            ggml_tensor * state_score = ratio > 1 ? of_input(&llama_layer::attn_comp_wgate) : ggml_fill(ctx0, state_kv, 0.0f);
 
             ggml_tensor * restored_kv    = comp_state->get_kv_all(ctx0, il);
             ggml_tensor * restored_score = comp_state->get_score_all(ctx0, il);
@@ -653,8 +653,8 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
 
                 // index K from the RoPE-free latent; a latent stands for the first token of its group
                 ggml_tensor * ik = build_norm(build_lora_mm(layer.indexer_attn_k, comp), layer.indexer_k_norm, nullptr, LLM_NORM_RMS, il);
-                ik = rope(ik, ci.state_write_pos, n_idx_embd - n_embd_head_rope);
-                comp = rope(comp, ci.state_write_pos, n_embd_head_nope);
+                ik = rope41(ik, ci.state_write_pos, n_idx_embd - n_rot, il);
+                comp = rope41(comp, ci.state_write_pos, n_embd_head - n_rot, il);
 
                 ggml_tensor * row = ggml_concat(ctx0, comp, ik, 0);
                 ggml_build_forward_expand(gf, comp_ctx->cpy_k(ctx0, row, ci.state_write_idxs, il));
@@ -676,16 +676,55 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
             ggml_build_forward_expand(gf, comp_ctx->cpy_k(ctx0, comp_row_of[hparams.dsv41_kv_src[il]], ci.state_write_idxs, il));
         }
     }
+}
+
+ggml_tensor * llama_model_deepseek41::graph::att41_attend(
+        const llama_model_deepseek41 & model, llm_graph_input_dsv4 * inp_dsv4, const att41 & a, ggml_tensor * cand_pin, int il) {
+    GGML_UNUSED(model);
+    const llama_layer & layer = *a.layer;
+    llm_graph_input_dsv4_raw * inp_attn = inp_dsv4->get_raw();
+
+    const int64_t n_embd_head      = hparams.n_embd_head_k();
+    const int64_t n_embd_head_nope = n_embd_head - n_rot;
+    const int64_t n_groups         = hparams.dsv4_o_group_count;
+    const int64_t o_lora_rank      = hparams.dsv4_o_lora_rank;
+    const int64_t n_idx_embd       = hparams.indexer_head_size;
+    const int64_t n_idx_head       = hparams.indexer_n_head;
+    ggml_tensor * cur              = a.cur;
+    ggml_tensor * qr               = a.qr;
+    ggml_tensor * q                = a.q;
+    ggml_tensor * kv               = a.kv;
+    const int64_t nt               = cur->ne[1];
+    const float   kq_scale         = 1.0f/sqrtf(float(n_embd_head));
+    const int64_t ratio            = hparams.dsv4_compress_ratios[il];
+
+    const auto & ci       = ratio == 2 ? inp_dsv4->get_csa()       : inp_dsv4->get_hca();
+    const auto * comp_ctx = ratio == 2 ? inp_dsv4->mctx->get_csa() : inp_dsv4->mctx->get_hca();
+    const int32_t rd      = inp_dsv4->mctx->get_comp_read_layer(il);
+
+    // a range's own rows of the token-shaped inputs, and its own picks
+    ggml_tensor * comp_mask = a.r >= 0 && ci.kq_mask ? ds_rows(ci.kq_mask, a.r) : ci.kq_mask;
+    ggml_tensor * pin       = a.r >= 0 && cand_pin   ? ds_rows(cand_pin,   a.r) : cand_pin;
+    auto & topk_of     = a.r >= 0 ? rng41[a.r].topk_of     : this->topk_of;
+    auto & cand_sel    = a.r >= 0 ? rng41[a.r].cand_sel    : this->cand_sel;
+    auto & cand_n_comp = a.r >= 0 ? rng41[a.r].cand_n_comp : this->cand_n_comp;
 
     ggml_tensor * out = nullptr;
-    if (ratio == 0 || !ci.kq_mask) {
+    if (ratio == 0 || !comp_mask) {
         // no compressed row visible yet: window only
-        const att_queries aq = { [&](int64_t, int64_t) { return q; }, [](ggml_tensor * o, int64_t, int64_t) { return o; }, nt, false };
-        out = build_window_attention(inp_attn, aq, kv, nullptr, nullptr, layer.attn_sinks, 0, kq_scale, il);
+        const att_queries aq = { [&](int64_t, int64_t) { return q; }, [](ggml_tensor * o, int64_t, int64_t) { return o; }, nt, false, a.r };
+        out = build_window_attention(inp_attn, aq, a.r < 0 ? kv : nullptr, nullptr, nullptr, layer.attn_sinks, 0, kq_scale, il);
     } else {
-        const int64_t n_comp = ci.kq_mask->ne[0];
+        const int64_t n_comp = comp_mask->ne[0];
 
         ggml_tensor * comp_all = comp_ctx->get_k(ctx0, rd);
+        if (a.r >= 0) {   // the rows are complete at their first reader: written by the layer that owns them, read by it and the later ones
+            ggml_tensor *& held = rng41[a.r].comp_of[rd];
+            if (!held) {   // only the rows a mask can show: get_k gives the cache's full length here (524288 rows, 0.6 GiB a copy), what lies behind them belongs to others
+                held = llama_ds_k_on_card_fork(ctx0, ggml_view_4d(ctx0, comp_all, comp_all->ne[0], comp_all->ne[1], n_comp, comp_all->ne[3], comp_all->nb[1], comp_all->nb[2], comp_all->nb[3], 0), ds_r[a.r].dev);
+            }
+            comp_all = held;
+        }
         GGML_ASSERT(comp_all->ne[0] == n_embd_head + n_idx_embd && n_comp <= comp_all->ne[2]);
         const int64_t n_stream = comp_all->ne[3];
 
@@ -704,7 +743,7 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
             ggml_tensor * ik = ggml_view_4d(ctx0, comp_all, n_idx_embd, 1, n_comp, n_stream,
                     comp_all->nb[1], comp_all->nb[2], comp_all->nb[3], ggml_row_size(comp_all->type, n_embd_head));
             // the fused indexer reads the strided view in place, the unfused path needs it contiguous; CUDA has no same-type copy of quantized views, so dequantize them
-            const bool fused_idx = sparse && ci.kq_mask->type == GGML_TYPE_F16;
+            const bool fused_idx = sparse && comp_mask->type == GGML_TYPE_F16;
             if (ggml_is_quantized(ik->type) && !fused_idx) {
                 ik = ggml_cast(ctx0, ik, GGML_TYPE_F32);
             } else if (!fused_idx) {
@@ -712,7 +751,7 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
             }
 
             ggml_tensor * iq = ggml_reshape_3d(ctx0, build_lora_mm(layer.indexer_attn_q_b, qr), n_idx_embd, n_idx_head, nt);
-            iq = rope(iq, inp_pos, n_idx_embd - n_embd_head_rope);
+            iq = rope41(iq, a.pos, n_idx_embd - n_rot, il);
             iq = ggml_view_4d(ctx0, iq, iq->ne[0], iq->ne[1], nt/n_stream, n_stream, iq->nb[1], iq->nb[2], iq->nb[2]*(nt/n_stream), 0);
 
             ggml_tensor * iw = ggml_scale(ctx0, build_lora_mm(layer.indexer_proj, cur), 1.0f/sqrtf(float(n_idx_embd*n_idx_head)));
@@ -720,7 +759,7 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
 
             // chunk queries so the [n_ih, tokens, n_comp] scores stay near 2^26 elements (at most 64 chunks); the fused indexer runs as one chunk
             const int64_t n_tok = nt/n_stream;
-            GGML_ASSERT(ci.kq_mask->ne[1] == n_tok);
+            GGML_ASSERT(comp_mask->ne[1] == n_tok);
             const int64_t chunk = fused_idx ? n_tok :
                 std::max({ (n_tok + 63)/64, (INT64_C(1) << 26)/(n_idx_head*n_comp*n_stream), INT64_C(1) });
 
@@ -733,11 +772,11 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
                                            kb, nt/n_stream, 1, n_stream);
                 cand_n_comp = n_comp;
             }
-            const bool    pick_blk = cand_src == il && cand_pin;              // level one: pick the candidate blocks
+            const bool    pick_blk = cand_src == il && pin;              // level one: pick the candidate blocks
             const bool    use_blk  = cand_src >= 0 && cand_src < il && cand_sel; // level two: score inside them
             const int64_t bs       = hparams.dsv41_cand_block_size;
             const int64_t n_blk    = pick_blk || use_blk ? (n_comp + bs - 1)/bs : 0;
-            GGML_ASSERT(!pick_blk || cand_pin->ne[0] == n_blk);
+            GGML_ASSERT(!pick_blk || pin->ne[0] == n_blk);
             GGML_ASSERT(!use_blk  || cand_n_comp == n_comp);
 
             ggml_tensor * ik_p = fused_idx ? nullptr : ggml_permute(ctx0, ik, 0, 2, 1, 3);
@@ -750,14 +789,14 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
                 };
                 ggml_tensor * score = nullptr;
                 if (fused_idx) {
-                    score = ggml_lightning_indexer(ctx0, iq, ik, iw, ci.kq_mask);
+                    score = ggml_lightning_indexer(ctx0, iq, ik, iw, comp_mask);
                 } else {
                     ggml_tensor * iqc = ggml_view_4d(ctx0, iq, iq->ne[0], iq->ne[1], nc, n_stream, iq->nb[1], iq->nb[2], iq->nb[3], t0*iq->nb[2]);
 
                     ggml_tensor * kq = ggml_mul_mat(ctx0, ik_p, ggml_permute(ctx0, iqc, 0, 2, 1, 3));
                     kq = ggml_cont(ctx0, ggml_permute(ctx0, kq, 2, 1, 0, 3));
                     score = ggml_sum_rows(ctx0, ggml_mul(ctx0, ggml_relu(ctx0, kq), rows(iw)));
-                    ggml_tensor * mask  = rows(ci.kq_mask);
+                    ggml_tensor * mask  = rows(comp_mask);
                     score = ggml_add(ctx0, ggml_cont(ctx0, ggml_permute(ctx0, score, 2, 1, 0, 3)),
                             mask->type == GGML_TYPE_F32 ? mask : ggml_cast(ctx0, mask, GGML_TYPE_F32));
                 }
@@ -770,7 +809,7 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
                         s2 = ggml_concat(ctx0, s2, ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_blk*bs - n_comp, nc*n_stream), -INFINITY), 0);
                     }
                     ggml_tensor * bmax = ggml_pool_1d(ctx0, s2, GGML_OP_POOL_MAX, bs, bs, 0);
-                    bmax = ggml_add(ctx0, ggml_reshape_4d(ctx0, bmax, n_blk, nc, 1, n_stream), rows(cand_pin));
+                    bmax = ggml_add(ctx0, ggml_reshape_4d(ctx0, bmax, n_blk, nc, 1, n_stream), rows(pin));
                     cb(bmax, "cand_block_score", il);
                     parts_sel.push_back(ggml_top_k(ctx0, bmax, std::min<int64_t>(hparams.dsv41_cand_topk_blocks, n_blk)));
                 } else if (use_blk) {
@@ -840,21 +879,24 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
         ggml_tensor * k_rot = inp_attn->self_k_rot[il];
         if (k_rot) {
             q  = llama_mul_mat_hadamard(ctx0, q, k_rot);
-            kv = llama_mul_mat_hadamard(ctx0, kv, k_rot);
+            if (a.r < 0) { kv = llama_mul_mat_hadamard(ctx0, kv, k_rot); }
         }
         ggml_build_forward_expand(gf, q);
-        ggml_build_forward_expand(gf, kv);
-        ggml_build_forward_expand(gf, inp_attn->mctx->cpy_k(ctx0, kv, inp_attn->get_k_idxs(), il));
+        if (a.r < 0) {   // the ranges' rows are in the cache already (build_attention41_ranges)
+            ggml_build_forward_expand(gf, kv);
+            ggml_build_forward_expand(gf, inp_attn->mctx->cpy_k(ctx0, kv, inp_attn->get_k_idxs(), il));
+        }
 
         ggml_tensor * raw_k    = inp_attn->mctx->get_k(ctx0, il);
-        ggml_tensor * raw_mask = inp_attn->self_attn_mask.raw;
+        ggml_tensor * raw_mask = a.r < 0 ? inp_attn->self_attn_mask.raw : ds_rows(inp_attn->self_attn_mask.raw, a.r);
+        if (a.r >= 0) { raw_k = llama_ds_k_on_card_fork(ctx0, raw_k, ds_r[a.r].dev); }
 
         const int32_t topk_src = hparams.dsv41_topk_src[il];
         const int64_t k_sel    = top_k->ne[0];
         const int64_t n_raw    = raw_k->ne[2];
 
         // few queries per stream: attend over [window | top-k rows of the query], one FA stream per query; same keys and mask as dense, different key order
-        const bool gather = sparse && cparams.flash_attn && raw_mask->type == GGML_TYPE_F16 && ci.kq_mask->type == GGML_TYPE_F16 &&
+        const bool gather = a.r < 0 && sparse && cparams.flash_attn && raw_mask->type == GGML_TYPE_F16 && comp_mask->type == GGML_TYPE_F16 &&
                 ((n_stream == 1 && nt <= 32) || nt == n_stream);
 
         if (gather) {
@@ -912,7 +954,7 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
             // window mask, then the comp mask at the selected rows (-inf where top-k picked an invisible row); one per top-k source
             ggml_tensor *& kq_mask = gather_mask_of[topk_src];
             if (!kq_mask) {
-                ggml_tensor * sel_mask = ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, ci.kq_mask, 1, n_comp, nt), sel);
+                ggml_tensor * sel_mask = ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, comp_mask, 1, n_comp, nt), sel);
                 sel_mask = ggml_cast(ctx0, ggml_reshape_4d(ctx0, sel_mask, k_sel, 1, 1, nt), GGML_TYPE_F16);
                 kq_mask = ggml_concat(ctx0, ggml_reshape_4d(ctx0, raw_mask, raw_mask->ne[0], 1, 1, nt), sel_mask, 0);
                 cb(kq_mask, "comp_kq_mask_sel", il);
@@ -939,7 +981,7 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
             cb(comp_k, "comp_k", il);
             ggml_tensor * k_all = ggml_concat(ctx0, raw_k, comp_k, 2);
 
-            ggml_tensor * sel_mask = build_top_k_mask(ci.kq_mask, top_k, "comp_top_k_mask", il);
+            ggml_tensor * sel_mask = build_top_k_mask(comp_mask, top_k, "comp_top_k_mask", il);
             ggml_tensor * kq_mask  = ggml_concat(ctx0, raw_mask, sel_mask, 0);
             cb(kq_mask, "comp_kq_mask", il);
 
@@ -954,9 +996,7 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
     }
 
     out = ggml_reshape_3d(ctx0, out, n_embd_head, n_head, nt);
-    out = ggml_rope_ext_back(ctx0, out, inp_pos, nullptr, n_embd_head_rope, rope_type, n_ctx_orig_l,
-            freq_base_l, freq_scale_l, ext_factor_l, attn_factor_l, beta_fast_l, beta_slow_l);
-    out = ggml_rope_set_offset(out, n_embd_head_nope);
+    out = rope41(out, a.pos, n_embd_head_nope, il, true);
     cb(out, "attn_derope", il);
 
     out = ggml_permute(ctx0, ggml_reshape_3d(ctx0, out, n_head/n_groups*n_embd_head, n_groups, nt), 0, 2, 1, 3);
@@ -967,6 +1007,72 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
     out = build_lora_mm(layer.wo_b, oa);
     cb(out, "attn_out", il);
 
+    return out;
+}
+
+ggml_tensor * llama_model_deepseek41::graph::build_attention41(
+        const llama_model_deepseek41 & model,
+        llm_graph_input_dsv4 * inp_dsv4,
+        ggml_tensor * cur,
+        ggml_tensor * inp_pos,
+        ggml_tensor * cand_pin,
+        int il) {
+    att41 a;
+    a.layer = &model.layers[il];
+    a.cur   = cur;
+    a.pos   = inp_pos;
+    att41_project(a, il);
+    att41_compress(model, inp_dsv4, [&](ggml_tensor * llama_layer::* w) { return build_lora_mm(model.layers[il].*w, cur); }, il);
+    return att41_attend(model, inp_dsv4, a, cand_pin, il);
+}
+
+// the same in a dense split pass: every range's queries, picks and attention on its card; the rows come together in the caches, the compressor's inputs on the layer's card.
+// Whole on the layer's card, the other card waited 38 to 58 % of a 12k prompt
+std::vector<ggml_tensor *> llama_model_deepseek41::graph::build_attention41_ranges(
+        const llama_model_deepseek41 & model,
+        llm_graph_input_dsv4 * inp_dsv4,
+        const std::vector<llama_layer> & layer,
+        const std::vector<ggml_tensor *> & cur,
+        ggml_tensor * inp_pos,
+        ggml_tensor * cand_pin,
+        int il) {
+    const size_t NR = ds_r.size();
+    const auto * raw = inp_dsv4->get_raw();
+    const int64_t ratio = hparams.dsv4_compress_ratios[il];
+    const bool compresses = ratio != 0 && hparams.dsv41_kv_src[il] == il && (ratio == 2 ? inp_dsv4->get_csa() : inp_dsv4->get_hca()).state_pos;
+    std::vector<att41> a(NR);
+    std::vector<ggml_tensor *> ckv(NR), cgate(NR), out(NR);
+    std::vector<ggml_backend_dev_t> cards;
+    for (size_t r = 0; r < NR; ++r) {
+        a[r].r     = (int) r;
+        a[r].layer = &layer[r];
+        a[r].cur   = cur[r];
+        a[r].pos   = ds_rows(inp_pos, r);
+        ds_skip();
+        att41_project(a[r], il);
+        if (ggml_tensor * k_rot = raw->self_k_rot[il]) { a[r].kv = llama_mul_mat_hadamard(ctx0, a[r].kv, k_rot); }   // a quantized K cache stores its rows rotated
+        if (compresses) {
+            ckv[r]   = build_lora_mm(layer[r].attn_comp_wkv, cur[r]);
+            cgate[r] = ratio > 1 ? build_lora_mm(layer[r].attn_comp_wgate, cur[r]) : nullptr;
+        }
+        ds_pin(ds_r[r].b);
+        for (ggml_tensor * t : { a[r].q, a[r].kv, ckv[r], cgate[r] }) { if (t) { ggml_build_forward_expand(gf, t); } }
+        cards.push_back(ds_r[r].dev);
+    }
+    ds_skip();
+    for (size_t r = 0; r < NR; ++r) { ggml_build_forward_expand(gf, raw->mctx->cpy_k(ctx0, a[r].kv, ds_rows(raw->get_k_idxs(), r), il)); }
+    ggml_backend_t bl = ds_backend(model.dev_layer(il));
+    ggml_tensor * all_kv   = compresses ? ds_join(ckv, 1, bl) : nullptr;
+    ggml_tensor * all_gate = compresses && ratio > 1 ? ds_join(cgate, 1, bl) : nullptr;
+    ds_skip();
+    att41_compress(model, inp_dsv4, [&](ggml_tensor * llama_layer::* w) { return w == &llama_layer::attn_comp_wkv ? all_kv : all_gate; }, il);
+    ds_skip();
+    for (size_t r : llama_dsplit_attn_order_fork(cards, raw->mctx->get_k(ctx0, il))) {   // the range on the cache's own card last (see there)
+        ds_skip();
+        out[r] = att41_attend(model, inp_dsv4, a[r], cand_pin, il);
+        ds_pin(ds_r[r].b);
+        ggml_build_forward_expand(gf, out[r]);
+    }
     return out;
 }
 
@@ -1217,15 +1323,19 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
 
     // ---- fork: dense split (token ranges, one per card; as deepseek4.cpp) --------------------------------------------------------------------------------
     // Per layer every card runs, for its token range with its own copies of the dense weights: the Engram mix, the hc mixes and collapses (single-pass mHC:
-    // a sublayer collapses with the pre-mix of the one before, per range), the norms, the hc merges, the router and the shared expert. The attention (its
-    // compressors keep a running state over the tokens, the indexer selects over the compressed cache) runs for all tokens on the layer's card and is cut
-    // again; the routed experts are shared by id range (build_moe_ffn in range mode). Not in a layer-major window, for embeddings or a draft's read-outs.
+    // a sublayer collapses with the pre-mix of the one before, per range), the norms, the hc merges, the router, the shared expert and the attention
+    // (build_attention41_ranges, on request); its compressors, which keep a running state over the tokens, run for all tokens on the layer's card.
+    // The routed experts are shared by id range (build_moe_ffn in range mode). Not in a layer-major window, for embeddings or a draft's read-outs.
     bool ds_done = false;
     const bool lm_win = lm_lo > 0 || lm_hi < n_layer || lm_phase != 0;
     // a draft's layer-input read-outs (DSpark) are taken in the ranges too: the ranges' hc means joined on the layer's card (below)
     if (!lm_win && !ubatch.has_embd() && !cparams.embeddings_nextn && ds_plan(64)) {
         const size_t NR = ds_r.size();
         const size_t xr = llama_ds_xr_fork(ds_r);
+        rng41.assign(NR, range41());
+        // the attention per range too: --moe dense-split-attn=1. Off: a 13.5k prompt over two cards ends in NaN logits, right when the cards are drained after every step
+        const bool att_ranges = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("dense-split-attn"); return e && atoi(e) != 0; });
+        for (auto & g : rng41) { g.topk_of.assign(n_layer, nullptr); }
         std::vector<ggml_tensor *> x(NR), pre(NR, nullptr), h(NR), apre(NR), cc(NR), lg(NR), fpost(NR), fcomb(NR);
         for (size_t r = 0; r < NR; ++r) { ds_skip(); x[r] = ggml_cont(ctx0, ds_rows(inpL, r)); ds_pin(ds_r[r].b); }
         for (int il = 0; il < (skip_upper || trim_upper ? prune_layer + 1 : n_layer); ++il) {
@@ -1280,17 +1390,19 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
                 cc[r] = build_norm(c, L[r].attn_norm, nullptr, LLM_NORM_RMS, il);
                 ds_pin(ds_r[r].b);
             }
-            // the attention: the ranges together on the layer's card, the one-card builder, cut again
-            ds_skip();
-            ggml_tensor * all = cc[0];
-            for (size_t r = 1; r < NR; ++r) { all = ggml_concat(ctx0, all, cc[r], 1); }
-            ds_pin(bl);
-            ds_skip();
-            ggml_tensor * att = build_attention41(model, inp_dsv4, all, inp_pos, cand_pin, il);
-            ds_pin(bl);
+            std::vector<ggml_tensor *> att(NR);
+            if (att_ranges) {
+                att = build_attention41_ranges(model, inp_dsv4, L, cc, inp_pos, cand_pin, il);
+            } else {   // the ranges together on the layer's card, the one-card builder, cut again
+                ggml_tensor * all = ds_join(cc, 1, bl);
+                ds_skip();
+                ggml_tensor * whole = build_attention41(model, inp_dsv4, all, inp_pos, cand_pin, il);
+                ds_pin(bl);
+                for (size_t r = 0; r < NR; ++r) { ds_skip(); att[r] = ggml_cont(ctx0, ds_rows(whole, r)); ds_pin(ds_r[r].b); }
+            }
             for (size_t r = 0; r < NR; ++r) {
                 ds_skip();
-                h[r] = build_hc_post(ggml_cont(ctx0, ds_rows(att, r)), x[r], post[r], comb[r], il);
+                h[r] = build_hc_post(att[r], x[r], post[r], comb[r], il);
                 const hc_mixes fm = build_hc_mixes(h[r], L[r].hc_ffn_fn, L[r].hc_ffn_scale, L[r].hc_ffn_base, il);
                 pre[r] = fm.pre; fpost[r] = fm.post; fcomb[r] = fm.comb;
                 cc[r] = build_norm(build_hc_pre(h[r], apre[r], il), L[r].ffn_norm, nullptr, LLM_NORM_RMS, il);
@@ -1324,6 +1436,21 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
         ggml_backend_t bo = ds_backend(model.dev_output());
         inpL     = ds_join(x, 2, bo);
         pre_prev = ds_join(pre, 1, bo);
+        if (trim_upper) {   // the layers above run for the last rows on one card and read the picks of the layers below
+            const auto join = [&](const std::function<ggml_tensor * (range41 &)> & of) {
+                std::vector<ggml_tensor *> v;
+                for (auto & g : rng41) { v.push_back(of(g)); }
+                return v[0] ? ds_join(v, 1, bo) : nullptr;
+            };
+            for (int j = prune_layer + 1; j < n_layer; ++j) {
+                const int32_t src = hparams.dsv41_topk_src[j];
+                if (src >= 0 && src <= prune_layer && !topk_of[src]) { topk_of[src] = join([&](range41 & g) { return g.topk_of[src]; }); }
+            }
+            if (att_ranges) {
+                cand_sel    = join([](range41 & g) { return g.cand_sel; });
+                cand_n_comp = rng41[0].cand_n_comp;
+            }
+        }
         ds_done  = true;
     }
 

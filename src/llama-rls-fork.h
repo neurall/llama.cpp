@@ -29,6 +29,8 @@
 // The prior relative noise of a pass time: the repeat spread measured on the logs, not a tuning., GLM 3.5 12k x16+x4, 63 calls of 17 starts
 // (up9_merged2 .. rampool10), the same arm, call size and request state: pooled relative MAD 0.030, sd 0.045 (tests/test-planner-replay-fork.cpp). With
 // s2_0 = 1 (rampool10) one sample left a path +- 70% wide and a 25% faster split lost the warm 10400-token call to a draw (row 23769, pp 600 -> 497).
+// suspect: the noise of one model on one machine; until two passes of a path ran it says how sure the planner is. Only the fitted models read it (--moe pass-price=0, the
+// prompt paths).
 static constexpr double RLS_S2_0 = 0.045 * 0.045;
 
 struct dsf_rls {
@@ -214,6 +216,8 @@ static inline int rls_split_choice(double g_this, double g_pos, double fill) { r
 // (fork/bench planner dataset, x16+x4, 32 sizes of DeepSeek, GLM 3.0/3.5, MiMo, Qwen3.6/3.8 with both arms measured: median 0.96, robust
 // sd(log) 0.36). The plan's own split time (t_raw_ms) was 1.8x high on GLM 3.5 (2034 us per token against 1135 measured) and kept the split from ever
 // being tried; the release's working rule was the same idea (the plan trusted for the ratio, the size from one card measured: rule 41b).
+// suspect: an observation on one pair of cards (x16 + x4) and six models, so no rule for another machine. The one price of llama-passprice-fork.h does without it; it goes with
+// the fitted models (--moe pass-price=0).
 static constexpr double RLS_SPLIT_ONE_RATIO = 0.96, RLS_SPLIT_ONE_SDLOG = 0.36;
 
 // Exploration by value of information (replaces the Thompson draws: rows 23768/23769, a 25% faster split lost the warm call to a draw). Against the best
@@ -239,7 +243,6 @@ static inline bool rls_known(const dsf_rls & r, double mu, double var) { return 
 // The split planner's own one-card model in place of the upload planner's: the narrower of the two, and only up to the longest pass it was taught (T_seen, 0: none in this process).
 // Its times of short passes are upload times, flat in the tokens: MiMo V2.6, taught on 4096 tokens and less, 12450 priced 3.3 +- 0.5 s, took 9.6, and the split was not taken
 static inline bool rls_own_one_card(double mu, double var, double var_path, double T, double T_seen) { return mu > 0.0 && var < var_path && T <= T_seen; }
-
 // The time of a pass longer than any its arm (one card, or a way to split) ran in this process: never under its calculation. The models learn from short passes the uploads bound and read
 // too low past them (12450 tokens of MiMo V2.6: one card 4.8 s from the model, 9.7 calculated, 9.6 taken; the dense split alone 4.1, 6.0, 6.5)
 static inline double rls_untaught_floor(double mu, double calc, double T, double T_seen) { return mu > 0.0 && T > T_seen ? std::max(mu, calc) : mu; }
@@ -316,6 +319,7 @@ struct dsf_call {
     bool blocks = false;                  // the hand-offs block the host (the start's copy probe): the ratio is a measured cost, above 1 too (dsf_prior_ratio)
     bool ranges = true;                   // the model has a token-range graph (mirror copies): without it the split shortens no compute and is never a trial
     double min_win = 0.0;                 // the split's least win over one card (fraction of one card's time; split_min_win), else one card
+    bool priced = false;                  // both times are the one price of llama-passprice-fork.h: known, with no prior, cap, floor or trial of their own
     double u_share = 1.0;                 // the expert card's share of a pass's expert upload U: a split pass takes at least u_share x U (1: the dense split
                                           // alone, every expert on the expert card; 1 - the helpers' share with experts on them; 0: no floor)
 };
@@ -352,11 +356,11 @@ static inline dsf_pick_out dsf_pick(const std::vector<dsf_arm_pass> & passes, co
         // So the cap is for an arm never measured (n1 0), not one measured once (rls_known wants more). One card never measured here: the moe-cache's cold prior (MiMo 3k,
         // no-map-reads: 8.7 s for a pass b14929 ran in 4.0-4.3 s on one card) sent every call to the split (5.2-5.5 s) and one pass of stake never paid the trial.
         // Same rule as the split's prior: max(upload, the bench's one-card compute), uncertain by RLS_SPLIT_ONE_SDLOG
-        if (!p.kn1 && p.n1 == 0 && c.c_one_bench > 0.0) {
+        if (!c.priced && !p.kn1 && p.n1 == 0 && c.c_one_bench > 0.0) {
             const double b = std::max(p.U, p.T * c.c_one_bench);
             if (b < mu1) { mu1 = b; v1 = b * b * sd2; }
         }
-        if (c.split_prior) {
+        if (!c.priced && c.split_prior) {
             // The split shortens the compute only: a pass bound by its expert upload U gains nothing from it (the release's rule, dsf_decide: max(U, compute)).
             // So the prior is max(U, one card x the bench's split/one compute ratio), not a flat ratio: at 2k GLM 3.0 one card is its 4.5 s upload and the
             // split's fill can only lose, at 10k one card is 14 s of compute and the split saves its share from the first pass (rel_b14244 split there,
@@ -367,23 +371,23 @@ static inline dsf_pick_out dsf_pick(const std::vector<dsf_arm_pass> & passes, co
         }
         // the mirror of the split's prior: a split measured against a one card never measured, its bench figure counts neither the hand-offs nor the other card's layers
         // (GLM 3.0 12k, first request: split 6.46 s measured, one card 4.90 +- 1.76 from the bench, picked, took 9.4 s)
-        if (!p.kn1 && p.n1 == 0 && !c.split_prior && mu2 / c.ratio > mu1) { mu1 = std::max(p.U, mu2 / c.ratio); v1 = mu1 * mu1 * sd2; }
+        if (!c.priced && !p.kn1 && p.n1 == 0 && !c.split_prior && mu2 / c.ratio > mu1) { mu1 = std::max(p.U, mu2 / c.ratio); v1 = mu1 * mu1 * sd2; }
         // The split's learned model has no floor of its own: fit from a few pass sizes, its fixed part trades against the upload's coefficient (Hy4 12k,
         // planner_guardpass: -1.48 s and 1.28 x U from passes of 299-3588 tokens), and far below its samples it priced a 64-token split pass at
         // 0.27 s against an upload of 1.3 s, a 4-token pass below 0. The split leaves the upload as it is (the experts stay on the expert card): at least U
         // (after the mirror above, which reads the split's model, not this floor).
-        mu2 = std::max(mu2, c.u_share * p.U);
+        if (!c.priced) { mu2 = std::max(mu2, c.u_share * p.U); }
         // the passes measured at this size price the pass where each arm ran twice or more here (two samples: the user's denoise rule, rls_known): the models fit
         // every size at once and miss at some (qn1m 3536 tokens, crossover audit X4: the split's model said 2.06 s, the split measured 2.55 s at this size and
         // took 2.71, one card measured 2.17); one sample of an arm stays with its model (qni3 2442: the split measured once at 1253 t/s, ran at 2025)
         bool m_kn1 = false, m_kn2 = false;
-        if (p.nm1 >= 2 && p.m1 > 0.0 && p.nm2 >= 2 && p.m2 > 0.0) {
+        if (!c.priced && p.nm1 >= 2 && p.m1 > 0.0 && p.nm2 >= 2 && p.m2 > 0.0) {
             mu1 = p.m1; v1 = std::min(v1, mu1 * mu1 * 0.06 * 0.06); m_kn1 = true;
             mu2 = p.m2; v2 = std::min(v2 > 0.0 ? v2 : mu2 * mu2, mu2 * mu2 * 0.06 * 0.06); m_kn2 = true;
         }
         if (o.np == 0) {
             o.mu1_0 = mu1; o.v1_0 = v1; o.mu2_0 = mu2; o.v2_0 = v2; o.u0 = p.U;
-            o.known1 = p.kn1 || m_kn1; o.known2 = m_kn2 || (!c.split_prior && c.split && rls_known(*c.split, mu2, v2));
+            o.known1 = c.priced || p.kn1 || m_kn1; o.known2 = c.priced || m_kn2 || (!c.split_prior && c.split && rls_known(*c.split, mu2, v2));
         }
         m1 += mu1; v1s += v1; m2 += mu2; v2s += v2;
         ++o.np;
@@ -394,12 +398,12 @@ static inline dsf_pick_out dsf_pick(const std::vector<dsf_arm_pass> & passes, co
     // trial; the 10240-token call then saw split 17.0 +- 9.2 s against one card 6.0 and stayed one card, 648 against 821-839 t/s on the builds that split).
     // And no trial where even a perfect split saves less than the fill it owes: it can only shorten the compute above the upload (GLM 3.0, 100-token prompt: one card 3.99 s,
     // upload 3.76 s, fill 0.74 s; the trial ran the split with the fill, 5.8 s against about 4)
-    o.upload_bound = c.split_prior && (o.mu1_0 * c.ratio <= o.u0 || (o.mu1_0 - o.u0) * (double) std::max(1, o.np) <= c.f_mu);
+    o.upload_bound = !c.priced && c.split_prior && (o.mu1_0 * c.ratio <= o.u0 || (o.mu1_0 - o.u0) * (double) std::max(1, o.np) <= c.f_mu);
     // A pair whose hand-offs block keeps its plan's ratio above 1 as a measured cost (dsf_prior_ratio), so a split priced no faster than one card is not tried
     // against it (GLM 12k on two Vulkan cards,
     // plan 1.05: the trial ran the split 31.6 s against one card's 26.5). Both rules forbid a trial of the split, not the split where its mean is the lower:
     // MiMo 11k on two CUDA cards (upload 3.36 s, one card 4.00, the split 3.46 with its fill) was refused at ratio 0.84 and taken at 0.87.
-    const bool no_gain = c.split_prior && (c.blocks || !c.ranges) && c.ratio >= 1.0;
+    const bool no_gain = !c.priced && c.split_prior && (c.blocks || !c.ranges) && c.ratio >= 1.0;
     const bool aok[2] = { true, !((o.upload_bound || no_gain) && o.am[1] >= o.am[0]) }, akn[2] = { o.known1, o.known2 };
     // the trial's stake: the passes left in this call. The count of passes of this size seen so far grew with every pass and forced a trial of the
     // never-known one-card arm once per request (GLM 3.5 64k: a 25.9 s one-card pass at 36k cells against 11.9 s split, 10% of the prompt);

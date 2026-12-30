@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
@@ -12,6 +14,14 @@
 // layers all keep their own KV (31B, 12B): not for the 26B with experts, nor for E2B / E4B (per-layer embeddings, layers that read another layer's KV).
 inline bool llama_dsplit_gemma4_ranges_fork(uint32_t n_expert, uint32_t n_embd_per_layer, int64_t n_layer_kv_from_start, int64_t n_layer) {
     return n_expert == 0 && n_embd_per_layer == 0 && (n_layer_kv_from_start < 0 || n_layer_kv_from_start >= n_layer);
+}
+
+// A layer's experts in parts, in the order they are computed, each on its card: true where a part's sum goes into the next part's, on their card, so a card sends one sum to
+// the others however many parts it computes. A card nobody waits for keeps its parts as they are: the owner's own (ranges: every card's rows are read by the others)
+static inline std::vector<char> part_sums_join(const std::vector<int> & card, int owner, bool ranges) {
+    std::vector<char> join(card.size(), 0);
+    for (size_t i = 0; i + 1 < card.size(); ++i) { join[i] = card[i] == card[i + 1] && (ranges || card[i] != owner); }
+    return join;
 }
 
 struct dsx_in {
@@ -262,6 +272,68 @@ static inline std::vector<double> dsb_shares_after_pass(const std::vector<double
     for (double & v : s) { v /= sum; }
     return s;
 }
+// A card's dense us a token at context x, from its passes before (oldest first; x: the cells an average token of the pass saw). Attention makes a token dearer along the prompt, on each card
+// by its own rate, so the last pass's cost is another position's: GLM 5.4's second card wants 19% of the tokens at the start and 23% from 6k on, and got 22 and 17. The slope starts at the
+// one the start's probe gives (g0) and moves to the passes' own as their contexts lie further apart than the tokens of one pass (T tokens spread by T^2 / 12)
+struct dsb_cost_pt { double x = 0.0, c = 0.0, T = 0.0; };
+static inline double dsb_cost_at(const std::vector<dsb_cost_pt> & p, double x, double g0) {
+    double W = 0.0, mx = 0.0, mc = 0.0, sxx = 0.0, sxc = 0.0, w = 1.0;
+    // suspect: how fast older passes are forgotten (0.7 a pass) was chosen: after a power change the old speed stays in the shares for about six passes. The weight should
+    // follow from how far a pass lies away in place and length.
+    for (size_t i = p.size(); i-- > 0; w *= 0.7) { W += w; mx += w * p[i].x; mc += w * p[i].c; }
+    if (W <= 0.0) { return 0.0; }
+    mx /= W; mc /= W; w = 1.0;
+    for (size_t i = p.size(); i-- > 0; w *= 0.7) { sxx += w * (p[i].x - mx) * (p[i].x - mx); sxc += w * (p[i].x - mx) * (p[i].c - mc); }
+    const double k = std::max(1.0, p.back().T * p.back().T / 12.0), g = std::max(0.0, (sxc + k * std::max(0.0, g0)) / (sxx + k)), c = mc + g * (x - mx);
+    return c > 0.0 ? c : p.back().c;
+}
+// The attention of a stretch of tokens, each token priced at its own position and summed: where the cost bends (a window that is full, a sparse selection) the price at the
+// stretch's mean position is wrong. us_at(p): us of the token at position p. The running sums make any stretch two lookups, so every cut of a pass can be tried
+struct att_sums {
+    std::vector<double> sum = { 0.0 };   // [p]: all tokens before p
+    template <class F> void grow(int64_t end, F && us_at) { while ((int64_t) sum.size() <= end) { sum.push_back(sum.back() + us_at((int64_t) sum.size() - 1)); } }
+    double us(int64_t from, int64_t to) const { const int64_t n = (int64_t) sum.size() - 1; return sum[std::clamp<int64_t>(to, 0, n)] - sum[std::clamp<int64_t>(from, 0, n)]; }
+};
+// The same from each layer's own times. The cards meet at every layer's experts, so a layer's dense part lasts as long as its slower card: equal totals leave a wait in each layer whose
+// ratio of the cards differs from the total's (a full-attention layer against a recurrent one). The shares with the smallest sum over the layers of the slowest card's time.
+// seg[i][l]: card i's dense us a token in layer l. Unlike the waits these times hold no expert work of the other card. Empty: the cards' layers do not match
+static inline double dsb_layers_us(const std::vector<std::vector<double>> & seg, const std::vector<double> & hop, const std::vector<double> & s) {
+    double t = 0.0;
+    for (size_t l = 0; l < seg[0].size(); ++l) {
+        double w = 0.0;
+        for (size_t i = 0; i < seg.size(); ++i) { w = std::max(w, s[i] * (seg[i][l] + (i < hop.size() ? hop[i] : 0.0) / (double) seg[0].size())); }
+        t += w;
+    }
+    return t;
+}
+static inline std::vector<double> dsb_shares_by_layer(const std::vector<std::vector<double>> & seg, const std::vector<double> & hop) {
+    std::vector<double> c(seg.size(), 0.0);
+    for (size_t i = 0; i < seg.size(); ++i) {
+        if (seg[i].empty() || seg[i].size() != seg[0].size()) { return {}; }
+        for (double v : seg[i]) { c[i] += v; }
+    }
+    std::vector<double> s = dsb_shares_after_pass(c, hop);   // the start: equal totals
+    if (s.size() < 2) { return {}; }
+    // the sum is convex: tokens move between two cards at a time to the pair's minimum
+    for (int sweep = 0; sweep < (s.size() == 2 ? 1 : 8); ++sweep) {
+        for (size_t i = 0; i < s.size(); ++i) {
+            for (size_t j = i + 1; j < s.size(); ++j) {
+                const double both = s[i] + s[j], before = dsb_layers_us(seg, hop, s);
+                std::vector<double> a = s, b = s;
+                double lo = 0.0, hi = both;
+                for (int it = 0; it < 60; ++it) {
+                    const double m = (hi - lo) / 3.0;
+                    a[i] = lo + m; a[j] = both - a[i];
+                    b[i] = hi - m; b[j] = both - b[i];
+                    if (dsb_layers_us(seg, hop, a) <= dsb_layers_us(seg, hop, b)) { hi = b[i]; } else { lo = a[i]; }
+                }
+                a[i] = (lo + hi) / 2.0; a[j] = both - a[i];
+                if (dsb_layers_us(seg, hop, a) < before) { s = a; }
+            }
+        }
+    }
+    return s;
+}
 // The search for the cards' ratio before the first request (found live in a few token passes, nothing stored): each pass gives the next cut and the length doubles, until a
 // cut moves no less than the one before (from there on it is noise), or three lengths in a row ask for less than one step of the cut (two: the first is so short that a step is an eighth of it). On the noise alone MiMo
 // V2.6 stopped at 4096, 8192 or 16384 tokens from start to start, 84 to 121 s until the server was ready. That length runs once more and its times stand: the first run of a length builds its graph and reads a card up to 6% slower
@@ -354,6 +426,8 @@ struct dsxn_in {
     std::vector<std::vector<double>> held;       // per card, per layer: the share of the layer's experts in that card's pool
     int    x = 0;                                // the expert card
     std::vector<int> home;                       // per layer: the card that computes its experts in the dense split alone (empty or -1: x)
+    // suspect: the least share was chosen, not calculated: a card that should get 3 % of the tokens gets 5 or none. The kernels work in tiles of 128 tokens, so the least share
+    // of a pass of T tokens is 128 / T.
     double min_share = 0.05;
     // a hand-off that blocks the host: us per crossing and per byte (the start's copy probe; 0, 0: the pair copies in stream order). ggml's fallback copy drains
     // both cards first, so nothing overlaps it (Vulkan copies async only within one device: MiMo 11k on two cards, split 13.5-16.5 s against one card 11.0)
@@ -361,8 +435,48 @@ struct dsxn_in {
     // cells before the pass (< 0: every token priced at the pass's average): a token attends to the cells before it, so a range's attention is priced at its
     // middle token's cells (dsxn_att_pos)
     double c0 = -1.0;
+    double ram = 0.0;   // GB/s the RAM gives in all, measured at the start: the cards' uploads share it (0: not known, no limit)
 };
 struct dsxn_out { double t_one = 0.0, t_split = -1.0; std::vector<double> s; };
+// A pass's inputs as one line of text and back: a recorded pass is calculated again without the cards (the PASSIN lines of a token debugger's log, tests/test-split-fork.cpp).
+// key=value, a list as v,v*n (n times the same), one entry per field of dsxn_in; held per card
+template <class F> static inline void dsxn_fields(F & f, dsxn_in & in) {
+    f.num("T", in.T); f.num("L", in.L); f.num("x", in.x); f.num("w_sum", in.w_sum); f.num("c_base", in.c_base); f.num("att_tok", in.att_tok); f.num("b_in", in.b_in); f.num("b_out", in.b_out);
+    f.num("min_share", in.min_share); f.num("xb_a", in.xb_a); f.num("xb_b", in.xb_b); f.num("c0", in.c0); f.num("ram", in.ram);
+    f.list("w", in.w); f.list("xf", in.xf); f.list("E", in.E); f.list("kv_b", in.kv_b); f.list("att_w", in.att_w); f.list("lcard", in.lcard); f.list("lB", in.lB); f.list("rel", in.rel); f.list("B", in.B);
+    f.list("home", in.home);
+    in.held.resize(in.rel.size());
+    for (size_t i = 0; i < in.held.size(); ++i) { f.list(("held" + std::to_string(i)).c_str(), in.held[i]); }
+}
+struct dsxn_writer {
+    std::string o;
+    static std::string txt(double v) { char b[40]; snprintf(b, sizeof(b), "%.9g", v); return b; }
+    template <class T> void num(const char * k, T & v) { o += (o.empty() ? "" : " ") + std::string(k) + "=" + txt((double) v); }
+    template <class T> void list(const char * k, std::vector<T> & v) {
+        o += " " + std::string(k) + "=";
+        for (size_t i = 0, j; i < v.size(); i = j) {
+            for (j = i + 1; j < v.size() && v[j] == v[i]; ++j) {}
+            o += (i ? "," : "") + txt((double) v[i]) + (j - i > 1 ? "*" + std::to_string(j - i) : "");
+        }
+    }
+};
+struct dsxn_reader {
+    const std::string & s;
+    const char * at(const char * k) const { const std::string t = " " + std::string(k) + "="; const size_t p = (" " + s).find(t); return p == std::string::npos ? nullptr : s.c_str() + p + t.size() - 1; }
+    template <class T> void num(const char * k, T & v) { if (const char * p = at(k)) { v = (T) strtod(p, nullptr); } }
+    template <class T> void list(const char * k, std::vector<T> & v) {
+        v.clear();
+        char * e = nullptr;
+        for (const char * p = at(k); p && *p && *p != ' '; p = *e == ',' ? e + 1 : e) {
+            const double x = strtod(p, &e);
+            if (e == p) { break; }
+            const long n = *e == '*' ? strtol(e + 1, &e, 10) : 1;
+            v.insert(v.end(), (size_t) std::max(0L, n), (T) x);
+        }
+    }
+};
+static inline std::string dsxn_save(dsxn_in in) { dsxn_writer f; dsxn_fields(f, in); return f.o; }
+static inline dsxn_in dsxn_load(const std::string & line) { dsxn_reader f { line }; dsxn_in in; dsxn_fields(f, in); return in; }
 
 // Each card's attention per token against the pass's average. The ranges go in card order, the expert card last (llama-dsplit-fork.cpp g_card_order), and a
 // token attends to the cells before it: the range [A, A + s) is priced at its middle token's cells, c0 + T (A + s / 2), the pass's average at c0 + T / 2
@@ -462,6 +576,9 @@ static inline dsxn_out dsxn_plan(const dsxn_in & in) {
 // The dense split plus experts on the helpers (prefill mode "dense split + experts"). fx: each card's share
 // of every layer's experts (the expert card's is 1 - the helpers'). Per layer the dense parts run as in dsxn_layer_us; then every card with a share computes it:
 // its compute at its speed, plus (a helper) the other ranges' hidden states in and their expert sums back over its link; its uploads run ahead.
+// suspect: X, the experts' kernels, is tokens x a rate alone. The kernels also read every expert of the layer out of video memory once a pass, however few tokens it got: a short pass comes
+// out too fast and the shares of both cards with it. todo: X from volume and bandwidth: the bytes the kernels read (an expert again for every tile of rows it gets) / the card's measured
+// video memory rate less what its uploads write meanwhile, against the compute of the rows. The same X stands in dsxn_layer_us, dsxn_expert_shares, dsxn_plan and dsxn_parts
 static inline double dsxn_layer_x_us(const dsxn_in & in, int il, const std::vector<double> & s, const std::vector<double> & f, const std::vector<double> & fx) {
     if (in.E[il] <= 0.0) { return dsxn_layer_us(in, il, s, f); }
     const double T  = (double) in.T;
@@ -481,7 +598,7 @@ static inline double dsxn_layer_x_us(const dsxn_in & in, int il, const std::vect
         }
         front = std::max(front, t);
     }
-    double end = 0.0, up_all = 0.0, chain_max = 0.0;
+    double end = 0.0, up_all = 0.0, chain_max = 0.0, bytes = 0.0;
     for (int i = 0; i < (int) fx.size() && i < (int) in.rel.size(); ++i) {
         if (fx[i] <= 0.0) { continue; }
         double chain = fx[i] * X / std::max(1e-9, in.rel[i]);
@@ -489,10 +606,11 @@ static inline double dsxn_layer_x_us(const dsxn_in & in, int il, const std::vect
             const double by = (1.0 - (i < (int) s.size() ? s[i] : 0.0)) * T * (in.b_in + in.b_out);
             if (blk) { serial += 2.0 * in.xb_a + by * in.xb_b; } else { chain += by / (std::min(in.B[i], in.B[in.x]) * 1e3); }
         }
-        const double up = fx[i] * in.E[il] * (1.0 - in.held[i][il]) / (in.B[i] * 1e3);
-        up_all += up; chain_max = std::max(chain_max, chain);
+        const double by = fx[i] * in.E[il] * (1.0 - in.held[i][il]), up = by / (in.B[i] * 1e3);
+        bytes += by; up_all += up; chain_max = std::max(chain_max, chain);
         end = std::max(end, std::max(front + chain, up));
     }
+    if (in.ram > 0.0) { end = std::max(end, bytes / (in.ram * 1e3)); }   // the links side by side ask for more than the RAM gives
     return blk ? front + chain_max + up_all + serial : end;
 }
 // The dense split alone has two forms: every layer's experts on the expert card, or each layer's on the card whose blocks hold them (home): no upload of what is held there, at that card's
@@ -527,6 +645,47 @@ static inline double dsxn_split_x_us(const dsxn_in & in, const std::vector<doubl
     double t = 0.0;
     for (int il = 0; il < in.L; ++il) { t += dsxn_layer_x_us(in, il, s, f, fx); }
     return t;
+}
+
+// What each card does in a pass by the calculation (us): its dense part, its experts, its uploads. s: each card's share of the tokens, fx: of the experts (empty: the dense split alone,
+// every layer's experts on one card); s empty: the pass is not cut, every layer runs on the card that holds it. Beside the kernel times of a pass that ran it says which part of the
+// calculation is wrong. fx in the result: the card's share of the experts' work
+struct dsxn_part { double dense = 0.0, experts = 0.0, up = 0.0, fx = 0.0; };
+static inline std::vector<dsxn_part> dsxn_parts(const dsxn_in & in, const std::vector<double> & s, const std::vector<double> & fx) {
+    const int n = (int) in.rel.size();
+    const double T = (double) in.T;
+    const std::vector<double> f = s.empty() ? std::vector<double>(n, 1.0) : dsxn_att_pos(in, s);
+    std::vector<dsxn_part> c(n);
+    double all = 0.0;
+    for (int il = 0; il < in.L; ++il) {
+        const double cb = in.c_base * T * in.w[il] / in.w_sum, Dm = cb * (1.0 - in.xf[il]), Da = in.att_tok * in.att_w[il] * T, X = cb * in.xf[il];
+        const int xc = il < (int) in.home.size() && in.home[il] >= 0 ? in.home[il] : in.x;   // as in dsxn_layer_us
+        all += X;
+        for (int i = 0; i < n; ++i) {
+            const double own = i == (in.lcard[il] >= 0 ? in.lcard[il] : in.x) ? 1.0 : 0.0, sh = s.empty() ? own : i < (int) s.size() ? s[i] : 0.0,
+                         xh = s.empty() ? own : fx.empty() ? (i == xc ? 1.0 : 0.0) : i < (int) fx.size() ? fx[i] : 0.0;
+            c[i].fx      += xh * X;
+            c[i].dense   += sh * (Dm + Da * f[i]) / std::max(1e-9, in.rel[i]);
+            c[i].experts += xh * X / std::max(1e-9, in.rel[i]);
+            c[i].up      += xh * in.E[il] * (1.0 - in.held[i][il]) / (in.B[i] * 1e3);
+        }
+    }
+    for (auto & q : c) { q.fx = all > 0.0 ? q.fx / all : 0.0; }
+    return c;
+}
+// a cut pass with the shares it was given: the dense split alone (fx empty) or with shared experts
+static inline double dsxn_cut_us(const dsxn_in & in, const std::vector<double> & s, const std::vector<double> & fx) {
+    if (!fx.empty()) { return dsxn_split_x_us(in, s, fx); }
+    const std::vector<double> f = dsxn_att_pos(in, s);
+    double t = 0.0;
+    for (int il = 0; il < in.L; ++il) { t += dsxn_layer_us(in, il, s, f); }
+    return t;
+}
+
+// the split as it runs: the dense parts over the cards, the experts on the expert card or shared, whichever is faster. The pass planner priced the first alone and called a pass
+// of DeepSeek V4.1 7.4 s that the split planner called 3.9 and that took 3.5
+static inline double dsxn_split_best_us(const dsxn_in & in, const dsxn_out & o) {
+    return o.t_split > 0.0 ? std::min(o.t_split, dsxn_split_x_us(in, o.s, dsxn_expert_shares(in))) : o.t_split;
 }
 
 // "dense split + experts by whole layers": two cards, helper 0 takes every expert of K MoE layers,

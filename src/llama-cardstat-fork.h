@@ -9,5 +9,6 @@ extern "C" {
                              int64_t up_wait_us, xwait_us, host_us, link_us; };
     // returns the number of GPUs, 0: nothing was measured. gen: counts the measured graphs
     GGML_API int  ggml_backend_sched_card_stats(struct sched_card_stat * out, int cap, long * gen);
+    GGML_API int  ggml_backend_sched_card_dense_fork(ggml_backend_t backend, int64_t * out, int cap);   // a card's dense us layer by layer, of the measurement summed last
     GGML_API void ggml_backend_sched_card_stats_all(bool on); // every graph on several GPUs is measured from now on
 }

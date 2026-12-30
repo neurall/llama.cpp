@@ -478,6 +478,7 @@ static std::map<std::string, uint64_t> g_opt_reads;   // under g_opt_mtx
 void llama_moe_set_opt(const char * key, const char * value) {
     std::lock_guard<std::mutex> lk(g_opt_mtx);
     g_moe_opts[key] = value ? value : "";
+    g_llama_opt_changes.fetch_add(1, std::memory_order_release);   // a switch read before is read again (llama_live_opt)
     // pp-only=1 (measurements): nothing of the generation part happens, so a run times the prompt pass alone. The refill of the blocks a prompt borrowed
     // (reheat) is background upload that would run into the next request's pass, and the dynhot store reads the answer; both are switched off unless set by hand.
     // A request still samples its first token from the prompt pass; ask for n_predict 1 and read timings.prompt_ms.

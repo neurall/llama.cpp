@@ -179,6 +179,12 @@ static inline int32_t poolx_ring_window(const std::vector<int8_t> & rank, int32_
     return -1;
 }
 
+// The order of one layer's copies (fields e, b, at): by the computed entries each needs, `at`. Up to `waited` the stream has waited already, so those need nothing; one
+// without its own figure (SIZE_MAX) and none above it take the job's, `most`. Equal ones keep their order: runs of experts into runs of blocks stay one copy.
+template <class C> static inline void poolx_ring_copy_order(std::vector<C> & cps, size_t waited, size_t most) {
+    for (auto & c : cps) { c.at = std::min(c.at, most); if (c.at <= waited) { c.at = 0; } }
+    std::stable_sort(cps.begin(), cps.end(), [](const C & x, const C & y) { return x.at < y.at; });
+}
 // staging=0 ring on a card's upload worker: how many of its oldest queued jobs must land before one more is queued, with depth jobs allowed in flight (0: no bound).
 // Depth 2 is double buffering: one job on the link, the next queued behind it, so the link never idles; a deeper queue only fills the driver's, whose blocked
 // submissions then hold everyone's calls (Qwen3.8 12k: 14 GB queued on one ring, the scheduler thread's launches sat 343 ms behind it).

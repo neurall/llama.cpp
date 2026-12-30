@@ -97,6 +97,18 @@ static void test_graph() {
         const auto r = att_read_graph(h, T, N, [](int) { return false; });
         assert(r.size() == 1 && !att_deviation(att_card(), r[0], N - T, T, 128, 256).empty());
     }
+    {   // attention nodes without a layer in their name: the cache says it, through views and joins
+        ggml_cgraph * h = ggml_new_graph(x);
+        for (int il = 0; il < 4; ++il) {
+            ggml_tensor * c = ggml_new_tensor_3d(x, GGML_TYPE_F16, 64, 4096, 4); ggml_format_name(c, "cache_k_l%d", il);
+            ggml_tensor * k = il % 2 ? ggml_concat(x, kv(c, 256, 0), kv(c, 256, 512), 1) : kv(c, N, 0);
+            ggml_build_forward_expand(h, ggml_flash_attn_ext(x, ggml_new_tensor_3d(x, GGML_TYPE_F32, 64, T, 64), k, k, ggml_new_tensor_2d(x, GGML_TYPE_F16, k->ne[1], T), 1.0f, 0.0f, 0.0f));
+        }
+        int f = 0, w = 0;
+        for (const auto & s : att_read_graph(h, T, N, [](int il) { return il >= 0 && il % 2 == 1; })) { (s.node.type == ATT_WINDOW ? w : f) += s.node.n; }
+        printf("nodes without names: %d full, %d window\n", f, w);
+        assert(f == 2 && w == 2);
+    }
     ggml_free(x);
 }
 // recorded passes on one card, walked layer by layer: position, tokens, ms taken, each layer visit's compute in ms
@@ -132,7 +144,34 @@ static void test_walk() {
         { 11776, 512, 15086, { 71, 57, 57, 102, 106, 109, 101, 102, 103, 101, 113, 102, 102, 100, 100, 115, 103, 103, 104, 103, 117, 111, 107, 103, 110, 116, 99, 102, 103, 101, 96, 102, 121, 104, 44, 137, 101, 123, 58, 103, 127, 109, 97, 101, 102, 123, 103, 109, 109, 102, 115, 101, 108, 111, 159, 171, 159, 158, 160, 159, 173, 164, 161, 181, 159, 193, 158, 166, 188, 158, 172, 160, 165, 162, 166, 181, 159, 160, 160, 168, 182, 158, 102, 108, 109, 123, 108, 110, 102, 105, 120, 110, 101, 102, 87, 122, 123, 100, 64, 105, 123, 126, 59, 111, 100, 100 } },
     }, 3, 126.0, 2, 0.06);
 }
+// GLM 5.4, 512 tokens at 4,096 on one card: 103 layer visits upload 99.3 ms each, the stream has 460 blocks for 256 experts. Recorded: 1 part 13.4 s with 2.2 to 2.5 s
+// of waiting, 8 parts 13.1 s with 0.4 s
+static void test_parts() {
+    std::vector<lay_us> l(3, { 0.0, 108.0 });
+    l.resize(106, { 99.3, 105.0 });
+    double w = 0.0;
+    const double one = parts_walk_us(l, 1, 256, { 460 }, 0.0, &w);
+    printf("1 part: %.0f ms, waiting %.0f (took 13399, 2287)\n", one, w);
+    assert(std::fabs(one / 13399.0 - 1.0) < 0.03 && w > 1900.0 && w < 2600.0);
+    const double eight = parts_walk_us(l, 8, 256, { 460 }, 2.3, &w);
+    printf("8 parts: %.0f ms, waiting %.0f (took 13109, 442)\n", eight, w);
+    assert(std::fabs(eight / 13109.0 - 1.0) < 0.06 && w < 442.0);
+    assert(parts_walk_us(l, 1, 256, { 200 }, 0.0) < 0.0 && parts_walk_us(l, 2, 256, { 200 }, 0.0) > 0.0);   // less room than a layer: only in parts
+    assert(std::fabs(parts_walk_us(l, 1, 256, { 100000 }, 0.0) - pass_walk(l, 1000).us) < 1.0);          // endless room: as the walk by layers
+    double at = 0.0;
+    const auto time = [&](double more) { return [&, more](int n) { return parts_walk_us(l, n, 256, { 460 }, more, &at); }; };
+    int seen = 0;
+    const auto stop = [&](int n) { seen = n; return at < 0.01 * one; };
+    const int n = parts_pick(256, time(2.3), stop);
+    printf("at 2.3 ms a further part: %d parts, looked at 1 to %d\n", n, seen);
+    assert(n == 2);
+    assert(parts_pick(256, time(60.0), [](int) { return false; }) == 1);      // a dear part: whole layers
+    std::vector<lay_us> slow(106, { 99.3, 300.0 });                           // computing is the limit: nothing to win
+    assert(parts_pick(256, [&](int k) { return parts_walk_us(slow, k, 256, { 520 }, 2.3); }, [](int) { return false; }) == 1);
+    assert(parts_pick(384, [&](int k) { return parts_walk_us(l, k, 384, { 20 }, 0.0); }, [](int) { return false; }) >= 20);   // a small card: as many as it takes, no list, no cap
+}
 int main() {
+    test_parts();
     test_walk();
     test_cost();
     test_graph();

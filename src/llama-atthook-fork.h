@@ -16,10 +16,13 @@ struct att_seen {
     int64_t  cells   = 0;   // the most cells one call reads now
     bool     picks_unbounded = false;   // its mask keeps picked cells only and the call was not told how many: it reads every cell
 };
-// the layer a node belongs to: the number its name ends with, -1 without one
-static inline int att_layer_of(const ggml_tensor * t) {
+// the layer an attention belongs to: the number its name ends with, else the one in the name of the cache it reads (cache_k_l7): a model that builds its attention itself need not name the
+// node (Hy 4.1: its 30 window layers were taken for layers that see everything). -1: neither
+static inline int att_layer_of(const ggml_tensor * t, const ggml_tensor * cache) {
     const char * d = strrchr(t->name, '-');
-    return d && d[1] >= '0' && d[1] <= '9' ? atoi(d + 1) : -1;
+    if (d && d[1] >= '0' && d[1] <= '9') { return atoi(d + 1); }
+    for (d = cache ? strstr(cache->name, "_l") : nullptr; d; d = strstr(d + 2, "_l")) { if (d[2] >= '0' && d[2] <= '9') { return atoi(d + 2); } }
+    return -1;
 }
 // the caches a K is made of and the cells of each: through views, casts and joins along the cells
 static inline void att_caches(const ggml_tensor * k, int64_t cells, std::vector<std::pair<const ggml_tensor *, int64_t>> & out) {
@@ -57,7 +60,7 @@ static inline std::vector<att_seen> att_read_graph(ggml_cgraph * g, int64_t n_to
             for (const ggml_tensor * u = t->src[3]; u && !loose; u = u->src[0]) { loose = bound <= 0 && u->op == GGML_OP_TOP_K_MASK; }
             if (bound > 0)                         { a.type = ATT_SELECT; }
             else if (c.size() > 1)                 { a.type = ATT_JOINED; }
-            else if (window(att_layer_of(t)))      { a.type = ATT_WINDOW; a.block = T; }
+            else if (window(att_layer_of(t, c.empty() ? nullptr : c[0].first)))      { a.type = ATT_WINDOW; a.block = T; }
         } else { continue; }
         auto & s = m[{ (int) a.type, a.heads, a.type == ATT_WINDOW && T < n_tokens ? 1 : 0, (int) (4.0 * a.other) }];
         if (!s.node.n) { s.node = a; }
