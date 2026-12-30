@@ -159,6 +159,17 @@ static double schedule_bong_tangent(int i, int n_steps, double shift) {
     return i < n_first - 1 ? curve(i, n_first, n_first, hi, middle) : curve(i - (n_first - 1), n_all - n_first, 0.0, middle, lo);
 }
 
+// evenly spaced on the quantiles of a normal distribution over the logarithm of the noise level, as Ideogram 4.6 was distilled: a width of 2.25, the shift is its middle
+static double schedule_logit_normal(int i, int n_steps, double shift) {
+    const double p = (double) i / n_steps;
+    double lo = -8.0, hi = 8.0; // where so much of the distribution lies above
+    for (int j = 0; j < 60; j++) {
+        const double z = (lo + hi) / 2;
+        (0.5 * std::erfc(z / std::sqrt(2.0)) > p ? lo : hi) = z;
+    }
+    return 1.0 / (1.0 + std::max(std::exp(-2.25 * lo) / (shift > 0.0 ? shift : 1.0), std::exp(-9.0))); // the highest level that it knows
+}
+
 static const std::vector<std::pair<const char *, double (*)(int, int, double)>> schedules = {
     { "discrete",     schedule_discrete     },
     { "simple",       schedule_simple       },
@@ -169,6 +180,7 @@ static const std::vector<std::pair<const char *, double (*)(int, int, double)>> 
     { "kl_optimal",   schedule_kl_optimal   },
     { "smoothstep",   schedule_smoothstep   },
     { "bong_tangent", schedule_bong_tangent },
+    { "logit_normal", schedule_logit_normal },
 };
 
 std::vector<std::string> mtmd_gen_image_schedule_names() {

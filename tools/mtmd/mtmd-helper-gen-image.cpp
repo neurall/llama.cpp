@@ -162,6 +162,7 @@ struct layers_recipe {
     const char *     needs;
     size_t           n_step    = 1;  // rows: a multiple of it, filled up in the same way
     llama_pos        pad_place = -1; // the padding turns as if it all stood there. -1: each row at its own place
+    bool             with_end  = false; // the last layer it names is what comes out of the text model
 };
 
 const layers_recipe & recipe_of(int n_layers) {
@@ -177,7 +178,9 @@ const layers_recipe & recipe_of(int n_layers) {
     static const layers_recipe h3 = { "", "", true, false, 0, { 50 }, "MiniMax H3 reads what comes out of the first 50 layers of Qwen3-VL 32B" };
     static const layers_recipe flux3 = {
         "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n", true, false, 0, { 4, 8, 12, 16, 20, 24, 28, 32 }, "FLUX.3 klein reads Qwen3-VL 4B", 80, 1 };
-    for (const auto * r : { &flux, &flux3, &krea, &ltx, &h3 }) {
+    static const layers_recipe ideogram = {
+        "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n", true, false, 0, { 1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 34, 36 }, "Ideogram 4.6 reads Qwen3-VL 8B", 1, -1, true };
+    for (const auto * r : { &flux, &flux3, &krea, &ideogram, &ltx, &h3 }) {
         if (n_layers == (int) r->layers.size()) {
             return *r;
         }
@@ -189,7 +192,7 @@ bool encode_prompt_layers(llama_context * lctx, llama_seq_id seq_id, const layer
     const llama_model * model  = llama_get_model(lctx);
     const llama_vocab * vocab  = llama_model_get_vocab(model);
     const size_t        n_embd = llama_model_n_embd(model), n_layers = recipe.layers.size();
-    if (llama_model_n_layer(model) < recipe.layers.back() + (recipe.with_start || recipe.layers.size() == 1 ? 0 : 1)) { // those two models may read what comes out of the last one
+    if (llama_model_n_layer(model) < recipe.layers.back() + (recipe.with_start || recipe.with_end || recipe.layers.size() == 1 ? 0 : 1)) { // those models may read what comes out of the last one
         LOG_ERR("%s: the text model has %d layers, %s\n", __func__, llama_model_n_layer(model), recipe.needs);
         return false;
     }
@@ -282,7 +285,7 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
     }
     if (input->n_images > 0 && (is_video || n_layers > 0 || own_text || !mtmd_support_vision(ctx))) {
         LOG_ERR("%s: %s\n", __func__, is_video ? "a video model cannot edit pictures, it takes a first frame" :
-                                       n_layers > 0 || own_text ? "editing pictures with FLUX.2, Krea 2 and Stable Diffusion is not supported yet, it takes a picture to start from" : "editing a picture needs a vision encoder in the mmproj");
+                                       n_layers > 0 || own_text ? "editing pictures with FLUX.2, Krea 2, Ideogram and Stable Diffusion is not supported yet, it takes a picture to start from" : "editing a picture needs a vision encoder in the mmproj");
         return 1;
     }
     std::vector<mtmd::bitmap> images;

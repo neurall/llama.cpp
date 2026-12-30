@@ -3303,7 +3303,7 @@ static gen_image_plan gen_image_make_plan(const mtmd_context * ctx, const mtmd_g
             if (shift <= 0.0f && is_video) {
                 shift = 1.0f;
             } else if (shift <= 0.0f && !runner.is_sd()) {
-                shift = runner.is_flux() ? mtmd_gen_image_shift_flux(n_tokens, plan.n_steps) : runner.is_krea() ? mtmd_gen_image_shift_krea(n_tokens) : mtmd_gen_image_shift(n_tokens);
+                shift = runner.is_flux() ? mtmd_gen_image_shift_flux(n_tokens, plan.n_steps) : runner.is_krea() ? mtmd_gen_image_shift_krea(n_tokens) : runner.is_ideogram() ? mtmd_gen_image_shift_ideogram(n_tokens) : mtmd_gen_image_shift(n_tokens);
                 shift_origin = "computed from the size";
             }
             if (name.empty() && !is_video && !runner.is_sd()) {
@@ -3390,7 +3390,7 @@ size_t mtmd_gen_image_encode_text(mtmd_context * ctx, const char * prompt, bool 
 static constexpr int32_t LTX_STATES = 49; // of Gemma 3 12B: what goes into each of its layers, and what comes out behind the last norm
 
 int32_t mtmd_gen_image_reads_layers(const mtmd_context * ctx) {
-    return !ctx->gen_image ? 0 : ctx->gen_image->is_flux3() ? 8 : ctx->gen_image->is_flux() ? 3 : ctx->gen_image->is_krea() ? (int32_t) ctx->gen_image->model.cbx_tensors.at("v.gen.dit.txtfusion.projector.weight")->ne[0] : ctx->gen_image->is_ltx() ? LTX_STATES : ctx->gen_image->is_h3() ? 1 : 0;
+    return !ctx->gen_image ? 0 : ctx->gen_image->is_flux3() ? 8 : ctx->gen_image->is_flux() ? 3 : ctx->gen_image->is_ideogram() ? mtmd_graph_ideogram::n_layers_text : ctx->gen_image->is_krea() ? (int32_t) ctx->gen_image->model.cbx_tensors.at("v.gen.dit.txtfusion.projector.weight")->ne[0] : ctx->gen_image->is_ltx() ? LTX_STATES : ctx->gen_image->is_h3() ? 1 : 0;
 }
 
 static bool gen_image_size_ok(const mtmd_gen_image_runner & runner, const mtmd_gen_image_params * params) {

@@ -1581,6 +1581,45 @@ struct small_krea : small_network {
     }
 };
 
+struct small_ideogram : small_network {
+    int n_text, n_image;
+
+    small_ideogram(int n_embd, int n_ff, int n_layer, int n_text, int n_image, bool no_alloc) : small_network(n_embd, n_embd / 256, n_layer, no_alloc), n_text(n_text), n_image(n_image) {
+        const int n_states = 13 * 8;
+        model.hparams.projection_dim = n_states;
+        auto linear = [&](const std::string & name, int n_in, int n_out) { add(name + ".weight", n_in, n_out); add(name + ".bias", n_out); };
+        linear("input_proj", 16, n_embd);
+        linear("llm_cond_proj", n_states, n_embd);
+        linear("t_embedding.mlp_in", n_embd, n_embd);
+        linear("t_embedding.mlp_out", n_embd, n_embd);
+        linear("adaln_proj", n_embd, 64);
+        linear("final_layer.linear", n_embd, 16);
+        linear("final_layer.adaln_modulation", 64, n_embd);
+        add("llm_cond_norm.weight", n_states);
+        add("embed_image_indicator.weight", n_embd, 2);
+        add("reference_latent_indicator.weight", n_embd, 2);
+        for (int il = 0; il < n_layer; il++) {
+            const std::string name = "layers." + std::to_string(il);
+            linear(name + ".adaln_modulation", 64, 4 * n_embd);
+            add(name + ".attention.qkv.weight", n_embd, 3 * n_embd);
+            add(name + ".attention.o.weight", n_embd, n_embd);
+            add(name + ".attention.norm_q.weight", 256);
+            add(name + ".attention.norm_k.weight", 256);
+            add(name + ".feed_forward.w1.weight", n_embd, n_ff);
+            add(name + ".feed_forward.w2.weight", n_ff, n_embd);
+            add(name + ".feed_forward.w3.weight", n_embd, n_ff);
+            for (const char * norm : { ".attention_norm1", ".attention_norm2", ".ffn_norm1", ".ffn_norm2" }) {
+                add(name + norm + ".weight", n_embd);
+            }
+        }
+    }
+    std::vector<float> run(int n_chunks, int from = 0, int to = 1, const std::vector<int> & borders = {}) {
+        mtmd_graph_ideogram g(model, weights);
+        g.n_chunks = n_chunks;
+        return compute(g, [&] { return g.build_velocity(n_text, n_image, to - from); }, from, to, borders);
+    }
+};
+
 // MiniMax H3: 96 values of a token, of the sound 32. The first layer has whole matrices, the others the product of two narrow ones
 struct small_h3 : small_network {
     int n_text, n_given, n_sound, n_clip;
@@ -1922,6 +1961,33 @@ static void test_krea_network_in_pieces(testing & t) {
         mib[i] = small_network::work_bytes(g.build_velocity(100, 4096)) / 1048576.0;
     }
     t.assert_true("work memory in 1, 4, 16 pieces: " + std::to_string(mib[0]) + ", " + std::to_string(mib[1]) + ", " + std::to_string(mib[2]) + " MiB", mib[1] < 0.8 * mib[0] && mib[2] <= mib[1]);
+}
+
+static void test_ideogram_network_in_pieces(testing & t) {
+    small_ideogram w(512, 96, 3, 12, 20, false);
+    const auto first = w.run(1), second = w.run(1, 1, 2);
+    t.assert_equal("values: the picture alone", (size_t) 16 * 20, first.size());
+    t.assert_true("the passes differ", first != second);
+    for (int n : { 2, 4, 16 }) {
+        w.same(t, "in " + std::to_string(n) + " pieces", first, w.run(n));
+    }
+    auto both = first;
+    both.insert(both.end(), second.begin(), second.end());
+    for (const auto & borders : std::vector<std::vector<int>>{ {}, { 32, 64 }, { 7, 64 }, { 20, 64 }, { 9, 12, 40, 64 } }) {
+        w.same(t, "two passes, " + std::to_string(borders.size()) + " GPUs", both, w.run(3, 0, 2, borders));
+    }
+    const auto layout = mtmd_gen_image_layout_ideogram(3, 2, 4);
+    t.assert_true("places of the text", layout.pos[0][2] == 2 && layout.pos[1][2] == 2 && layout.pos[2][2] == 2);
+    t.assert_true("places of the picture", layout.n_tokens() == 11 && layout.pos[0][10] == 65536 && layout.pos[1][10] == 65537 && layout.pos[2][10] == 65539);
+}
+
+// the noise levels that the published scheduler gives: a mean of 1.25 at 1024 tokens, a width of 2.25
+static void test_ideogram_schedule(testing & t) {
+    const auto s = mtmd_gen_image_schedule("logit_normal", 4, mtmd_gen_image_shift_ideogram(1024));
+    auto level = [](double z) { return 1.0 / (1.0 + std::exp(-(1.25 + 2.25 * z))); };
+    t.assert_true("the first one", std::fabs(s[0] - 1.0 / (1.0 + std::exp(-9.0))) < 1e-6);
+    t.assert_true("a quarter, the half, three quarters", std::fabs(s[1] - level(0.6744897502)) < 1e-6 && std::fabs(s[2] - level(0.0)) < 1e-6 && std::fabs(s[3] - level(-0.6744897502)) < 1e-6);
+    t.assert_true("four times the tokens", std::fabs(std::log(mtmd_gen_image_shift_ideogram(4096)) - (1.25 + 0.25 * std::log(4.0))) < 1e-5);
 }
 
 // Krea 2 as it is published: its network with vectors in half precision, and the VAE of Wan 2.1
@@ -2498,6 +2564,8 @@ int main(int argc, char ** argv) {
     }
     t.test("a video network in pieces", test_video_network_in_pieces);
     t.test("the FLUX.2 network in pieces", test_flux_network_in_pieces);
+    t.test("the Ideogram network in pieces", test_ideogram_network_in_pieces);
+    t.test("the noise levels of Ideogram", test_ideogram_schedule);
     t.test("the FLUX.3 network in pieces", test_flux3_network_in_pieces);
     t.test("the FLUX.2 VAE", test_flux_vae);
     t.test("separate files of Krea 2", test_separate_files_krea);

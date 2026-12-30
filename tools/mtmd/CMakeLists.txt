@@ -119,6 +119,7 @@ add_library(mtmd
             models/wan.cpp
             models/relay-vsr.cpp
             models/flux.cpp
+            models/ideogram.cpp
             models/krea.cpp
             models/ltx.cpp
             models/ltx-vae.cpp

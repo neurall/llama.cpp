@@ -37,6 +37,8 @@ float mtmd_gen_image_shift_flux(int n_tokens, int n_steps);
 
 // the shift of Krea 2 before its distillation
 float mtmd_gen_image_shift_krea(int n_tokens);
+// of Ideogram 4.6, for its scheduler logit_normal
+float mtmd_gen_image_shift_ideogram(int n_tokens);
 
 // a run of tokens in the sequence of the image model that sees everything before it: a text is causal, a picture sees all of itself
 struct mtmd_gen_image_segment {
@@ -430,6 +432,16 @@ struct mtmd_graph_krea : mtmd_graph_rows {
     ggml_cgraph * build_velocity(int n_text, int n_image, int n_passes = 1);
 };
 
+// Ideogram 4.6: one row of layers over the prompt and the picture. Each token is turned by three places at once, whose frequencies alternate
+struct mtmd_graph_ideogram : mtmd_graph_rows {
+    using mtmd_graph_rows::mtmd_graph_rows;
+    static constexpr int n_layers_text = 13; // whose states are behind each other in a row of the prompt
+    static constexpr int image_place = 65536; // of the first token of the picture, whatever the length of the prompt
+    // as mtmd_graph_krea, with the places of mtmd_gen_image_layout_ideogram: "inp_pos_0" of the token, "inp_pos_1" and "inp_pos_2" of its row and column
+    ggml_cgraph * build_velocity(int n_text, int n_image, int n_passes = 1);
+};
+mtmd_gen_image_layout mtmd_gen_image_layout_ideogram(int n_text, int rows, int cols);
+
 // the tokens of a prompt for CLIP, without begin and end
 std::vector<int32_t> mtmd_gen_image_clip_tokens(const std::string & text);
 // in runs of n_places with a begin and an end each, at least one. pad_with_end: what fills the last one up, else zeros
@@ -658,12 +670,13 @@ struct mtmd_gen_image_runner {
     bool is_flux()  const { return model.proj_type == PROJECTOR_TYPE_FLUX2; }
     bool is_flux3() const { return is_flux() && model.cbx_tensors.count("v.gen.dit.emb_in.image.weight") > 0; }
     bool is_krea()  const { return model.proj_type == PROJECTOR_TYPE_KREA2; }
+    bool is_ideogram() const { return model.proj_type == PROJECTOR_TYPE_IDEOGRAM4; }
     bool is_upscaler() const { return model.proj_type == PROJECTOR_TYPE_RELAY_VSR; }
     int  upscale() const { return is_upscaler() ? (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.lq_proj_in.conv1.weight")->ne[2] / 3.0) / 4.0) : 1; } // how many times larger its pictures are
     // rgba: n_frames pictures of width * height * 4 bytes, out: the same frames, each side upscale() times as long
     bool upscale(const uint8_t * rgba, int width, int height, int n_frames, uint64_t seed, uint8_t * out);
     bool is_sd()    const { return model.proj_type == PROJECTOR_TYPE_STABLE_DIFFUSION; }
-    bool text_changes() const { return is_flux() || is_krea() || is_sd(); } // its rows see the noise level, nothing of them is alike in two steps
+    bool text_changes() const { return is_flux() || is_krea() || is_ideogram() || is_sd(); } // its rows see the noise level, nothing of them is alike in two steps
     // of a pass: slots and sizes as for mtmd_gen_image_layout_build
     mtmd_gen_image_layout layout_of(const std::vector<int32_t> & slots, const std::vector<std::pair<int, int>> & sizes) const;
     int start_text() const { return is_flux3() ? mtmd_graph_flux3::n_text_step : is_flux() ? mtmd_graph_flux::n_text_least : is_sd() ? mtmd_graph_clip::n_places + (model.cbx_tensors.count("v.gen.dit.label_emb.0.0.weight") ? 2 : 0) : is_ltx() ? text_most() : 64; } // rows, for a start that knows no prompt: times and places depend little on them

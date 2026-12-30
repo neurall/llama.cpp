@@ -39,6 +39,7 @@ static float shift_on_line(int n_tokens, float max_tokens, float max_shift) {
 
 float mtmd_gen_image_shift(int n_tokens)      { return shift_on_line(n_tokens, 8192.0f, 0.9f); }
 float mtmd_gen_image_shift_krea(int n_tokens) { return shift_on_line(n_tokens, 6400.0f, 1.15f); }
+float mtmd_gen_image_shift_ideogram(int n_tokens) { return std::exp(1.25f) * std::pow(n_tokens / 1024.0f, 0.25f); } // published: a mean of 1.25 at 512 x 512 pixels
 
 float mtmd_gen_image_shift_flux(int n_tokens, int n_steps) {
     // a line over the tokens for 10 and one for 200 steps, between them by the number of steps; large pictures take the second one alone
@@ -73,6 +74,17 @@ mtmd_gen_image_layout mtmd_gen_image_layout_flux(int n_text, int rows, int cols)
         res.pos[0].push_back(cell < 0 ? 0 : cell / cols);
         res.pos[1].push_back(cell < 0 ? 0 : cell % cols);
         res.pos[2].push_back(cell < 0 ? i : 0);
+    }
+    return res;
+}
+
+mtmd_gen_image_layout mtmd_gen_image_layout_ideogram(int n_text, int rows, int cols) {
+    mtmd_gen_image_layout res = mtmd_gen_image_layout_flux(n_text, rows, cols);
+    for (int i = 0; i < res.n_tokens(); i++) {
+        const int row = res.pos[0][i], col = res.pos[1][i], start = i < n_text ? i : mtmd_graph_ideogram::image_place;
+        res.pos[0][i] = start;
+        res.pos[1][i] = start + row;
+        res.pos[2][i] = start + col;
     }
     return res;
 }
@@ -2294,7 +2306,7 @@ void mtmd_gen_image_runner::read_to_ram(const std::string & prefix) {
 //
 
 std::unique_ptr<mtmd_graph_vae> mtmd_gen_image_runner::make_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) const {
-    if (is_flux() || is_sd()) {
+    if (is_flux() || is_ideogram() || is_sd()) {
         return std::make_unique<mtmd_graph_flux_vae>(weights);
     }
     if (is_ltx()) {
@@ -2311,9 +2323,9 @@ mtmd_gen_image_layout mtmd_gen_image_runner::layout_of(const std::vector<int32_t
         return mtmd_gen_image_layout_build(slots, sizes);
     }
     if (sizes.size() > 1) {
-        throw std::runtime_error("pictures to edit are not supported with FLUX.2, Krea 2 and Stable Diffusion yet"); // shortcut: the model can; give each its index as first position when it is asked for
+        throw std::runtime_error("pictures to edit are not supported with FLUX.2, Krea 2, Ideogram and Stable Diffusion yet"); // shortcut: the model can; give each its index as first position when it is asked for
     }
-    auto res = mtmd_gen_image_layout_flux((int) slots.size(), sizes[0].first, sizes[0].second);
+    auto res = (is_ideogram() ? mtmd_gen_image_layout_ideogram : mtmd_gen_image_layout_flux)((int) slots.size(), sizes[0].first, sizes[0].second);
     res.cols = sizes[0].second;
     if (is_flux3()) {
         for (int & place : res.pos[2]) { place *= 2; } // all positions count in halves
@@ -2365,6 +2377,9 @@ ggml_cgraph * mtmd_gen_image_runner::build_network(const std::vector<size_t> & w
     }
     if (is_flux()) {
         return of_text_and_image(std::make_unique<mtmd_graph_flux>(model, weights));
+    }
+    if (is_ideogram()) {
+        return of_text_and_image(std::make_unique<mtmd_graph_ideogram>(model, weights));
     }
     if (is_krea()) {
         return of_text_and_image(std::make_unique<mtmd_graph_krea>(model, weights));
