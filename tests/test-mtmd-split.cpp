@@ -291,6 +291,17 @@ int main(int argc, char ** argv) {
         host_buft = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(cards[1]));
         GGML_ASSERT(host_buft);
     }
+    t.test("only the layers that the rule knows are cut", [](testing & t) {
+        const auto cut = [](const char * name) { return mtmd_split_rule_of(name, 4096, 128, 32).axis >= 0; };
+        for (const char * name : { "blocks.0.self_attn.q.weight", "blocks.0.cross_attn.o.weight", "transformer_blocks.0.attn.to_out.0.weight" }) { t.assert_true(name, cut(name)); }
+        // a part of LTX's layers was cut, by the head size of the picture: their gates did not fit
+        for (const char * layer : { "attn1", "attn2", "audio_attn1", "audio_attn2", "audio_to_video_attn", "video_to_audio_attn" }) {
+            for (const char * m : { "to_q", "to_k", "to_v", "to_out.0", "to_gate_logits", "q_norm" }) {
+                const std::string name = std::string("transformer_blocks.0.") + layer + "." + m + ".weight";
+                t.assert_true(name, !cut(name.c_str()));
+            }
+        }
+    });
     mtmd_model model;
     model.hparams.n_embd  = n_embd;
     model.hparams.n_head  = n_head;

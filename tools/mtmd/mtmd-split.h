@@ -25,7 +25,8 @@ static inline mtmd_split_rule mtmd_split_rule_of(const std::string & name, int64
         return name.size() >= t.size() && name.compare(name.size() - t.size(), t.size(), t) == 0;
     };
     const int64_t heads = std::lcm(d_head, block);
-    const bool    attn  = name.find("attn.") != std::string::npos;
+    // by the whole name of the layer: LTX's audio_to_video_attn has heads of another size and a gate for each of them, its attn1 is not cut either
+    const bool    attn  = name.find(".attn.") != std::string::npos || name.find(".self_attn.") != std::string::npos || name.find(".cross_attn.") != std::string::npos;
     if (attn) {
         for (const char * m : { ".q", ".k", ".v", ".to_q", ".to_k", ".to_v" }) {
             if (ends((std::string(m) + ".weight").c_str())) { return { 1, 1, heads }; }
