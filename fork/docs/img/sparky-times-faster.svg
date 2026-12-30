@@ -1,18 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 918" role="img" aria-label="Best gains against stock" font-family="Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 918" role="img" aria-label="How many times faster Sparky is than llama.cpp and stable-diffusion.cpp" font-family="Segoe UI,Helvetica,Arial,sans-serif">
 <defs><linearGradient id="p"><stop offset="0" stop-color="#f59e0b"/><stop offset="1" stop-color="#f43f5e"/></linearGradient><linearGradient id="a"><stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/></linearGradient><linearGradient id="c"><stop offset="0" stop-color="#a3e635"/><stop offset="1" stop-color="#10b981"/></linearGradient></defs>
 <rect width="1200" height="918" rx="18" fill="#0f172a"/>
-<text x="36" y="54" font-size="30" fill="#f8fafc" font-weight="700">Sparky: how many times faster than stock</text>
-<text x="36" y="82" font-size="15" fill="#94a3b8">Same machine, same model file. The best measured row of each model. 1x = stock. Kimi: stock read a shorter prompt.</text>
+<text x="36" y="54" font-size="30" fill="#f8fafc" font-weight="700">Sparky: how many times faster than llama.cpp and stable-diffusion.cpp</text>
+<text x="36" y="82" font-size="15" fill="#94a3b8">Same machine, same model file. The best measured row of each model. Kimi: llama.cpp read a shorter prompt.</text>
 <rect x="24" y="104" width="720" height="750" rx="12" fill="#1e293b"/>
 <rect x="756" y="104" width="420" height="750" rx="12" fill="#1e293b"/>
 <text x="40" y="133" font-size="19" fill="#f1f5f9" font-weight="700">Text models</text>
-<text x="40" y="153" font-size="12.5" fill="#94a3b8">against llama.cpp</text>
+<text x="40" y="153" font-size="13" fill="#e2e8f0">times faster than llama.cpp</text>
 <text x="236" y="133" font-size="16" fill="#fbbf24" font-weight="700">Reading prompts</text>
 <text x="236" y="153" font-size="12.5" fill="#94a3b8">tokens per second (i/s)</text>
 <text x="482" y="133" font-size="16" fill="#38bdf8" font-weight="700">Writing answers</text>
 <text x="482" y="153" font-size="12.5" fill="#94a3b8">tokens per second (o/s)</text>
 <text x="772" y="133" font-size="19" fill="#f1f5f9" font-weight="700">Pictures and clips</text>
-<text x="772" y="153" font-size="12.5" fill="#94a3b8">seconds a request, against stable-diffusion.cpp</text>
+<text x="772" y="153" font-size="13" fill="#e2e8f0">times faster than stable-diffusion.cpp (seconds a request)</text>
 <rect x="998" y="121" width="14" height="13" rx="3" fill="url(#c)"/>
 <text x="1018" y="132" font-size="12.5" fill="#e2e8f0">1 GPU</text>
 <rect x="1072" y="121" width="14" height="13" rx="3" fill="#0f766e"/>

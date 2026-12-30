@@ -6,31 +6,31 @@
 
 [Download](https://github.com/neurall/llama.cpp/releases/latest) · [Start](#start) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
 
-![Best gains against stock llama.cpp and stable-diffusion.cpp](fork/docs/img/sparky-gains.svg)
+![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp](fork/docs/img/sparky-times-faster.svg)
 
 ## Text models against stock llama.cpp
 
 Same machine for both, stock with its default settings. Speeds in tokens per second, stock → Sparky.
 
-| model | hardware | reading the prompt | answering | answers |
-|---|---|---|---|---|
-| Kimi K3.1 Pro IQ1_S †‡ | 2x RTX 3090 | 1.49 → 77.2 (**52x**) | 0.31 → 3.03 (**9.8x**) | [ours](fork/outputs/57223.txt), [ours](fork/outputs/57227.txt), [stock](fork/outputs/29437s.txt) |
-| DeepSeek 4.1 Flash IQ2_XXS | 2x RTX 3090, Ryzen 7 | not measured | 1.47 → 32.95 (**22.4x**) | [ours](fork/outputs/24094.txt), [stock](fork/outputs/19818s.txt) |
-| MiMo 2.6 Flash 3-bit ‡ | 2x RTX 3090 | 115.6 → 2562.8 (**22.2x**) | 30.01 → 47.90 (1.6x) | [ours](fork/outputs/59294.txt), [ours 2](fork/outputs/38640.txt), [stock](fork/outputs/26475s.txt) |
-| Ling 3.2 Flash 189G | 2x RTX 3090 | 36.6 → 781.9 (**21.4x**) | 5.51 → 19.17 (3.5x) | [ours](fork/outputs/45432.txt), [stock](fork/outputs/45118s.txt), [stock 2](fork/outputs/45125s.txt) |
-| GLM 5.4 IQ2_XXS † | 2x RTX 3090 | 24.3 → 515.4 (**21.2x**) | 6.69 → 13.65 (**2.0x**) | [ours](fork/outputs/59487.txt), [stock](fork/outputs/59199s.txt) |
-| GLM 5.3 Flash 3.5-bit | 2x RTX 3090, Ryzen 7 | 34.3 → 614.9 (**17.9x**) | 10.72 → 15.18 (1.4x) | [ours](fork/outputs/24296.txt), [stock](fork/outputs/18275s.txt) |
-| Ergo IQ2_XXS (265 GiB) | 2x RTX 3090 | 25.5 → 377.7 (**14.8x**) | 0.84 → 10.54 (12.5x) | [ours](fork/outputs/44325.txt), [stock](fork/outputs/44313s.txt) |
-| ERNIE 5.5 Flash IQ3_XXS/IQ4_XS ‡ § | 2x RTX 3090 | 116.3 → 1549.4 (**13.3x**) | 18.05 → 32.22 (1.8x) | [ours](fork/outputs/59297.txt), [ours 2](fork/outputs/37969.txt), [stock](fork/outputs/36687s.txt) |
-| Qwen3.8 Flash Next IQ4_XS | 2x RTX 3090, Ryzen 7 | 176.8 → 1934.1 (**10.9x**) | 29.14 → 52.31 (1.8x) | [ours](fork/outputs/23477.txt), [ours 2](fork/outputs/23510.txt), [stock](fork/outputs/23452s.txt) |
-| NemoChonk Flash 422B IQ1_S † | 2x RTX 3090 | 145.9 → 1204.0 (8.3x) | 3.43 → 36.39 (**10.6x**) | [ours](fork/outputs/54775.txt), [stock](fork/outputs/53669s.txt) |
-| Inkling 2 Mini IQ4_XS | RTX 4060 laptop, 8 GB | 196.7 → 556.2 (2.8x) | 3.78 → 36.59 (**9.7x**) | [ours](fork/outputs/44066.txt), [ours 2](fork/outputs/43879.txt), [stock](fork/outputs/37377s.txt) |
-| Qwen3-Next 80B IQ4_XS | one RTX 3090 | 617.3 → 5207.9 (**8.4x**) | 83.58 → 146.69 (1.8x) | [ours](fork/outputs/54683.txt), [stock](fork/outputs/54679s.txt) |
-| Hy 4.1 Flash Q3_K_M | 2x RTX 3090 | 251.7 → 1727.5 (**6.9x**) | 30.90 → 51.27 (1.7x) | [ours](fork/outputs/59256.txt), [stock](fork/outputs/59167s.txt) |
-| NemoChonk Nano 95B IQ2_M | RTX 4060 laptop, 8 GB | 122.2 → 534.8 (**4.4x**) | 17.63 → 25.00 (1.4x) | [ours](fork/outputs/58902.txt), [stock](fork/outputs/54750s.txt) |
-| Qwen3.6 35B-A3B 2-bit | RTX 4060 laptop, 8 GB | 874.6 → 2336.2 (**2.7x**) | 42.84 → 62.26 (1.5x) | [ours](fork/outputs/37331.txt), [stock](fork/outputs/37351s.txt) |
+| model | hardware | reading the prompt | answering | perplexity (ppl), stock / Sparky | Sparky build | stock build | answers |
+|---|---|---|---|---|---|---|---|
+| Kimi K3.1 Pro IQ1_S †‡ | 2x RTX 3090 | 1.49 → 77.2 (**52x**) | 0.31 → 3.03 (**9.8x**) | – / 1.380 | b19985, b19989 | b12426 | [ours](fork/outputs/57223.txt), [ours](fork/outputs/57227.txt), [stock](fork/outputs/29437s.txt) |
+| DeepSeek 4.1 Flash IQ2_XXS | 2x RTX 3090, Ryzen 7 | not measured | 1.47 → 32.95 (**22.4x**) | 1.5665 / 1.5662 | b14939 | b11887 | [ours](fork/outputs/24094.txt), [stock](fork/outputs/19818s.txt) |
+| MiMo 2.6 Flash 3-bit ‡ | 2x RTX 3090 | 115.6 → 2562.8 (**22.2x**) | 30.01 → 47.90 (1.6x) | 1.8758 / 1.8758 | b20462, b17365 | b12317 | [ours](fork/outputs/59294.txt), [ours 2](fork/outputs/38640.txt), [stock](fork/outputs/26475s.txt) |
+| Ling 3.2 Flash 189G | 2x RTX 3090 | 36.6 → 781.9 (**21.4x**) | 5.51 → 19.17 (3.5x) | – / 1.432 | b18571 | b13146 | [ours](fork/outputs/45432.txt), [stock](fork/outputs/45118s.txt), [stock 2](fork/outputs/45125s.txt) |
+| GLM 5.4 IQ2_XXS † | 2x RTX 3090 | 24.3 → 515.4 (**21.2x**) | 6.69 → 13.65 (**2.0x**) | – | b20483 | b13729 | [ours](fork/outputs/59487.txt), [stock](fork/outputs/59199s.txt) |
+| GLM 5.3 Flash 3.5-bit | 2x RTX 3090, Ryzen 7 | 34.3 → 614.9 (**17.9x**) | 10.72 → 15.18 (1.4x) | 1.6326 / 1.6265 | b14954 | b11829 | [ours](fork/outputs/24296.txt), [stock](fork/outputs/18275s.txt) |
+| Ergo IQ2_XXS (265 GiB) | 2x RTX 3090 | 25.5 → 377.7 (**14.8x**) | 0.84 → 10.54 (12.5x) | – / 1.335 | b18088 | b13086 | [ours](fork/outputs/44325.txt), [stock](fork/outputs/44313s.txt) |
+| ERNIE 5.5 Flash IQ3_XXS/IQ4_XS ‡ § | 2x RTX 3090 | 116.3 → 1549.4 (**13.3x**) | 18.05 → 32.22 (1.8x) | – / 1.216 | b20462, b17365 | open PR | [ours](fork/outputs/59297.txt), [ours 2](fork/outputs/37969.txt), [stock](fork/outputs/36687s.txt) |
+| Qwen3.8 Flash Next IQ4_XS | 2x RTX 3090, Ryzen 7 | 176.8 → 1934.1 (**10.9x**) | 29.14 → 52.31 (1.8x) | 1.4101 / 1.4101 | b13845, b14705 | b12131 | [ours](fork/outputs/23477.txt), [ours 2](fork/outputs/23510.txt), [stock](fork/outputs/23452s.txt) |
+| NemoChonk Flash 422B IQ1_S † | 2x RTX 3090 | 145.9 → 1204.0 (8.3x) | 3.43 → 36.39 (**10.6x**) | – | b19618 | b13515 | [ours](fork/outputs/54775.txt), [stock](fork/outputs/53669s.txt) |
+| Inkling 2 Mini IQ4_XS | RTX 4060 laptop, 8 GB | 196.7 → 556.2 (2.8x) | 3.78 → 36.59 (**9.7x**) | 1.5851 / 1.5863 | b18096, b18077 | b12833 | [ours](fork/outputs/44066.txt), [ours 2](fork/outputs/43879.txt), [stock](fork/outputs/37377s.txt) |
+| Qwen3-Next 80B IQ4_XS | one RTX 3090 | 617.3 → 5207.9 (**8.4x**) | 83.58 → 146.69 (1.8x) | – / 1.709 | b19611 | b13515 | [ours](fork/outputs/54683.txt), [stock](fork/outputs/54679s.txt) |
+| Hy 4.1 Flash Q3_K_M | 2x RTX 3090 | 251.7 → 1727.5 (**6.9x**) | 30.90 → 51.27 (1.7x) | – | b20462 | b13729 | [ours](fork/outputs/59256.txt), [stock](fork/outputs/59167s.txt) |
+| NemoChonk Nano 95B IQ2_M | RTX 4060 laptop, 8 GB | 122.2 → 534.8 (**4.4x**) | 17.63 → 25.00 (1.4x) | – / 1.677 | b20397 | b13515 | [ours](fork/outputs/58902.txt), [stock](fork/outputs/54750s.txt) |
+| Qwen3.6 35B-A3B 2-bit | RTX 4060 laptop, 8 GB | 874.6 → 2336.2 (**2.7x**) | 42.84 → 62.26 (1.5x) | 1.7843 / 1.7843 | b17210 | b12833 | [ours](fork/outputs/37331.txt), [stock](fork/outputs/37351s.txt) |
 
-<sub>† stock read a shorter or longer prompt: 1,200 tokens (Kimi), 8,192 (GLM 5.4, ours 11,461), 16,000 (NemoChonk Flash). ‡ the two speeds come from two runs. § stock with an open pull request, because it cannot load ERNIE yet. In the newest rows Sparky ran without drafts and copying. Every machine, test and build: [full tables](fork/docs/perf-history.md#full-tables).</sub>
+<sub>† stock read a shorter or longer prompt: 1,200 tokens (Kimi), 8,192 (GLM 5.4, ours 11,461), 16,000 (NemoChonk Flash). ‡ the two speeds come from two runs. § stock with an open pull request, because it cannot load ERNIE yet. In the newest rows Sparky ran without drafts and copying. Perplexity: lower is better, equal means equal quality; – is not measured, and some values come from [other builds than the speeds](fork/docs/perplexity.md#values-in-the-readme). Every machine, test and build: [full tables](fork/docs/perf-history.md#full-tables).</sub>
 
 ## Start
 
@@ -82,8 +82,41 @@ More that works in a chat ([all commands](fork/docs/features.md#commands-in-a-ch
 sparky -m MODEL.gguf                 # chat in the terminal
 sparky -m MODEL.gguf -p "hello"      # one answer
 sparky -m MODEL.gguf --port 9931     # server for one model
-sparky -m network.gguf,text-encoder.gguf,vae.safetensors -p "a red fox in the snow" -o fox.png
 ```
+
+Pictures, clips and speech: `-m` takes all files of the model, in any order.
+
+```sh
+# picture from text
+sparky -m flux-2-klein-4b-Q8_0.gguf,Qwen3-4B-Q8_0.gguf,flux2-vae.safetensors -p "a red fox sitting in the snow" -o fox.png
+
+# picture from a picture; --strength says how much may change
+sparky -m stable-diffusion-xl-base-1.0-Q8_0.gguf --image fox.png --strength 0.6 -p "a red fox in a summer meadow" -o summer.png
+
+# only a part of it: left, top, right, bottom
+sparky -m stable-diffusion-xl-base-1.0-Q8_0.gguf --image fox.png --mask "0%,50%,35%,100%" -p "an old wooden barrel in the snow" -o barrel.png
+
+# picture with a list of LoRAs and their strengths
+sparky -m stable-diffusion-xl-base-1.0-Q8_0.gguf --lora-scaled pixel-art-xl.safetensors:1,balloon-xl.safetensors:0.8 -p "a red fox" -o pixel-fox.png
+
+# clip from text
+sparky -m ltx-2.3-22b-distilled-1.1-UD-Q4_K_M.gguf,gemma-3-12b-it-Q4_K_M.gguf,ltx-2.3-22b-distilled_embeddings_connectors.safetensors,ltx-2.3-22b-distilled_video_vae.safetensors \
+       -W 768 -H 512 -f 97 -p "a red fox runs through deep snow" -o run.mp4
+
+# clip from a picture (Wan 2.2, 4 steps; the low noise file lies beside the high noise one)
+sparky -m wan2.2_i2v_A14b_high_noise_lightx2v_4step_720p_260412-Q6_K.gguf,umt5-xxl-encoder-Q8_0.gguf,Wan2.1_VAE.safetensors \
+       --image fox.png --steps 4 --cfg-scale 1 -W 832 -H 480 -f 33 --fps 16 -p "the fox stands up and walks away" -o walk.mp4
+
+# clip with a list of LoRAs
+sparky -m Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf,umt5-xxl-encoder-Q8_0.gguf,Wan2.1_VAE.safetensors \
+       --lora yarnwoven-wan2.2-14b_high_noise.safetensors,fisheye-wan2.2-14b_high_noise.safetensors \
+       -W 640 -H 368 -f 17 --fps 16 -p "a red fox made of yarn walks through the snow, fisheye view" -o yarn.mp4
+
+# speech from text
+sparky -m Kokoro-82M-F32.gguf,mmproj-Kokoro-82M-F16.gguf -p "The red fox sits in the snow." -o fox.wav
+```
+
+Clips need ffmpeg. LTX clips have no sound yet, work in progress.
 
 The server speaks the OpenAI API:
 
@@ -115,11 +148,11 @@ curl http://127.0.0.1:9931/v1/chat/completions -H "Content-Type: application/jso
 
 With a draft model and copying, on RTX 3090 cards: a code review of 12,700 to 15,800 tokens and an answer of 1,024. Stock is b13515, on two cards the faster of its two modes. Speeds in tokens per second, stock → Sparky.
 
-| model | cards | answering | whole request |
-|---|---|---|---|
-| Qwen3.8 27B | 1 | 44.3 → 89.7 (**2.0x**) | 32.4 → 20.6 s (**1.57x**) |
-| Qwen3.8 27B | 2 | 60.9 → 81.5 (**1.3x**) | 24.6 → 18.1 s (**1.36x**) |
-| Muse Glimmer 30B | 1 | 46.2 → 54.7 (**1.2x**) | 30.7 → 27.7 s (**1.11x**) |
+| model | cards | answering | whole request | perplexity (ppl), stock / Sparky | Sparky build | stock build |
+|---|---|---|---|---|---|---|
+| Qwen3.8 27B | 1 | 44.3 → 89.7 (**2.0x**) | 32.4 → 20.6 s (**1.57x**) | 1.6360 / 1.6360 | b19745 | b13515 |
+| Qwen3.8 27B | 2 | 60.9 → 81.5 (**1.3x**) | 24.6 → 18.1 s (**1.36x**) | 1.6360 / 1.6360 | b19745 | b13515 |
+| Muse Glimmer 30B | 1 | 46.2 → 54.7 (**1.2x**) | 30.7 → 27.7 s (**1.11x**) | 1.741 / 1.740 | b19751 | b13515 |
 
 Muse Glimmer 30B on an RTX 4060 laptop with 8 GB reads a prompt of about 13,000 tokens at **447 tokens/s**, stock at 269 (**1.65x**).
 
@@ -127,15 +160,15 @@ Muse Glimmer 30B on an RTX 4060 laptop with 8 GB reads a prompt of about 13,000 
 
 Same model files, steps and seed, on RTX 3090 cards. Seconds from the prompt to the finished picture or clip, without the program's start, against stable-diffusion.cpp build 1352.
 
-| model | size, steps | stable-diffusion.cpp, one GPU | Sparky, one GPU | Sparky, two GPUs |
-|---|---|---|---|---|
-| FLUX.2 klein 4B | 1024x1024, 4 | 4.9 s | **2.4 s** (**2.0x**) | **1.7 s** (**2.9x**) |
-| Stable Diffusion 1.5 | 512x512, 20 | 3.3 s | **1.7 s** (**1.9x**) | – |
-| Stable Diffusion 2.1 | 768x768, 20 | 5.1 s | **3.1 s** (**1.6x**) | – |
-| FLUX.3 klein | 1024x1024, 16 | 13.0 s | **8.4 s** (**1.5x**) | – |
-| Stable Diffusion XL | 1024x1024, 20 | 10.8 s | **7.2 s** (**1.5x**) | – |
-| Wan 2.2 14B, picture to clip | 832x480, 33 frames, 4 | 49.0 s | **34.7 s** (**1.4x**) | **18.6 s** (**2.6x**) |
-| Krea 2 Turbo | 1024x1024, 8 | 15.4 s | **11.3 s** (**1.4x**) | **5.9 s** (**2.6x**) |
+| model | size, steps | stable-diffusion.cpp, one GPU | Sparky, one GPU | Sparky, two GPUs | Sparky build |
+|---|---|---|---|---|---|
+| FLUX.2 klein 4B | 1024x1024, 4 | 4.9 s | **2.4 s** (**2.0x**) | **1.7 s** (**2.9x**) | b20361 |
+| Stable Diffusion 1.5 | 512x512, 20 | 3.3 s | **1.7 s** (**1.9x**) | – | b20366 |
+| Stable Diffusion 2.1 | 768x768, 20 | 5.1 s | **3.1 s** (**1.6x**) | – | b20366 |
+| FLUX.3 klein | 1024x1024, 16 | 13.0 s | **8.4 s** (**1.5x**) | – | b20374 |
+| Stable Diffusion XL | 1024x1024, 20 | 10.8 s | **7.2 s** (**1.5x**) | – | b20366 |
+| Wan 2.2 14B, picture to clip | 832x480, 33 frames, 4 | 49.0 s | **34.7 s** (**1.4x**) | **18.6 s** (**2.6x**) | b20361 |
+| Krea 2 Turbo | 1024x1024, 8 | 15.4 s | **11.3 s** (**1.4x**) | **5.9 s** (**2.6x**) | b20361 |
 
 Wan 2.2 14B also runs with [2 GB of graphics memory](fork/docs/perf-history.md#wan-22-14b-on-small-cards). [All picture, clip and speech models we tested](fork/docs/perf-history.md#every-picture-clip-and-speech-model-we-tested).
 

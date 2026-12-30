@@ -25,6 +25,24 @@ Measured on build b13600 (12 chunks asked, 9 to 12 used where a text ended earli
 
 DeepSeek 4.1 row: a development build, stock is the official b11887 binary, default path only, 10 chunks of 1024 tokens; 4 of 10 chunks are worse than stock, the cumulative difference shrinks from -0.31% after chunk 1 to -0.02% after chunk 10.
 
+### Values in the README
+
+The README names the builds of the speeds. The perplexities were measured in runs of their own:
+
+| model | stock ppl | stock build | Sparky ppl | Sparky build |
+|---|---|---|---|---|
+| DeepSeek 4.1 Flash, GLM 5.3 Flash, MiMo 2.6 Flash, Qwen3.6 35B-A3B, Qwen3.8 27B, Qwen3.8 Flash Next | table above | | table above | |
+| Inkling 2 Mini IQ4_XS | 1.5851 | b12864 | 1.5863 | b17466 |
+| Muse Glimmer 30B | 1.741 | b13515 | 1.740 | b19694 |
+| Kimi K3.1 Pro IQ1_S | not measured | | 1.380 | b19561 |
+| Ling 3.2 Flash 189G | not measured | | 1.432 | b19561 |
+| Ergo IQ2_XXS | not measured | | 1.335 | b19136 |
+| ERNIE 5.5 Flash IQ3_XXS/IQ4_XS | not measured | | 1.216 | b20397 |
+| Qwen3-Next 80B IQ4_XS | not measured | | 1.709 | b19561 |
+| NemoChonk Nano 95B IQ2_M | not measured | | 1.677 | b19611 |
+
+The texts and their lengths differ between the rows. Compare a row only with itself, never one model with another.
+
 ### Perplexity moves with the micro-batch size, in stock too
 
 The few cells above that differ from stock (Qwen 3.8 Next IQ3_S on the two-card paths, +0.3%) are not a loss of quality of the split. A prompt cut into smaller passes gives a slightly different perplexity on **official stock** as well, in either direction: the same text, same model, same binary, only `-ub` changed (10 chunks of 1024 tokens, one RTX 3090 or CPU):
