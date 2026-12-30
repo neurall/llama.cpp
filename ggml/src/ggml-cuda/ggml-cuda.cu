@@ -5324,6 +5324,20 @@ static bool ggml_cuda_stream_movable_fork(const ggml_tensor * t) {
     if (t->view_src != nullptr) {
         return false;
     }
+    // dev: GGML_CUDA_STREAMS_PIN=GET_ROWS+ffn_: these ops, and the nodes whose name starts so, stay on the main stream, to name the one whose memory the plan does not know
+    static const std::vector<std::string> pin = [] {
+        std::vector<std::string> v;
+        const char * e = getenv("GGML_CUDA_STREAMS_PIN");
+        for (std::string r = e ? e : ""; !r.empty(); ) {
+            const size_t at = r.find('+');
+            v.push_back(r.substr(0, at));
+            r = at == std::string::npos ? "" : r.substr(at + 1);
+        }
+        return v;
+    }();
+    for (const std::string & w : pin) {
+        if (!w.empty() && (w == ggml_op_name(t->op) || strncmp(t->name, w.c_str(), w.size()) == 0)) { return false; }
+    }
     if (routed) {   // GGML_CUDA_STREAMS_ROUTED=1: the routed experts beside the shared expert and the dense work
         switch (t->op) {
             case GGML_OP_MUL_MAT_ID: case GGML_OP_MOE_BELL: case GGML_OP_SOFT_MAX: case GGML_OP_ARGSORT: case GGML_OP_TOP_K:
@@ -6135,9 +6149,26 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                     units.size(), i_from, sp.plan.n_side, sp.plan.n_streams - 1, n_wait, sp.plan.t_serial, sp.plan.t_plan);
         }
         // GGML_CUDA_STREAMS_DEBUG=1: the plan of each card's first chunks, launch by launch (which launch each one waits for, and what keeps it on the main chain)
-        static const bool dump = getenv("GGML_CUDA_STREAMS_DEBUG") != nullptr;
+        // =NAME: of the first two chunks that hold the node NAME, with each launch's memory, and the nodes no launch was noted for
+        static const char * dump = getenv("GGML_CUDA_STREAMS_DEBUG");
         static std::atomic<int> dumped{0};
-        if (dump && dumped.fetch_add(1) < 4) {
+        const bool named = dump && !isdigit((unsigned char) dump[0]);
+        bool here = dump != nullptr;
+        for (int j = i_from; named && j <= cut; ++j) { here = j < cut && strcmp(cgraph->nodes[j]->name, dump) == 0; if (here) { break; } }
+        if (here && dumped.fetch_add(1) < (named ? 2 : 4)) {
+            std::vector<char> noted(cgraph->n_nodes, 0);
+            for (size_t k = sp.u0; named && k < sp.u1; ++k) {
+                for (int m : sp.rec->members[k]) { noted[m] = 1; }
+                std::string mem;
+                for (int m : sp.rec->members[k]) { mem += " " + std::string(cgraph->nodes[m]->name) + ":" + ggml_op_name(cgraph->nodes[m]->op); }
+                char b[64];
+                for (const auto & r : units[k - sp.u0].reads)  { snprintf(b, sizeof(b), " r %zx-%zx", (size_t) r.lo, (size_t) r.hi); mem += b; }
+                for (const auto & r : units[k - sp.u0].writes) { snprintf(b, sizeof(b), " w %zx-%zx", (size_t) r.lo, (size_t) r.hi); mem += b; }
+                GGML_LOG_WARN("CUDA%d streams: launch %zu:%s\n", cuda_ctx->device, k - sp.u0, mem.c_str());
+            }
+            for (int j = i_from; named && j < cut; ++j) {
+                if (!noted[j] && !ggml_cuda_is_view_or_noop(cgraph->nodes[j])) { GGML_LOG_WARN("CUDA%d streams: node %d %s (%s) is in no launch's note\n", cuda_ctx->device, j, cgraph->nodes[j]->name, ggml_op_name(cgraph->nodes[j]->op)); }
+            }
             for (size_t k = 0; k < units.size(); ++k) {
                 const ggml_tensor * t = cgraph->nodes[units[k].leader];
                 int dep = -1;   // the latest earlier launch it shares memory with
