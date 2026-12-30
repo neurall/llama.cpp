@@ -10,6 +10,8 @@ int  llama_lm_phase_fork();                                    // fork: which ha
 
 // fork (llama-graph.cpp): the index in ds_r of the expert card's range (as mimo2.cpp)
 size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
+std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_dev_t> & range_devs, const ggml_tensor * cache);   // llama-dsplit-fork.cpp
+ggml_tensor * llama_ds_k_on_card_fork(ggml_context * ctx, ggml_tensor * k, ggml_backend_dev_t dev);   // llama-graph.cpp
 #include <cmath>
 #include <vector>
 #include <cstdint>
@@ -443,237 +445,253 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
     const bool extract_last = (size_t) n_layer < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[n_layer];
 
     // the attention block of layer il on the residual x (norm, projections, MSA or dense attention, output projection): one code for both paths
-    auto attn_block = [&](ggml_tensor * inpL, int il) -> ggml_tensor * {
-        ggml_tensor * cur = nullptr;
-        // self-attention
-        {
-            cur = build_norm(inpL, model.layers[il].attn_norm, NULL, LLM_NORM_RMS, il);
-            cb(cur, "attn_norm", il);
+    struct att_in { ggml_tensor * q, * k, * v, * iq, * ik; };
+    // the projections of these tokens with the weights of l; iq / ik only of an MSA layer
+    auto attn_project = [&](ggml_tensor * x, const llama_layer & l, ggml_tensor * pos, int il) -> att_in {
+        ggml_tensor * cur = build_norm(x, l.attn_norm, NULL, LLM_NORM_RMS, il);
+        cb(cur, "attn_norm", il);
 
-            auto [Qcur, Kcur, Vcur] = build_qkv(model.layers[il], cur,
-                    n_embd_head, n_head, n_head_kv, il);
+        auto [Qcur, Kcur, Vcur] = build_qkv(l, cur,
+                n_embd_head, n_head, n_head_kv, il);
 
-            // per-head QK RMSNorm (weights already include Gemma's +1)
-            Qcur = build_norm(Qcur, model.layers[il].attn_q_norm, NULL, LLM_NORM_RMS, il);
-            cb(Qcur, "Qcur_normed", il);
-            Kcur = build_norm(Kcur, model.layers[il].attn_k_norm, NULL, LLM_NORM_RMS, il);
-            cb(Kcur, "Kcur_normed", il);
+        // per-head QK RMSNorm (weights already include Gemma's +1)
+        Qcur = build_norm(Qcur, l.attn_q_norm, NULL, LLM_NORM_RMS, il);
+        cb(Qcur, "Qcur_normed", il);
+        Kcur = build_norm(Kcur, l.attn_k_norm, NULL, LLM_NORM_RMS, il);
+        cb(Kcur, "Kcur_normed", il);
 
-            // partial rotary: only the first n_rot dims are rotated
-            Qcur = build_rope(Qcur, inp_pos, il);
-            Kcur = build_rope(Kcur, inp_pos, il);
+        // partial rotary: only the first n_rot dims are rotated
+        Qcur = build_rope(Qcur, pos, il);
+        Kcur = build_rope(Kcur, pos, il);
 
-            cb(Qcur, "Qcur", il);
-            cb(Kcur, "Kcur", il);
-            cb(Vcur, "Vcur", il);
+        cb(Qcur, "Qcur", il);
+        cb(Kcur, "Kcur", il);
+        cb(Vcur, "Vcur", il);
 
-            const bool is_sparse = msa_enabled && hparams.is_indexer_full(il);
+        if (!(msa_enabled && hparams.is_indexer_full(il))) { return { Qcur, Kcur, Vcur, nullptr, nullptr }; }
 
-            if (!is_sparse) {
-                cur = build_attn(inp_attn, model.layers[il].wo, NULL,
-                        Qcur, Kcur, Vcur, nullptr, nullptr, nullptr,
-                        1.0f/sqrtf(float(n_embd_head)), il);
-            } else {
-                const int64_t n_idx_dim = hparams.indexer_head_size;   // 128
+            const int64_t n_idx_dim = hparams.indexer_head_size;   // 128
 
-                // Index Branch, project, norm, partial RoPE, cache
-                ggml_tensor * iq = build_lora_mm(model.layers[il].index_q_proj, cur);
-                ggml_tensor * ik = build_lora_mm(model.layers[il].index_k_proj, cur);
-                iq = ggml_reshape_3d(ctx0, iq, n_idx_dim, Hd, n_tokens);
-                ik = ggml_reshape_3d(ctx0, ik, n_idx_dim, 1,  n_tokens);
-                iq = build_norm(iq, model.layers[il].index_q_norm, NULL, LLM_NORM_RMS, il);  // +1 baked
-                ik = build_norm(ik, model.layers[il].index_k_norm, NULL, LLM_NORM_RMS, il);
-                iq = build_rope(iq, inp_pos, il);
-                ik = build_rope(ik, inp_pos, il);
+            // Index Branch, project, norm, partial RoPE, cache
+            ggml_tensor * iq = build_lora_mm(l.index_q_proj, cur);
+            ggml_tensor * ik = build_lora_mm(l.index_k_proj, cur);
+            iq = ggml_reshape_3d(ctx0, iq, n_idx_dim, Hd, cur->ne[1]);
+            ik = ggml_reshape_3d(ctx0, ik, n_idx_dim, 1,  cur->ne[1]);
+            iq = build_norm(iq, l.index_q_norm, NULL, LLM_NORM_RMS, il);  // +1 baked
+            ik = build_norm(ik, l.index_k_norm, NULL, LLM_NORM_RMS, il);
+            iq = build_rope(iq, pos, il);
+            ik = build_rope(ik, pos, il);
 
-                const auto * mctx_msa_l = static_cast<const llama_kv_cache_msa_context *>(mctx);
-                const auto * mctx_cur = mctx_msa_l->get_base();
-                const auto * mctx_idx = mctx_msa_l->get_idx();
-                build_attn_k_rotate(mctx_idx, &iq, &ik, il);   // fork: a quantized indexer cache stores rotated rows (both were plain, rotation trace)
-                ggml_build_forward_expand(gf, mctx_idx->cpy_k(ctx0, ik, inp_attn->get_k_idxs_idx(), il));
-                ggml_tensor * ik_kv = mctx_idx->get_k(ctx0, il);
+        const auto * mctx_msa_l = static_cast<const llama_kv_cache_msa_context *>(mctx);
+        build_attn_k_rotate(mctx_msa_l->get_idx(), &iq, &ik, il);   // fork: a quantized indexer cache stores rotated rows (both were plain, rotation trace)
+        if (inp_attn->self_k_rot[il]) {
+            Qcur = llama_mul_mat_hadamard(ctx0, Qcur, inp_attn->self_k_rot[il]);
+            Kcur = llama_mul_mat_hadamard(ctx0, Kcur, inp_attn->self_k_rot[il]);
+        }
+        if (inp_attn->self_v_rot[il]) {
+            Vcur = llama_mul_mat_hadamard(ctx0, Vcur, inp_attn->self_v_rot[il]);
+        }
+        return { Qcur, Kcur, Vcur, iq, ik };
+    };
+    // an MSA layer's rows into the caches; r: the token range (ds_r) they are of, -1: the whole pass
+    auto msa_store = [&](const att_in & p, int il, int r) {
+        const auto * mctx_msa_l = static_cast<const llama_kv_cache_msa_context *>(mctx);
+        const auto rows = [&](ggml_tensor * t) { return r >= 0 ? ds_rows(t, r) : t; };
+        ggml_build_forward_expand(gf, mctx_msa_l->get_idx()->cpy_k(ctx0, p.ik, rows(inp_attn->get_k_idxs_idx()), il));
+        ggml_build_forward_expand(gf, p.q);
+        ggml_build_forward_expand(gf, p.k);
+        ggml_build_forward_expand(gf, p.v);
+        ggml_build_forward_expand(gf, mctx_msa_l->get_base()->cpy_k(ctx0, p.k, rows(inp_attn->get_k_idxs()), il));
+        ggml_build_forward_expand(gf, mctx_msa_l->get_base()->cpy_v(ctx0, p.v, rows(inp_attn->get_v_idxs()), il));
+    };
+    // an MSA layer's block choice and attention over the whole cache, before the output projection
+    auto msa_attend = [&](const att_in & p, int il, int r) -> ggml_tensor * {
+        const auto * mctx_msa_l = static_cast<const llama_kv_cache_msa_context *>(mctx);
+        const auto * mctx_cur = mctx_msa_l->get_base();
+        ggml_tensor * ik_kv = mctx_msa_l->get_idx()->get_k(ctx0, il);
+        ggml_tensor * Qcur  = p.q;
+        ggml_tensor * iq    = p.iq;
+        ggml_tensor * cur   = nullptr;
+        const int64_t n_idx_dim = hparams.indexer_head_size;   // 128
+        ggml_tensor * k = mctx_cur->get_k(ctx0, il);
+        ggml_tensor * v = mctx_cur->get_v(ctx0, il);
+        if (r >= 0) {   // the cache may be on the other card
+            k     = llama_ds_k_on_card_fork(ctx0, k,     ds_r[r].dev);
+            v     = llama_ds_k_on_card_fork(ctx0, v,     ds_r[r].dev);
+            ik_kv = llama_ds_k_on_card_fork(ctx0, ik_kv, ds_r[r].dev);
+        }
+        const int64_t t0  = r >= 0 ? ds_r[r].t0 : 0;                        // a range's first token
+        const int64_t n_q = r >= 0 ? ds_r[r].t1 - ds_r[r].t0 : n_tps;       // and its tokens (one stream there); the whole pass: a stream's
+        GGML_ASSERT(r < 0 || (ns == 1 && !msa_decode));
+        GGML_ASSERT(!(v->nb[1] > v->nb[2]) && "MSA assumes v_trans=false (FA on)");
 
-                if (inp_attn->self_k_rot[il]) {
-                    Qcur = llama_mul_mat_hadamard(ctx0, Qcur, inp_attn->self_k_rot[il]);
-                    Kcur = llama_mul_mat_hadamard(ctx0, Kcur, inp_attn->self_k_rot[il]);
-                }
-                if (inp_attn->self_v_rot[il]) {
-                    Vcur = llama_mul_mat_hadamard(ctx0, Vcur, inp_attn->self_v_rot[il]);
-                }
+        const int64_t D   = k->ne[0];
+        const int64_t HKV = k->ne[1];
+        const int64_t Gp  = n_head/HKV;
+        GGML_ASSERT(HKV == Hd && "MSA: one indexer head per GQA group");
+        GGML_ASSERT(k->ne[3] == ns);
+        const int K = mm.msa_p.topk_blocks < (int) nblk ? mm.msa_p.topk_blocks : (int) nblk;
 
-                // Main branch: store K/V, take cache views
-                ggml_build_forward_expand(gf, Qcur);
-                ggml_build_forward_expand(gf, Kcur);
-                ggml_build_forward_expand(gf, Vcur);
-                ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, Kcur, inp_attn->get_k_idxs(), il));
-                ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, Vcur, inp_attn->get_v_idxs(), il));
-                ggml_tensor * k = mctx_cur->get_k(ctx0, il);
-                ggml_tensor * v = mctx_cur->get_v(ctx0, il);
-                GGML_ASSERT(!(v->nb[1] > v->nb[2]) && "MSA assumes v_trans=false (FA on)");
+        const float kq_scale = 1.0f/sqrtf(float(n_embd_head));
 
-                const int64_t D   = k->ne[0];
-                const int64_t HKV = k->ne[1];
-                const int64_t Gp  = n_head/HKV;
-                GGML_ASSERT(HKV == Hd && "MSA: one indexer head per GQA group");
-                GGML_ASSERT(k->ne[3] == ns);
-                const int K = mm.msa_p.topk_blocks < (int) nblk ? mm.msa_p.topk_blocks : (int) nblk;
+        if (msa_decode) {
+            // decode: batched over streams top-k + gather, one grouped FA
+            // gather the indexer keys through the pos -> cell map
+            ggml_tensor * ik3 = ggml_view_3d(ctx0, ik_kv, n_idx_dim, n_kv, ns,
+                    ik_kv->nb[2], ik_kv->nb[3], 0);
+            ggml_tensor * ikp = ggml_get_rows(ctx0, ik3, msa->pos_slot_i);   // [n_idx_dim, n_ps, ns]
+            ggml_tensor * iq4 = ggml_reshape_4d(ctx0, iq, n_idx_dim, Hd, 1, ns);
+            ggml_tensor * sc  = ggml_mul_mat(ctx0,
+                    ggml_reshape_4d(ctx0, ikp, n_idx_dim, n_ps, 1, ns), iq4);
+            // the reference computes the indexer scores in F32: https://github.com/huggingface/transformers/blob/0f53828e83f2212060233d2ea552cc76617b8712/src/transformers/models/minimax_m3_vl/modeling_minimax_m3_vl.py#L562
+            ggml_prec_set_acc(sc, GGML_PREC_F32);
+            // unmapped positions come out -inf, so they can never rank into the top-k
+            sc = ggml_add(ctx0, sc,
+                    ggml_reshape_4d(ctx0, msa->pos_mask, n_ps, 1, 1, ns));
+            ggml_tensor * bs = ggml_pool_2d(ctx0, sc, GGML_OP_POOL_MAX, blk, 1, blk, 1, 0, 0);
+            cb(bs, "msa_bs", il);
 
-                const float kq_scale = 1.0f/sqrtf(float(n_embd_head));
+            ggml_tensor * bsf = ggml_add(ctx0, bs,
+                    ggml_reshape_4d(ctx0, msa->bias, nblk, 1, 1, ns));
+            ggml_tensor * idx = ggml_top_k(ctx0, bsf, K);   // position blocks
 
-                if (msa_decode) {
-                    // decode: batched over streams top-k + gather, one grouped FA
-                    // gather the indexer keys through the pos -> cell map
-                    ggml_tensor * ik3 = ggml_view_3d(ctx0, ik_kv, n_idx_dim, n_kv, ns,
-                            ik_kv->nb[2], ik_kv->nb[3], 0);
-                    ggml_tensor * ikp = ggml_get_rows(ctx0, ik3, msa->pos_slot_i);   // [n_idx_dim, n_ps, ns]
-                    ggml_tensor * iq4 = ggml_reshape_4d(ctx0, iq, n_idx_dim, Hd, 1, ns);
-                    ggml_tensor * sc  = ggml_mul_mat(ctx0,
-                            ggml_reshape_4d(ctx0, ikp, n_idx_dim, n_ps, 1, ns), iq4);
-                    // the reference computes the indexer scores in F32: https://github.com/huggingface/transformers/blob/0f53828e83f2212060233d2ea552cc76617b8712/src/transformers/models/minimax_m3_vl/modeling_minimax_m3_vl.py#L562
-                    ggml_prec_set_acc(sc, GGML_PREC_F32);
-                    // unmapped positions come out -inf, so they can never rank into the top-k
-                    sc = ggml_add(ctx0, sc,
-                            ggml_reshape_4d(ctx0, msa->pos_mask, n_ps, 1, 1, ns));
-                    ggml_tensor * bs = ggml_pool_2d(ctx0, sc, GGML_OP_POOL_MAX, blk, 1, blk, 1, 0, 0);
-                    cb(bs, "msa_bs", il);
+            // pos idx:  tj[t,k,h,s] = blk*idx[k,h,s] + t   (positions - mask gather)
+            // cell idx: cs[t,k,h,s] = pos_slot[tj]         (pos -> cell translation)
+            // row idx:  tr[t,k,h,s] = cs*HKV + h           (per-stream K/V gather)
+            ggml_tensor * a = ggml_scale(ctx0, ggml_cast(ctx0, idx, GGML_TYPE_F32), (float) blk);
+            a = ggml_reshape_4d(ctx0, a, 1, K, Hd, ns);
+            ggml_tensor * tj = ggml_add(ctx0,
+                    ggml_repeat_4d(ctx0, a, blk, K, Hd, ns),
+                    ggml_reshape_3d(ctx0, ggml_arange(ctx0, 0.0f, (float) blk, 1.0f), blk, 1, 1));
 
-                    ggml_tensor * bsf = ggml_add(ctx0, bs,
-                            ggml_reshape_4d(ctx0, msa->bias, nblk, 1, 1, ns));
-                    ggml_tensor * idx = ggml_top_k(ctx0, bsf, K);   // position blocks
+            ggml_tensor * tokj = ggml_cast(ctx0, ggml_reshape_2d(ctx0, tj, (int64_t) blk*K*Hd, ns), GGML_TYPE_I32);
 
-                    // pos idx:  tj[t,k,h,s] = blk*idx[k,h,s] + t   (positions - mask gather)
-                    // cell idx: cs[t,k,h,s] = pos_slot[tj]         (pos -> cell translation)
-                    // row idx:  tr[t,k,h,s] = cs*HKV + h           (per-stream K/V gather)
-                    ggml_tensor * a = ggml_scale(ctx0, ggml_cast(ctx0, idx, GGML_TYPE_F32), (float) blk);
-                    a = ggml_reshape_4d(ctx0, a, 1, K, Hd, ns);
-                    ggml_tensor * tj = ggml_add(ctx0,
-                            ggml_repeat_4d(ctx0, a, blk, K, Hd, ns),
-                            ggml_reshape_3d(ctx0, ggml_arange(ctx0, 0.0f, (float) blk, 1.0f), blk, 1, 1));
+            ggml_tensor * cs = ggml_get_rows(ctx0,
+                    ggml_reshape_3d(ctx0, msa->pos_slot_f, 1, n_ps, ns), tokj);   // [1, blk*K*Hd, ns]
+            cs = ggml_reshape_4d(ctx0, cs, blk, K, Hd, ns);
 
-                    ggml_tensor * tokj = ggml_cast(ctx0, ggml_reshape_2d(ctx0, tj, (int64_t) blk*K*Hd, ns), GGML_TYPE_I32);
+            // the K/V of a cell are one row (its heads side by side) and the stride between cells is the cache's own (nb[2]): a cache whose cells
+            // are strided rows (the growing record of --moe kv-tail) has no one stride over (head, cell), so a view merging the two read the wrong
+            // rows (MiniMax M3.1: garbage with kv-token-major). The gather takes whole cells, then each group's own head of them.
+            ggml_tensor * tokc = ggml_cast(ctx0, ggml_reshape_2d(ctx0, cs, (int64_t) blk*K*Hd, ns), GGML_TYPE_I32);
+            auto gather_group_heads = [&](ggml_tensor * c) { return llama_msa_gather_group_heads_fork(ctx0, c, D, HKV, n_kv, ns, tokc, (int64_t) blk*K, Hd); };
+            ggml_tensor * mp = ggml_reshape_3d(ctx0, msa->pos_mask, 1, n_ps, ns);
 
-                    ggml_tensor * cs = ggml_get_rows(ctx0,
-                            ggml_reshape_3d(ctx0, msa->pos_slot_f, 1, n_ps, ns), tokj);   // [1, blk*K*Hd, ns]
-                    cs = ggml_reshape_4d(ctx0, cs, blk, K, Hd, ns);
+            ggml_tensor * kg = gather_group_heads(k);
+            ggml_tensor * vg = gather_group_heads(v);
+            ggml_tensor * mg = ggml_get_rows(ctx0, mp, tokj);
 
-                    // the K/V of a cell are one row (its heads side by side) and the stride between cells is the cache's own (nb[2]): a cache whose cells
-                    // are strided rows (the growing record of --moe kv-tail) has no one stride over (head, cell), so a view merging the two read the wrong
-                    // rows (MiniMax M3.1: garbage with kv-token-major). The gather takes whole cells, then each group's own head of them.
-                    ggml_tensor * tokc = ggml_cast(ctx0, ggml_reshape_2d(ctx0, cs, (int64_t) blk*K*Hd, ns), GGML_TYPE_I32);
-                    auto gather_group_heads = [&](ggml_tensor * c) { return llama_msa_gather_group_heads_fork(ctx0, c, D, HKV, n_kv, ns, tokc, (int64_t) blk*K, Hd); };
-                    ggml_tensor * mp = ggml_reshape_3d(ctx0, msa->pos_mask, 1, n_ps, ns);
+            // fold (group, stream) onto the FA channel dim
+            const ggml_type kt = ggml_is_quantized(k->type) ? GGML_TYPE_F16 : k->type;
+            const ggml_type vt = ggml_is_quantized(v->type) ? GGML_TYPE_F16 : v->type;
+            ggml_tensor * kfa = ggml_reshape_4d(ctx0, kg, D, (int64_t) blk*K, 1, Hd*ns);
+            ggml_tensor * vfa = ggml_reshape_4d(ctx0, vg, D, (int64_t) blk*K, 1, Hd*ns);
+            if (kfa->type != kt) { kfa = ggml_cast(ctx0, kfa, kt); }
+            if (vfa->type != vt) { vfa = ggml_cast(ctx0, vfa, vt); }
+            // the FA mask must be F16
+            ggml_tensor * mfa = ggml_cast(ctx0, ggml_reshape_4d(ctx0, mg, (int64_t) blk*K, 1, 1, Hd*ns), GGML_TYPE_F16);
 
-                    ggml_tensor * kg = gather_group_heads(k);
-                    ggml_tensor * vg = gather_group_heads(v);
-                    ggml_tensor * mg = ggml_get_rows(ctx0, mp, tokj);
+            cur = build_attn_msa_fa(Qcur, kfa, vfa, mfa, Gp, kq_scale, il);
+        } else {
+            // batch: per-stream loop
+            std::vector<ggml_tensor *> outs(ns);
+            for (int64_t st = 0; st < ns; ++st) {
+                ggml_tensor * iq_s = ggml_view_3d(ctx0, iq, n_idx_dim, Hd, n_q,
+                        iq->nb[1], iq->nb[2], st*n_tps*iq->nb[2]);
+                ggml_tensor * ik_s = ggml_view_2d(ctx0, ik_kv, n_idx_dim, n_kv,
+                        ik_kv->nb[2], st*ik_kv->nb[3]);
+                ggml_tensor * psl_s = ggml_view_1d(ctx0, msa->pos_slot_i, n_ps,
+                        st*msa->pos_slot_i->nb[1]);
+                ggml_tensor * pm_s = ggml_view_3d(ctx0, msa->pos_mask, n_ps, 1, n_q,
+                        msa->pos_mask->nb[1], msa->pos_mask->nb[1], (st*n_tps + t0)*msa->pos_mask->nb[1]);
+                ggml_tensor * cb_s = ggml_view_1d(ctx0, msa->cell_blk, n_kv,
+                        st*msa->cell_blk->nb[1]);
+                ggml_tensor * mf_s = ggml_view_3d(ctx0, msa_mf, n_kv, n_q, 1,
+                        msa_mf->nb[1], msa_mf->nb[3], st*msa_mf->nb[3] + t0*msa_mf->nb[1]);
+                ggml_tensor * bias_s = ggml_view_3d(ctx0, msa->bias, nblk, 1, n_q,
+                        msa->bias->nb[1], msa->bias->nb[1], (st*n_tps + t0)*msa->bias->nb[1]);
+                ggml_tensor * q_s = ggml_view_3d(ctx0, Qcur, D, n_head, n_q,
+                        Qcur->nb[1], Qcur->nb[2], st*n_tps*Qcur->nb[2]);
+                ggml_tensor * k_s = ggml_view_4d(ctx0, k, D, HKV, n_kv, 1,
+                        k->nb[1], k->nb[2], k->nb[3], st*k->nb[3]);
+                ggml_tensor * v_s = ggml_view_4d(ctx0, v, D, HKV, n_kv, 1,
+                        v->nb[1], v->nb[2], v->nb[3], st*v->nb[3]);
 
-                    // fold (group, stream) onto the FA channel dim
-                    const ggml_type kt = ggml_is_quantized(k->type) ? GGML_TYPE_F16 : k->type;
-                    const ggml_type vt = ggml_is_quantized(v->type) ? GGML_TYPE_F16 : v->type;
-                    ggml_tensor * kfa = ggml_reshape_4d(ctx0, kg, D, (int64_t) blk*K, 1, Hd*ns);
-                    ggml_tensor * vfa = ggml_reshape_4d(ctx0, vg, D, (int64_t) blk*K, 1, Hd*ns);
-                    if (kfa->type != kt) { kfa = ggml_cast(ctx0, kfa, kt); }
-                    if (vfa->type != vt) { vfa = ggml_cast(ctx0, vfa, vt); }
-                    // the FA mask must be F16
-                    ggml_tensor * mfa = ggml_cast(ctx0, ggml_reshape_4d(ctx0, mg, (int64_t) blk*K, 1, 1, Hd*ns), GGML_TYPE_F16);
+                // block scores: the indexer keys are gathered through the pos -> cell map first
+                // scores are unscaled, only the top-k ordering matters
+                ggml_tensor * ikp = ggml_get_rows(ctx0, ik_s, psl_s);   // [n_idx_dim, n_ps]
+                ggml_tensor * sc = ggml_mul_mat(ctx0, ikp,
+                        ggml_reshape_2d(ctx0, iq_s, n_idx_dim, Hd*n_q));
+                // the reference computes the indexer scores in F32: https://github.com/huggingface/transformers/blob/0f53828e83f2212060233d2ea552cc76617b8712/src/transformers/models/minimax_m3_vl/modeling_minimax_m3_vl.py#L562
+                ggml_prec_set_acc(sc, GGML_PREC_F32);
+                sc = ggml_reshape_3d(ctx0, sc, n_ps, Hd, n_q);
+                // unmapped positions (holes, padding, empty cells) come out -inf
+                sc = ggml_add(ctx0, sc, pm_s);
+                ggml_tensor * bs = ggml_pool_2d(ctx0, sc, GGML_OP_POOL_MAX, blk, 1, blk, 1, 0, 0);
+                cb(bs, "msa_bs", il);
 
-                    cur = build_attn_msa_fa(Qcur, kfa, vfa, mfa, Gp, kq_scale, il);
-                } else {
-                    // batch: per-stream loop
-                    std::vector<ggml_tensor *> outs(ns);
-                    for (int64_t st = 0; st < ns; ++st) {
-                        ggml_tensor * iq_s = ggml_view_3d(ctx0, iq, n_idx_dim, Hd, n_tps,
-                                iq->nb[1], iq->nb[2], st*n_tps*iq->nb[2]);
-                        ggml_tensor * ik_s = ggml_view_2d(ctx0, ik_kv, n_idx_dim, n_kv,
-                                ik_kv->nb[2], st*ik_kv->nb[3]);
-                        ggml_tensor * psl_s = ggml_view_1d(ctx0, msa->pos_slot_i, n_ps,
-                                st*msa->pos_slot_i->nb[1]);
-                        ggml_tensor * pm_s = ggml_view_3d(ctx0, msa->pos_mask, n_ps, 1, n_tps,
-                                msa->pos_mask->nb[1], msa->pos_mask->nb[1], st*n_tps*msa->pos_mask->nb[1]);
-                        ggml_tensor * cb_s = ggml_view_1d(ctx0, msa->cell_blk, n_kv,
-                                st*msa->cell_blk->nb[1]);
-                        ggml_tensor * mf_s = ggml_view_3d(ctx0, msa_mf, n_kv, n_tps, 1,
-                                msa_mf->nb[1], msa_mf->nb[3], st*msa_mf->nb[3]);
-                        ggml_tensor * bias_s = ggml_view_3d(ctx0, msa->bias, nblk, 1, n_tps,
-                                msa->bias->nb[1], msa->bias->nb[1], st*n_tps*msa->bias->nb[1]);
-                        ggml_tensor * q_s = ggml_view_3d(ctx0, Qcur, D, n_head, n_tps,
-                                Qcur->nb[1], Qcur->nb[2], st*n_tps*Qcur->nb[2]);
-                        ggml_tensor * k_s = ggml_view_4d(ctx0, k, D, HKV, n_kv, 1,
-                                k->nb[1], k->nb[2], k->nb[3], st*k->nb[3]);
-                        ggml_tensor * v_s = ggml_view_4d(ctx0, v, D, HKV, n_kv, 1,
-                                v->nb[1], v->nb[2], v->nb[3], st*v->nb[3]);
+                // bias the scores so locally-forced blocks always rank first
+                ggml_tensor * bsf = ggml_add(ctx0, bs, bias_s);   // [nblk, Hd, n_q]
+                cb(bsf, "msa_bsf", il);
 
-                        // block scores: the indexer keys are gathered through the pos -> cell map first
-                        // scores are unscaled, only the top-k ordering matters
-                        ggml_tensor * ikp = ggml_get_rows(ctx0, ik_s, psl_s);   // [n_idx_dim, n_ps]
-                        ggml_tensor * sc = ggml_mul_mat(ctx0, ikp,
-                                ggml_reshape_2d(ctx0, iq_s, n_idx_dim, Hd*n_tps));
-                        // the reference computes the indexer scores in F32: https://github.com/huggingface/transformers/blob/0f53828e83f2212060233d2ea552cc76617b8712/src/transformers/models/minimax_m3_vl/modeling_minimax_m3_vl.py#L562
-                        ggml_prec_set_acc(sc, GGML_PREC_F32);
-                        sc = ggml_reshape_3d(ctx0, sc, n_ps, Hd, n_tps);
-                        // unmapped positions (holes, padding, empty cells) come out -inf
-                        sc = ggml_add(ctx0, sc, pm_s);
-                        ggml_tensor * bs = ggml_pool_2d(ctx0, sc, GGML_OP_POOL_MAX, blk, 1, blk, 1, 0, 0);
-                        cb(bs, "msa_bs", il);
+                ggml_tensor * idx = ggml_top_k(ctx0, bsf, K);   // [K, Hd, n_q] i32
 
-                        // bias the scores so locally-forced blocks always rank first
-                        ggml_tensor * bsf = ggml_add(ctx0, bs, bias_s);   // [nblk, Hd, n_tps]
-                        cb(bsf, "msa_bsf", il);
+                ggml_tensor * ninf = ggml_cast(ctx0,
+                        ggml_scale_bias(ctx0, bias_s, 0.0f, -1e30f),
+                        GGML_TYPE_F16);                              // [nblk, 1, n_q]
+                ninf = ggml_repeat_4d(ctx0, ninf, nblk, Hd, n_q, 1);
+                ggml_tensor * zero = ggml_scale(ctx0,
+                        ggml_cast(ctx0, idx, GGML_TYPE_F32), 0.0f);
+                ggml_tensor * bm = ggml_set_rows(ctx0,
+                        ggml_reshape_3d(ctx0, ninf, 1, nblk, Hd*n_q),
+                        ggml_reshape_3d(ctx0, zero, 1, K,    Hd*n_q),
+                        ggml_reshape_2d(ctx0, idx,     K,    Hd*n_q));
+                bm = ggml_reshape_3d(ctx0, bm, nblk, Hd, n_q);
+                bm = ggml_cont(ctx0, ggml_permute(ctx0, bm, 0, 2, 1, 3)); // [nblk, n_q, Hd]
+                cb(bm, "msa_block_mask", il);
 
-                        ggml_tensor * idx = ggml_top_k(ctx0, bsf, K);   // [K, Hd, n_tps] i32
+                // expand block -> cell granularity through the cell -> position block
+                // map, then combine with the causal mask. empty cells are masked by the causal mask.
+                ggml_tensor * bm2 = ggml_cont(ctx0, ggml_transpose(ctx0,
+                        ggml_reshape_2d(ctx0, bm, nblk, n_q*Hd)));       // [n_q*Hd, nblk]
+                ggml_tensor * bmc = ggml_get_rows(ctx0, bm2, cb_s);        // [n_q*Hd, n_kv] F32
+                ggml_tensor * bmx = ggml_cont(ctx0, ggml_transpose(ctx0, bmc));
+                bmx = ggml_reshape_3d(ctx0, bmx, n_kv, n_q, Hd);
+                ggml_tensor * mask4 = ggml_add(ctx0, bmx, mf_s);
+                mask4 = ggml_cast(ctx0,
+                        ggml_reshape_4d(ctx0, mask4, n_kv, n_q, 1, Hd), GGML_TYPE_F16);
+                cb(mask4, "msa_mask4", il);
 
-                        ggml_tensor * ninf = ggml_cast(ctx0,
-                                ggml_scale_bias(ctx0, bias_s, 0.0f, -1e30f),
-                                GGML_TYPE_F16);                              // [nblk, 1, n_tps]
-                        ninf = ggml_repeat_4d(ctx0, ninf, nblk, Hd, n_tps, 1);
-                        ggml_tensor * zero = ggml_scale(ctx0,
-                                ggml_cast(ctx0, idx, GGML_TYPE_F32), 0.0f);
-                        ggml_tensor * bm = ggml_set_rows(ctx0,
-                                ggml_reshape_3d(ctx0, ninf, 1, nblk, Hd*n_tps),
-                                ggml_reshape_3d(ctx0, zero, 1, K,    Hd*n_tps),
-                                ggml_reshape_2d(ctx0, idx,     K,    Hd*n_tps));
-                        bm = ggml_reshape_3d(ctx0, bm, nblk, Hd, n_tps);
-                        bm = ggml_cont(ctx0, ggml_permute(ctx0, bm, 0, 2, 1, 3)); // [nblk, n_tps, Hd]
-                        cb(bm, "msa_block_mask", il);
+                // cache views with groups on ne[3];
+                ggml_tensor * kfa = ggml_permute(ctx0, k_s, 0, 3, 1, 2);
+                ggml_tensor * vfa = ggml_permute(ctx0, v_s, 0, 3, 1, 2);
 
-                        // expand block -> cell granularity through the cell -> position block
-                        // map, then combine with the causal mask. empty cells are masked by the causal mask.
-                        ggml_tensor * bm2 = ggml_cont(ctx0, ggml_transpose(ctx0,
-                                ggml_reshape_2d(ctx0, bm, nblk, n_tps*Hd)));       // [n_tps*Hd, nblk]
-                        ggml_tensor * bmc = ggml_get_rows(ctx0, bm2, cb_s);        // [n_tps*Hd, n_kv] F32
-                        ggml_tensor * bmx = ggml_cont(ctx0, ggml_transpose(ctx0, bmc));
-                        bmx = ggml_reshape_3d(ctx0, bmx, n_kv, n_tps, Hd);
-                        ggml_tensor * mask4 = ggml_add(ctx0, bmx, mf_s);
-                        mask4 = ggml_cast(ctx0,
-                                ggml_reshape_4d(ctx0, mask4, n_kv, n_tps, 1, Hd), GGML_TYPE_F16);
-                        cb(mask4, "msa_mask4", il);
-
-                        // cache views with groups on ne[3];
-                        ggml_tensor * kfa = ggml_permute(ctx0, k_s, 0, 3, 1, 2);
-                        ggml_tensor * vfa = ggml_permute(ctx0, v_s, 0, 3, 1, 2);
-
-                        outs[st] = build_attn_msa_fa(q_s, kfa, vfa, mask4, Gp, kq_scale, il);
-                    }
-                    cur = outs[0];
-                    for (int64_t st = 1; st < ns; ++st) {
-                        cur = ggml_concat(ctx0, cur, outs[st], 1);
-                    }
-                }
-                if (inp_attn->self_v_rot[il]) {
-                    cur = llama_mul_mat_hadamard(ctx0, cur, inp_attn->self_v_rot[il]);
-                }
-                cb(cur, "kqv_out", il);
-                if (model.layers[il].wo) {
-                    cur = build_lora_mm(model.layers[il].wo, cur);
-                }
+                outs[st] = build_attn_msa_fa(q_s, kfa, vfa, mask4, Gp, kq_scale, il);
+            }
+            cur = outs[0];
+            for (int64_t st = 1; st < ns; ++st) {
+                cur = ggml_concat(ctx0, cur, outs[st], 1);
             }
         }
+        if (inp_attn->self_v_rot[il]) {
+            cur = llama_mul_mat_hadamard(ctx0, cur, inp_attn->self_v_rot[il]);
+        }
+        cb(cur, "kqv_out", il);
         return cur;
+    };
+    auto attn_block = [&](ggml_tensor * inpL, int il) -> ggml_tensor * {
+        const att_in p = attn_project(inpL, model.layers[il], inp_pos, il);
+        if (!p.iq) {
+            return build_attn(inp_attn, model.layers[il].wo, NULL, p.q, p.k, p.v, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
+        }
+        msa_store(p, il, -1);
+        ggml_tensor * cur = msa_attend(p, il, -1);
+        return model.layers[il].wo ? build_lora_mm(model.layers[il].wo, cur) : cur;
     };
 
     // ---- fork: dense split (token ranges, one per card; as deepseek4.cpp) --------------------------------------------------------------------------------
-    // The attention (MSA's block selection reads the whole cache) stays whole: the ranges are gathered on the layer's card, run there through attn_block and
-    // are cut again. Per range, on its card with its own copies of the dense weights: the residual adds, the FFN norm, the router, the shared expert and the
+    // Per range, on its card with its own copies of the dense weights: the attention (every range's rows go into the caches first; the block choice and the
+    // attention read the whole cache), the residual adds, the FFN norm, the router, the shared expert and the
     // leading dense FFNs. The routed experts are shared by id range (build_moe_ffn in range mode). Not when a layer's input is read out (a draft).
     bool ds_done = false;
     {
@@ -682,18 +700,39 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
             const size_t NR = ds_r.size();
             std::vector<ggml_tensor *> x(NR), ffn_inp(NR);
             for (size_t r = 0; r < NR; ++r) { ds_skip(); x[r] = ggml_cont(ctx0, ds_rows(inpL, r)); ds_pin(ds_r[r].b); }
+            const std::vector<ggml_tensor *> pos = ds_pos(inp_pos);
+            std::vector<ggml_backend_dev_t> cards;
+            for (const auto & rr : ds_r) { cards.push_back(rr.dev); }
             for (int il = 0; il < n_layer; ++il) {
-                ggml_backend_t bl = ds_backend(model.dev_layer(il));
-                ds_skip();
-                ggml_tensor * all = x[0];
-                for (size_t r = 1; r < NR; ++r) { all = ggml_concat(ctx0, all, x[r], 1); }
-                ds_pin(bl);
-                ds_skip();
-                ggml_tensor * att = attn_block(all, il);
-                ds_pin(bl);
+                std::vector<llama_layer> L;
+                std::vector<att_in> p;
+                for (size_t r = 0; r < NR; ++r) {
+                    L.push_back(llama_dsplit_layer_fork(model, model.layers[il], ds_r[r].dev));
+                    ds_skip();
+                    p.push_back(attn_project(x[r], L[r], pos[r], il));
+                    ds_pin(ds_r[r].b);
+                    for (ggml_tensor * t : { p[r].q, p[r].k, p[r].v, p[r].iq, p[r].ik }) { if (t) { ggml_build_forward_expand(gf, t); } }
+                }
+                std::vector<ggml_tensor *> att(NR);
+                if (p[0].iq) {
+                    ds_skip();
+                    for (size_t r = 0; r < NR; ++r) { msa_store(p[r], il, (int) r); }   // every range's rows, before anything reads them
+                    ds_skip();
+                    for (size_t r : llama_dsplit_attn_order_fork(cards, static_cast<const llama_kv_cache_msa_context *>(mctx)->get_base()->get_k(ctx0, il))) {
+                        ds_skip();
+                        att[r] = msa_attend(p[r], il, (int) r);
+                        ds_pin(ds_r[r].b);
+                        ggml_build_forward_expand(gf, att[r]);
+                    }
+                } else {
+                    std::vector<ggml_tensor *> q, k, v;
+                    for (const att_in & t : p) { q.push_back(t.q); k.push_back(t.k); v.push_back(t.v); }
+                    att = ds_attn_kv(inp_attn, q, k, v, {}, 1.0f/sqrtf(float(n_embd_head)), il);
+                }
                 for (size_t r = 0; r < NR; ++r) {
                     ds_skip();
-                    ffn_inp[r] = ggml_add(ctx0, ggml_cont(ctx0, ds_rows(att, r)), x[r]);
+                    if (L[r].wo) { att[r] = build_lora_mm(L[r].wo, att[r]); }
+                    ffn_inp[r] = ggml_add(ctx0, att[r], x[r]);
                     ds_pin(ds_r[r].b);
                 }
                 x = ffn_ranges(ffn_inp, il, llama_ds_xr_fork(ds_r));
