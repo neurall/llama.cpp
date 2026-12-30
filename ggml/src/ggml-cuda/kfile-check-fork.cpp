@@ -95,11 +95,14 @@ static int check(const fs::path & lib, const fs::path & dir) {
         }
     }
     size_t matched = 0;
-    for (auto h_it = host.begin(); h_it != host.end(); ++h_it) {
-        const std::string & h = *h_it;
-        const auto nx = std::next(h_it);
-        if (nx != host.end() && nx->compare(0, h.size(), h) == 0) continue;   // a name prefix the host code matches by (_Z15flash_attn_tileI), not a kernel
-        const auto it = srcs.find(ggml_kf_neutral(h));
+    std::set<std::string> forms;
+    for (const std::string & h : host) forms.insert(ggml_kf_neutral(h));
+    for (const std::string & h : host) {
+        // a name prefix the host code matches by (_Z15flash_attn_tileI), not a kernel; by the neutral form: clang writes the kernels as _ZL15flash_attn_tileI...
+        const std::string f = ggml_kf_neutral(h);
+        const auto nx = forms.upper_bound(f);
+        if (nx != forms.end() && nx->compare(0, f.size(), f) == 0) continue;
+        const auto it = srcs.find(f);
         if (it == srcs.end()) { say("not in kernels.idx: " + h.substr(0, 160)); continue; }
         matched++;
         for (const fs::path & a : archs) {
