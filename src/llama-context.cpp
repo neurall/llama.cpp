@@ -9724,13 +9724,16 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             LLAMA_LOG_WARN("moe-cache: LMROT call %lld tokens: option %s\n", (long long) n_tokens_all, lm_size == -2 ? "planner" : lm_size == 0 ? "passes" : "layer");
         }
     }
-    {   // --moe ds-check=2: every prompt call takes the next dense split choice in turn (planner, split, one card), DSROT names it
-        const bool ds_rot = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("ds-check"); return e && atoi(e) == 2; });
+    {   // --moe ds-check=2: every prompt call takes the next dense split choice in turn (planner, split, one card), DSROT names it.
+        // =3: one card, the dense split with every expert on one card, the dense split with the experts on all cards
+        const int ds_rot = llama_live_opt([]() -> int { const char * e = llama_moe_get_opt("ds-check"); return e ? atoi(e) : 0; });
         static int ds_rot_call = 0;
-        if (ds_rot && n_tokens_all >= 64) {
-            const int r = pp_ds_rot_option(ds_rot_call);
+        if (ds_rot >= 2 && n_tokens_all >= 64) {
+            static const int    parts[] = { 0, 2, 3 };
+            static const char * name[]  = { "planner", "one", "split", "split-experts-on-one", "split-experts-on-all" };
+            const int r = ds_rot == 3 ? parts[ds_rot_call++ % 3] : pp_ds_rot_option(ds_rot_call);
             llama_dsplit_rot_set_fork(r);
-            LLAMA_LOG_WARN("moe-cache: DSROT call %lld tokens: option %s\n", (long long) n_tokens_all, r == -1 ? "planner" : r == 1 ? "split" : "one");
+            LLAMA_LOG_WARN("moe-cache: DSROT call %lld tokens: option %s\n", (long long) n_tokens_all, name[r + 1]);
         }
     }
     std::vector<lm_group> lm_groups;

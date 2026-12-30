@@ -1392,7 +1392,8 @@ static void dsplit_plan_compute(const llama_model & model, int64_t T, double c_u
     out.t_add_ms   = (best_split - raw_split * c_split) / 1e3;
     out.fx        = dsxn_expert_shares(in);   // "dense split + experts": the shares that end the cards' expert chains together, on the dense split's token shares
     out.t_rawx_ms = dsxn_split_x_us(in, so.s, out.fx) / 1e3;
-    { const dsxn_layers_out lo = dsxn_split_layers_us(in, so.s); out.t_rawl_ms = lo.K > 0 ? lo.t / 1e3 : 0.0; out.xl_K = lo.K; }
+    // (with the stream into the cache's blocks the graph puts a layer with one part on the expert card: whole layers would be the dense split alone at another price)
+    if (!moe_no_staging()) { const dsxn_layers_out lo = dsxn_split_layers_us(in, so.s); out.t_rawl_ms = lo.K > 0 ? lo.t / 1e3 : 0.0; out.xl_K = lo.K; }
     f_help.assign(L, 0.0);   // the plan keeps the experts on the expert card: experts on the helpers are a measured trial (the live balance)
     s_cards = so.s;
     dsplit_link_model(model, T);   // what the live balance models per card (dsplit_bal_step)
@@ -4406,9 +4407,22 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
         }
         if (const int r = g_ds_rot.load(std::memory_order_relaxed); r >= 0 &&
                    !llama_dsplit_ctx_refusal_fork(g_ctx_rs_seq.load(std::memory_order_relaxed), g_ctx_loras.load(std::memory_order_relaxed), llama_kv_parts_on_fork())) {
-            choice = r;   // --moe ds-check=2: this call's option in turn
-            if (g_searching) { (void) dsf_decide(model, n_tokens); }   // the call's plan, for the experts' shares: the ratio is found on the passes a request runs
-            why = g_searching ? "the card ratio's search before the first request" : r == 1 ? "ds-check=2 rotation: split" : "ds-check=2 rotation: one card";
+            choice = r > 0;   // --moe ds-check=2 or 3: this call's option in turn
+            if (g_searching || r > 1) {   // the call's plan, for the experts' shares: the ratio is found on the passes a request runs. The learned plan sets its models up: without it the times of
+                // these passes went into models with no coefficients and were gone at the first request, which then planned from an estimate
+                if (dsplit_split_model_on()) { (void) dsf_plan(model, n_tokens, g_plan_why); } else { (void) dsf_decide(model, n_tokens); }
+            }
+            if (r > 1) {   // where the experts run is forced too: 2 all on the expert card, 3 the plan's shares
+                const llama_dsplit_plan_fork plan = llama_dsplit_plan_get_fork(model, n_tokens);
+                std::lock_guard<llama_checked_mutex> dl(g_dsf_mu);
+                g_dsf_fx = r == 3 ? plan.fx : std::vector<double>();
+                g_dsf_xl_K.store(0);
+            }
+            why = g_searching ? "the card ratio's search before the first request" : r == 0 ? "ds-check rotation: one card" : r == 1 ? "ds-check rotation: split" :
+                  r == 2 ? "ds-check rotation: split, experts on one card" : "ds-check rotation: split, experts on all cards";
+            // as the planner's split takes a call: layer parallel off, or every layer's experts run on its home card and the dense split alone is timed as something the planner never runs
+            // (DeepSeek V4, ERNIE 5.5: both cards computed experts in it). A call the split may not take (the prompt chain): one card, and the line says so
+            if (choice == 1 && !llama_moe_cache_pp_yield_fork(why) && !g_searching) { choice = 0; why = "ds-check rotation: the call's path keeps the pass, no split"; }
         } else if (dsplit_opt_one()) {
             choice = 0;   // forced to one card (tests)
             why = "forced: dense-split=one";
