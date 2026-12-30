@@ -117,6 +117,7 @@ add_library(mtmd
             models/kokoro.cpp
             models/qwen-image.cpp
             models/wan.cpp
+            models/relay-vsr.cpp
             models/flux.cpp
             models/krea.cpp
             models/ltx.cpp

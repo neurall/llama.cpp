@@ -4,6 +4,7 @@
 #include "ggml.h"
 #include "ggml-cpp.h"
 #include "mtmd-model.h"
+#include "upscale-window-fork.h"
 #include "mtmd-stage.h"
 #include "mtmd-stage-card.h"
 #include "mtmd-split-card.h"
@@ -464,6 +465,36 @@ private:
     ggml_tensor * linear(ggml_tensor * x, const std::string & name) const;
     ggml_tensor * resnet(ggml_tensor * x, ggml_tensor * time, const std::string & name) const;
     ggml_tensor * transformer(ggml_tensor * x, ggml_tensor * text, const std::string & name) const;
+};
+
+struct mtmd_graph_relay_vsr : mtmd_gen_image_graph {
+    static constexpr int n_past = 3; // frames before that the network still reads
+
+    const mtmd_model & model;
+    mtmd_gen_image_history * history; // keys and values of other frames
+    int w, h;     // cells of the attention: 32 x 32 pixels of the large picture in the network, 16 x 16 in the decoder
+    int scale_in; // decoder: pixels of the small picture along a cell, 8 or 4
+
+    mtmd_graph_relay_vsr(const mtmd_model & model, const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history, int w, int h, int scale_in) :
+        mtmd_gen_image_graph(weights), model(model), history(history), w(w), h(h), scale_in(scale_in) {}
+
+    // "inp_latent" [values, cells], "inp_small" [2 w, 2 h, values], "inp_time" to "out" [values, cells]. keeps: a clip, later frames read this one
+    ggml_cgraph * build_network(int i_frame, bool keeps);
+    // slot 0 or 1: a keyframe, "inp_latent" [48, cells]. -1: a frame, "inp_pixels" [width, height, 3] to "out" [768, cells]; follows: not the first one behind a keyframe
+    ggml_cgraph * build_decoder(int slot, int slot_start, int slot_end, bool follows);
+
+    // both: "inp_q_pos_*", "inp_k_pos_*", and from the tiles "inp_cells", "inp_order", "inp_reads" and, unless every cell reads all, "inp_mask"
+    std::vector<upscale_tile> tiles;
+    static std::vector<int32_t> places(int w, int h, const std::vector<int> & times, int axis);
+    static std::vector<int> times_of(int i_frame); // of the planes that the network reads
+
+private:
+    ggml_tensor * q_pos[3], * k_pos[3], * inp_cells, * inp_order, * inp_reads, * inp_mask;
+    void set_inputs(const std::vector<upscale_plane> & planes);
+    ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * rms(const std::string & name, ggml_tensor * x, float eps) const;
+    ggml_tensor * kept(const std::string & name, int64_t n_values, int64_t n_cells) const;
+    ggml_tensor * attend(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, int d_head, const int rope_dims[3]) const;
 };
 
 struct mtmd_graph_wan : mtmd_gen_image_graph {

@@ -650,6 +650,7 @@ llama_build_and_test(test-mtmd-model.cpp  LABEL "behavior backend"  LINK mtmd)
 
 llama_build_and_test(test-mtmd-gen-image.cpp  LABEL behavior  LINK mtmd)
 llama_build_and_test(test-convrot-fork.cpp  LABEL main)
+llama_build_and_test(test-upscale-window-fork.cpp  LABEL main)
 llama_build_and_test(test-mtmd-stage.cpp  LABEL behavior  LINK mtmd)
 llama_build_and_test(test-mtmd-split.cpp  LABEL behavior  LINK mtmd)
 
