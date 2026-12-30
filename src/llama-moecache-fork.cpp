@@ -27256,6 +27256,7 @@ void llama_moe_cache_free_fork() {
         return;
     }
     g_dense_cpu_layers = false;   // it describes the model of this pool
+    g_dense_cards.clear();        // and so do its layers: a clip model's text encoder left them behind, and the network's pool moved the layers of a freed model
     if (g_dense_ram_owner) {   // the pool goes: every weight tensor a card holds moves into the RAM pool again (a blocking copy), the next context finds host weights
         for (size_t i = 0; i < mc->tensors.size(); ++i) {
             layer_state & ls = mc->tensors[i];
