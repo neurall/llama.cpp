@@ -3422,10 +3422,6 @@ size_t mtmd_gen_image_bytes(const mtmd_context * ctx) {
     return ctx->gen_image ? (size_t) ctx->gen_image->bytes_to_place() : 0;
 }
 
-bool mtmd_gen_image_turns_fit(const mtmd_context * ctx) {
-    return ctx->gen_image && ctx->gen_image->turns_fit();
-}
-
 bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * params) try {
     if (!ctx->gen_image || !gen_image_size_ok(*ctx->gen_image, params)) {
         return false;

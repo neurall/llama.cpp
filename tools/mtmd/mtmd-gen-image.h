@@ -592,11 +592,6 @@ struct mtmd_gen_image_part {
 };
 const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts();
 
-// The text model stays when the larger network finds room beside it: a layer or two that its work memory pushes out come over the link while others compute
-inline bool mtmd_text_model_stays(double network, double network_high, double room) {
-    return network > 0.0 && std::max(network, network_high) <= room;
-}
-
 // runs the graphs on the shared backends, not thread-safe
 struct mtmd_gen_image_runner {
     const mtmd_model & model;
@@ -671,7 +666,6 @@ struct mtmd_gen_image_runner {
     // nothing more is to come: gives the memory of all stages back, to be called after an error too. After settle() the weights keep their places
     void end();
     double bytes_to_place() const; // of the weights of all stages that belong on a card
-    bool   turns_fit() const;      // the weights of each network have room on the card alone
     void drop() { stays = false; end(); } // the weights leave the cards too
     ~mtmd_gen_image_runner() { drop(); }
 
