@@ -209,10 +209,7 @@ What each part gained when it was new is in [perf-history.md](perf-history.md#wh
   unloads a draft that does not pay. Heads exist for [Qwen3.8-Flash-Next](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) (folder `MTP/`) and
   [GLM-5.3-Flash](https://huggingface.co/neuralll/GLM-5.3-Flash-MTP-GGUF).
 
-Work of others that this builds on: the first expert cache of [@csantiago78](https://github.com/csantiago78) ([#27861](https://github.com/ggml-org/llama.cpp/pull/27861)), expert prefetch of
-[@leshchukandrej](https://github.com/leshchukandrej) ([#28414](https://github.com/ggml-org/llama.cpp/pull/28414)), the idea to warm the cache from the prompt of [@sdroege](https://github.com/sdroege), draft
-heads for Qwen of [@danielhanchen](https://github.com/danielhanchen) ([#28243](https://github.com/ggml-org/llama.cpp/pull/28243)), GLM-5.3-Flash and its draft head of timkhronos
-([#27773](https://github.com/ggml-org/llama.cpp/pull/27773), [#27917](https://github.com/ggml-org/llama.cpp/pull/27917)).
+Work of others that this builds on: the first expert cache of [@csantiago78](https://github.com/csantiago78) ([#27861](https://github.com/ggml-org/llama.cpp/pull/27861)).
 
 ## Known limits
 
