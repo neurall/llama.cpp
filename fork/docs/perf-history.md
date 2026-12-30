@@ -445,16 +445,6 @@ Muse Glimmer 30B on an RTX 4060 laptop (8 GB), a prompt of about 13,000 tokens: 
 
 Qwen3.8 27B with its draft model and copying from the text, a chat prompt of 12,700 to 15,800 tokens, 1,024 tokens of answer, RTX 3090 (350 W, the second 280 W), development build of b20502: one GPU 1,497 i/s, 89.7 o/s, whole request 20.6 s; two GPUs 2,463 i/s, 81.5 o/s, 18.1 s. Stock b13515, one GPU 1,481 i/s, 44.3 o/s, 32.4 s; two GPUs with `-sm tensor` 1,771 i/s, 60.9 o/s, 24.6 s.
 
-### Dense models: llama.cpp with a draft model
-
-The dense rows compare Sparky with its draft model and copying against llama.cpp without a draft. With the same draft model given to llama.cpp b13515 by hand it answers faster than Sparky did (same chat prompt of about 13,000 to 16,000 tokens, 1,024 tokens of answer, one run each):
-
-| model | cards | llama.cpp mode | llama.cpp with the draft, i/s | llama.cpp with the draft, o/s | Sparky, i/s | Sparky, o/s | Sparky build |
-|---|---|---|---|---|---|---|---|
-| Qwen3.8 27B | 1 | one card | 1,384 | 94.2 | 1,497 | 89.7 | b19745 |
-| Qwen3.8 27B | 2 | `-sm tensor` | 1,562 | 106.8 | 2,463 | 81.5 | b19745 |
-| Muse Glimmer 30B | 2 | by layers | 1,533 | 84.0 | 2,163 | 67.0 | b19748 |
-
 ### Pictures and clips, server against server
 
 Server against server, the model loaded in both before the first request: seconds from sending the request to the finished picture or clip, the third request of three with different prompts. Same model files, size, steps and seed, on RTX 3090 cards. Each two-GPU gain compares with stable-diffusion.cpp on one GPU. Rows of b20544 were measured with development builds of it.
