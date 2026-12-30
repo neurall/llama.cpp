@@ -16,10 +16,10 @@ run the same short tests on both with 1, 2 and 4 GPUs, put everything in one tar
 
 ```bash
 # 1. what is this box? (topology, live PCIe links, host -> GPU bandwidth alone and all GPUs at once)
-bash <(curl -fsSL https://raw.githubusercontent.com/neurall/llama.cpp/release/fork/cloud/pod.sh) report
+bash <(curl -fsSL https://raw.githubusercontent.com/neurall/sparky/release/fork/cloud/pod.sh) report
 
 # 2. get a model (wget / hf download into /workspace/models), then everything else:
-bash <(curl -fsSL https://raw.githubusercontent.com/neurall/llama.cpp/release/fork/cloud/pod.sh) all /workspace/models/MODEL.gguf
+bash <(curl -fsSL https://raw.githubusercontent.com/neurall/sparky/release/fork/cloud/pod.sh) all /workspace/models/MODEL.gguf
 ```
 
 Single steps: `report`, `setup` (fork release binary or source build, upstream built from source at a pinned commit, `STOCK_REF`), `bench MODEL.gguf ...`, `pack`.
