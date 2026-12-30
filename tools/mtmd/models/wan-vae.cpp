@@ -1,4 +1,5 @@
 #include "../mtmd-gen-image.h"
+#include "../mtmd-parts.h"
 
 #include <cmath>
 
@@ -27,7 +28,7 @@ void mtmd_gen_image_graph::make_room(size_t n_lanes, int n_pieces) {
 }
 
 ggml_tensor * mtmd_gen_image_graph::weight(const std::string & name) const {
-    return (lane_weights ? *lane_weights : weights).at("v.gen." + name);
+    return (lane_weights ? *lane_weights : weights).at(mtmd_tensor_name("v.gen." + name));
 }
 
 ggml_tensor * mtmd_gen_image_graph::product(ggml_tensor * w, ggml_tensor * x) const {
@@ -59,7 +60,7 @@ void mtmd_gen_image_graph::on_lane(size_t i, const std::function<void(int from, 
 }
 
 bool mtmd_gen_image_graph::has(const std::string & name) const {
-    return weights.count("v.gen." + name) > 0;
+    return weights.count(mtmd_tensor_name("v.gen." + name)) > 0;
 }
 
 ggml_tensor * mtmd_gen_image_graph::input(ggml_type type, const char * name, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3) const {

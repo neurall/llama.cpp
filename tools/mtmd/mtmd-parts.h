@@ -50,10 +50,15 @@ struct mtmd_parts {
     gguf_context_ptr gguf;                      // settings, names and types of the tensors; their offsets only when it is one file
     ggml_context_ptr meta;
     std::map<std::string, size_t> offsets;
+    std::map<std::string, std::string> full;    // the names that were too long, by what they are here
 
     // fills tensors past the page cache: pairs of a tensor and its offset. Throws when a file cannot be read
     void read(const std::vector<std::pair<ggml_tensor *, size_t>> & tensors, ggml_backend_dev_t dev) const;
 };
+
+// The name that a tensor has here: ggml holds 63 characters, published models have longer ones. A longer one keeps its begin, its layer number and its end around a sum of the rest,
+// the same in all layers. Whoever stores a tensor and whoever looks for one asks here, so no model needs short names of its own
+std::string mtmd_tensor_name(const std::string & full);
 
 // list: files with commas between them. Throws what is missing or not known, and a LoRA that fits no weight
 mtmd_parts mtmd_parts_open(const std::string & list);

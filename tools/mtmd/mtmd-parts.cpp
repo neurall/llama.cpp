@@ -144,6 +144,33 @@ static std::string wan_vae_name(std::string name) {
     return name;
 }
 
+std::string mtmd_tensor_name(const std::string & full) {
+    size_t begin = 0, digits = 2; // up to and with the layer number, which counts as two digits in every layer
+    for (size_t at = full.find('.'); at != std::string::npos; at = full.find('.', at + 1)) {
+        const size_t end = full.find_first_not_of("0123456789", at + 1);
+        if (end != std::string::npos && end > at + 1 && full[end] == '.') {
+            begin  = end + 1;
+            digits = end - at - 1;
+            break;
+        }
+    }
+    const size_t most = GGML_MAX_NAME - 1, n_end = 12, n_sum = 9;
+    if (begin + 2 - digits + n_end + n_sum > most) { // no room behind it
+        begin  = 0;
+        digits = 2;
+    }
+    const size_t counted = digits < 2 ? 2 : digits, room = most - (begin - digits + counted);
+    const std::string rest = full.substr(begin);
+    if (rest.size() <= room) {
+        return full;
+    }
+    uint32_t sum = 2166136261u; // FNV-1a
+    for (unsigned char c : rest) { sum = (sum ^ c) * 16777619u; }
+    char text[16];
+    snprintf(text, sizeof(text), "~%08x", sum);
+    return full.substr(0, begin) + rest.substr(0, room - n_sum - n_end) + text + rest.substr(rest.size() - n_end);
+}
+
 static const char * const LTX_TO_ROWS = "text_embedding_projection.video_aggregate_embed.weight"; // a file of LTX beside its network and its VAE has it, with LTX 2.5 the text model
 
 // a name of LTX without what makes it too long for a tensor
@@ -155,8 +182,6 @@ static std::string ltx_name(std::string name) {
         { "text_embedding_projection.audio_aggregate_embed.",  "sound_to_rows." },
         { "audio_embeddings_connector.transformer_1d_blocks.", "sound_connector.blocks." },
         { "audio_embeddings_connector.",                       "sound_connector." },
-        { ".audio_to_video_attn.",                             ".a2v." },
-        { ".video_to_audio_attn.",                             ".v2a." },
         { "av_ca_video_scale_shift_adaln_single.",             "av_ca_video." },
         { "av_ca_audio_scale_shift_adaln_single.",             "av_ca_audio." },
         { ".timestep_embedder.",                               "." },
@@ -803,10 +828,9 @@ static mtmd_parts open_stable_diffusion(const std::string & path) {
     gguf_set_val_bool(g, "clip.gen.image.sampling.v_prediction", velocity);
 
     res.meta.reset(ggml_init({ ggml_tensor_overhead() * (net.tensors.size() + 2), nullptr, true }));
-    auto add = [&](const std::string & name, ggml_type type, const std::vector<int64_t> & ne, size_t offset) {
-        if (name.size() >= GGML_MAX_NAME) {
-            throw std::runtime_error("the name of a tensor is too long: " + name);
-        }
+    auto add = [&](const std::string & full, ggml_type type, const std::vector<int64_t> & ne, size_t offset) {
+        const std::string name = mtmd_tensor_name(full);
+        if (name != full) { res.full[name] = full; }
         ggml_tensor * t = ggml_new_tensor(res.meta.get(), type, (int) ne.size(), ne.data());
         ggml_set_name(t, name.c_str());
         gguf_add_tensor(g, t);
@@ -926,14 +950,16 @@ static void mix_in(mtmd_parts & parts, const std::string & path, float strength)
     const bool two = parts.offsets.lower_bound("v.gen.dit_high.") != parts.offsets.end() && parts.offsets.lower_bound("v.gen.dit_high.")->first.rfind("v.gen.dit_high.", 0) == 0;
     const int  level = two ? mtmd_noise_level(path) : 0;
     std::map<std::string, std::vector<std::string>> ours; // flat name, the tensors
-    for (const auto & [name, offset] : parts.offsets) {
+    for (const auto & [here, offset] : parts.offsets) {
+        const auto longer = parts.full.find(here);
+        const std::string & name = longer == parts.full.end() ? here : longer->second;
         for (const auto & [prefix, flat_prefix] : std::vector<std::pair<std::string, std::string>> { { "v.gen.dit.", "" }, { "v.gen.dit_high.", "" }, { "v.gen.text.0.", "te0_" }, { "v.gen.text.1.", "te1_" } }) {
             if (name.rfind(prefix, 0) == 0 && name.size() > 7 && name.compare(name.size() - 7, 7, ".weight") == 0 && (level == 0 || (level > 0) == (prefix == "v.gen.dit_high."))) {
                 std::string rest = name.substr(prefix.size(), name.size() - prefix.size() - 7);
                 if (const size_t at = rest.find(".t."); at != std::string::npos) {
                     rest.replace(at, 3, ".transformer_blocks."); // as open_stable_diffusion made it shorter
                 }
-                ours[flat_prefix + flat(rest)].push_back(name);
+                ours[flat_prefix + flat(rest)].push_back(here);
             }
         }
     }
@@ -1296,11 +1322,10 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         n_tensors += safetensors(path).tensors.size();
     }
     res.meta.reset(ggml_init({ ggml_tensor_overhead() * n_tensors, nullptr, true }));
-    auto add = [&](const std::string & name, ggml_type type, const std::vector<int64_t> & ne, size_t offset) {
+    auto add = [&](const std::string & full, ggml_type type, const std::vector<int64_t> & ne, size_t offset) {
+        const std::string name = mtmd_tensor_name(full);
+        if (name != full) { res.full[name] = full; }
         ggml_tensor * t = ggml_new_tensor(res.meta.get(), type, (int) ne.size(), ne.data());
-        if (name.size() >= GGML_MAX_NAME) {
-            throw std::runtime_error("the name of a tensor is too long: " + name);
-        }
         ggml_set_name(t, name.c_str());
         gguf_add_tensor(g, t);
         res.offsets[name] = offset;

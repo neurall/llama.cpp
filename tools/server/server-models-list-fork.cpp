@@ -23,6 +23,11 @@ static std::vector<named_model> g_known; // set once, before the first chat
 
 void models_known_use(std::vector<named_model> known) { g_known = std::move(known); }
 
+std::string models_known_name(const std::string & word) {
+    for (const auto & k : g_known) { if (std::find(k.also.begin(), k.also.end(), word) != k.also.end()) { return k.acronym; } }
+    return word;
+}
+
 static std::string lower(std::string s) {
     for (char & c : s) { c = (char) std::tolower((unsigned char) c); }
     return s;
@@ -332,6 +337,7 @@ static std::vector<named_model> read_ini(const fs::path & file) {
         const std::string value = trimmed(line.substr(is + 1));
         if (key == "; url" || key == "url") { res.back().urls = values; }
         if (key == "type")  { res.back().type = value; }
+        if (key == "also")  { res.back().also = values; }
         if (key == "oai")   { res.back().oai = value; }
         if (key == "token") { res.back().token = value; }
         if (key == "name")  { res.back().model = value; }
@@ -455,6 +461,7 @@ std::vector<listed_model> models_meant(const std::vector<listed_model> & models,
         joined.erase(std::remove(joined.begin(), joined.end(), '-'), joined.end());
         if ((m.type == TYPES[4]) == loras && joined == w) { return { m }; }
     }
+    if (const std::string first = models_known_name(w); !loras && first != w) { return models_meant(models, first, loras); }
     const auto known = [](const std::string & name) { return std::any_of(g_known.begin(), g_known.end(), [&](const named_model & k) { return k.acronym == name; }); };
     for (const auto & m : models) {
         if ((m.type == TYPES[4]) != loras) { continue; }

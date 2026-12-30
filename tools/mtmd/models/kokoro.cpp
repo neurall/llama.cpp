@@ -3,8 +3,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
+#include <future>
+#include <numeric>
 #include <random>
 #include <stdexcept>
+#include <thread>
 
 // Kokoro: StyleTTS2 prosody predictor + iSTFTNet decoder. Tensors keep the names of the reference modules (a.gen.<module>.*)
 // One utterance runs the 3 graphs of stage_type. The LSTMs, the alignment, the harmonic source and the ISTFT run on the host in between
@@ -262,6 +266,18 @@ static inline float kokoro_sigmoid(float x) {
     return 1.0f / (1.0f + expf(-x));
 }
 
+// f(0) to f(n - 1), each in a thread of its own
+static void kokoro_side_by_side(int n, const std::function<void(int)> & f) {
+    std::vector<std::future<void>> others;
+    for (int i = 1; i < n; i++) {
+        others.push_back(std::async(std::launch::async, f, i));
+    }
+    f(0);
+    for (auto & o : others) {
+        o.get();
+    }
+}
+
 // y = W x, W row-major [n_out, n_in]
 static void kokoro_matvec(const float * w, const float * x, int n_out, int n_in, float * y) {
     for (int o = 0; o < n_out; o++) {
@@ -289,14 +305,16 @@ static void kokoro_lstm(const mtmd_model & model, const std::string & name, cons
                         std::vector<float> & y) {
     const int n_h = KOKORO_N_HIDDEN / 2;
     y.assign((size_t) n_t * 2 * n_h, 0.0f);
-    std::vector<float> gi(4 * n_h), gh(4 * n_h), h(n_h), c(n_h);
+    std::vector<float> w_ihs[2], w_hhs[2], biases[2];
     for (int dir = 0; dir < 2; dir++) {
         const std::string sfx = dir == 0 ? "" : "_reverse";
-        const auto w_ih = kokoro_read(model, name + ".weight_ih_l0" + sfx, (size_t) 4 * n_h * n_in);
-        const auto w_hh = kokoro_read(model, name + ".weight_hh_l0" + sfx, (size_t) 4 * n_h * n_h);
-        const auto bias = kokoro_read(model, name + ".bias_l0" + sfx, (size_t) 4 * n_h);
-        std::fill(h.begin(), h.end(), 0.0f);
-        std::fill(c.begin(), c.end(), 0.0f);
+        w_ihs[dir]  = kokoro_read(model, name + ".weight_ih_l0" + sfx, (size_t) 4 * n_h * n_in);
+        w_hhs[dir]  = kokoro_read(model, name + ".weight_hh_l0" + sfx, (size_t) 4 * n_h * n_h);
+        biases[dir] = kokoro_read(model, name + ".bias_l0" + sfx, (size_t) 4 * n_h);
+    }
+    kokoro_side_by_side(2, [&](int dir) { // the directions know nothing of each other
+        const auto & w_ih = w_ihs[dir], & w_hh = w_hhs[dir], & bias = biases[dir];
+        std::vector<float> gi(4 * n_h), gh(4 * n_h), h(n_h), c(n_h);
         for (int s = 0; s < n_t; s++) {
             const int t = dir == 0 ? s : n_t - 1 - s;
             kokoro_matvec(w_ih.data(), x.data() + (size_t) t * n_in, 4 * n_h, n_in, gi.data());
@@ -312,7 +330,7 @@ static void kokoro_lstm(const mtmd_model & model, const std::string & name, cons
                 out[j] = h[j];
             }
         }
-    }
+    });
 }
 
 // rows of x repeated by their duration: [n_tok, n_ch] -> [n_frames, n_ch]
@@ -419,22 +437,27 @@ int mtmd_graph_kokoro::har_source(const mtmd_model & model, const std::vector<fl
             phase[(size_t) i * KOKORO_N_HARM + h] = cum * 2.0f * (float) M_PI * KOKORO_UPS;
         }
     }
-    std::normal_distribution<float> gauss(0.0f, 1.0f);
-    std::vector<float> src((size_t) n_wav);
-    for (int64_t t = 0; t < n_wav; t++) {
+    // the reference adds a random value to each harmonic: their weighted sum is one random value as wide as the weights together
+    std::normal_distribution<float> gauss(0.0f, sqrtf(std::inner_product(lin_w.begin(), lin_w.end(), lin_w.begin(), 0.0f)));
+    std::vector<float> src((size_t) n_wav), noise((size_t) n_wav);
+    for (float & v : noise) {
+        v = gauss(rng);
+    }
+    const int n_threads = std::min(8, std::max(1, (int) std::thread::hardware_concurrency() / 2)); // a second of sound takes 0.5 M sines
+    kokoro_side_by_side(n_threads, [&](int i) { for (int64_t t = n_wav * i / n_threads; t < n_wav * (i + 1) / n_threads; t++) {
         const float pos  = std::max(0.0f, ((float) t + 0.5f) / KOKORO_UPS - 0.5f);
         const int   i0   = std::min((int) pos, n_f0 - 1);
         const int   i1   = std::min(i0 + 1, n_f0 - 1);
         const float frac = pos - (float) i0;
         const float uv   = f0[t / KOKORO_UPS] > 10.0f ? 1.0f : 0.0f; // voiced threshold
         const float namp = uv * 0.003f + (1.0f - uv) * 0.1f / 3.0f;
-        float merged = lin_b[0];
+        float merged = lin_b[0] + namp * noise[(size_t) t];
         for (int h = 0; h < KOKORO_N_HARM; h++) {
             const float ph = (1.0f - frac) * phase[(size_t) i0 * KOKORO_N_HARM + h] + frac * phase[(size_t) i1 * KOKORO_N_HARM + h];
-            merged += lin_w[h] * (0.1f * sinf(ph) * uv + namp * gauss(rng));
+            merged += lin_w[h] * 0.1f * sinf(ph) * uv;
         }
         src[(size_t) t] = tanhf(merged);
-    }
+    } });
 
     // STFT: periodic hann window, centered with reflect padding
     const int n_bins = KOKORO_N_FFT / 2 + 1;
@@ -447,7 +470,7 @@ int mtmd_graph_kokoro::har_source(const mtmd_model & model, const std::vector<fl
         tab_sin[i] = sinf(2.0f * (float) M_PI * i / KOKORO_N_FFT);
     }
     har.resize((size_t) n_har * 2 * n_bins);
-    for (int fr = 0; fr < n_har; fr++) {
+    kokoro_side_by_side(n_threads, [&](int i) { for (int fr = n_har * i / n_threads; fr < n_har * (i + 1) / n_threads; fr++) {
         float frame[KOKORO_N_FFT];
         for (int i = 0; i < KOKORO_N_FFT; i++) {
             int64_t idx = (int64_t) fr * KOKORO_HOP - KOKORO_N_FFT / 2 + i;
@@ -470,7 +493,7 @@ int mtmd_graph_kokoro::har_source(const mtmd_model & model, const std::vector<fl
             out[k]          = sqrtf(re * re + im * im);
             out[n_bins + k] = atan2f(im, re);
         }
-    }
+    } });
     return n_har;
 }
 

@@ -1530,7 +1530,8 @@ static const std::vector<named_model> & chat_known_models() {
 }
 
 // a model that is loaded from the web when it is named: { its name, its addresses with commas between them }, by one or the other
-static std::pair<std::string, std::string> chat_known(const std::string & name, const std::string & url = "") {
+static std::pair<std::string, std::string> chat_known(const std::string & word, const std::string & url = "") {
+    const std::string name = models_known_name(word);
     for (const auto & e : chat_known_models()) {
         if (url.empty() ? e.acronym == name : std::find(e.urls.begin(), e.urls.end(), url) != e.urls.end()) { return { e.acronym, string_join(e.urls, ",") }; }
     }
@@ -1562,7 +1563,7 @@ static std::string chat_taught_here(const common_params & params, const std::str
     const auto there = models_find(model_folders_looked(params.models_dir, chat_download_folder()));
     const auto is_text = [&](const std::string & word) {
         const auto meant = models_meant(there, word, false);
-        if (meant.empty()) { for (const auto & e : chat_known_models()) { if (e.acronym == word) { return e.type.rfind("Text", 0) == 0; } } }
+        if (meant.empty()) { for (const auto & e : chat_known_models()) { if (e.acronym == models_known_name(word)) { return e.type.rfind("Text", 0) == 0; } } }
         return !meant.empty() ? meant[0].type.rfind("Text", 0) == 0 : !chat_is_url(word) && mtmd_models_make(word) == MTMD_MAKES_TEXT;
     };
     std::string name = !models_meant(there, "35b", false).empty() && is_text("35b") ? "35b" : "";

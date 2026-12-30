@@ -117,7 +117,7 @@ ggml_cgraph * mtmd_graph_ltx::build_velocity(int n_image, int n_given, int n_pas
     ggml_tensor * inp_pos  = input(GGML_TYPE_F32, "inp_pos", 3, lane_rows);
     ggml_tensor * no_pos[3] = {};
     // the sound: all of it on the first lane, narrow and short beside the clip
-    const std::string to_clip = ".a2v", to_sound = ".v2a"; // the attentions in which clip and sound read each other
+    const std::string to_clip = ".audio_to_video_attn", to_sound = ".video_to_audio_attn"; // the attentions in which clip and sound read each other
     const int64_t n_embd_sound = n_sound > 0 ? weight(net + ".audio_patchify_proj.weight")->ne[1] : 0;
     ggml_tensor * inp_sound      = n_sound > 0 ? input(GGML_TYPE_F32, "inp_sound", weight(net + ".audio_patchify_proj.weight")->ne[0], n_passes * n_sound) : nullptr;
     ggml_tensor * inp_sound_text = n_sound > 0 ? input(GGML_TYPE_F32, "inp_sound_text", n_embd_sound, n_passes * n_text) : nullptr;

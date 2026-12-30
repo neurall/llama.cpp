@@ -4,6 +4,7 @@
 #undef NDEBUG
 #include <algorithm>
 #include <fstream>
+#include <set>
 #include <cassert>
 #include <cstdio>
 #include <filesystem>
@@ -47,6 +48,8 @@ int main() {
         const auto known = models_known(KNOWN_MODELS_FILE);
         const auto has = [&](const char * name, size_t n, const char * type) { return std::any_of(known.begin(), known.end(), [&](const named_model & e) { return e.acronym == name && e.urls.size() == n && e.type.rfind(type, 0) == 0; }); };
         assert(has("35b", 2, "Text") && has("sd", 1, "Pictures") && has("ltx23", 5, "Clips"));
+        std::set<std::string> names; // each name means one model
+        for (const auto & e : known) { assert(names.insert(e.acronym).second); for (const auto & n : e.also) { assert(names.insert(n).second); } }
         for (const auto & e : known) { for (const auto & url : e.urls) { assert(url.rfind("https://", 0) == 0 && (url.find(".gguf") == url.size() - 5 || url.find(".safetensors") == url.size() - 12)); } }
         std::ofstream(d + "/known.ini") << "[a]\nurl = https://h/a.gguf\ntype = Txt\n[b]\ntype = Text\n[c]\nurl = https://h/c.gguf\ntype = Text\n";
         assert(models_known(d + "/known.ini").size() == 1 && models_known(d + "/none.ini").empty());
@@ -56,6 +59,8 @@ int main() {
         const std::vector<listed_model> here = { { "Pictures and clips", "wan-i", "wan22i", "/m/wan-i.gguf" }, { "Text", "qwen-35b-ud", "q36", "/m/qwen-35b-ud.gguf" } };
         assert(models_meant(here, "wan22i", false).size() == 1 && models_meant(here, "wan22", false).empty() && models_meant(here, "wan", false).size() == 1);
         assert(models_meant(here, "35b", false).size() == 1); // another file of the same model does
+        models_known_use({ { "q36", false, {}, { "https://h/q.gguf" }, "Text", { "qw36", "q36ud4" } } });
+        assert(models_known_name("q36ud4") == "q36" && models_known_name("fox") == "fox" && models_meant(here, "qw36", false).size() == 1 && models_meant(here, "qw36", true).empty());
         models_known_use({});
     }
     const auto k = models_ini_read(d);
