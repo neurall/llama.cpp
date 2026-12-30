@@ -260,19 +260,20 @@ int main() {
         const std::string acted = "Look:\n.. sdxl .. a fox\n\n`.. sdxl .. a fox`\n\npicture-1-a.png";
         assert(chat_without_commands(acted, chat_commands_in(acted, "..", known)) == "Look:\n\n\n\n\npicture-1-a.png");
         const auto taught = [&](json b) { const auto c = chat_commands_of(b, {}, "..", known, [] { return std::string("RULES"); }); return std::pair { c, b["messages"] }; };
-        auto [c1, m1] = taught(chat({ {"user", ".. teach rules @olmo .. a book"}, {"assistant", "x"}, {"user", "more"} }));
+        auto [c1, m1] = taught(chat({ {"user", ".. rules @olmo .. a book"}, {"assistant", "x"}, {"user", "more"} }));
         assert(c1.state.model.at("-m") == "olmo" && m1[0]["content"] == "RULES\n\na book" && m1[2]["content"] == "more");
-        auto [c2, m2] = taught(chat({ {"user", ".. teach rules @olmo --temp 0.5 .."}, {"assistant", std::string(CHAT_OWN) + "Ready"}, {"user", "a book"} })); // the rules wait for the first text
+        auto [c2, m2] = taught(chat({ {"user", ".. rules @olmo --temp 0.5 .."}, {"assistant", std::string(CHAT_OWN) + "Ready"}, {"user", "a book"} })); // the rules wait for the first text
         assert(c2.state.fields["temperature"] == 0.5 && m2.size() == 1 && m2[0]["content"] == "RULES\n\na book");
-        auto [c3, m3] = taught(chat({ {"user", "hi"}, {"assistant", "x"}, {"user", ".. teach rules .. a book"} }));
-        assert(!c3.state.model.count("-m") && m3[2]["content"] == "RULES\n\na book" && in(".. teach rules @olmo .. x") == "[.. teach rules @olmo .. x|no]");
-        assert(!taught(chat({ {"user", ".. teach the kids .. x"} })).first.any);
+        auto [c3, m3] = taught(chat({ {"user", "hi"}, {"assistant", "x"}, {"user", ".. rules .. a book"} }));
+        assert(!c3.state.model.count("-m") && m3[2]["content"] == "RULES\n\na book" && in(".. rules @olmo .. x") == "[.. rules @olmo .. x|no]");
+        assert(!taught(chat({ {"user", ".. teach the kids .. x"} })).first.any && !taught(chat({ {"user", ".. rules of chess .. x"} })).first.any);
+        assert(taught(chat({ {"user", ".. teach rules @olmo .. a book"} })).second == taught(chat({ {"user", ".. rules @olmo .. a book"} })).second); // its first form stays
         const auto distant = [](const std::string & w) { return w == "far" ? 3 : w == "olmo" ? 1 : 0; };
-        std::string to_far = ".. teach rules @far .. a book";
+        std::string to_far = ".. rules @far .. a book";
         assert(chat_teach_far(to_far, "..", distant, "RULES") && to_far == "@far RULES\n\na book" && !chat_teach_far(to_far, "..", distant, "RULES"));
-        to_far = ".. teach rules @olmo .. a book";
+        to_far = ".. rules @olmo .. a book";
         assert(!chat_teach_far(to_far, "..", distant, "RULES"));
-        json b4 = chat({ {"user", ".. teach rules @far .. a book"}, {"assistant", "**far:** x"}, {"user", "hi"} });
+        json b4 = chat({ {"user", ".. rules @far .. a book"}, {"assistant", "**far:** x"}, {"user", "hi"} });
         const auto c4 = chat_commands_of(b4, {}, "..", distant, [] { return std::string("RULES"); });
         assert(c4.state.model.empty() && b4["messages"][0]["content"] == "@far a book" && b4["messages"][2]["content"] == "hi");
         const std::string page = chat_page_told({ "unix:///tmp/a", "http://localhost:9931" }, "", true);
@@ -315,11 +316,11 @@ int main() {
         const auto named = [](const std::string & w) { return w == "sd" || w == "olmo" || w == "35b" ? 1 : w == "pixel" ? 2 : 0; };
         const auto taught = [&](const std::string & text, const std::string & name = "35b") { return chat_taught(text, "..", named, [](const std::string & w) { return w == "olmo" || w == "35b" || w == "/m/a.gguf"; }, name); };
         const auto stays = [&](const std::string & text) { return taught(text) == text; };
-        assert(taught("draw a fox") == ".. 35b .. .. teach rules .. draw a fox" && taught("draw a fox", "") == "draw a fox");
-        assert(taught(".. olmo .. draw a fox") == ".. olmo .. .. teach rules .. draw a fox");
-        assert(taught(".. -m /m/a.gguf --temp 0.5 .. a fox") == ".. -m /m/a.gguf --temp 0.5 .. .. teach rules .. a fox");
-        assert(taught(".. --temp 0.5 .. a fox") == ".. 35b .. .. teach rules .. .. --temp 0.5 .. a fox" && taught("well .. ok") == ".. 35b .. .. teach rules .. well .. ok");
-        assert(stays(".. sd .. draw a fox") && stays(".. sd --steps 8 .. .. pixel .. a fox") && stays(".. pixel .. a fox") && stays(".. teach rules @olmo .. a book") && stays(".. models ..") && stays("@olmo hi"));
+        assert(taught("draw a fox") == ".. 35b .. .. rules .. draw a fox" && taught("draw a fox", "") == "draw a fox");
+        assert(taught(".. olmo .. draw a fox") == ".. olmo .. .. rules .. draw a fox");
+        assert(taught(".. -m /m/a.gguf --temp 0.5 .. a fox") == ".. -m /m/a.gguf --temp 0.5 .. .. rules .. a fox");
+        assert(taught(".. --temp 0.5 .. a fox") == ".. 35b .. .. rules .. .. --temp 0.5 .. a fox" && taught("well .. ok") == ".. 35b .. .. rules .. well .. ok");
+        assert(stays(".. sd .. draw a fox") && stays(".. sd --steps 8 .. .. pixel .. a fox") && stays(".. pixel .. a fox") && stays(".. rules @olmo .. a book") && stays(".. models ..") && stays("@olmo hi"));
         json b = chat({ {"user", taught("draw a fox")} });
         const auto c = chat_commands_of(b, {}, "..", named, [] { return std::string("RULES"); });
         assert(c.state.model.at("-m") == "35b" && b["messages"][0]["content"] == "RULES\n\ndraw a fox");

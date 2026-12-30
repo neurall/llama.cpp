@@ -138,6 +138,8 @@ inline void chat_apply(chat_state & state, std::vector<std::string> words) {
 
 inline bool chat_is_url(const std::string & word) { return word.compare(0, 8, "https://") == 0 || word.compare(0, 7, "http://") == 0; }
 
+inline bool chat_is_rules(const std::string & word) { return word == "rules" || word == "teach"; }
+
 // a model file by its path or address
 inline bool chat_is_file(const std::string & word) {
     const auto ends = [&](const std::string & e) { return word.size() > e.size() && word.compare(word.size() - e.size(), e.size(), e) == 0; };
@@ -174,7 +176,9 @@ inline bool chat_command_of(std::string & text, std::string & command, const std
             known = alone || next[0] == '/' || next.compare(std::min<size_t>(1, next.size()), 1, ":") == 0 || text.find('"', from) < end;
         } else if (word == "reload" || word == "s" || word == "stats" || word == "unload") {
             known = alone;
-        } else if (word == "teach") {
+        } else if (word == "rules") {
+            known = alone || next[0] == '@';
+        } else if (word == "teach") { // the first form of it: teach rules
             known = alone || next == "rules" || next[0] == '@';
         } else if (word == "add") {
             known = next == "oai";
@@ -374,7 +378,7 @@ inline std::vector<std::pair<std::string, std::string>> chat_commands_in(const s
             while (chat_command_of(text, command, sep, named)) { // several in front of one text
                 const auto words = chat_words(command);
                 for (const auto & one : words) { if (one.find_first_of("/\\") != std::string::npos) { why = "a model may not name a file or an address"; } }
-                if (words[0] == "add" || words[0] == "remove" || words[0] == "teach") { why = "a model may not " + words[0] + " models"; }
+                if (words[0] == "add" || words[0] == "remove" || chat_is_rules(words[0])) { why = "a model may not " + words[0] + " models"; }
             }
             size_t end = line.size() - text.size();
             while (end < line.size() && !(end > i && begins(end))) { end++; }
@@ -481,7 +485,7 @@ inline json * chat_last_text(json & body) {
     return nullptr;
 }
 
-// What a text model is told by .. teach rules @NAME ..: which command it writes for what. text: rules.ini, a plain file that anyone may change, with .. for the separator
+// What a text model is told by .. rules @NAME ..: which command it writes for what. text: rules.ini, a plain file that anyone may change, with .. for the separator
 // and {models} for the lines with the names of the models. "describe" and "frame" may not stand in it: they load a projector or ask for a part of a clip (chat_looks, chat_frames_asked)
 inline std::string chat_rules(std::string text, const std::string & sep, const std::string & models) {
     string_replace_all(text, "\r", "");
@@ -495,25 +499,25 @@ inline std::string chat_rules(std::string text, const std::string & sep, const s
     return text.substr(0, text.find_last_not_of(" \t\n") + 1);
 }
 
-// .. teach rules @far .. text for a model of another server: "@far RULES text", so it stands in what is said to that model. false: something else
+// .. rules @far .. text for a model of another server: "@far RULES text", so it stands in what is said to that model. false: something else
 inline bool chat_teach_far(std::string & text, const std::string & sep, const std::function<int(const std::string &)> & named, const std::string & rules) {
     std::string rest = text, command;
     if (!chat_command_of(rest, command, sep, named)) { return false; }
     auto words = chat_words(command);
-    if (words[0] != "teach") { return false; }
+    if (!chat_is_rules(words[0])) { return false; }
     std::string name = words.back();
     if (words.size() < 2 || words.size() > 3 || named(name[0] == '@' ? name.erase(0, 1) : name) != 3) { return false; }
     text = "@" + name + " " + rules + "\n\n" + rest;
     return true;
 }
 
-// A message from the command line: a text model that answers it is told which command draws, speaks or looks (.. teach rules ..). A message that names no model goes to
+// A message from the command line: a text model that answers it is told which command draws, speaks or looks (.. rules ..). A message that names no model goes to
 // `name`. is_text: this name or file is a text model. One that names a picture model, asks for a list or teaches by itself stays as it is
 inline std::string chat_taught(const std::string & text, const std::string & sep, const std::function<int(const std::string &)> & named, const std::function<bool(const std::string &)> & is_text, const std::string & name) {
     std::string rest = text, command, model;
     while (chat_command_of(rest, command, sep, named)) {
         auto words = chat_words(command);
-        if (words[0] == "teach") { return text; }
+        if (chat_is_rules(words[0])) { return text; }
         words = chat_lists(words, named);
         for (size_t i = 0; i + 1 < words.size(); i++) {
             const char * option = chat_model_option(words[i]);
@@ -521,11 +525,11 @@ inline std::string chat_taught(const std::string & text, const std::string & sep
         }
     }
     if (rest.empty() || rest[rest.find_first_not_of(" \t\r\n")] == '@' || (model.empty() ? name.empty() : !is_text(model))) { return text; }
-    const std::string teach = sep + " teach rules " + sep + " ";
+    const std::string teach = sep + " rules " + sep + " ";
     return model.empty() ? sep + " " + name + " " + sep + " " + teach + text : text.substr(0, text.size() - rest.size()) + teach + rest;
 }
 
-// reads the commands of a chat request and takes them out of it. named: 1 a model, 2 a LoRA, 3 a model of another server. rules: stands in front of the text behind .. teach rules @NAME ..
+// reads the commands of a chat request and takes them out of it. named: 1 a model, 2 a LoRA, 3 a model of another server. rules: stands in front of the text behind .. rules @NAME ..
 inline chat_commands chat_commands_of(json & body, chat_state start, const std::string & sep, const std::function<int(const std::string &)> & named = nullptr, const std::function<std::string()> & rules = nullptr) {
     chat_commands res;
     res.state = std::move(start);
@@ -576,13 +580,14 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
                         sound = true;
                         continue;
                     }
-                    if (words[0] == "teach") { // the rest is the model
+                    if (chat_is_rules(words[0])) { // the rest is the model
                         teach = true;
+                        const bool first_form = words[0] == "teach";
                         words.erase(words.begin());
-                        if (!words.empty() && words[0] == "rules") { words.erase(words.begin()); }
+                        if (first_form && !words.empty() && words[0] == "rules") { words.erase(words.begin()); }
                         if (words.empty()) { continue; }
                         if (words[0][0] == '@') { words[0].erase(0, 1); }
-                        if (words[0].empty()) { throw std::invalid_argument("teach rules takes the name of a model"); }
+                        if (words[0].empty()) { throw std::invalid_argument("rules takes the name of a model"); }
                         if (named && named(words[0]) == 3) { // chat_teach_far told it; the models here see who was spoken to
                             teach = false;
                             if (!text.empty()) { text = "@" + words[0] + " " + text; }
