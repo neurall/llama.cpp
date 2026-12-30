@@ -66,7 +66,7 @@ rest of the message goes to the model, which never sees the commands. A setting 
 | `.. set audio ..`, `.. append audio ..` | puts the last sound of the chat on its last clip, or mixes it in. Makes a new clip; needs ffmpeg |
 | `@olmo how much is 1+1` | this message goes to another model |
 | `ask @olmo how much is 1+1` | the model of the chat gets olmo's answer and replies |
-| `.. teach rules @qwen .. make a picture book` | tells a text model which models are here. The commands it writes in its answer then run, in their order |
+| `.. rules @qwen .. make a picture book` | tells a text model which models are here. The commands it writes in its answer then run, in their order |
 | `.. add oai https://api.example.com/v1 TOKEN gpt ..` | adds a model of another server with an OpenAI-compatible interface; `none` for no token. Then `@gpt ...` talks to it. `.. remove gpt ..` takes it out |
 
 - **What one model made reaches the next one.** Let one model draw and another describe the picture.
@@ -89,7 +89,7 @@ sparky -m network,text-encoder,vae --port 9931 --media-path /pictures
 | FLUX.2 klein, FLUX.3 klein, Krea 2 | pictures |
 | Stable Diffusion 1.5, 2.1, XL | pictures |
 | Wan 2.2 14B | clips from text or from a picture |
-| LTX 2.3, LTX 2.5 | clips, without sound |
+| LTX 2.3, LTX 2.5 | clips with sound, when the sound decoder is among the files |
 
 The licences are the models' own. Read them before commercial use.
 
@@ -216,7 +216,7 @@ heads for Qwen of [@danielhanchen](https://github.com/danielhanchen) ([#28243](h
 
 ## Known limits
 
-- **Speech and pictures:** LTX clips have no sound. Clips on the server need ffmpeg.
+- **Speech and pictures:** Clips on the server need ffmpeg.
 - **Hardware:** machines with three or more cards, or with cards of different makers, are untested.
 - **Output can differ between runs** even at temperature 0: a cached expert runs on the GPU, a missed one on the CPU, and
   they round differently. `--moe fixed=1,upload-now=0` makes runs repeat.

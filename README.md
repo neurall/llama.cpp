@@ -70,7 +70,7 @@ More that works in a chat ([all commands](fork/docs/features.md#commands-in-a-ch
 
 | message | what happens |
 |---|---|
-| `.. teach rules @qwen .. make a picture book of three pages` | a text model learns which models are here and directs them: it draws, looks and describes, step by step |
+| `.. rules @qwen .. make a picture book of three pages` | a text model learns which models are here and directs them: it draws, looks and describes, step by step |
 | `.. set audio ..` | puts the last sound of the chat on its last clip; `.. append audio ..` mixes it in |
 | `.. extract 3 .. What changed?` | shows a model the first, middle and last frame of the clip |
 | `ask @olmo how much is 1+1` | one model asks another and answers with the result |
@@ -118,7 +118,7 @@ sparky -m Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf,umt5-xxl-encoder-Q8_0.gguf,Wan2.
 sparky -m Kokoro-82M-F32.gguf,mmproj-Kokoro-82M-F16.gguf -p "The red fox sits in the snow." -o fox.wav
 ```
 
-Clips need ffmpeg. LTX clips have no sound yet, work in progress.
+Clips need ffmpeg.
 
 The server speaks the OpenAI API:
 
@@ -160,23 +160,21 @@ Muse Glimmer 30B on an RTX 4060 laptop with 8 GB reads a prompt of about 13,000 
 
 ## Pictures and clips against stable-diffusion.cpp
 
-Server against server, the model loaded in both before the first request: seconds from sending the request to the finished picture or clip, the third request of three with different prompts. Same model files, size, steps and seed, on RTX 3090 cards. Each two-GPU gain compares with stable-diffusion.cpp on one GPU. Rows marked *next* were measured on the build of the next release: b20502 is slower there.
+Server against server, the model loaded in both before the first request: seconds from sending the request to the finished picture or clip, the third request of three with different prompts. Same model files, size, steps and seed, on RTX 3090 cards. Each two-GPU gain compares with stable-diffusion.cpp on one GPU. Rows of b20544 were measured with development builds of it.
 
 | model | size, steps | stable-diffusion.cpp server, one GPU | Sparky server, one GPU | Sparky server, two GPUs | Sparky build | stable-diffusion.cpp build |
 |---|---|---|---|---|---|---|
-| Wan 2.2 14B, text to clip | 832x480, 33 frames, 4 with guidance | 72.8 s | **59.8 s** (**1.2x**) | **30.4 s** (**2.4x**) | next | 1352 |
+| Wan 2.2 14B, text to clip | 832x480, 33 frames, 4 with guidance | 72.8 s | **59.8 s** (**1.2x**) | **30.4 s** (**2.4x**) | b20544 | 1352 |
 | Krea 2 Turbo | 1024x1024, 8 | 12.6 s | **11.9 s** (**1.1x**) | **6.27 s** (**2.0x**) | b20502 | 1352 |
 | Stable Diffusion XL | 1024x1024, 20 | 8.80 s | **7.38 s** (**1.2x**) | **4.42 s** (**2.0x**) | b20502 | 1352 |
 | Stable Diffusion 2.1 | 768x768, 20 | 3.82 s | **3.08 s** (**1.2x**) | **1.93 s** (**2.0x**) | b20502 | 1352 |
 | Stable Diffusion 1.5 | 512x512, 20 | 2.00 s | **1.74 s** (**1.1x**) | **1.03 s** (**1.9x**) | b20502 | 1352 |
 | FLUX.3 klein | 1024x1024, 16 | 10.4 s | **8.43 s** (**1.2x**) | **5.63 s** (**1.9x**) | b20502 | 1352 |
 | FLUX.2 klein 4B | 1024x1024, 4 | 2.84 s | **2.45 s** (**1.2x**) | **1.70 s** (**1.7x**) | b20502 | 1352 |
-| LTX 2.5, with sound * | 768x512, 33 frames, 8 | 13.5 s | **10.8 s** (**1.3x**) | **8.22 s** (**1.6x**) | next | 1352 |
-| MiniMax H3, with sound | 864x480, 56 frames, 6 | 29.9 s | **27.9 s** (**1.1x**) | **19.2 s** (**1.6x**) | next | 1352 |
-| LTX 2.3, with sound * | 768x512, 33 frames, 8 | 12.6 s | **11.0 s** (**1.1x**) | **8.64 s** (**1.5x**) | next | 1352 |
+| LTX 2.5, with sound | 768x512, 33 frames, 8 | 13.5 s | **10.8 s** (**1.3x**) | **8.22 s** (**1.6x**) | b20544 | 1352 |
+| MiniMax H3, with sound | 864x480, 56 frames, 6 | 29.9 s | **27.9 s** (**1.1x**) | **19.2 s** (**1.6x**) | b20544 | 1352 |
+| LTX 2.3, with sound | 768x512, 33 frames, 8 | 12.6 s | **11.0 s** (**1.1x**) | **8.64 s** (**1.5x**) | b20544 | 1352 |
 | Wan 2.2 14B, picture to clip | 832x480, 33 frames, 4 | measuring again | measuring again | measuring again | | |
-
-\* The sound of LTX clips comes with the next release; b20502 makes them without it.
 
 Wan 2.2 14B also runs with [2 GB of graphics memory](fork/docs/perf-history.md#wan-22-14b-on-small-cards). [All picture, clip and speech models we tested](fork/docs/perf-history.md#every-picture-clip-and-speech-model-we-tested).
 
