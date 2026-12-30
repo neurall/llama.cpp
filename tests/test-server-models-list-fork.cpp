@@ -63,6 +63,26 @@ int main() {
         assert(models_known_name("q36ud4") == "q36" && models_known_name("fox") == "fox" && models_meant(here, "qw36", false).size() == 1 && models_meant(here, "qw36", true).empty());
         models_known_use({});
     }
+    {   // the decoder of an upscaler is the one for the same size, by what the files say of themselves
+        const auto write = [&](const std::string & name, const std::string & header) {
+            std::ofstream f(d + "/up/" + name, std::ios::binary);
+            const uint64_t n = header.size();
+            f.write((const char *) &n, 8);
+            f << header;
+        };
+        std::filesystem::create_directories(d + "/up");
+        for (const auto & [scale, channels] : { std::make_pair("2", "192"), std::make_pair("4", "768") }) {
+            write(std::string("net") + scale + ".safetensors", std::string(R"({"lq_proj_in.conv1.weight":{"dtype":"F32","shape":[1,)") + channels + R"(,1,1],"data_offsets":[0,0]}})");
+            write(std::string("a-decoder") + scale + ".safetensors", std::string(R"({"__metadata__":{"config":"{\"upscale_factor\": )") + scale + R"(}"},"condition_encoder.projection.weight":{"dtype":"F32","shape":[1,1],"data_offsets":[0,0]}})");
+        }
+        const auto here = models_find({ d + "/up" });
+        assert(here.size() == 2);
+        for (const auto & m : here) {
+            const std::string scale = m.name.substr(3);
+            assert(m.type == "Larger pictures and clips" && m.missing.empty() && m.path == d + "/up/net" + scale + ".safetensors," + d + "/up/a-decoder" + scale + ".safetensors");
+        }
+        std::filesystem::remove_all(d + "/up");
+    }
     const auto k = models_ini_read(d);
     assert(k.size() == 2 && k[0].acronym == "muse" && !k[0].lora && k[0].files.size() == 2 && k[0].urls[1] == "https://h/1/v.safetensors" && k[1].lora && k[1].files[0] == d + "/p.safetensors");
     assert(models_place(d, k, "https://h/1/a.gguf", "a.gguf") == d + "/a.gguf" && models_place(d, k, "https://h/2/a.gguf", "a.gguf") == d + "/2-a.gguf" && models_place(d, k, "https://h/b.gguf", "b.gguf") == d + "/b.gguf");

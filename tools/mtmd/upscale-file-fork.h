@@ -123,5 +123,12 @@ inline std::string upscale_file(mtmd_context * ctx, const std::string & in, cons
     if (proc.join() != 0 && error.empty()) {
         error = "ffmpeg could not write " + out;
     }
-    return !error.empty() ? error : n_done == 0 ? in + " has no frames" : "";
+    if (error.empty() && n_done == 0) {
+        error = in + " has no frames";
+    }
+    if (!error.empty()) { // no half of a clip stays
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::u8path(out), ec);
+    }
+    return error;
 }

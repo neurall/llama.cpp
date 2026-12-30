@@ -256,7 +256,7 @@ static std::string ltx_sound_name(std::string name) {
 struct safetensors {
     std::string path;
     size_t size = 0, data = 0; // of the file, and where its tensors begin
-    nlohmann::json tensors;
+    nlohmann::json tensors, about; // about: what the file says of itself
 
     explicit safetensors(const std::string & path) : path(path), size(std::filesystem::file_size(std::filesystem::u8path(path))) {
         std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
@@ -270,6 +270,7 @@ struct safetensors {
         if (!f || !tensors.is_object()) {
             throw std::runtime_error(path + " is not a safetensors file");
         }
+        about = tensors.value("__metadata__", nlohmann::json::object());
         tensors.erase("__metadata__");
         data = 8 + n_header;
     }
@@ -390,7 +391,7 @@ static int scale_of(const safetensors & file) {
         return (int) std::lround(std::sqrt(file.tensors.at(UPSCALER_FIRST).at("shape").at(1).get<double>() / 3.0) / 4.0);
     }
     return file.tensors.contains("condition_encoder.projection.weight")
-        ? nlohmann::json::parse(file.tensors.value("__metadata__", nlohmann::json::object()).value("config", "{}"), nullptr, false).value("upscale_factor", 0) : 0;
+        ? nlohmann::json::parse(file.about.value("config", "{}"), nullptr, false).value("upscale_factor", 0) : 0;
 }
 
 static part_kind kind_of(const std::string & entry) {
@@ -1322,7 +1323,7 @@ static mtmd_parts open_upscaler(const safetensors & net, const safetensors & vae
     for (const auto * file : { &net, &vae }) {
         for (const auto & [key, info] : file->tensors.items()) {
             auto ends = [&](const std::string & end) { return key.size() >= end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0; };
-            if (key == "__metadata__" || ends(".weight_scale") || ends(".comfy_quant") || key.rfind("condition_rgb_projection.", 0) == 0) {
+            if (ends(".weight_scale") || ends(".comfy_quant") || key.rfind("condition_rgb_projection.", 0) == 0) {
                 continue; // read with its matrix, or used in training only
             }
             mtmd_parts::made m = file->at(key);
