@@ -81,20 +81,24 @@ void mtmd_graph_rows::keep(lane_t & l, piece_t & c, ggml_tensor * q, ggml_tensor
     }
 }
 
+ggml_tensor * mtmd_graph_rows::of_lanes(int first, int end, ggml_tensor * lane_t::* which) const {
+    ggml_tensor * res = nullptr;
+    for (const auto & o : ls) {
+        const int a = std::max(o.from, first), b = std::min(o.to, end);
+        if (a < b) {
+            ggml_tensor * t = o.*which;
+            t   = b - a == t->ne[2] ? t : ggml_view_3d(ctx0, t, t->ne[0], t->ne[1], b - a, t->nb[1], t->nb[2], (a - o.from) * t->nb[2]);
+            res = res ? ggml_concat(ctx0, res, t, 2) : t;
+        }
+    }
+    return res;
+}
+
 void mtmd_graph_rows::attend(lane_t & l, const std::function<void(piece_t & c, ggml_tensor * out)> & then, bool apart) const {
     // the keys or values of all rows that a piece sees, from each lane that has some
     auto seen_by = [&](const piece_t & c, ggml_tensor * lane_t::* which) {
         const int first = c.pass * n_tokens + (apart && c.image ? n_text : 0), end = c.pass * n_tokens + (apart && !c.image ? n_text : n_tokens);
-        ggml_tensor * res = nullptr;
-        for (const auto & o : ls) {
-            const int a = std::max(o.from, first), b = std::min(o.to, end);
-            if (a < b) {
-                ggml_tensor * t = o.*which;
-                t   = b - a == t->ne[2] ? t : ggml_view_3d(ctx0, t, t->ne[0], t->ne[1], b - a, t->nb[1], t->nb[2], (a - o.from) * t->nb[2]);
-                res = res ? ggml_concat(ctx0, res, t, 2) : t;
-            }
-        }
-        return ggml_permute(ctx0, res, 0, 2, 1, 3);
+        return ggml_permute(ctx0, of_lanes(first, end, which), 0, 2, 1, 3);
     };
     ggml_tensor * k = nullptr, * v = nullptr;
     const piece_t * same = nullptr; // a piece that sees them
@@ -119,7 +123,7 @@ void mtmd_graph_rows::add(piece_t & c, ggml_tensor * more) const {
     ggml_build_forward_expand(gf, c.x);
 }
 
-void mtmd_graph_rows::middle(size_t i_lane, int il, int last) {
+void mtmd_graph_rows::middle(size_t i_lane, int il, int last, ggml_tensor ** more) {
     if (!mid || (il != 0 && il != last - 1)) {
         return;
     }
@@ -128,17 +132,23 @@ void mtmd_graph_rows::middle(size_t i_lane, int il, int last) {
     for (const auto & c : l.pieces) {
         xs.push_back(c.x);
     }
+    if (more) {
+        xs.push_back(*more);
+    }
     if (il > 0) {
         middle_ends(i_lane, xs);
     } else {
         xs = middle_begins(i_lane, xs);
     }
-    for (size_t i = 0; i < xs.size(); i++) {
+    for (size_t i = 0; i < l.pieces.size(); i++) {
         l.pieces[i].x = xs[i];
+    }
+    if (more) {
+        *more = xs.back();
     }
 }
 
-ggml_cgraph * mtmd_graph_rows::finish_lanes(const std::function<ggml_tensor * (size_t i_lane, ggml_tensor * x)> & head) {
+ggml_cgraph * mtmd_graph_rows::finish_lanes(const std::function<ggml_tensor * (size_t i_lane, ggml_tensor * x)> & head, ggml_tensor * front) {
     std::vector<ggml_tensor *> outs;
     for (size_t j = 0; j < ls.size(); j++) {
         on_lane(j, [&](int, int) {
@@ -160,6 +170,7 @@ ggml_cgraph * mtmd_graph_rows::finish_lanes(const std::function<ggml_tensor * (s
         for (size_t i = 1; i < outs.size(); i++) {
             out = ggml_concat(ctx0, out, outs[i], 1);
         }
+        out = front ? ggml_concat(ctx0, front, out, 1) : out;
     });
     return finish(out);
 }

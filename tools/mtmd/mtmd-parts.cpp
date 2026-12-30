@@ -152,6 +152,13 @@ static std::string ltx_name(std::string name) {
         { "text_embedding_projection.video_aggregate_embed.",  "to_rows." },
         { "video_embeddings_connector.transformer_1d_blocks.", "connector.blocks." },
         { "video_embeddings_connector.",                       "connector." },
+        { "text_embedding_projection.audio_aggregate_embed.",  "sound_to_rows." },
+        { "audio_embeddings_connector.transformer_1d_blocks.", "sound_connector.blocks." },
+        { "audio_embeddings_connector.",                       "sound_connector." },
+        { ".audio_to_video_attn.",                             ".a2v." },
+        { ".video_to_audio_attn.",                             ".v2a." },
+        { "av_ca_video_scale_shift_adaln_single.",             "av_ca_video." },
+        { "av_ca_audio_scale_shift_adaln_single.",             "av_ca_audio." },
         { ".timestep_embedder.",                               "." },
         { ".res_blocks.",                                      ".resnets." },
         { "per_channel_statistics.mean-of-means",              "latent_mean" },
@@ -168,6 +175,29 @@ static std::string ltx_name(std::string name) {
 // the half of LTX that makes the sound of a clip
 static bool ltx_sound(const std::string & name) {
     return name.find("audio") != std::string::npos || name.find("a2v_ca") != std::string::npos || name.find("av_ca") != std::string::npos;
+}
+
+// its sound decoder in the names of the other one, which has the same kind of networks behind the first part; "": what makes no sound
+static std::string ltx_sound_name(std::string name) {
+    static const std::vector<std::pair<std::string, std::string>> starts = {
+        { "audio_vae.decoder.", "" }, { "audio_vae.per_channel_statistics.mean-of-means", "latent_mean" }, { "audio_vae.per_channel_statistics.std-of-means", "latent_std" },
+        { "vocoder.vocoder.", "first." }, { "vocoder.bwe_generator.", "second." }, { "vocoder.mel_stft.mel_basis", "mel_basis" }, { "vocoder.mel_stft.stft_fn.forward_basis", "stft" },
+    };
+    static const std::vector<std::pair<std::regex, std::string>> parts = {
+        { std::regex("\\.conv\\.(weight|bias)$"), ".$1" }, { std::regex("\\.ups\\.([0-9]+)\\."), ".ups.$1.0." }, { std::regex("\\.act_post\\."), ".activation_post." },
+        { std::regex("\\.acts1\\.0\\."), ".activations.0." }, { std::regex("\\.acts1\\.1\\."), ".activations.2." }, { std::regex("\\.acts1\\.2\\."), ".activations.4." },
+        { std::regex("\\.acts2\\.0\\."), ".activations.1." }, { std::regex("\\.acts2\\.1\\."), ".activations.3." }, { std::regex("\\.acts2\\.2\\."), ".activations.5." },
+    };
+    for (const auto & [from, to] : starts) {
+        if (name.rfind(from, 0) == 0) {
+            name = to + name.substr(from.size());
+            for (const auto & [what, by] : parts) {
+                name = std::regex_replace(name, what, by);
+            }
+            return name;
+        }
+    }
+    return "";
 }
 
 struct safetensors {
@@ -283,7 +313,7 @@ static part_kind kind_of(const std::string & entry) {
                 return PART_LORA;
             }
         }
-        return file.tensors.contains(LTX_TO_ROWS) ? file.tensors.contains("model.embed_tokens.weight") ? PART_TEXT_TO_ROWS : PART_TO_ROWS : file.tensors.contains("decoder.conv_pre.weight") ? PART_SOUND : PART_VAE;
+        return file.tensors.contains(LTX_TO_ROWS) ? file.tensors.contains("model.embed_tokens.weight") ? PART_TEXT_TO_ROWS : PART_TO_ROWS : file.tensors.contains("decoder.conv_pre.weight") || file.tensors.contains("vocoder.vocoder.conv_pre.weight") ? PART_SOUND : PART_VAE;
     }
     f.close();
     gguf_context_ptr gguf(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
@@ -1255,7 +1285,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     // the VAE's table of contents
     const safetensors vae(vaes[0]);
 
-    size_t n_tensors = 4;
+    size_t n_tensors = 8;
     for (const auto & n : nets) {
         n_tensors += n.tensors.size();
     }
@@ -1288,11 +1318,11 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
 
     for (size_t i = 0; i < nets.size(); i++) {
         for (const auto & [key, t] : nets[i].tensors) {
-            if ((is_ltx && ltx_sound(key)) || (is_flux3 && key.find("image_cond") != std::string::npos)) {
+            if ((is_ltx && sounds.empty() && ltx_sound(key)) || (is_flux3 && key.find("image_cond") != std::string::npos)) {
                 continue; // shortcut: FLUX.3 without pictures to edit, which have layers of their own
             }
             const std::string name   = is_ltx ? ltx_name(key) : key;
-            const std::string prefix = name.rfind("connector.", 0) == 0 || (is_h3 && (name.rfind("token_refiner.", 0) == 0 || name.rfind("condition_proj.", 0) == 0)) ? "v.gen.text." : i == 0 ? "v.gen.dit." : "v.gen.dit_high.";
+            const std::string prefix = name.rfind("connector.", 0) == 0 || name.rfind("sound_connector.", 0) == 0 || (is_h3 && (name.rfind("token_refiner.", 0) == 0 || name.rfind("condition_proj.", 0) == 0)) ? "v.gen.text." : i == 0 ? "v.gen.dit." : "v.gen.dit_high.";
             const size_t from = nets[i].offsets.at(key);
             const std::vector<int64_t> ne(t->ne, t->ne + ggml_n_dims(t));
             auto ends = [&](const std::string & end) { return name.size() >= end.size() && name.compare(name.size() - end.size(), end.size(), end) == 0; };
@@ -1319,12 +1349,12 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         }
     }
 
-    for (const std::string key : { LTX_TO_ROWS, "text_embedding_projection.video_aggregate_embed.bias" }) { // the first matrix that the states of the text model go through
-        if (is_ltx) {
-            mtmd_parts::made m = safetensors(to_rows[0]).at(key);
+    for (const std::string key : { "video_aggregate_embed.weight", "video_aggregate_embed.bias", "audio_aggregate_embed.weight", "audio_aggregate_embed.bias" }) { // the first matrix that the states of the text model go through
+        if (is_ltx && (!sounds.empty() || !ltx_sound(key))) {
+            mtmd_parts::made m = safetensors(to_rows[0]).at("text_embedding_projection." + key);
             m.to = m.shape.size() > 1 ? GGML_TYPE_F16 : GGML_TYPE_F32;
             const std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
-            convert("v.gen.text." + ltx_name(key), ne, std::move(m));
+            convert("v.gen.text." + ltx_name("text_embedding_projection." + key), ne, std::move(m));
         }
     }
 
@@ -1402,7 +1432,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         return res;
     }
     if (is_ltx || is_h3) { // its file has them too
-        if (sounds.size() > (is_h3 ? 1 : 0)) {
+        if (sounds.size() > 1) {
             throw std::runtime_error("this model has no use for " + sounds.back());
         }
         for (const auto & path : sounds) {
@@ -1421,8 +1451,12 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
                 convert("v.gen.sound." + name, ne, std::move(m));
             };
             std::vector<float> filter;
+            if (is_ltx != file.tensors.contains("vocoder.vocoder.conv_pre.weight")) {
+                throw std::runtime_error(path + " is the sound decoder of another model");
+            }
             for (const auto & [key, info] : file.tensors.items()) {
-                if (key.rfind("decoder.", 0) != 0 && key.rfind("dec_in_proj.", 0) != 0 && key.rfind("latents_", 0) != 0) {
+                const std::string name = is_ltx ? ltx_sound_name(key) : key.rfind("decoder.", 0) == 0 || key.rfind("dec_in_proj.", 0) == 0 || key.rfind("latents_", 0) == 0 ? key : "";
+                if (name.empty()) {
                     continue; // its encoder is for a given sound
                 }
                 auto ends = [&](const std::string & end) { return key.size() > end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0; };
@@ -1441,17 +1475,20 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
                     for (float & x : v) {
                         x = ends(".alpha") ? std::exp(x) : 1.0f / (std::exp(x) + 1e-9f);
                     }
-                    add(key, ne, std::move(v));
+                    add(name, ne, std::move(v));
                     continue;
                 }
-                m.to = GGML_TYPE_F32;
-                convert("v.gen.sound." + key, ne, std::move(m));
+                m.to = ne.size() == 4 ? GGML_TYPE_F16 : GGML_TYPE_F32;
+                convert("v.gen.sound." + name, ne, std::move(m));
             }
             if (filter.empty()) {
                 throw std::runtime_error(path + " is no sound decoder that this program knows");
             }
             add("up",   { 7, 2 }, mtmd_gen_image_h3_up(filter));
             add("down", { 12, 1 }, filter);
+            if (is_ltx) {
+                add("up3", { 15, 3 }, mtmd_gen_image_hann_up(3));
+            }
         }
         return res;
     }

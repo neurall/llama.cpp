@@ -3409,7 +3409,7 @@ void mtmd_gen_image_prepare(mtmd_context * ctx, const mtmd_gen_image_params * pa
     const size_t n_passes = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f ? 2 : 1;
     if (runner.is_video()) {
         runner.h3_begin(runner.start_text(), params->n_frames, lh / runner.n_patch, lw / runner.n_patch);
-        runner.time_cards_video(lt * (lh / runner.n_patch) * (lw / runner.n_patch) + runner.h3_sound_rows(), 0, (int) n_passes);
+        runner.time_cards_video(lt * (lh / runner.n_patch) * (lw / runner.n_patch) + (runner.is_h3() ? runner.sound_rows() : 0), 0, (int) n_passes);
         return;
     }
     const auto layout = runner.layout_of(std::vector<int32_t>(runner.start_text(), 0), { { lh / runner.n_patch, lw / runner.n_patch } });
@@ -3430,7 +3430,8 @@ bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * par
     const int lw = params->width / runner.n_downscale, lh = params->height / runner.n_downscale, lt = runner.latent_frames(params->n_frames);
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
     runner.n_steps = gen_image_make_plan(ctx, params, lw * lh * lt / (runner.n_patch * runner.n_patch), false).n_steps;
-    const std::vector<float> text((size_t) runner.start_text() * runner.text_width(), 0.0f);
+    std::vector<float> text((size_t) runner.start_text() * runner.text_width(), 0.0f);
+    if (runner.is_ltx() && runner.has_sound()) { text.resize(text.size() + (size_t) runner.start_text() * runner.sound_width()); } // the sound reads rows of its own
     const size_t n_passes = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f ? 2 : 1;
     return runner.settle([&]() {
         std::vector<std::vector<float>> v;
@@ -3438,8 +3439,8 @@ bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * par
             std::vector<int32_t> pos[3];
             mtmd_gen_image_video_positions(lt, lh / runner.n_patch, lw / runner.n_patch, pos);
             runner.h3_begin(runner.start_text(), params->n_frames, lh / runner.n_patch, lw / runner.n_patch);
-            pos[0].resize(pos[0].size() + runner.h3_sound_rows());
-            const std::vector<float> x(pos[0].size() * (runner.n_channels + runner.n_seen) * runner.n_patch * runner.n_patch, 0.0f);
+            if (runner.is_h3()) { pos[0].resize(pos[0].size() + runner.sound_rows()); }
+            const std::vector<float> x((pos[0].size() + (runner.is_ltx() ? runner.sound_rows() : 0)) * (runner.n_channels + runner.n_seen) * runner.n_patch * runner.n_patch, 0.0f);
             for (int high = runner.two_networks; high >= 0; high--) {
                 runner.begin_steps_video((int) pos[0].size(), 0, high != 0, (int) n_passes);
                 if (!runner.velocity_video(x, 0, pos, { n_passes, { text.data(), runner.start_text() } }, 0.5f, v)) {
@@ -3525,7 +3526,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     if (runner.is_h3() || runner.is_ltx()) {
         runner.h3_begin((int) input->n_text, params->n_frames, lh / runner.n_patch, lw / runner.n_patch);
     }
-    const size_t n_sound = (size_t) runner.h3_sound_rows() * n_channels * runner.n_patch * runner.n_patch; // values of x before the clip
+    const size_t n_sound = (size_t) runner.sound_rows() * n_channels * runner.n_patch * runner.n_patch; // values of x before the clip: a row of sound is as wide as one of the clip
 
     gen_image_plan plan;
     try {
@@ -3540,7 +3541,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     std::vector<int32_t> pos[3];              // of a video
     if (is_video) {
         mtmd_gen_image_video_positions(lt, lh / runner.n_patch, lw / runner.n_patch, pos);
-        pos[0].resize(pos[0].size() + runner.h3_sound_rows());
+        if (runner.is_h3()) { pos[0].resize(pos[0].size() + runner.sound_rows()); }
     } else {
         std::vector<std::pair<int, int>> sizes;
         for (size_t i = 0; i < input->n_images; i++) {
@@ -3675,7 +3676,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         }
         std::vector<float> x = x_in;
         runner.h3.next = plan.sigmas[plan.first_step + step + 1];
-        std::copy(init.begin(), init.begin() + n_fixed, x.begin()); // a sampler may have added noise to it
+        std::copy(init.begin(), init.begin() + n_fixed, x.begin() + n_sound); // a sampler may have added noise to it
         for (size_t j = 0; j < anew.size(); j++) { if (anew[j] == 0) { x[j] = (1 - sigma) * init[j] + sigma * first_noise[j]; } }
         if (!velocity(x, sigma, vs)) {
             res = 2;
@@ -3702,7 +3703,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         run.eta     = plan.eta;
         run.predict = predict;
         run.noise   = [&](std::vector<float> & noise) {
-            const size_t n_all = n_noise + (size_t) runner.h3_sound_rows() * mtmd_gen_image_h3_sound_values; // the sound behind the clip
+            const size_t n_all = n_noise + (size_t) runner.sound_rows() * runner.sound_values(); // the sound behind the clip
             if (params->noise == MTMD_GEN_IMAGE_NOISE_PHILOX) {
                 noise = mtmd_gen_image_philox(seed, n_all, n_draws++);
             } else {
@@ -3711,7 +3712,8 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
                     v = normal(rng);
                 }
             }
-            const auto sound = mtmd_gen_image_pack(std::vector<float>(noise.begin() + n_noise, noise.end()), mtmd_gen_image_h3_sound_values);
+            const std::vector<float> planes(noise.begin() + n_noise, noise.end());
+            const auto sound = runner.is_ltx() ? mtmd_gen_image_ltx_sound_pack(planes) : mtmd_gen_image_pack(planes, runner.sound_values());
             noise.resize(n_noise);
             noise = mtmd_gen_image_pack(noise, n_channels);
             if (runner.n_patch > 1) {
@@ -3720,7 +3722,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
             if (n_sound > 0) { // rows of the network in front of the clip
                 std::vector<float> rows(n_sound, 0.0f);
                 for (size_t i = 0; i < sound.size(); i++) {
-                    rows[i / mtmd_gen_image_h3_sound_values * (n_sound / runner.h3_sound_rows()) + i % mtmd_gen_image_h3_sound_values] = sound[i];
+                    rows[i / runner.sound_values() * (n_sound / runner.sound_rows()) + i % runner.sound_values()] = sound[i];
                 }
                 noise.insert(noise.begin(), rows.begin(), rows.end());
             }
@@ -3744,7 +3746,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         if (!ok) {
             return res;
         }
-        std::copy(init.begin(), init.begin() + n_fixed, x.begin());
+        std::copy(init.begin(), init.begin() + n_fixed, x.begin() + n_sound);
         for (size_t j = 0; j < anew.size(); j++) { if (anew[j] == 0) { x[j] = init[j]; } }
         LOG_INF("%s: seed %u: %d steps with %d model calls in %d ms\n", __func__, seed, n_steps, n_calls, (int) (ggml_time_ms() - t_steps));
 
@@ -3754,7 +3756,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
             if (!runner.decode_sound({ x.begin(), x.begin() + n_sound }, runner.sounds.back())) {
                 return 2;
             }
-            LOG_INF("%s: %.2f s of sound decoded in %d ms\n", __func__, runner.sounds.back().size() / 2.0 / mtmd_graph_h3_sound::rate, (int) (ggml_time_ms() - t_sound));
+            LOG_INF("%s: %.2f s of sound decoded in %d ms\n", __func__, runner.sounds.back().size() / 2.0 / runner.sound_rate(), (int) (ggml_time_ms() - t_sound));
         }
         x.erase(x.begin(), x.begin() + n_sound);
         if (runner.n_patch > 1) {
@@ -3778,7 +3780,7 @@ const float * mtmd_gen_image_sound(const mtmd_context * ctx, int32_t i_batch, si
     }
     const auto & sound = ctx->gen_image->sounds[i_batch];
     *n_samples   = sound.size() / 2;
-    *sample_rate = mtmd_graph_h3_sound::rate;
+    *sample_rate = ctx->gen_image->sound_rate();
     return sound.data();
 }
 

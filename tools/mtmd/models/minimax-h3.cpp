@@ -340,15 +340,16 @@ ggml_tensor * mtmd_graph_h3_sound::held(ggml_tensor * x, int n_before, int n_aft
     return ggml_concat(ctx0, ggml_concat(ctx0, a, x, 0), b, 0);
 }
 
+ggml_tensor * mtmd_graph_h3_sound::filtered(ggml_tensor * x, const char * filter, int stride) const {
+    const int64_t n_channels = x->ne[1]; // the filter goes over them one after the other
+    ggml_tensor * w = weight(filter);
+    ggml_tensor * col = ggml_im2col(ctx0, ggml_reshape_3d(ctx0, w, w->ne[0], 1, w->ne[1]), ggml_reshape_3d(ctx0, x, x->ne[0], 1, n_channels), stride, 0, 0, 0, 1, 0, false, GGML_TYPE_F32);
+    ggml_tensor * y = ggml_mul_mat(ctx0, w, col);
+    return ggml_reshape_2d(ctx0, y, y->ne[0] * y->ne[1], n_channels);
+}
+
 ggml_tensor * mtmd_graph_h3_sound::wave(ggml_tensor * x, const std::string & name) const {
     const int64_t n = x->ne[0], n_channels = x->ne[1];
-    // each channel by itself: the filter goes over them one after the other
-    auto filtered = [&](ggml_tensor * x, const char * filter, int stride) {
-        ggml_tensor * w = weight(filter);
-        ggml_tensor * col = ggml_im2col(ctx0, ggml_reshape_3d(ctx0, w, w->ne[0], 1, w->ne[1]), ggml_reshape_3d(ctx0, x, x->ne[0], 1, n_channels), stride, 0, 0, 0, 1, 0, false, GGML_TYPE_F32);
-        ggml_tensor * y = ggml_mul_mat(ctx0, w, col);
-        return ggml_reshape_2d(ctx0, y, y->ne[0] * y->ne[1], n_channels);
-    };
     x = filtered(held(x, 3, 3), "sound.up", 1);
     ggml_tensor * a = ggml_reshape_2d(ctx0, weight("sound." + name + ".alpha"), 1, n_channels), * b = ggml_reshape_2d(ctx0, weight("sound." + name + ".beta"), 1, n_channels);
     x = ggml_add(ctx0, x, ggml_mul(ctx0, ggml_sqr(ctx0, ggml_sin(ctx0, ggml_mul(ctx0, x, a))), b));
@@ -357,37 +358,42 @@ ggml_tensor * mtmd_graph_h3_sound::wave(ggml_tensor * x, const std::string & nam
     return x;
 }
 
+ggml_tensor * mtmd_graph_h3_sound::voice(ggml_tensor * x, const std::string & of, const std::vector<int> & rates) const {
+    static constexpr int dilations[3] = { 1, 3, 5 };
+    x = conv1d(x, of + "conv_pre");
+    for (int i = 0; i < (int) rates.size(); i++) {
+        const std::string up = of + "ups." + std::to_string(i) + ".0";
+        ggml_tensor * w = weight("sound." + up + ".weight"); // [values, channels out, channels in]
+        const int64_t k = w->ne[0], n_out = w->ne[1];
+        w = ggml_cont(ctx0, ggml_transpose(ctx0, ggml_reshape_2d(ctx0, w, k * n_out, w->ne[2])));
+        x = ggml_mul_mat(ctx0, w, ggml_cont(ctx0, ggml_transpose(ctx0, x)));
+        x = ggml_col2im_1d(ctx0, x, rates[i], (int) n_out, (int) (k - rates[i]) / 2);
+        x = ggml_add(ctx0, x, ggml_reshape_2d(ctx0, weight("sound." + up + ".bias"), 1, n_out));
+        ggml_tensor * sum = nullptr;
+        for (int j = 0; j < 3; j++) {
+            const std::string name = of + "resblocks." + std::to_string(3 * i + j);
+            ggml_tensor * y = x;
+            for (int l = 0; l < 3; l++) {
+                ggml_tensor * h = conv1d(wave(y, name + ".activations." + std::to_string(2 * l) + ".act"), name + ".convs1." + std::to_string(l), dilations[l]);
+                h = conv1d(wave(h, name + ".activations." + std::to_string(2 * l + 1) + ".act"), name + ".convs2." + std::to_string(l));
+                y = ggml_add(ctx0, y, h);
+            }
+            sum = sum ? ggml_add(ctx0, sum, y) : y;
+        }
+        x = ggml_scale(ctx0, sum, 1.0f / 3.0f);
+    }
+    return conv1d(wave(x, of + "activation_post.act"), of + "conv_post");
+}
+
 ggml_cgraph * mtmd_graph_h3_sound::build(int n_steps) {
-    static constexpr int rates[7] = { 5, 5, 2, 2, 2, 2, 2 }, dilations[3] = { 1, 3, 5 };
     make_room(1, 16);
     ggml_tensor * out = nullptr;
     lane_rows = n_steps;
     on_lane(0, [&](int, int) {
         ggml_tensor * x = input(GGML_TYPE_F32, "inp_latent", weight("sound.latents_mean")->ne[0], n_steps);
         x = ggml_add(ctx0, ggml_mul(ctx0, x, weight("sound.latents_std")), weight("sound.latents_mean"));
-        x = conv1d(conv1d(ggml_cont(ctx0, ggml_transpose(ctx0, x)), "dec_in_proj"), "decoder.conv_pre");
-        for (int i = 0; i < 7; i++) {
-            const std::string up = "decoder.ups." + std::to_string(i) + ".0";
-            ggml_tensor * w = weight("sound." + up + ".weight"); // [values, channels out, channels in]
-            const int64_t k = w->ne[0], n_out = w->ne[1];
-            w = ggml_cont(ctx0, ggml_transpose(ctx0, ggml_reshape_2d(ctx0, w, k * n_out, w->ne[2])));
-            x = ggml_mul_mat(ctx0, w, ggml_cont(ctx0, ggml_transpose(ctx0, x)));
-            x = ggml_col2im_1d(ctx0, x, rates[i], (int) n_out, (int) (k - rates[i]) / 2);
-            x = ggml_add(ctx0, x, ggml_reshape_2d(ctx0, weight("sound." + up + ".bias"), 1, n_out));
-            ggml_tensor * sum = nullptr;
-            for (int j = 0; j < 3; j++) {
-                const std::string name = "decoder.resblocks." + std::to_string(3 * i + j);
-                ggml_tensor * y = x;
-                for (int l = 0; l < 3; l++) {
-                    ggml_tensor * h = conv1d(wave(y, name + ".activations." + std::to_string(2 * l) + ".act"), name + ".convs1." + std::to_string(l), dilations[l]);
-                    h = conv1d(wave(h, name + ".activations." + std::to_string(2 * l + 1) + ".act"), name + ".convs2." + std::to_string(l));
-                    y = ggml_add(ctx0, y, h);
-                }
-                sum = sum ? ggml_add(ctx0, sum, y) : y;
-            }
-            x = ggml_scale(ctx0, sum, 1.0f / 3.0f);
-        }
-        out = ggml_clamp(ctx0, conv1d(wave(x, "decoder.activation_post.act"), "decoder.conv_post"), -1.0f, 1.0f);
+        x = conv1d(ggml_cont(ctx0, ggml_transpose(ctx0, x)), "dec_in_proj");
+        out = ggml_clamp(ctx0, voice(x, "decoder.", { 5, 5, 2, 2, 2, 2, 2 }), -1.0f, 1.0f);
     });
     return finish(out);
 }

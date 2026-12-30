@@ -155,6 +155,26 @@ static void test_ltx(testing & t) {
     t.assert_true("the fastest speed", std::fabs(f[2047 * 3 + 2] - 1e4 * half_pi) < 0.1);
 }
 
+static void test_ltx_sound_rows(testing & t) {
+    alike(t, "rows of 1, 24, 33 and 121 frames", std::vector<int>({ 2, 25, 35, 127 }), { mtmd_gen_image_ltx_sound_rows(1), mtmd_gen_image_ltx_sound_rows(24), mtmd_gen_image_ltx_sound_rows(33), mtmd_gen_image_ltx_sound_rows(121) });
+    const auto at = mtmd_gen_image_ltx_sound_places(3); // the middles of 0 to 0.01, 0.01 to 0.05 and 0.05 to 0.09 s, of 20
+    for (int i = 0; i < 3; i++) {
+        const double want = std::vector<double>({ 0.005, 0.03, 0.07 })[i] / 20 * 2 - 1;
+        t.assert_true("place " + std::to_string(i), std::fabs(at[3 * i] - want) < 1e-6 && at[3 * i + 1] == 0.0f);
+    }
+    std::vector<float> planes(2 * 128); // channel, row, tone as digits
+    for (int c = 0; c < 8; c++) { for (int row = 0; row < 2; row++) { for (int tone = 0; tone < 16; tone++) { planes[(c * 2 + row) * 16 + tone] = (float) (1000 * c + 100 * row + tone); } } }
+    const auto packed = mtmd_gen_image_ltx_sound_pack(planes);
+    t.assert_true("a row has the tones of all channels", packed[0] == 0 && packed[17] == 1001 && packed[127] == 7015 && packed[128] == 100 && packed[255] == 7115);
+    // a steady sound stays what it is, a wave of a quarter of the old rate goes on between its values
+    const auto up = mtmd_gen_image_hann_up(3);
+    for (int p = 0; p < 3; p++) {
+        double steady = 0, wave = 0;
+        for (int j = 0; j < 15; j++) { steady += up[p * 15 + j]; wave += up[p * 15 + j] * std::cos(1.5707963267948966 * (j - 7)); }
+        t.assert_true("new value " + std::to_string(p) + ": " + std::to_string(steady) + ", " + std::to_string(wave), std::fabs(steady - 1) < 0.01 && std::fabs(wave - std::cos(1.5707963267948966 * p / 3)) < 0.01);
+    }
+}
+
 static void test_h3(testing & t) {
     alike(t, "latent frames of 5, 22 and 56 frames", std::vector<int>({ 2, 7, 17 }), { mtmd_gen_image_h3_latent_frames(5), mtmd_gen_image_h3_latent_frames(22), mtmd_gen_image_h3_latent_frames(56) });
     t.assert_equal("steps of the sound of 56 frames", 93, mtmd_gen_image_h3_sound_steps(56));
@@ -1246,7 +1266,8 @@ struct small_network {
         }
         ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
         ggml_gallocr_alloc_graph(alloc.get(), gf);
-        for (const char * name : { "inp_latent", "inp_text", "inp_freq", "inp_time", "inp_time_next", "inp_pos", "inp_pos_0", "inp_pos_1", "inp_pos_2" }) {
+        for (const char * name : { "inp_latent", "inp_text", "inp_freq", "inp_time", "inp_time_next", "inp_pos", "inp_pos_0", "inp_pos_1", "inp_pos_2",
+                "inp_sound", "inp_sound_text", "inp_sound_pos", "inp_time_freq" }) {
             ggml_tensor * t = ggml_graph_get_tensor(gf, name);
             if (!t) { // Krea 2 has two axes
                 continue;
@@ -1591,11 +1612,11 @@ struct small_h3 : small_network {
     }
 };
 
-// the picture half of LTX 2.5: no biases in the feed-forward, and the rows of the first frame get a learned vector
+// LTX 2.5: no biases in the feed-forward, and the rows of the first frame get a learned vector
 struct small_ltx : small_network {
-    int n_image, n_given, n_first;
+    int n_image, n_given, n_first, n_sound;
 
-    small_ltx(int n_embd, int n_layer, int n_image, int n_given, int n_first) : small_network(n_embd, n_embd / 128, n_layer, false), n_image(n_image), n_given(n_given), n_first(n_first) {
+    small_ltx(int n_embd, int n_layer, int n_image, int n_given, int n_first, int n_sound = 0) : small_network(n_embd, n_embd / 128, n_layer, false), n_image(n_image), n_given(n_given), n_first(n_first), n_sound(n_sound) {
         auto linear = [&](const std::string & name, int n_in, int n_out, bool bias = true) { add(name + ".weight", n_in, n_out); if (bias) { add(name + ".bias", n_out); } };
         linear("patchify_proj", 128, n_embd);
         linear("proj_out", n_embd, 128);
@@ -1618,12 +1639,43 @@ struct small_ltx : small_network {
             add(name + ".scale_shift_table", n_embd, 9);
             add(name + ".prompt_scale_shift_table", n_embd, 2);
         }
+        if (n_sound == 0) {
+            return;
+        }
+        const int n = n_embd / 2, n_head = n_embd / 128; // the half that makes the sound
+        linear("audio_patchify_proj", 128, n);
+        linear("audio_proj_out", n, 128);
+        add("audio_scale_shift_table", n, 2);
+        for (const auto & [name, width, many] : std::vector<std::tuple<std::string, int, int>>{ { "audio_adaln_single", n, 9 }, { "audio_prompt_adaln_single", n, 2 }, { "av_ca_audio", n, 4 },
+                { "av_ca_video", n_embd, 4 }, { "av_ca_a2v_gate_adaln_single", n_embd, 1 }, { "av_ca_v2a_gate_adaln_single", n, 1 } }) {
+            linear(name + ".emb.linear_1", 256, width);
+            linear(name + ".emb.linear_2", width, width);
+            linear(name + ".linear", width, many * width);
+        }
+        for (int il = 0; il < n_layer; il++) {
+            const std::string name = "transformer_blocks." + std::to_string(il);
+            for (const auto & [attn, from, to] : std::vector<std::tuple<std::string, int, int>>{ { ".audio_attn1", n, n }, { ".audio_attn2", n, n }, { ".a2v", n, n_embd }, { ".v2a", n_embd, n } }) {
+                linear(name + attn + ".to_q", to, n);
+                linear(name + attn + ".to_k", from, n);
+                linear(name + attn + ".to_v", from, n);
+                linear(name + attn + ".to_out.0", n, to);
+                linear(name + attn + ".to_gate_logits", to, n_head);
+                add(name + attn + ".q_norm.weight", n); add(name + attn + ".k_norm.weight", n);
+            }
+            linear(name + ".audio_ff.net.0.proj", n, 96);
+            linear(name + ".audio_ff.net.2", 96, n);
+            add(name + ".audio_scale_shift_table", n, 9);
+            add(name + ".audio_prompt_scale_shift_table", n, 2);
+            add(name + ".scale_shift_table_a2v_ca_audio", n, 5);
+            add(name + ".scale_shift_table_a2v_ca_video", n_embd, 5);
+        }
     }
-    std::vector<float> run(int n_chunks, const std::vector<int> & borders = {}) {
+    std::vector<float> run(int n_chunks, const std::vector<int> & borders = {}, int from = 0, int to = 1) {
         mtmd_graph_ltx g(model, weights);
         g.n_chunks = n_chunks;
         g.n_first  = n_first;
-        return compute(g, [&] { return g.build_velocity(n_image, n_given); }, 0, 1, borders);
+        g.n_sound  = n_sound;
+        return compute(g, [&] { return g.build_velocity(n_image, n_given, to - from); }, from, to, borders);
     }
 };
 
@@ -1649,34 +1701,97 @@ static void test_ltx_network_in_pieces(testing & t) {
     w.same(t, "the learned vector is added to a row", without, w.run(1));
 }
 
-// the sound decoder of MiniMax H3 with few channels
-static void test_h3_sound(testing & t) {
-    small_network w(128, 1, 0, false);
-    auto add = [&](const std::string & name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1) {
-        w.add("sound", ne0, ne1 * ne2);
-        ggml_tensor * x = w.weights["v.gen.dit.sound"];
-        w.weights.erase("v.gen.dit.sound");
-        w.weights["v.gen.sound." + name] = ggml_reshape_3d(w.ctx.get(), x, ne0, ne1, ne2);
-        for (int64_t i = 0; i < ggml_nelements(x); i++) { ((float *) x->data)[i] = 0.3f * std::sin(0.7f * i + 0.1f * w.weights.size()) / std::sqrt((float) ne1); }
-    };
-    auto conv = [&](const std::string & name, int k, int n_in, int n_out) { add(name + ".weight", k, n_in, n_out); add(name + ".bias", n_out); };
-    auto wave = [&](const std::string & name, int n) { add(name + ".act.alpha", n); add(name + ".act.beta", n); };
-    add("latents_mean", 32); add("latents_std", 32); add("up", 7, 2); add("down", 12);
-    conv("dec_in_proj", 1, 32, 64);
-    conv("decoder.conv_pre", 7, 64, 256);
-    for (int i = 0, n = 128; i < 7; i++, n /= 2) {
-        const std::string up = "decoder.ups." + std::to_string(i) + ".0";
-        add(up + ".weight", i < 2 ? 9 : 4, n, 2 * n); add(up + ".bias", n);
-        for (int j = 0; j < 3; j++) {
-            const std::string name = "decoder.resblocks." + std::to_string(3 * i + j);
-            for (int l = 0; l < 3; l++) {
-                conv(name + ".convs1." + std::to_string(l), 3 + 4 * j, n, n); conv(name + ".convs2." + std::to_string(l), 3 + 4 * j, n, n);
-                wave(name + ".activations." + std::to_string(2 * l), n); wave(name + ".activations." + std::to_string(2 * l + 1), n);
-            }
+// clip and sound read each other in every layer, however the clip is cut and shared
+static void test_ltx_network_with_sound(testing & t) {
+    static constexpr int n_sound = 5; // half a row of the clip's width is left over
+    small_ltx w(256, 2, 24, 0, 8, n_sound);
+    const auto first = w.run(1);
+    t.assert_equal("values: the sound, then the clip", (size_t) 128 * (n_sound + 24), first.size());
+    t.assert_true("they are numbers", std::all_of(first.begin(), first.end(), [](float v) { return std::isfinite(v); }));
+    for (int n : { 2, 3, 16 }) {
+        w.same(t, "in " + std::to_string(n) + " pieces", first, w.run(n));
+    }
+    for (const auto & borders : std::vector<std::vector<int>>{ { 12, 24 }, { 5, 24 }, { 4, 13, 24 } }) {
+        for (int n : { 1, 3 }) {
+            w.same(t, std::to_string(borders.size()) + " GPUs, the first one up to row " + std::to_string(borders[0]) + ", " + std::to_string(n) + " pieces", first, w.run(n, borders));
         }
     }
-    wave("decoder.activation_post", 2);
-    add("decoder.conv_post.weight", 7, 2, 1);
+    auto changed = [&](const char * name, bool clip) { // by other values of this matrix in the first layer
+        ggml_tensor * x = w.weights.at(std::string("v.gen.dit.transformer_blocks.0.") + name);
+        std::vector<float> kept((float *) x->data, (float *) x->data + ggml_nelements(x));
+        for (size_t i = 0; i < kept.size(); i++) { ((float *) x->data)[i] *= 1.0f + 0.5f * (i % 3); }
+        const auto v = w.run(1);
+        std::copy(kept.begin(), kept.end(), (float *) x->data);
+        const size_t at = 128 * n_sound;
+        return clip ? !std::equal(v.begin() + at, v.end(), first.begin() + at) : !std::equal(v.begin(), v.begin() + at, first.begin());
+    };
+    t.assert_true("the clip hears the sound", changed("audio_attn1.to_v.weight", true) && changed("a2v.to_v.weight", true));
+    t.assert_true("the sound sees the clip", changed("attn1.to_v.weight", false) && changed("v2a.to_v.weight", false));
+}
+
+// a sound decoder with few channels
+struct small_sound : small_network {
+    small_sound() : small_network(128, 1, 0, false) {}
+    void add(const std::string & name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1) {
+        small_network::add("sound", ne0, ne1 * ne2 * ne3);
+        ggml_tensor * x = weights["v.gen.dit.sound"];
+        weights.erase("v.gen.dit.sound");
+        weights["v.gen.sound." + name] = ggml_reshape_4d(ctx.get(), x, ne0, ne1, ne2, ne3);
+        for (int64_t i = 0; i < ggml_nelements(x); i++) { ((float *) x->data)[i] = 0.3f * std::sin(0.7f * i + 0.1f * weights.size()) / std::sqrt((float) ne1); }
+    }
+    void conv(const std::string & name, int k, int n_in, int n_out) { add(name + ".weight", k, n_in, n_out); add(name + ".bias", n_out); }
+    void wave(const std::string & name, int n) { add(name + ".act.alpha", n); add(name + ".act.beta", n); }
+    // [steps, n_in] to [steps * all rates, n_out], with `width` channels behind the first matrix and half of them behind each rate
+    void voice(const std::string & of, int n_in, int width, const std::vector<int> & kernels, int n_out) {
+        conv(of + "conv_pre", 7, n_in, width);
+        for (int i = 0, n = width / 2; i < (int) kernels.size(); i++, n /= 2) {
+            const std::string up = of + "ups." + std::to_string(i) + ".0";
+            add(up + ".weight", kernels[i], n, 2 * n); add(up + ".bias", n);
+            for (int j = 0; j < 3; j++) {
+                const std::string name = of + "resblocks." + std::to_string(3 * i + j);
+                for (int l = 0; l < 3; l++) {
+                    conv(name + ".convs1." + std::to_string(l), 3 + 4 * j, n, n); conv(name + ".convs2." + std::to_string(l), 3 + 4 * j, n, n);
+                    wave(name + ".activations." + std::to_string(2 * l), n); wave(name + ".activations." + std::to_string(2 * l + 1), n);
+                }
+            }
+        }
+        wave(of + "activation_post", width >> kernels.size());
+        add(of + "conv_post.weight", 7, width >> kernels.size(), n_out);
+    }
+};
+
+static void test_ltx_sound(testing & t) {
+    small_sound w;
+    w.add("latent_mean", 128); w.add("latent_std", 128); w.add("up", 7, 2); w.add("down", 12); w.add("up3", 15, 3); w.add("stft", 512, 1, 514); w.add("mel_basis", 257, 64);
+    auto conv = [&](const std::string & name, int k, int n_in, int n_out) { w.add(name + ".weight", k, k, n_in, n_out); w.add(name + ".bias", n_out); };
+    auto resnet = [&](const std::string & name, int n_in, int n_out) {
+        conv(name + ".conv1", 3, n_in, n_out); conv(name + ".conv2", 3, n_out, n_out);
+        if (n_in != n_out) { conv(name + ".nin_shortcut", 1, n_in, n_out); }
+    };
+    conv("conv_in", 3, 8, 16);
+    resnet("mid.block_1", 16, 16); resnet("mid.block_2", 16, 16);
+    for (int level = 2, n_in = 16; level >= 0; level--) {
+        const std::string up = "up." + std::to_string(level);
+        const int n = 4 << level;
+        for (int i = 0; i < 3; i++) { resnet(up + ".block." + std::to_string(i), i == 0 ? n_in : n, n); }
+        if (level > 0) { conv(up + ".upsample.conv", 3, n, n); }
+        n_in = n;
+    }
+    conv("conv_out", 3, 4, 2);
+    w.voice("first.", 128, 128, { 11, 4, 4, 4, 4, 4 }, 2);
+    w.voice("second.", 128, 64, { 12, 11, 4, 4, 4 }, 2);
+    mtmd_graph_ltx_sound g(w.weights);
+    const auto sound = w.compute(g, [&] { return g.build(3); }, 0, 1, {});
+    t.assert_equal("values of both channels", (size_t) 2 * 480 * 9, sound.size());
+    t.assert_true("they are numbers", std::all_of(sound.begin(), sound.end(), [](float v) { return std::isfinite(v) && std::fabs(v) <= 1.0f; }));
+}
+
+// the sound decoder of MiniMax H3 with few channels
+static void test_h3_sound(testing & t) {
+    small_sound w;
+    w.add("latents_mean", 32); w.add("latents_std", 32); w.add("up", 7, 2); w.add("down", 12);
+    w.conv("dec_in_proj", 1, 32, 64);
+    w.voice("decoder.", 64, 256, { 9, 9, 4, 4, 4, 4, 4 }, 1);
     mtmd_graph_h3_sound g(w.weights);
     const auto sound = w.compute(g, [&] { return g.build(6); }, 0, 1, {});
     t.assert_equal("values", (size_t) 800 * 6, sound.size());
@@ -2223,6 +2338,31 @@ static void test_separate_files_ltx(testing & t) {
     t.assert_true("LTX 2.3 leaves the sampler open", gguf_find_key(g, "clip.gen.image.sampling.sampler") < 0);
     t.assert_true("one file short is refused", parts_refused(net + "," + vae));
 
+    // with a sound decoder the other half comes too, in names that fit
+    const std::string sound = "test-mtmd-parts-ltx-sound.safetensors";
+    values.resize(64);
+    std::vector<float> filter = { 1, 2, 3, 4, 5, 6, 6, 5, 4, 3, 2, 1 };
+    std::copy(filter.begin(), filter.end(), values.begin() + 40);
+    t.assert_true("sound decoder written", write_safetensors(sound,
+        R"({"vocoder.vocoder.conv_pre.weight":{"dtype":"F32","shape":[2,3,4],"data_offsets":[0,96]},"vocoder.bwe_generator.resblocks.14.acts2.1.act.alpha":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},)"
+        R"("vocoder.vocoder.ups.3.weight":{"dtype":"F32","shape":[2,3,4],"data_offsets":[0,96]},"vocoder.vocoder.act_post.upsample.filter":{"dtype":"F32","shape":[1,1,12],"data_offsets":[160,208]},)"
+        R"("audio_vae.decoder.up.1.upsample.conv.conv.weight":{"dtype":"F32","shape":[2,3,2,2],"data_offsets":[0,96]},"audio_vae.encoder.conv_in.conv.weight":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},)"
+        R"("audio_vae.per_channel_statistics.mean-of-means":{"dtype":"F32","shape":[4],"data_offsets":[16,32]},"vocoder.mel_stft.stft_fn.inverse_basis":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}})", values)
+        && write_safetensors(rows,
+        R"({"text_embedding_projection.video_aggregate_embed.weight":{"dtype":"F32","shape":[4,8],"data_offsets":[0,128]},"text_embedding_projection.video_aggregate_embed.bias":{"dtype":"F32","shape":[4],"data_offsets":[0,16]},)"
+        R"("text_embedding_projection.audio_aggregate_embed.weight":{"dtype":"F32","shape":[2,8],"data_offsets":[0,64]},"text_embedding_projection.audio_aggregate_embed.bias":{"dtype":"F32","shape":[2],"data_offsets":[4,12]}})", values));
+    const auto both = mtmd_parts_open(all + "," + sound);
+    std::vector<std::string> of_sound;
+    for (const auto & [name, offset] : both.offsets) {
+        if (name.find("sound") != std::string::npos || name.find("av_ca") != std::string::npos || name.find("a2v") != std::string::npos) { of_sound.push_back(name); }
+    }
+    std::sort(of_sound.begin(), of_sound.end());
+    t.assert_true("the half that makes sound: " + std::to_string(of_sound.size()) + " tensors", of_sound == std::vector<std::string>({ "v.gen.dit.av_ca_video.emb.linear_1.weight", "v.gen.dit.transformer_blocks.0.a2v.to_q.weight", "v.gen.sound.down", "v.gen.sound.first.conv_pre.weight",
+        "v.gen.sound.first.ups.3.0.weight", "v.gen.sound.latent_mean", "v.gen.sound.second.resblocks.14.activations.3.act.alpha", "v.gen.sound.up", "v.gen.sound.up.1.upsample.conv.weight", "v.gen.sound.up3",
+        "v.gen.text.sound_connector.blocks.0.attn1.to_gate_logits.weight", "v.gen.text.sound_to_rows.bias", "v.gen.text.sound_to_rows.weight" }));
+    alike(t, "speeds of its waves", std::vector<float>({ 1.0f, std::exp(1.0f) }), values_of(both, "v.gen.sound.second.resblocks.14.activations.3.act.alpha"));
+    std::remove(sound.c_str());
+
     // LTX 2.5: the matrix lies in the file of the text model, which is given once and serves as both
     auto newer = tensors;
     newer.push_back({ "keyframes_abs_pos_embedding", { 64, 1 } });
@@ -2322,9 +2462,12 @@ int main(int argc, char ** argv) {
     t.test("separate files of Krea 2", test_separate_files_krea);
     t.test("the Krea 2 network in pieces", test_krea_network_in_pieces);
     t.test("the LTX network in pieces", test_ltx_network_in_pieces);
+    t.test("the LTX network with its sound", test_ltx_network_with_sound);
+    t.test("the sound decoder of LTX", test_ltx_sound);
     t.test("the network of Stable Diffusion", test_sd_network);
     t.test("the attention of Stable Diffusion", test_sd_attention);
     t.test("the groups and the places of LTX", test_ltx);
+    t.test("the rows of the sound of LTX", test_ltx_sound_rows);
     t.test("the frames, sound and places of MiniMax H3", test_h3);
     t.test("the MiniMax H3 network in pieces", test_h3_network_in_pieces);
     t.test("the sound decoder of MiniMax H3", test_h3_sound);

@@ -105,6 +105,12 @@ std::vector<int> mtmd_gen_image_latent_groups(int n_frames, int n_group, int n_a
 // LTX turns its heads by the time in seconds and the pixels: [3, tokens] and, for the values of a row, [3, width / 2]
 std::vector<float> mtmd_gen_image_ltx_places(const std::vector<int32_t> pos[3]);
 std::vector<float> mtmd_gen_image_ltx_freqs(int n_dims, int width);
+int mtmd_gen_image_ltx_sound_rows(int n_frames);                                                // 25 rows a second at 24 frames
+std::vector<float> mtmd_gen_image_ltx_sound_places(int n_rows);                                  // as the places of the clip, with a time only: [3, rows]
+std::vector<float> mtmd_gen_image_ltx_time_freqs(int width);                                     // [3, width / 2]: only the time turns the values, where clip and sound read each other
+std::vector<float> mtmd_gen_image_ltx_sound_pack(const std::vector<float> & planes);             // [16 tones, rows, 8 channels] to [128, rows]
+static constexpr int mtmd_gen_image_ltx_sound_values = 128, mtmd_gen_image_ltx_sound_tones = 16; // of a row of sound
+std::vector<float> mtmd_gen_image_hann_up(int ratio);                                            // [15, ratio]: from the 15 values around a place to the new ones there, at ratio times the rate
 
 // MiniMax H3. Its clips have 17 * n + 5 frames, 5 latent frames for each 17 of them and 2 for the rest
 int mtmd_gen_image_h3_latent_frames(int n_frames);
@@ -393,8 +399,9 @@ protected:
     void keep(lane_t & l, piece_t & c, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const; // of a piece, for the attention of all lanes. q: nullptr where nobody reads the result
     void attend(lane_t & l, const std::function<void(piece_t & c, ggml_tensor * out)> & then, bool apart = false) const; // apart: text sees text and the picture itself, in pieces of one kind
     void add(piece_t & c, ggml_tensor * more) const;
-    void middle(size_t i_lane, int il, int last);
-    ggml_cgraph * finish_lanes(const std::function<ggml_tensor * (size_t i_lane, ggml_tensor * x)> & head); // of the picture's rows
+    void middle(size_t i_lane, int il, int last, ggml_tensor ** more = nullptr); // more: other rows of this width that the layers change
+    ggml_tensor * of_lanes(int first, int end, ggml_tensor * lane_t::* which) const; // these rows of the keys or values of all lanes
+    ggml_cgraph * finish_lanes(const std::function<ggml_tensor * (size_t i_lane, ggml_tensor * x)> & head, ggml_tensor * front = nullptr); // of the picture's rows. front: goes before them
 };
 
 struct mtmd_graph_flux : mtmd_graph_rows {
@@ -520,10 +527,27 @@ struct mtmd_graph_h3_sound : mtmd_gen_image_graph {
     // "inp_latent" [32, n_steps] to "out" [800 * n_steps] in [-1, 1]
     ggml_cgraph * build(int n_steps);
 
-private:
+protected:
+    ggml_tensor * voice(ggml_tensor * x, const std::string & name, const std::vector<int> & rates) const; // [steps, channels in] to [steps * all rates, channels out]
+    ggml_tensor * filtered(ggml_tensor * x, const char * filter, int stride) const;           // each channel by itself; the results of several filters take turns
     ggml_tensor * conv1d(ggml_tensor * x, const std::string & name, int dilation = 1) const; // x: [steps, channels], as many steps come out
     ggml_tensor * held(ggml_tensor * x, int n_before, int n_after) const;                     // the first and the last value again
     ggml_tensor * wave(ggml_tensor * x, const std::string & name) const;                      // at twice the rate, so that it makes no false tones
+};
+
+// the sound decoder of LTX: a small VAE makes the loudness of 64 tones, a first network of the kind above the sound at 16000 a second, and a second one what is missing at 48000
+struct mtmd_graph_ltx_sound : mtmd_graph_h3_sound {
+    static constexpr int rate = 48000;
+    using mtmd_graph_h3_sound::mtmd_graph_h3_sound;
+
+    // "inp_latent" [128, n_rows] to "out" [480 * (4 * n_rows - 3), 2] in [-1, 1]
+    ggml_cgraph * build(int n_rows);
+
+private:
+    ggml_tensor * conv2d(ggml_tensor * x, const std::string & name) const; // x: [tones, times, channels], reads nothing that comes later
+    ggml_tensor * even(ggml_tensor * x) const;                             // the values of each place divided by their size
+    ggml_tensor * resnet(ggml_tensor * x, const std::string & name) const;
+    ggml_tensor * tones(ggml_tensor * x) const;                            // of a sound: [64, times, 2]
 };
 
 // the video model of LTX 2.3
@@ -533,20 +557,26 @@ struct mtmd_graph_ltx : mtmd_graph_rows {
 
     using mtmd_graph_rows::mtmd_graph_rows;
 
+    // rows of the clip's width that n rows of sound fill
+    static int64_t sound_rows_wide(int64_t n, int64_t width_sound, int64_t width) { return (n * width_sound + width - 1) / width; }
+
     std::string net = "dit";
     int n_first = 0; // rows of the first latent frame
+    int n_sound = 0; // rows of sound in each pass. The first lane computes them, the others read what the clip needs of them
 
     // once for each prompt: "inp_text" [the states of all layers of the text model behind each other, n_tokens], "inp_freq" and "inp_pos" to "out" [width, n_text]
-    ggml_cgraph * build_text(int n_tokens, int n_states);
-    // as mtmd_graph_wan. "inp_freq" [3, width / 2]: a frequency for each two values, in the column of its direction; "inp_pos" [3, tokens]: time, row and column of a token
+    ggml_cgraph * build_text(int n_tokens, int n_states, bool of_sound = false); // of_sound: the rows that the sound reads
+    // as mtmd_graph_wan. "inp_freq" [3, width / 2]: a frequency for each two values, in the column of its direction; "inp_pos" [3, tokens]: time, row and column of a token.
+    // With sound also "inp_sound" [values, n_passes * n_sound], "inp_sound_text", "inp_sound_pos" (of one pass) and "inp_time_freq"; the velocity of the sound of all passes comes first in "out"
     ggml_cgraph * build_velocity(int n_image, int n_given, int n_passes = 1);
 
 private:
     struct turn_t { ggml_tensor * cos, * sin; }; // [half a head, heads, rows]
-    turn_t        turns(ggml_tensor * freq, ggml_tensor * pos) const;
+    turn_t        turns(ggml_tensor * freq, ggml_tensor * pos, int64_t d) const; // d: head size
     ggml_tensor * turned(ggml_tensor * x, const turn_t & t, int64_t from) const;
     ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
-    ggml_tensor * heads(ggml_tensor * x) const;
+    int64_t       head_size(const std::string & name) const; // of an attention
+    ggml_tensor * heads(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * normed(const std::string & name, const char * proj, const char * norm, ggml_tensor * x) const;
     ggml_tensor * gate(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * gated(const std::string & name, ggml_tensor * out, ggml_tensor * gate) const;
@@ -604,17 +634,21 @@ struct mtmd_gen_image_runner {
     // MiniMax H3: what a step of a clip knows beside its rows. Its x is the sound, one row of a token for each step of a channel, then the clip
     struct h3_clip { int n_text = 0, n_sound_steps = 0, n_latent = 0, rows = 0, cols = 0; float next = 0.0f; }; // LTX reads rows and cols too. next: the noise at the end of the step
     h3_clip h3;
-    bool has_sound() const { return model.cbx_tensors.count("v.gen.sound.dec_in_proj.weight") > 0; }
+    bool has_sound() const { return model.cbx_tensors.count(is_ltx() ? "v.gen.sound.conv_in.weight" : "v.gen.sound.dec_in_proj.weight") > 0; }
     std::vector<std::vector<float>> sounds; // of the last request, for each time: a value of the left and one of the right channel, and so on
     // x: the rows of the sound behind the last step
     bool decode_sound(const std::vector<float> & x, std::vector<float> & out);
-    int h3_sound_rows() const { return is_h3() ? 2 * h3.n_sound_steps : 0; }
-    void h3_begin(int n_text, int n_frames, int rows, int cols) { h3 = { n_text, mtmd_gen_image_h3_sound_steps(n_frames), latent_frames(n_frames), rows, cols, 0.0f }; }
+    int sound_rows() const { return is_h3() ? 2 * h3.n_sound_steps : is_ltx() && has_sound() ? h3.n_sound_steps : 0; } // of the clip that h3_begin named
+    int sound_values() const { return is_ltx() ? mtmd_gen_image_ltx_sound_values : (int) mtmd_gen_image_h3_sound_values; }
+    int sound_rate() const { return is_ltx() ? mtmd_graph_ltx_sound::rate : mtmd_graph_h3_sound::rate; }
+    int sound_width() const { return (int) model.cbx_tensors.at("v.gen.dit.audio_patchify_proj.weight")->ne[1]; } // LTX: of its rows in the network
+    void h3_begin(int n_text, int n_frames, int rows, int cols) { h3 = { n_text, is_ltx() ? mtmd_gen_image_ltx_sound_rows(n_frames) : mtmd_gen_image_h3_sound_steps(n_frames), latent_frames(n_frames), rows, cols, 0.0f }; }
 
     // Stable Diffusion has its text encoder in its file. rows: what the network reads for this prompt and size
     bool encode_text(const std::string & prompt, bool negative, int width, int height, std::vector<float> & rows);
     // LTX: the states of the text model for a prompt to the rows that its network reads
     bool encode_states(const float * states, int n_tokens, int n_states, std::vector<float> & rows);
+    bool encode_states_of(const float * states, int n_tokens, int n_states, bool of_sound, std::vector<float> & rows);
     bool decode(const std::vector<float> & latent, int width, int height, int n_frames, uint8_t * rgba);
 
     int  n_steps = 1; // of the picture to make: the planner compares what all of them take. Set before begin_steps
@@ -827,7 +861,7 @@ private:
     // a pass of the network; with --moe stepreuse its middle layers are left out when they would hardly add anything else than in the last step that computed them
     // key: of the pass in each step; n_rows: of its tokens; again: false when the pass also writes what later steps read
     bool compute_network(const std::function<ggml_cgraph * ()> & build, const inputs & inp, const void * key, int n_rows, bool again, std::vector<float> & out, bool & no_room,
-                         const std::string & as);
+                         const std::string & as, int n_passes = 1);
     struct kept_middle {
         mtmd_middle_gauge gauge;
         mtmd_gen_image_graph::middle of;
@@ -835,6 +869,6 @@ private:
     };
     std::vector<std::pair<const void *, std::unique_ptr<kept_middle>>> middles; // in the order of their places
     bool no_middles = false; // the cards have no room for them
-    kept_middle * middle_of(const void * key, int n_rows); // nullptr: no room
+    kept_middle * middle_of(const void * key, int n_rows, int n_more); // n_more: rows of sound in front of them; nullptr: no room
     void drop_middles() { while (!middles.empty()) { middles.pop_back(); } }
 };
