@@ -82,3 +82,5 @@ picture,FLUX.2 klein 4B,one GPU,"1024x1024, 4",s,2.84,2.45,1.16,b20502,stable-di
 picture,FLUX.2 klein 4B,two GPUs,"1024x1024, 4",s,2.84,1.7,1.67,b20502,stable-diffusion.cpp 1352
 picture,FLUX.3 klein,one GPU,"1024x1024, 16",s,10.45,8.43,1.24,b20502,stable-diffusion.cpp 1352
 picture,FLUX.3 klein,two GPUs,"1024x1024, 16",s,10.45,5.63,1.86,b20502,stable-diffusion.cpp 1352
+picture,Krea 2 Turbo,one GPU,"1024x1024, 8",s,12.62,11.88,1.06,b20502,stable-diffusion.cpp 1352
+picture,Krea 2 Turbo,two GPUs,"1024x1024, 8",s,12.62,6.27,2.01,b20502,stable-diffusion.cpp 1352
