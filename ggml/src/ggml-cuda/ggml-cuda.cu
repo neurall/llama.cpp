@@ -7818,6 +7818,7 @@ static bool ggml_cuda_device_integrated(int physical_id) {
 #endif
 #include <dxgi1_4.h>
 #pragma comment(lib, "dxgi.lib")
+#undef small   // rpcndr.h: char
 // fork: the HIP runtime on Windows reports an integrated GPU's memory wrong. Radeon 780M on 32 GiB of RAM: 12528 MiB total, free falls 2 MiB per MiB allocated
 // and reads 0 after 6 GiB, while 15 GiB really allocate; the fit then moved tensors to the CPU (Qwen3.6 35B decode 47.8-49.9 ms/token against 43.8-44.0 with
 // -fit off) and the prompt pass shrank to 512. Windows' own figures for the adapter are the real ones: what it may hold (dedicated plus shared memory, what
