@@ -389,6 +389,7 @@ One row per model and machine: our best valid run against the official stock bin
 |---|---|---|---|---|---|---|---|
 | Kimi K3.1 Pro IQ1_S, 2 SSDs | TR | 13k/1k§ | 1.49 → 86.0 (**58x**, the model on both drives, `--multissd`) | 0.31 → 2.74 (8.8x) | b16028 | b12426 | [31951](../outputs/31951.txt), [29437s](../outputs/29437s.txt) |
 | Kimi K3.1 Pro IQ1_S, 1 SSD | TR | 13k/1k§ | 1.49 → 67.5 (**45x**) | 0.31 → 2.88 (**9.3x**) | b16019 | b12426 | [31920](../outputs/31920.txt), [29437s](../outputs/29437s.txt) |
+| Kimi K3.1 Pro IQ1_S, 1 SSD, two runs | TR | 13k/1k§ | 1.49 → 77.2 (**52x**) | 0.31 → 3.03 (**9.8x**) | development builds of 2026-12-26 | b12426 | [57223](../outputs/57223.txt), [57227](../outputs/57227.txt), [29437s](../outputs/29437s.txt) |
 | Kimi K3.1 Pro IQ1_S | TR | 4k edit/1k§§ | 1.58 → 48.1 (**30x** with 1 SSD) | 0.30 → 2.70 (**9.0x**) | b19611 | b13171 | [54624](../outputs/54624.txt), [47887s](../outputs/47887s.txt) |
 | MiMo 2.6 Flash 3-bit | R7 | 12k/1k | 49.4 → 1241.1 (**25.1x**) | 13.99 → 25.71 (1.8x) | b14965 | b11829 | [24369](../outputs/24369.txt), [18221s](../outputs/18221s.txt) |
 | DeepSeek 4.1 Flash IQ2_XXS | R7 | short/1k | - | 1.47 → 32.95 (**22.4x**) | b14939 | b11887 | [24094](../outputs/24094.txt), [19818s](../outputs/19818s.txt) |

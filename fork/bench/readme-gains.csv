@@ -3,6 +3,8 @@ prompt,"Kimi K3.1 Pro IQ1_S, 2 SSDs",TR,13k/1k,i/s,1.49,86.0,57.72,b16028,b12426
 answer,"Kimi K3.1 Pro IQ1_S, 2 SSDs",TR,13k/1k,o/s,0.31,2.74,8.84,b16028,b12426
 prompt,"Kimi K3.1 Pro IQ1_S, 1 SSD",TR,13k/1k,i/s,1.49,67.5,45.3,b16019,b12426
 answer,"Kimi K3.1 Pro IQ1_S, 1 SSD",TR,13k/1k,o/s,0.31,2.88,9.29,b16019,b12426
+prompt,"Kimi K3.1 Pro IQ1_S, 1 SSD",TR,13k/1k,i/s,1.49,77.2,51.81,development build of 2026-12-26,b12426
+answer,"Kimi K3.1 Pro IQ1_S, 1 SSD",TR,13k/1k,o/s,0.31,3.03,9.77,development build of 2026-12-26,b12426
 prompt,Kimi K3.1 Pro IQ1_S,TR,4k edit/1k,i/s,1.58,48.1,30.44,b19611,b13171
 answer,Kimi K3.1 Pro IQ1_S,TR,4k edit/1k,o/s,0.3,2.7,9.0,b19611,b13171
 prompt,MiMo 2.6 Flash 3-bit,R7,12k/1k,i/s,49.4,1241.1,25.12,b14965,b11829

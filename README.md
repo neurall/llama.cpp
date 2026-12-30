@@ -14,7 +14,7 @@ Same machine for both, stock with its default settings. Speeds in tokens per sec
 
 | model | hardware | reading the prompt | answering | answers |
 |---|---|---|---|---|
-| Kimi K3.1 Pro IQ1_S † | 2x RTX 3090 | 1.49 → 67.5 (**45x**) | 0.31 → 2.88 (**9.3x**) | [ours](fork/outputs/31920.txt), [stock](fork/outputs/29437s.txt) |
+| Kimi K3.1 Pro IQ1_S †‡ | 2x RTX 3090 | 1.49 → 77.2 (**52x**) | 0.31 → 3.03 (**9.8x**) | [ours](fork/outputs/57223.txt), [ours](fork/outputs/57227.txt), [stock](fork/outputs/29437s.txt) |
 | DeepSeek 4.1 Flash IQ2_XXS | 2x RTX 3090, Ryzen 7 | not measured | 1.47 → 32.95 (**22.4x**) | [ours](fork/outputs/24094.txt), [stock](fork/outputs/19818s.txt) |
 | MiMo 2.6 Flash 3-bit ‡ | 2x RTX 3090 | 115.6 → 2562.8 (**22.2x**) | 30.01 → 47.90 (1.6x) | [ours](fork/outputs/59294.txt), [ours 2](fork/outputs/38640.txt), [stock](fork/outputs/26475s.txt) |
 | Ling 3.2 Flash 189G | 2x RTX 3090 | 36.6 → 781.9 (**21.4x**) | 5.51 → 19.17 (3.5x) | [ours](fork/outputs/45432.txt), [stock](fork/outputs/45118s.txt), [stock 2](fork/outputs/45125s.txt) |
