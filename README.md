@@ -171,7 +171,7 @@ Server against server, the model loaded in both before the first request: second
 | Stable Diffusion 1.5 | 512x512, 20 | 2.00 s | **1.74 s** (**1.1x**) | **1.03 s** (**1.9x**) | b20502 | 1352 |
 | FLUX.3 klein | 1024x1024, 16 | 10.4 s | **8.43 s** (**1.2x**) | **5.63 s** (**1.9x**) | b20502 | 1352 |
 | FLUX.2 klein 4B | 1024x1024, 4 | 2.84 s | **2.45 s** (**1.2x**) | **1.70 s** (**1.7x**) | b20502 | 1352 |
-| MiniMax H3, with sound | 864x480, 56 frames, 6 | measuring again | measuring again | measuring again | | |
+| MiniMax H3, with sound | 864x480, 56 frames, 6 | 29.9 s | **27.9 s** (**1.1x**) | **19.2 s** (**1.6x**) | next | 1352 |
 | Wan 2.2 14B, picture to clip | 832x480, 33 frames, 4 | measuring again | measuring again | measuring again | | |
 
 \* stable-diffusion.cpp's time includes the sound of the clip, Sparky's does not: no sound in this build yet.

@@ -1,10 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1021" role="img" aria-label="How many times faster Sparky is than llama.cpp and stable-diffusion.cpp" font-family="Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1068" role="img" aria-label="How many times faster Sparky is than llama.cpp and stable-diffusion.cpp" font-family="Segoe UI,Helvetica,Arial,sans-serif">
 <defs><linearGradient id="p"><stop offset="0" stop-color="#f59e0b"/><stop offset="1" stop-color="#f43f5e"/></linearGradient><linearGradient id="a"><stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/></linearGradient><linearGradient id="c"><stop offset="0" stop-color="#a3e635"/><stop offset="1" stop-color="#10b981"/></linearGradient></defs>
-<rect width="1200" height="1021" rx="18" fill="#0f172a"/>
+<rect width="1200" height="1068" rx="18" fill="#0f172a"/>
 <text x="36" y="54" font-size="30" fill="#f8fafc" font-weight="700">Sparky: how many times faster than llama.cpp and stable-diffusion.cpp</text>
 <text x="36" y="82" font-size="15" fill="#94a3b8">Same machine, same model file. The best measured row of each model. Kimi: llama.cpp read a shorter prompt.</text>
-<rect x="24" y="104" width="720" height="853" rx="12" fill="#1e293b"/>
-<rect x="756" y="104" width="420" height="853" rx="12" fill="#1e293b"/>
+<rect x="24" y="104" width="720" height="900" rx="12" fill="#1e293b"/>
+<rect x="756" y="104" width="420" height="900" rx="12" fill="#1e293b"/>
 <text x="40" y="133" font-size="19" fill="#f1f5f9" font-weight="700">Text models</text>
 <text x="40" y="153" font-size="13" fill="#e2e8f0">times faster than llama.cpp</text>
 <text x="236" y="133" font-size="16" fill="#fbbf24" font-weight="700">Reading prompts</text>
@@ -202,9 +202,14 @@
 <text x="919.3" y="782" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.2x</text>
 <text x="1001.6" y="782" font-size="14" fill="#f8fafc" font-weight="700">1.7x</text>
 <text x="772" y="801" font-size="11" fill="#94a3b8">2.84 s → 2.45 s with 1 GPU, 1.7 s with 2 GPUs</text>
-<text x="772" y="837" font-size="13.5" fill="#f1f5f9" font-weight="700">Also supported, speed being measured again</text>
-<text x="772" y="861" font-size="13.5" fill="#e2e8f0">MiniMax H3, with sound</text>
-<text x="772" y="885" font-size="13.5" fill="#e2e8f0">Wan 2.2 14B, picture to clip</text>
-<text x="36" y="981" font-size="14" fill="#f1f5f9" font-weight="700">Uses one or several GPUs, NVIDIA or AMD, on Linux and Windows. Planned: NVIDIA and AMD cards mixed in one computer.</text>
-<text x="36" y="1004" font-size="12.5" fill="#94a3b8">LTX: the time of stable-diffusion.cpp includes the sound. Rows with 2 GPUs: stable-diffusion.cpp ran on one. Tests, builds, answers: fork/docs/perf-history.md; all rows: fork/bench/readme-gains.csv.</text>
+<text x="772" y="829" font-size="13.5" fill="#e2e8f0">MiniMax H3, with sound</text>
+<rect x="772" y="838" width="208.9" height="20" rx="4" fill="#0f766e"/>
+<rect x="772" y="838" width="143.3" height="20" rx="4" fill="url(#c)"/>
+<text x="907.3" y="853" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.1x</text>
+<text x="986.9" y="853" font-size="14" fill="#f8fafc" font-weight="700">1.6x</text>
+<text x="772" y="872" font-size="11" fill="#94a3b8">29.93 s → 27.88 s with 1 GPU, 19.17 s with 2 GPUs</text>
+<text x="772" y="908" font-size="13.5" fill="#f1f5f9" font-weight="700">Also supported, speed being measured again</text>
+<text x="772" y="932" font-size="13.5" fill="#e2e8f0">Wan 2.2 14B, picture to clip</text>
+<text x="36" y="1028" font-size="14" fill="#f1f5f9" font-weight="700">Uses one or several GPUs, NVIDIA or AMD, on Linux and Windows. Planned: NVIDIA and AMD cards mixed in one computer.</text>
+<text x="36" y="1051" font-size="12.5" fill="#94a3b8">LTX: the time of stable-diffusion.cpp includes the sound. Rows with 2 GPUs: stable-diffusion.cpp ran on one. Tests, builds, answers: fork/docs/perf-history.md; all rows: fork/bench/readme-gains.csv.</text>
 </svg>
