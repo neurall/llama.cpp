@@ -180,7 +180,9 @@ static const found_file * eyes_of(const found_file & text, const std::vector<fou
     int points = 0;
     for (const auto & f : files) {
         if (f.facts.kind != MTMD_FILE_PACKED || f.facts.makes_pictures) { continue; }
-        const int p = eyes_points({ text.name, text.folder, text.facts.width, "" }, { f.name, f.folder, f.facts.width, f.facts.of });
+        // the width a file that speaks tells can be the one of its voice encoder: then only the name counts
+        const long long width = f.facts.speaks && f.facts.width != text.facts.width ? 0 : f.facts.width;
+        const int p = eyes_points({ text.name, text.folder, text.facts.width, "" }, { f.name, f.folder, width, f.facts.of });
         if (p > points || (p && p == points && f.size < best->size)) {
             best = &f;
             points = p;

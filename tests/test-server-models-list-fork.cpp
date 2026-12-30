@@ -111,6 +111,25 @@ int main() {
         assert(models_text_here(there, "net.gguf").empty() && models_text_here(there, "ext.gguf").empty());
         std::filesystem::remove_all(d + "/music");
     }
+    {   // a voice: the width its sound file tells is the one of the voice encoder, not of the model it belongs to
+        std::filesystem::create_directories(d + "/voice");
+        gguf_context * g = gguf_init_empty();
+        gguf_set_val_str(g, "general.architecture", "llama");
+        gguf_set_val_u32(g, "llama.embedding_length", 1024);
+        gguf_set_val_str(g, "tokenizer.ggml.model", "gpt2");
+        assert(gguf_write_to_file(g, (d + "/voice/chatty-Q8_0.gguf").c_str(), false));
+        gguf_free(g);
+        g = gguf_init_empty();
+        gguf_set_val_str(g, "general.architecture", "clip");
+        gguf_set_val_bool(g, "clip.has_audio_encoder", true);
+        gguf_set_val_bool(g, "clip.has_gen_audio_encoder", true);
+        gguf_set_val_u32(g, "clip.audio.projection_dim", 80);
+        assert(gguf_write_to_file(g, (d + "/voice/mmproj-chatty-F16.gguf").c_str(), false));
+        gguf_free(g);
+        const auto here = models_find({ d + "/voice" });
+        assert(here.size() == 1 && here[0].type == "Speech" && here[0].path == d + "/voice/chatty-Q8_0.gguf," + d + "/voice/mmproj-chatty-F16.gguf");
+        std::filesystem::remove_all(d + "/voice");
+    }
     const auto k = models_ini_read(d);
     assert(k.size() == 2 && k[0].acronym == "muse" && !k[0].lora && k[0].files.size() == 2 && k[0].urls[1] == "https://h/1/v.safetensors" && k[1].lora && k[1].files[0] == d + "/p.safetensors");
     assert(models_place(d, k, "https://h/1/a.gguf", "a.gguf") == d + "/a.gguf" && models_place(d, k, "https://h/2/a.gguf", "a.gguf") == d + "/2-a.gguf" && models_place(d, k, "https://h/b.gguf", "b.gguf") == d + "/b.gguf");
