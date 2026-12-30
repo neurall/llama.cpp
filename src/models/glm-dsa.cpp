@@ -470,7 +470,7 @@ llama_model_glm_dsa::graph::graph(const llm_graph_params & params) :
                     kc   = ggml_concat(ctx0, kc, swa->mctx->get_k(ctx0, il), 2);
                     mask = ggml_concat(ctx0, mask, ds_rows(swa->self_attn_mask.raw, r), 0);
                 }
-                att[r] = build_attn_k_out(kc, q[r], k_rot, mask, nullptr, nullptr, nullptr, L[r].wv_b, kv_lora_rank, second ? 0 : picks->ne[0], kq_scale, il);
+                att[r] = build_attn_k_out(kc, q[r], k_rot, mask, nullptr, nullptr, nullptr, L[r].wv_b, kv_lora_rank, picks->ne[0] + (second ? hparams.n_swa : 0), kq_scale, il);
                 att[r] = build_lora_mm(L[r].wo, att[r]);
                 ds_pin(ds_r[r].b);
             }
@@ -709,8 +709,9 @@ llama_model_glm_dsa::graph::graph(const llm_graph_params & params) :
                     ggml_tensor * k = ggml_concat(ctx0, base, window, 2);
                     ggml_tensor * mask = build_top_k_mask(inp_attn_dsa->self_attn_mask_mla.raw, top_k, il);
                     mask = ggml_concat(ctx0, mask, swa->self_attn_mask.raw, 0);
+                    // a row sees the picked cells and its window, so the kernel may gather them; with no bound it read every cell of both caches at any length
                     cur = build_attn_k_out(k, Qcur, k_rot, mask, nullptr, nullptr, nullptr,
-                            model.layers[il].wv_b, kv_lora_rank, 0, kq_scale, il);
+                            model.layers[il].wv_b, kv_lora_rank, top_k->ne[0] + hparams.n_swa, kq_scale, il);
                     cur = build_lora_mm(model.layers[il].wo, cur);
                 } else {
                     cur = build_attn(inp_attn_dsa,
