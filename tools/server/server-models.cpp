@@ -1548,7 +1548,7 @@ static std::string chat_rules_here(const std::vector<listed_model> & there) {
             type == "Text" ? "Answer text only, see no picture" : type == "Speech" ? "Speak TEXT" : type;
         res += does + ": " + all + "\n";
     }
-    const std::string file = media_read(beside_program("teach-rules.txt"));
+    const std::string file = media_read(beside_program("rules.ini"));
     return chat_rules(file.empty() ? TEACH_RULES : file, common_chat_separator_fork(), res);
 }
 

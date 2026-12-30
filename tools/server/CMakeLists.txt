@@ -71,11 +71,11 @@ add_library(${TARGET}
 set_target_properties(${TARGET} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
 # fork: what a text model is told about the commands of a chat: a plain file beside the program, and a copy of it in the program for when that is gone
-file(READ teach-rules.txt TEACH_RULES)
+file(READ rules.ini TEACH_RULES)
 configure_file(server-teach-rules-fork.h.in ${CMAKE_CURRENT_BINARY_DIR}/server-teach-rules-fork.h @ONLY)
-configure_file(teach-rules.txt ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/teach-rules.txt COPYONLY)
+configure_file(rules.ini ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rules.ini COPYONLY)
 configure_file(models.ini ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/models.ini COPYONLY)
-install(FILES teach-rules.txt models.ini DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES rules.ini models.ini DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 target_include_directories(${TARGET} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(${TARGET} PRIVATE ../mtmd ${PROJECT_SOURCE_DIR})

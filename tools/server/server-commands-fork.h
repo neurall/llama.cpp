@@ -481,10 +481,14 @@ inline json * chat_last_text(json & body) {
     return nullptr;
 }
 
-// What a text model is told by .. teach rules @NAME ..: which command it writes for what. text: teach-rules.txt, a plain file that anyone may change, with .. for the separator
+// What a text model is told by .. teach rules @NAME ..: which command it writes for what. text: rules.ini, a plain file that anyone may change, with .. for the separator
 // and {models} for the lines with the names of the models. "describe" and "frame" may not stand in it: they load a projector or ask for a part of a clip (chat_looks, chat_frames_asked)
 inline std::string chat_rules(std::string text, const std::string & sep, const std::string & models) {
     string_replace_all(text, "\r", "");
+    std::string kept; // without the lines for the reader of the file
+    for (const auto & line : string_split<std::string>(text, '\n')) { if (line.empty() || line[0] != ';') { kept += line + "\n"; } }
+    text = kept.substr(std::min(kept.find_first_not_of('\n'), kept.size()));
+    if (!text.empty()) { text.pop_back(); }
     string_replace_all(text, "..", sep);
     if (text.find("{models}") == std::string::npos) { text += "\n{models}"; }
     string_replace_all(text, "{models}", models);

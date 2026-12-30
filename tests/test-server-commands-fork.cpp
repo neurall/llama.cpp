@@ -281,6 +281,7 @@ int main() {
         const std::string file = media_read(TEACH_RULES_FILE), all = chat_rules(file, "..", "Text: olmo");
         assert(all.find(".. NAME .. TEXT\n") != std::string::npos && all.rfind("\n\nText: olmo") == all.size() - 12 && all.find("{models}") == std::string::npos);
         assert(chat_rules("a .. b", "##", "Text: olmo") == "a ## b\nText: olmo");
+        assert(chat_rules("; for you\r\n;x\r\n\r\na\r\n; y\nb {models}\n", "..", "olmo") == "a\nb olmo" && all.rfind("You can use the other models", 0) == 0 && all.find("; ") > all.find("command"));
         const json told = chat({ {"user", all}, {"assistant", "clip-1-aaaaaaaa.mp4"}, {"user", all} });
         assert(!chat_looks(told) && chat_frames_asked(told).empty());
         chat_stream_more h { [](const std::string &) { return std::string(); } };
