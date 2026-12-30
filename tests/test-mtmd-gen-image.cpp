@@ -2286,6 +2286,14 @@ static void test_one_file_sd(testing & t) {
 }
 
 // only the name of a file tells that it was made for few steps: without that it ran 20 of them, with guidance
+static void test_text_model_stays(testing & t) {
+    const double MiB = 1048576.0;
+    t.assert_true("LTX 2.5: 8582 MiB of network beside a text model that leaves 9634", mtmd_text_model_stays(8582 * MiB, 0, 9634 * MiB));
+    t.assert_true("the larger one of two networks counts", !mtmd_text_model_stays(8582 * MiB, 14000 * MiB, 9634 * MiB));
+    t.assert_true("a small card needs the room", !mtmd_text_model_stays(8582 * MiB, 0, 4000 * MiB));
+    t.assert_true("a network that is not in RAM", !mtmd_text_model_stays(0, 0, 9634 * MiB));
+}
+
 static void test_few_steps_sd(testing & t) {
     const std::vector<small_tensor> tensors = {
         { "model.diffusion_model.input_blocks.0.0.weight", { 3, 3, 4, 32 } }, { "model.diffusion_model.input_blocks.4.1.transformer_blocks.0.attn2.to_k.weight", { 2048, 2 } },
@@ -2518,6 +2526,7 @@ int main(int argc, char ** argv) {
     t.test("the tokens of CLIP", test_clip_tokens);
     t.test("one file of Stable Diffusion", test_one_file_sd);
     t.test("a model of few steps is known by its name", test_few_steps_sd);
+    t.test("the text model stays when the network fits beside it", test_text_model_stays);
     t.test("weights straight from the drive", test_read_from_drive);
     return t.summary();
 }

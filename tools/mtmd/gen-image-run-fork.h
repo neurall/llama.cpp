@@ -165,7 +165,7 @@ struct gen_image_run {
     struct drop_t { ~drop_t() { mtmd_ahead_drop(); } } drop; // a start that failed before the model took the weights read ahead
     common_init_result_ptr chat;
     common_params cp;
-    bool settled = false; // everything keeps its place on the cards over the requests
+    bool settled = false; // the text model keeps its place on the card over the requests
     llama_model_ptr vocab; // of the text encoder, the mmproj reads it
     mtmd::context_ptr ctx;
     bool shared = false; // the text model is that of chat
@@ -375,6 +375,10 @@ struct gen_image_run {
             if (vocab && !o.use_cpu) {
                 const mtmd_gen_image_params gp = make_params();
                 settled = mtmd_helper_gen_image_settle(ctx.get(), chat->context(), 0, &gp);
+                if (!settled && mtmd_gen_image_turns_fit(ctx.get())) {
+                    settled = true;
+                    LOG_INF("%s: DECISION text_model: it stays on the card, the stages of the picture model take turns beside it\n", __func__);
+                }
             }
         }
         shared = chat && (o.pool.empty() || o.pool == text); // one model for both

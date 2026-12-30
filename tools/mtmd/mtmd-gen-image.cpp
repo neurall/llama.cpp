@@ -1186,6 +1186,10 @@ double mtmd_gen_image_runner::bytes_to_place() const {
     return res;
 }
 
+bool mtmd_gen_image_runner::turns_fit() const {
+    return card.layered() && mtmd_text_model_stays(bytes_in_ram(NETWORK), bytes_in_ram(NETWORK_HIGH), (double) llama_layer_pool_room_fork(ggml_backend_get_device(backends.backend)));
+}
+
 void mtmd_gen_image_runner::pick_layers(double seconds, int n) {
     const char * o = llama_moe_get_opt("media-layers");
     const std::string way = o ? o : "auto";
