@@ -1,4 +1,5 @@
 #include "../gen-image-run-fork.h"
+#include "../upscale-file-fork.h"
 
 #include <chrono>
 #include <cmath>
@@ -111,7 +112,7 @@ static const std::vector<option> & all_options() {
         } },
         { "",   "--image",           "FILE",    "picture for the model: one that edits changes it as the prompt says, the others start from it (a video: its first frame). Can be given several times", [](options & o, const std::string & v) { o.images.push_back(v); } },
         { "",   "--mask",            "M",       "what of the --image is drawn anew, the rest stays exactly: a picture (white = anew), a box left,top,right,bottom in pixels or %, or auto: what an edit changed", [](options & o, const std::string & v) { o.mask = v; } },
-        { "-i", "--init-img",        "FILE",    "picture to start from, for a video its first frame",        [](options & o, const std::string & v) { o.init_img = v; } },
+        { "-i", "--init-img",        "FILE",    "picture to start from, for a video its first frame. For an upscaler the picture or clip to make larger", [](options & o, const std::string & v) { o.init_img = v; } },
         { "",   "--strength",        "F",       "how far the picture to start from is changed, 0 to 1; default: 0.75", [](options & o, const std::string & v) { o.strength = (float) parse_number(v, 0, 1); } },
         { "-r", "--ref-image",       "FILE",    "picture to edit, can be given several times. Needs the vision file (mmproj) of the text encoder in -m",               [](options & o, const std::string & v) { o.ref_images.push_back(v); } },
         { "-f", "--video-frames",    "N",       "4 * n + 1 frames of a video, LTX 8 * n + 1, MiniMax H3 17 * n + 5",                 [](options & o, const std::string & v) { o.n_frames = parse_int(v, 1, 100001); } },
@@ -126,7 +127,8 @@ static void print_usage(const char * program) {
     std::printf("usage: %s -m <files> [options] -p <prompt> [-o <out>]\n"
                 "       %s [options] gen <mmproj> <text model> <prompt> <out>\n"
                 "       %s [options] gen <mmproj> <text model> <prompt> <width> <height> <steps, 0 = default> <seed> <out>\n"
-                "       %s [options] vae <mmproj> <picture> <out>\n", program, program, program, program);
+                "       %s [options] vae <mmproj> <picture> <out>\n"
+                "       %s -m <network>,<VAE of an upscaler> -i <picture or clip> [-o <out>]\n", program, program, program, program, program);
     for (const auto & o : all_options()) {
         std::printf("  %-3s %-18s %-8s %s\n", o.short_name, o.name, o.value ? o.value : "", o.help.c_str());
     }
@@ -173,6 +175,10 @@ int llama_pictures(int argc, char ** argv) {
         if (!o.prompt.empty() && args.empty()) {
             args = { "gen", o.prompt, o.out };
         }
+        const std::vector<std::string> given_in = !o.init_img.empty() ? std::vector<std::string>{ o.init_img } : o.images;
+        if (!o.models.empty() && args.empty() && given_in.size() == 1) { // a picture and no prompt: an upscaler makes it larger
+            args = { "upscale", o.models, given_in[0], o.out };
+        }
         if (!o.models.empty() && args.size() == 3 && args[0] == "gen") {
             const auto given = mtmd_models_sort(o.models + o.loras);
             if (given.media.empty() || (given.text.empty() && given.n_media > 1)) { // one file may have its own text encoder
@@ -217,25 +223,17 @@ int llama_pictures(int argc, char ** argv) {
 
     int res = 1;
     if (is_up) {
-        mtmd::bitmap bmp(mtmd_helper_bitmap_init_from_file(ctx.get(), args[2].c_str(), false, mtmd_helper_init_opt_default()).bitmap);
-        const int k = mtmd_gen_image_upscale_factor(ctx.get());
-        if (!bmp.ptr || k == 1) {
-            std::printf("%s\n", bmp.ptr ? "this model is no upscaler" : "the picture cannot be read");
-            return 1;
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::string error = upscale_file(ctx.get(), args[2], args[3], o.seed == UINT32_MAX ? 42 : o.seed, [&](int n, int all) {
+            if (all != 1) { std::printf("%d of %s frames, %.1f s\n", n, all > 0 ? std::to_string(all).c_str() : "?", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()); std::fflush(stdout); }
+            return true;
+        });
+        if (error.empty()) {
+            std::printf("%s: %d times larger, %.2f s\n", args[3].c_str(), mtmd_gen_image_upscale_factor(ctx.get()), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        } else {
+            std::printf("%s\n", error.c_str());
         }
-        const int w = (int) bmp.nx(), h = (int) bmp.ny(), n_frames = std::max(o.n_frames, 1);
-        const size_t n = (size_t) w * h;
-        std::vector<unsigned char> inp(n * 4 * n_frames, 255), out(inp.size() * k * k);
-        for (size_t i = 0; i < n * n_frames; i++) { // test: a clip of the picture that moves to the left
-            std::memcpy(&inp[i * 4], bmp.data() + (i % n / w * w + (i % w + i / n * 4) % w) * 3, 3);
-        }
-        for (int i = 0; i < std::max(o.n_requests, 1); i++) {
-            const auto t0 = std::chrono::steady_clock::now();
-            res = mtmd_gen_image_upscale(ctx.get(), w, h, n_frames, o.seed == UINT32_MAX ? 42 : o.seed, inp.data(), out.data());
-            std::printf("%d x %d to %d x %d, %d frames: %.2f s\n", w, h, w * k, h * k, n_frames, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
-            if (res != 0) { return res; }
-        }
-        res = write_result(args[3], w * k, h * k, n_frames, o.fps, out.data()) ? 0 : 1;
+        res = error.empty() ? 0 : 1;
     } else if (is_vae) {
         mtmd::bitmap bmp(mtmd_helper_bitmap_init_from_file(ctx.get(), args[2].c_str(), false, mtmd_helper_init_opt_default()).bitmap);
         if (!bmp.ptr) {
