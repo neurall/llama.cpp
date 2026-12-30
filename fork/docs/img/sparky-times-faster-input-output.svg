@@ -109,11 +109,11 @@
 <rect x="236" y="620" width="11.6" height="15" rx="4" fill="#9a3412"/>
 <rect x="236" y="620" width="11.1" height="15" rx="4" fill="url(#p)"/>
 <text x="253.6" y="632" font-size="14" fill="#f8fafc" font-weight="700">3.8x, 2 GPUs 4.0x</text>
-<text x="236" y="646" font-size="10.5" fill="#94a3b8">632 → 2,425, 2 GPUs 1,656 → 2,531 i/s</text>
+<text x="236" y="646" font-size="10.5" fill="#94a3b8">632 → 2,425, 2 GPUs 2,531 i/s</text>
 <rect x="482" y="620" width="9.2" height="15" rx="4" fill="#1e40af"/>
 <rect x="482" y="620" width="7.9" height="15" rx="4" fill="url(#a)"/>
 <text x="497.2" y="632" font-size="14" fill="#f8fafc" font-weight="700">1.2x, 2 GPUs 1.4x</text>
-<text x="482" y="646" font-size="10.5" fill="#94a3b8">61.26 → 72.6, 2 GPUs 82.47 → 83.94 o/s</text>
+<text x="482" y="646" font-size="10.5" fill="#94a3b8">61.26 → 72.6, 2 GPUs 83.94 o/s</text>
 <text x="40" y="669" font-size="13.5" fill="#e2e8f0">Hy4 Flash</text>
 <rect x="236" y="654" width="9.7" height="15" rx="4" fill="url(#p)"/>
 <text x="251.7" y="666" font-size="14" fill="#f8fafc" font-weight="700">3.4x</text>
@@ -137,7 +137,7 @@
 <text x="482" y="748" font-size="10.5" fill="#94a3b8">122 → 149 o/s</text>
 <rect x="36" y="768" width="696" height="1" fill="#334155"/>
 <text x="40" y="796" font-size="19" fill="#f1f5f9" font-weight="700">Dense models</text>
-<text x="40" y="815" font-size="13" fill="#e2e8f0">own scale; bars: against llama.cpp on 1 GPU, small numbers: against the same number of GPUs</text>
+<text x="40" y="815" font-size="13" fill="#e2e8f0">own scale, both bars against llama.cpp on 1 GPU</text>
 <rect x="386" y="785" width="14" height="13" rx="3" fill="url(#dp)"/>
 <text x="405" y="796" font-size="12.5" fill="#e2e8f0">1 GPU</text>
 <rect x="452" y="785" width="14" height="13" rx="3" fill="#92600a"/>
@@ -151,23 +151,23 @@
 <rect x="236" y="834" width="94.8" height="18" rx="4" fill="url(#dp)"/>
 <text x="324.8" y="846" font-size="13" fill="#0f172a" font-weight="700" text-anchor="end">1.0x</text>
 <text x="398.1" y="846" font-size="14" fill="#f8fafc" font-weight="700">1.7x</text>
-<text x="236" y="863" font-size="10.5" fill="#94a3b8">1,481 → 1,497, 2 GPUs 1,771 → 2,463 i/s</text>
+<text x="236" y="863" font-size="10.5" fill="#94a3b8">1,481 → 1,497, 2 GPUs 2,463 i/s</text>
 <rect x="482" y="834" width="190.0" height="18" rx="4" fill="url(#da)"/>
 <rect x="482" y="834" width="172.6" height="18" rx="4" fill="#5b21b6"/>
 <text x="648.6" y="846" font-size="13" fill="#f8fafc" font-weight="700" text-anchor="end">1.8x</text>
 <text x="678" y="846" font-size="14" fill="#f8fafc" font-weight="700">2.0x</text>
-<text x="482" y="863" font-size="10.5" fill="#94a3b8">44.3 → 89.7, 2 GPUs 60.9 → 81.5 o/s</text>
+<text x="482" y="863" font-size="10.5" fill="#94a3b8">44.3 → 89.7, 2 GPUs 81.5 o/s</text>
 <text x="40" y="893" font-size="13.5" fill="#e2e8f0">Muse Glimmer 30B</text>
 <rect x="236" y="878" width="135.9" height="18" rx="4" fill="#92600a"/>
 <rect x="236" y="878" width="88.9" height="18" rx="4" fill="url(#dp)"/>
 <text x="318.9" y="890" font-size="13" fill="#0f172a" font-weight="700" text-anchor="end">0.9x</text>
 <text x="377.9" y="890" font-size="14" fill="#f8fafc" font-weight="700">1.4x</text>
-<text x="236" y="907" font-size="10.5" fill="#94a3b8">1,493 → 1,414, 2 GPUs 1,844 → 2,163 i/s</text>
+<text x="236" y="907" font-size="10.5" fill="#94a3b8">1,493 → 1,414, 2 GPUs 2,163 i/s</text>
 <rect x="482" y="878" width="136.1" height="18" rx="4" fill="#5b21b6"/>
 <rect x="482" y="878" width="111.1" height="18" rx="4" fill="url(#da)"/>
 <text x="587.1" y="890" font-size="13" fill="#0f172a" font-weight="700" text-anchor="end">1.2x</text>
 <text x="624.1" y="890" font-size="14" fill="#f8fafc" font-weight="700">1.5x</text>
-<text x="482" y="907" font-size="10.5" fill="#94a3b8">46.2 → 54.7, 2 GPUs 65.9 → 67 o/s</text>
+<text x="482" y="907" font-size="10.5" fill="#94a3b8">46.2 → 54.7, 2 GPUs 67 o/s</text>
 <rect x="772" y="173" width="9" height="13" rx="2" fill="url(#c)"/><rect x="781" y="173" width="9" height="13" rx="2" fill="#0f766e"/>
 <text x="796" y="184" font-size="12.5" fill="#e2e8f0">Pictures</text>
 <rect x="870" y="173" width="9" height="13" rx="2" fill="url(#clip)"/><rect x="879" y="173" width="9" height="13" rx="2" fill="#155e75"/>
