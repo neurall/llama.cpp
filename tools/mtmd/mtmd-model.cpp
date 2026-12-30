@@ -1330,6 +1330,7 @@ struct mtmd_model_loader {
                 case PROJECTOR_TYPE_FLUX2:
                 case PROJECTOR_TYPE_KREA2:
                 case PROJECTOR_TYPE_IDEOGRAM4:
+                case PROJECTOR_TYPE_Z_IMAGE:
                 case PROJECTOR_TYPE_ACE_STEP:
                 case PROJECTOR_TYPE_LTX:
                 case PROJECTOR_TYPE_MINIMAX_H3:
@@ -1862,6 +1863,7 @@ struct mtmd_model_loader {
             model.proj_type != PROJECTOR_TYPE_FLUX2 &&
             model.proj_type != PROJECTOR_TYPE_KREA2 &&
             model.proj_type != PROJECTOR_TYPE_IDEOGRAM4 &&
+            model.proj_type != PROJECTOR_TYPE_Z_IMAGE &&
             model.proj_type != PROJECTOR_TYPE_ACE_STEP &&
             model.proj_type != PROJECTOR_TYPE_LTX &&
             model.proj_type != PROJECTOR_TYPE_MINIMAX_H3 &&
@@ -4070,6 +4072,7 @@ struct mtmd_model_loader {
             case PROJECTOR_TYPE_FLUX2:
             case PROJECTOR_TYPE_KREA2:
             case PROJECTOR_TYPE_IDEOGRAM4:
+            case PROJECTOR_TYPE_Z_IMAGE:
             case PROJECTOR_TYPE_ACE_STEP:
             case PROJECTOR_TYPE_LTX:
             case PROJECTOR_TYPE_MINIMAX_H3:
@@ -5849,6 +5852,7 @@ int mtmd_model::n_mmproj_embd() const {
         case PROJECTOR_TYPE_FLUX2:
         case PROJECTOR_TYPE_KREA2:
         case PROJECTOR_TYPE_IDEOGRAM4:
+        case PROJECTOR_TYPE_Z_IMAGE:
         case PROJECTOR_TYPE_ACE_STEP:
         case PROJECTOR_TYPE_LTX:
         case PROJECTOR_TYPE_MINIMAX_H3:

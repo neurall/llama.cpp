@@ -164,9 +164,15 @@ struct layers_recipe {
     size_t           n_step    = 1;  // rows: a multiple of it, filled up in the same way
     llama_pos        pad_place = -1; // the padding turns as if it all stood there. -1: each row at its own place
     bool             with_end  = false; // the last layer it names is what comes out of the text model
+    size_t           n_filled  = 1;  // rows: a multiple of it, filled up with zeros, which the text model does not see
 };
 
-const layers_recipe & recipe_of(int n_layers) {
+const layers_recipe & recipe_of(const mtmd_context * ctx) {
+    const int n_layers = mtmd_gen_image_reads_layers(ctx);
+    static const layers_recipe z_image = { "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n", true, false, 0, { 35 }, "Z-Image reads Qwen3 4B", 1, -1, false, 32 };
+    if (n_layers == 1 && !mtmd_support_gen_video(ctx)) {
+        return z_image;
+    }
     static const layers_recipe flux = { "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", true, false, 512, { 9, 18, 27 }, "FLUX.2 klein 4B reads Qwen3 4B" };
     static const layers_recipe krea = {
         "<|im_start|>system\nDescribe the image by detailing the color, shape, size, texture, quantity, text, spatial relationships of the objects and background:<|im_end|>\n<|im_start|>user\n",
@@ -244,6 +250,7 @@ bool encode_prompt_layers(llama_context * lctx, llama_seq_id seq_id, const layer
         i += n;
     }
     rows.erase(rows.begin(), rows.begin() + n_skip * n_embd * n_layers);
+    rows.resize((tokens.size() - n_skip + recipe.n_filled - 1) / recipe.n_filled * recipe.n_filled * n_embd * n_layers, 0.0f);
     llama_kv_hide_from_fork(mem, -1);
     llama_memory_seq_rm(mem, seq_id, -1, -1);
     if (!ok) {
@@ -260,9 +267,9 @@ bool mtmd_helper_gen_image_settle(mtmd_context * ctx, llama_context * lctx, llam
     bool ok = false;
     if (mtmd_gen_image_has_text_encoder(ctx)) {
         ok = true; // no text model
-    } else if (const int n_layers = mtmd_gen_image_reads_layers(ctx)) {
+    } else if (mtmd_gen_image_reads_layers(ctx) > 0) {
         std::vector<float> rows;
-        ok = encode_prompt_layers(lctx, seq_id, recipe_of(n_layers), "a", rows);
+        ok = encode_prompt_layers(lctx, seq_id, recipe_of(ctx), "a", rows);
     } else if (mtmd_support_gen_video(ctx)) {
         std::vector<float> rows;
         ok = encode_video_prompt(lctx, "a", rows);
@@ -287,7 +294,7 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
     }
     if (input->n_images > 0 && (is_video || n_layers > 0 || own_text || !mtmd_support_vision(ctx))) {
         LOG_ERR("%s: %s\n", __func__, is_video ? "a video model cannot edit pictures, it takes a first frame" :
-                                       n_layers > 0 || own_text ? "editing pictures with FLUX.2, Krea 2, Ideogram and Stable Diffusion is not supported yet, it takes a picture to start from" : "editing a picture needs a vision encoder in the mmproj");
+                                       n_layers > 0 || own_text ? "editing pictures with FLUX.2, Krea 2, Ideogram, Z-Image and Stable Diffusion is not supported yet, it takes a picture to start from" : "editing a picture needs a vision encoder in the mmproj");
         return 1;
     }
     std::vector<mtmd::bitmap> images;
@@ -329,7 +336,7 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
         return mtmd_gen_image(ctx, params, &inp, rgba);
     }
     if (n_layers > 0) {
-        const auto & recipe = recipe_of(n_layers);
+        const auto & recipe = recipe_of(ctx);
         std::vector<float> text, text_neg;
         if (mtmd_support_gen_music(ctx)) {
             const auto texts = music_texts_of(input->prompt ? input->prompt : "", (int) (params->n_frames / 12.5));

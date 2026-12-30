@@ -120,6 +120,7 @@ add_library(mtmd
             models/relay-vsr.cpp
             models/flux.cpp
             models/ideogram.cpp
+            models/z-image.cpp
             models/ace-step.cpp
             models/krea.cpp
             models/ltx.cpp

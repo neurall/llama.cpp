@@ -89,6 +89,20 @@ mtmd_gen_image_layout mtmd_gen_image_layout_ideogram(int n_text, int rows, int c
     return res;
 }
 
+mtmd_gen_image_layout mtmd_gen_image_layout_z_image(int n_text, int rows, int cols) {
+    const int n_image = rows * cols, n_tokens = n_text + GGML_PAD(n_image, mtmd_graph_z_image::n_step);
+    mtmd_gen_image_layout res;
+    res.n_prefix = n_text;
+    for (int i = 0; i < n_tokens; i++) {
+        const int  cell  = i - n_text;
+        const bool image = cell >= 0 && cell < n_image; // else text, or padding behind the picture
+        res.pos[0].push_back(cell < 0 ? i + 1 : image ? n_text + 1 : 0);
+        res.pos[1].push_back(image ? cell / cols : 0);
+        res.pos[2].push_back(image ? cell % cols : 0);
+    }
+    return res;
+}
+
 mtmd_gen_image_layout mtmd_gen_image_layout_build(const std::vector<int32_t> & slots, const std::vector<std::pair<int, int>> & sizes) {
     mtmd_gen_image_layout res;
     const int n_text = (int) slots.size();
@@ -573,6 +587,8 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
         n_seen  = (int) model.cbx_tensors.at("v.gen.dit.patch_embedding.weight")->ne[0] / (n_patch * n_patch) - n_channels;
     } else if (is_krea()) {
         n_patch = (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.first.weight")->ne[0] / (double) n_channels));
+    } else if (is_z_image()) {
+        n_patch = (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.x_embedder.weight")->ne[0] / (double) n_channels));
     }
     two_networks = model.cbx_tensors.count("v.gen.dit_high.patch_embedding.weight") > 0;
 }
@@ -2361,7 +2377,7 @@ void mtmd_gen_image_runner::read_to_ram(const std::string & prefix) {
 //
 
 std::unique_ptr<mtmd_graph_vae> mtmd_gen_image_runner::make_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) const {
-    if (is_flux() || is_ideogram() || is_sd()) {
+    if (is_flux() || is_ideogram() || is_z_image() || is_sd()) {
         return std::make_unique<mtmd_graph_flux_vae>(weights);
     }
     if (is_ltx()) {
@@ -2378,9 +2394,9 @@ mtmd_gen_image_layout mtmd_gen_image_runner::layout_of(const std::vector<int32_t
         return mtmd_gen_image_layout_build(slots, sizes);
     }
     if (sizes.size() > 1) {
-        throw std::runtime_error("pictures to edit are not supported with FLUX.2, Krea 2, Ideogram and Stable Diffusion yet"); // shortcut: the model can; give each its index as first position when it is asked for
+        throw std::runtime_error("pictures to edit are not supported with FLUX.2, Krea 2, Ideogram, Z-Image and Stable Diffusion yet"); // shortcut: the model can; give each its index as first position when it is asked for
     }
-    auto res = (is_ideogram() ? mtmd_gen_image_layout_ideogram : mtmd_gen_image_layout_flux)((int) slots.size(), sizes[0].first, sizes[0].second);
+    auto res = (is_ideogram() ? mtmd_gen_image_layout_ideogram : is_z_image() ? mtmd_gen_image_layout_z_image : mtmd_gen_image_layout_flux)((int) slots.size(), sizes[0].first, sizes[0].second);
     res.cols = sizes[0].second;
     if (is_flux3()) {
         for (int & place : res.pos[2]) { place *= 2; } // all positions count in halves
@@ -2435,6 +2451,9 @@ ggml_cgraph * mtmd_gen_image_runner::build_network(const std::vector<size_t> & w
     }
     if (is_ideogram()) {
         return of_text_and_image(std::make_unique<mtmd_graph_ideogram>(model, weights));
+    }
+    if (is_z_image()) {
+        return of_text_and_image(std::make_unique<mtmd_graph_z_image>(model, weights));
     }
     if (is_krea()) {
         return of_text_and_image(std::make_unique<mtmd_graph_krea>(model, weights));
@@ -2791,6 +2810,19 @@ bool mtmd_gen_image_runner::velocity(const std::vector<float> & latent, const st
             }
             for (size_t p = from; p < to; p++) {
                 mtmd_gen_image_sd_velocity(level, model.hparams.gen_image_v_prediction, x, out[p]);
+            }
+            return true;
+        });
+    }
+    if (is_z_image()) { // its picture has rows of padding, which are zeros
+        std::vector<float> x = latent;
+        x.resize((size_t) (layouts[0]->n_tokens() - layouts[0]->n_prefix) * n_channels * n_patch * n_patch, 0.0f);
+        return step(layouts.size(), [&](size_t from, size_t to, bool & no_room) {
+            if (!run_passes(from, to, x, texts, time, out, no_room)) {
+                return false;
+            }
+            for (size_t p = from; p < to; p++) {
+                out[p].resize(latent.size());
             }
             return true;
         });
