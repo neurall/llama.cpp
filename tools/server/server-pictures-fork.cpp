@@ -103,6 +103,7 @@ static std::vector<std::string> frames_kept(const std::string & clip) {
     std::vector<std::string> res;
     std::error_code ec;
     if (clip.size() > 4) {
+        media_wait(frames_folder(clip) + ".gif", 60.0); // both come after the answer
         for (const auto & e : std::filesystem::directory_iterator(std::filesystem::u8path(frames_folder(clip)), ec)) {
             if (e.path().extension() == ".jpg") { res.push_back(e.path().u8string()); }
         }
@@ -181,15 +182,16 @@ std::vector<clip_frame> media_frames(const std::string & clip, const std::string
     return res;
 }
 
-// The clip as a small moving picture beside it, for the page of a chat. It takes longer than the clip itself, so the answer does not wait for it: until it is there FILE.part tells
-// everyone who asks for it, a router in another process too, that it comes
-static std::future<void> write_preview(const std::string & clip) {
+// Behind the answer: the frames of a clip, and the clip as a small moving picture for the page of a chat, which takes longer than the clip itself. Until both are there FILE.part tells
+// everyone who asks for them, a router in another process too, that they come
+static std::future<void> write_beside(const std::string & clip, int n_frames) {
     namespace fs = std::filesystem;
     const std::string gif = clip.substr(0, clip.size() - 4) + ".gif", part = gif + MEDIA_PART;
     std::ofstream(fs::u8path(part)).close();
     return std::async(std::launch::async, [=]() {
         std::string said;
         std::error_code ec;
+        keep_frames(clip, n_frames);
         if (run_ffmpeg({ "ffmpeg", "-y", "-loglevel", "error", "-i", clip, "-vf", "scale='min(480,iw)':-2,split[a][b];[a]palettegen[p];[b][p]paletteuse", "-loop", "0", "-f", "gif", part }, said)) {
             fs::rename(fs::u8path(part), fs::u8path(gif), ec);
         } else {
@@ -336,7 +338,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         run.media = given.media;
         run.text  = given.text;
         run.o.ref_room = 1;
-        std::future<void> preview_made; // of the last clip
+        std::future<void> beside; // what is still written for the last clip
         bool started = false;
         try {
             started = run.start();
@@ -414,8 +416,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                             const std::string name = media_new_name("mask-", ".png");
                             if (write_png(params.media_path + name, gp.width, gp.height, grey.data())) { mask = "\n\nmask: " + media_answer(job->url, name); }
                         }
-                        if (gp.n_frames > 1) { preview_made = write_preview(params.media_path + file); preview = true; } // waits here for the one of the last clip
-                        if (gp.n_frames > 1) { keep_frames(params.media_path + file, gp.n_frames); }
+                        if (gp.n_frames > 1) { beside = write_beside(params.media_path + file, gp.n_frames); preview = true; } // waits here for those of the last clip
                     }
                 }
             } catch (const std::exception & e) {
