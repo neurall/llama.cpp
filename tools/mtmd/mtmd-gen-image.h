@@ -475,8 +475,8 @@ struct mtmd_graph_relay_vsr : mtmd_gen_image_graph {
     int w, h;     // cells of the attention: 32 x 32 pixels of the large picture in the network, 16 x 16 in the decoder
     int scale_in; // decoder: pixels of the small picture along a cell, 8 or 4
 
-    mtmd_graph_relay_vsr(const mtmd_model & model, const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history, int w, int h, int scale_in) :
-        mtmd_gen_image_graph(weights), model(model), history(history), w(w), h(h), scale_in(scale_in) {}
+    mtmd_graph_relay_vsr(const mtmd_model & model, const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history, upscale_windows * windows, int w, int h, int scale_in) :
+        mtmd_gen_image_graph(weights), model(model), history(history), w(w), h(h), scale_in(scale_in), windows(windows) {}
 
     // "inp_latent" [values, cells], "inp_small" [2 w, 2 h, values], "inp_time" to "out" [values, cells]. keeps: a clip, later frames read this one
     ggml_cgraph * build_network(int i_frame, bool keeps);
@@ -484,7 +484,7 @@ struct mtmd_graph_relay_vsr : mtmd_gen_image_graph {
     ggml_cgraph * build_decoder(int slot, int slot_start, int slot_end, bool follows);
 
     // both: "inp_q_pos_*", "inp_k_pos_*", and from the tiles "inp_cells", "inp_order", "inp_reads" and, unless every cell reads all, "inp_mask"
-    std::vector<upscale_tile> tiles;
+    upscale_windows * windows;
     static std::vector<int32_t> places(int w, int h, const std::vector<int> & times, int axis);
     static std::vector<int> times_of(int i_frame); // of the planes that the network reads
     static std::vector<upscale_plane> planes_of_network(int n) { return std::vector<upscale_plane>(n, { 22, 40, true }); }
@@ -495,6 +495,7 @@ struct mtmd_graph_relay_vsr : mtmd_gen_image_graph {
     }
 
 private:
+    const std::vector<upscale_tile> * tiles = nullptr;
     ggml_tensor * q_pos[3], * k_pos[3], * inp_cells, * inp_order, * inp_reads, * inp_mask;
     void set_inputs(const std::vector<upscale_plane> & planes);
     ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
@@ -850,6 +851,7 @@ private:
     std::vector<int> n_text; // rows of each
     std::vector<mtmd_gen_image_prefix> prefixes;
     mtmd_gen_image_history history;
+    upscale_windows windows; // of the request that runs
     std::unique_ptr<kept_tensors> kept_parts; // the history of the decoder on several cards
     std::unique_ptr<mtmd_gen_image_graph> graph; // the one that runs
     const mtmd_gen_image_graph::middle * mid = nullptr; // of the graph that is built

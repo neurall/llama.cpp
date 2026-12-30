@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <map>
+#include <tuple>
 #include <vector>
 
 // The upscaler's attention: a cell of the picture reads only the cells of a window around it, in the planes of several frames. The cells are computed
@@ -67,3 +69,15 @@ inline std::vector<upscale_tile> upscale_tiles(int w, int h, const std::vector<u
     }
     return res;
 }
+
+// the tiles of all frames of a request: they are alike, and making them takes longer than some graphs
+struct upscale_windows {
+    std::map<std::tuple<int, int, std::vector<int>>, std::vector<upscale_tile>> made;
+    const std::vector<upscale_tile> & of(int w, int h, const std::vector<upscale_plane> & planes) {
+        std::vector<int> key;
+        for (const auto & p : planes) { key.insert(key.end(), { p.rows, p.cols, p.shifts }); }
+        const auto [it, is_new] = made.try_emplace({ w, h, key });
+        if (is_new) { it->second = upscale_tiles(w, h, planes); }
+        return it->second;
+    }
+};

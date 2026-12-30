@@ -29,18 +29,18 @@ ggml_tensor * mtmd_graph_relay_vsr::kept(const std::string & name, int64_t n_val
 
 void mtmd_graph_relay_vsr::set_inputs(const std::vector<upscale_plane> & planes) {
     const int n = w * h;
-    tiles = upscale_tiles(w, h, planes);
+    tiles = &windows->of(w, h, planes);
     for (int i = 0; i < 3; i++) {
         q_pos[i] = input(GGML_TYPE_I32, ("inp_q_pos_" + std::to_string(i)).c_str(), n);
         k_pos[i] = input(GGML_TYPE_I32, ("inp_k_pos_" + std::to_string(i)).c_str(), n * planes.size());
     }
     int64_t n_reads = 0, n_mask = 0;
-    for (const auto & t : tiles) {
+    for (const auto & t : *tiles) {
         n_reads += t.reads.size();
         n_mask  += t.all ? 0 : t.mask.size();
     }
     inp_cells = input(GGML_TYPE_I32, "inp_cells", n);
-    inp_order = tiles.size() > 1 ? input(GGML_TYPE_I32, "inp_order", n) : nullptr;
+    inp_order = tiles->size() > 1 ? input(GGML_TYPE_I32, "inp_order", n) : nullptr;
     inp_reads = input(GGML_TYPE_I32, "inp_reads", n_reads);
     inp_mask  = n_mask > 0 ? ggml_cast(ctx0, input(GGML_TYPE_F32, "inp_mask", n_mask), GGML_TYPE_F16) : nullptr;
 }
@@ -54,7 +54,7 @@ ggml_tensor * mtmd_graph_relay_vsr::attend(ggml_tensor * q, ggml_tensor * k, ggm
     k = ggml_reshape_2d(ctx0, k, d_head * k->ne[1], k->ne[2]);
     ggml_tensor * res = nullptr;
     int64_t at_cell = 0, at_read = 0, at_mask = 0;
-    for (const auto & t : tiles) {
+    for (const auto & t : *tiles) {
         const int64_t n_q = t.cells.size(), n_k = t.reads.size();
         ggml_tensor * cells = ggml_view_1d(ctx0, inp_cells, n_q, at_cell * sizeof(int32_t));
         ggml_tensor * reads = ggml_view_1d(ctx0, inp_reads, n_k, at_read * sizeof(int32_t));
@@ -72,7 +72,7 @@ ggml_tensor * mtmd_graph_relay_vsr::attend(ggml_tensor * q, ggml_tensor * k, ggm
         at_read += n_k;
         at_mask += t.all ? 0 : t.mask.size();
     }
-    return tiles.size() == 1 ? res : ggml_get_rows(ctx0, res, inp_order);
+    return tiles->size() == 1 ? res : ggml_get_rows(ctx0, res, inp_order);
 }
 
 std::vector<int32_t> mtmd_graph_relay_vsr::places(int w, int h, const std::vector<int> & times, int axis) {
