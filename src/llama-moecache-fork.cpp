@@ -15405,7 +15405,7 @@ std::map<ggml_backend_dev_t, size_t> g_dense_graph_b_fork;
 size_t g_dense_pass_fork  = 0;
 std::map<ggml_backend_dev_t, size_t> g_dense_draft_b_fork;
 
-// a dense model's largest pass on the card: its graph and the KV it writes (llama_dsplit_mirror_place_fork)
+// the largest pass on the card: its graph and the KV it writes (llama_dsplit_mirror_place_fork)
 size_t llama_moe_cache_dense_pass_fork(ggml_backend_dev_t dev) {
     const auto g = g_dense_graph_b_fork.find(dev);
     size_t row = 0;

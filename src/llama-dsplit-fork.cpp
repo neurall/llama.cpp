@@ -515,14 +515,12 @@ void llama_dsplit_mirror_place_fork(const llama_model & model, const std::vector
         // a dense model has no experts to leave room for: one pass with its KV behind the copies is enough (Qwen3.8 27B, 7 GiB of copies in a 12 GiB pool: never split)
         size_t llama_moe_cache_dense_pass_fork(ggml_backend_dev_t dev);   // llama-moecache-fork.cpp
         const size_t room_b = pb ? std::min(pb->capacity, llama_moe_cache_split_room_fork(kv.first)) : 0;
-        // beside experts by the half alone unless asked (--moe split-copies=1): GLM 5.4 on two 24 GB cards read no faster with the split, and the warm-up's passes doubled its start (70 to 150 s)
-        const char * by_pass = llama_moe_get_opt("split-copies");
-        const size_t pass_b = model.hparams.n_expert == 0 || (by_pass && atoi(by_pass) != 0) ? llama_moe_cache_dense_pass_fork(kv.first) : 0;
+        const size_t pass_b = llama_moe_cache_dense_pass_fork(kv.first);
         if (pb != nullptr) {
             LLAMA_LOG_WARN("%s: dense split: %s: copies %.1f MiB, room %.1f MiB, the largest pass with its KV %.1f MiB\n", __func__, ggml_backend_dev_name(kv.first),
                     c.bytes / 1048576.0, room_b / 1048576.0, pass_b / 1048576.0);
         }
-        if (pb != nullptr && split_copies_fit_fork(c.bytes, room_b, model.hparams.n_expert == 0, pass_b)) {
+        if (pb != nullptr && split_copies_fit_fork(c.bytes, room_b, model.hparams.n_expert == 0, pass_b, pools.size())) {
             // behind the draft's area: its weights are there already (llama_dsplit_mirror_shift_fork moves the copies when the area changes)
             uint8_t * base = (uint8_t *) ggml_backend_buffer_get_base(pb->buf) + llama_moe_cache_draft_area_fork(kv.first, 0, nullptr);
             for (size_t i = 0; i < c.pairs.size(); ++i) {

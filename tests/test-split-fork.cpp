@@ -682,11 +682,13 @@ static void test_arch_caps() {
     const size_t rot = model.find("\n    load_tensors_hadamard();"), cop = model.find("\n    llama_dsplit_mirror_build_fork(*this);");
     report("the rotations are loaded before the copies take them over (Bonsai 27B split: perplexity 99196 for 1.577)", rot != std::string::npos && cop != std::string::npos && rot < cop);
     const size_t G = (size_t) 1 << 30;
-    report("copies of 7 in a pool of 12 GiB: beside experts no, a dense model with a pass of 2 yes, with one of 6 no",
-           !split_copies_fit_fork(7*G, 12*G, false, 0) && split_copies_fit_fork(7*G, 12*G, true, 2*G) && !split_copies_fit_fork(7*G, 12*G, true, 6*G) && split_copies_fit_fork(6*G, 12*G, false, 9*G));
-    report("copies over half of the pool beside experts (GLM 5.4, 7722 of 14000 MiB): yes when the measured pass fits behind them, no when it does not or is not measured",
-           split_copies_fit_fork(7722, 14000, false, 4700) && !split_copies_fit_fork(7722, 14000, false, 6500) && !split_copies_fit_fork(7722, 14000, false, 0) &&
-           !split_copies_fit_fork(15000, 14000, false, 1));
+    report("a dense model's copies of 7 in a pool of 12 GiB: with a pass of 2 yes, with one of 6 no", split_copies_fit_fork(7*G, 12*G, true, 2*G, 2) && !split_copies_fit_fork(7*G, 12*G, true, 6*G, 2));
+    report("copies beside experts, no fixed share of the pool: GLM 5.4 on two 24 GB cards may split (7722 MiB, room 12660, pass 4382), Ergo's copies do not fit (10466, room 7090)",
+           split_copies_fit_fork(7722, 12660, false, 4382, 2) && split_copies_fit_fork(6910, 12461, false, 4634, 2) && !split_copies_fit_fork(10466, 7090, false, 4000, 2));
+    report("copies beside experts that leave less than an nth of the largest pass on n cards cannot win", split_copies_fit_fork(7, 12, false, 10, 2) && !split_copies_fit_fork(8, 12, false, 10, 2) && split_copies_fit_fork(8, 12, false, 10, 3));
+    bool old_ok = true;   // what half of the pool allowed is allowed still, whatever the pass: longer than the card holds (a small card), or not measured (0)
+    for (size_t cap = 2; cap <= 40; ++cap) { for (size_t b = 1; b <= cap / 2; ++b) { for (size_t pass = 0; pass <= 3 * cap; ++pass) { old_ok = old_ok && split_copies_fit_fork(b, cap, false, pass, 2); } } }
+    report("copies up to half of the pool fit as before, with a pass longer than the pool or not measured too", old_ok && !split_copies_fit_fork(7, 12, false, 0, 2) && !split_copies_fit_fork(7, 12, false, 30, 2));
     report("a rotated weight's copy gets its rotation (Bonsai 27B: wrong answers without)", dsp.find("model.hdmd.rot[pr.second] = t;") != std::string::npos);
     report("a model without the code is told so at load", dsp.find("the two-card split is not implemented for") != std::string::npos);
 }
