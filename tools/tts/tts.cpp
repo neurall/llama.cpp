@@ -81,6 +81,8 @@ int llama_speech(int argc, char ** argv); // tools/cli/cli.cpp
 int llama_speech(int argc, char ** argv) {
     common_params params;
 
+    params.verbosity = LOG_LEVEL_ERROR; // the log comes with -v
+    common_log_set_verbosity_thold(params.verbosity);
     common_init();
 
     mtmd_helper_gen_audio_inp inp = mtmd_helper_gen_audio_inp_default();
@@ -160,7 +162,7 @@ int llama_speech(int argc, char ** argv) {
         }
         if (params.tts_voice.empty()) {
             params.tts_voice = mtmd_gen_audio_voice_name(mctx.get(), 0);
-            LOG_WRN("no --tts-voice given, speaking with \"%s\"\n", params.tts_voice.c_str());
+            LOG("no --tts-voice given, speaking with \"%s\"\n", params.tts_voice.c_str());
         }
         speaker_bitmap.reset(mtmd_gen_audio_get_voice(mctx.get(), params.tts_voice.c_str()));
         if (!speaker_bitmap) {
@@ -230,7 +232,7 @@ int llama_speech(int argc, char ** argv) {
         auto given = [&](uint64_t flag) { return (params.sampling.user_sampling_config & flag) != 0; };
         auto check = [&](const char * name, bool is_given, bool is_read) {
             if (is_given && !is_read) {
-                LOG_WRN("%s has no effect: the model does not read it, or its default is the same\n", name);
+                LOG("%s has no effect: the model does not read it, or its default is the same\n", name);
             }
         };
         check("--tts-lang",         !params.tts_lang.empty(), lang_in_prompt || (settings & MTMD_HELPER_GEN_AUDIO_SETTING_LANG));
@@ -316,7 +318,7 @@ int llama_speech(int argc, char ** argv) {
     }
     fwrite(data, 1, data_len, f);
     fclose(f);
-    LOG_INF("wrote %s\n", params.out_file.c_str());
+    LOG("wrote %s\n", params.out_file.c_str());
 
     llama_backend_free();
     return 0;

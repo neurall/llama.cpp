@@ -2,7 +2,9 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <ctime>
+#include <functional>
 #include <stdexcept>
 
 // Pictures and clips of llama-cli (-m with the files of a picture or video model, -p, -o), and llama-mtmd-gen-image, which tests the parts by hand
@@ -33,6 +35,15 @@ static int parse_int(const std::string & value, int lo, int hi) {
     return (int) res;
 }
 
+// the level of the log in this process and in the text model's arguments
+static void set_log_level(const char * level) {
+#ifdef _WIN32
+    _putenv_s("LLAMA_ARG_LOG_VERBOSITY", level);
+#else
+    setenv("LLAMA_ARG_LOG_VERBOSITY", level, 1);
+#endif
+}
+
 struct option {
     const char * short_name;
     const char * name;
@@ -60,6 +71,7 @@ static std::string known_name(const std::string & value, const char * (*name)(in
 
 static const std::vector<option> & all_options() {
     static const std::vector<option> res = {
+        { "-v", "--verbose",         nullptr,   "show the log",                                              [](options &, const std::string &)     { set_log_level("5"); } },
         { "",   "--cpu",             nullptr,   "run the picture model on the CPU",                          [](options & o, const std::string &)   { o.use_cpu = true; } },
         { "-p", "--prompt",          "TEXT",    "what the picture or clip shows",                            [](options & o, const std::string & v) { o.prompt = v; } },
         { "-o", "--output",          "FILE",    "picture (png) or clip (mp4) to write; default: picture-DATE-TIME.png or clip-DATE-TIME.mp4", [](options & o, const std::string & v) { o.out = v; } },
@@ -184,6 +196,13 @@ int llama_pictures(int argc, char ** argv) {
         std::printf("%s\n", e.what());
         return 1;
     }
+    if (!std::getenv("LLAMA_ARG_LOG_VERBOSITY")) {
+        set_log_level("1"); // errors
+    }
+    const int  level = std::atoi(std::getenv("LLAMA_ARG_LOG_VERBOSITY"));
+    const bool quiet = level < LOG_LEVEL_WARN;
+    common_log_set_verbosity_thold(level);
+    mtmd_helper_log_set(common_log_default_callback, nullptr);
     ggml_backend_load_all();
     gen_image_run run;
     run.o     = o;
@@ -242,7 +261,12 @@ int llama_pictures(int argc, char ** argv) {
         for (int i = 0; res == 0 && i < o.n_requests; i++) {
             // from here on a server does the same for each request
             const auto t_request = std::chrono::steady_clock::now();
-            res = run.make(args[3], out) ? 0 : 1;
+            const std::function<bool(int, int)> say_step = [](int step, int n_steps) {
+                std::printf("step %d of %d\n", step + 1, n_steps);
+                std::fflush(stdout);
+                return true;
+            };
+            res = run.make(args[3], out, quiet ? say_step : nullptr) ? 0 : 1; // the log has the steps with their times
             for (int k = 0; res == 0 && k < gp.n_batch; k++) {
                 size_t n_samples = 0;
                 int32_t sample_rate = 0;
@@ -256,6 +280,11 @@ int llama_pictures(int argc, char ** argv) {
                 first = out;
             } else if (o.seed != UINT32_MAX && out != first) {
                 std::printf("request %d gave another result than the first one\n", i + 1);
+            }
+        }
+        if (res == 0) {
+            for (int k = 0; k < gp.n_batch; k++) {
+                std::printf("%s\n", batch_path(args.back(), k, gp.n_batch).c_str());
             }
         }
         std::printf("start %.2f s, request%s s\n", start.count(), times.c_str());
