@@ -51,6 +51,13 @@ int main() {
         std::ofstream(d + "/known.ini") << "[a]\nurl = https://h/a.gguf\ntype = Txt\n[b]\ntype = Text\n[c]\nurl = https://h/c.gguf\ntype = Text\n";
         assert(models_known(d + "/known.ini").size() == 1 && models_known(d + "/none.ini").empty());
     }
+    {   // a model that is here under its short name, whatever else begins like it
+        models_known_use({ { "wan22", false, {}, { "https://h/wan-t.gguf" }, "Clips" }, { "wan22i", false, {}, { "https://h/wan-i.gguf" }, "Clips" }, { "35b", false, {}, { "https://h/qwen-35b-2bit.gguf" }, "Text" } });
+        const std::vector<listed_model> here = { { "Pictures and clips", "wan-i", "wan22i", "/m/wan-i.gguf" }, { "Text", "qwen-35b-ud", "q36", "/m/qwen-35b-ud.gguf" } };
+        assert(models_meant(here, "wan22i", false).size() == 1 && models_meant(here, "wan22", false).empty() && models_meant(here, "wan", false).size() == 1);
+        assert(models_meant(here, "35b", false).size() == 1); // another file of the same model does
+        models_known_use({});
+    }
     const auto k = models_ini_read(d);
     assert(k.size() == 2 && k[0].acronym == "muse" && !k[0].lora && k[0].files.size() == 2 && k[0].urls[1] == "https://h/1/v.safetensors" && k[1].lora && k[1].files[0] == d + "/p.safetensors");
     assert(models_place(d, k, "https://h/1/a.gguf", "a.gguf") == d + "/a.gguf" && models_place(d, k, "https://h/2/a.gguf", "a.gguf") == d + "/2-a.gguf" && models_place(d, k, "https://h/b.gguf", "b.gguf") == d + "/b.gguf");

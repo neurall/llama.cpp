@@ -580,6 +580,7 @@ server_models::server_models(
         SRV_WRN("using original argv[0] as fallback: %s\n", argv[0]);
     }
 
+    models_known_use(models_known((get_server_exec_path().parent_path() / "models.ini").u8string()));
     unfinished_downloads.load();
     load_models();
     debug_fake_timing = !common_get_env("LLAMA_SERVER_DEBUG_FAKE_TIMING").empty();
@@ -1523,9 +1524,14 @@ static std::vector<named_model> chat_remotes(const common_params & params) {
 // a shipped file beside the program
 static std::string beside_program(const char * name) { return (get_server_exec_path().parent_path() / name).u8string(); }
 
+static const std::vector<named_model> & chat_known_models() {
+    static const auto known = models_known(beside_program("models.ini"));
+    return known;
+}
+
 // a model that is loaded from the web when it is named: { its name, its addresses with commas between them }, by one or the other
 static std::pair<std::string, std::string> chat_known(const std::string & name, const std::string & url = "") {
-    for (const auto & e : models_known(beside_program("models.ini"))) {
+    for (const auto & e : chat_known_models()) {
         if (url.empty() ? e.acronym == name : std::find(e.urls.begin(), e.urls.end(), url) != e.urls.end()) { return { e.acronym, string_join(e.urls, ",") }; }
     }
     return {};
@@ -1534,7 +1540,7 @@ static std::pair<std::string, std::string> chat_known(const std::string & name, 
 static std::string chat_rules_here(const std::vector<listed_model> & there) {
     std::map<std::string, std::string> names;
     for (const auto & m : there) { if (m.missing.empty()) { std::string & all = names[m.clips ? "Clips" : m.type]; all += (all.empty() ? "" : ", ") + m.acronym; } }
-    for (const auto & e : models_known(beside_program("models.ini"))) { names.insert({ e.type, e.acronym }); } // nothing of its kind is here: it comes when it is asked for
+    for (const auto & e : chat_known_models()) { names.insert({ e.type, e.acronym }); } // nothing of its kind is here: it comes when it is asked for
     std::string res;
     for (const auto & [type, all] : names) {
         const std::string does = type == "Clips" ? "Make clips, from words alone or from the last picture, cannot answer a question" : type == "Pictures and clips" ? "Draw or change pictures, cannot answer a question" : type == "Text, reads pictures or sound" ? "See pictures and answer questions about them, answer text too" :
@@ -1556,7 +1562,7 @@ static std::string chat_taught_here(const common_params & params, const std::str
     const auto there = models_find(model_folders_looked(params.models_dir, chat_download_folder()));
     const auto is_text = [&](const std::string & word) {
         const auto meant = models_meant(there, word, false);
-        if (meant.empty()) { for (const auto & e : models_known(beside_program("models.ini"))) { if (e.acronym == word) { return e.type.rfind("Text", 0) == 0; } } }
+        if (meant.empty()) { for (const auto & e : chat_known_models()) { if (e.acronym == word) { return e.type.rfind("Text", 0) == 0; } } }
         return !meant.empty() ? meant[0].type.rfind("Text", 0) == 0 : !chat_is_url(word) && mtmd_models_make(word) == MTMD_MAKES_TEXT;
     };
     std::string name = !models_meant(there, "35b", false).empty() && is_text("35b") ? "35b" : "";

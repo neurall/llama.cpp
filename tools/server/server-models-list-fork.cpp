@@ -19,6 +19,10 @@ namespace fs = std::filesystem;
 
 static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or sound", "Speech", "Pictures and clips", "LoRA" };
 
+static std::vector<named_model> g_known; // set once, before the first chat
+
+void models_known_use(std::vector<named_model> known) { g_known = std::move(known); }
+
 static std::string lower(std::string s) {
     for (char & c : s) { c = (char) std::tolower((unsigned char) c); }
     return s;
@@ -291,6 +295,18 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
             }
         }
     }
+    const auto file_of = [](const std::string & path) { return path.substr(path.find_last_of("/\\") + 1); };
+    const auto pictures = [](const std::string & type) { return type == TYPES[3] || type == "Clips"; };
+    for (const auto & k : g_known) { // by its first file: the text encoder of a picture model may be here as a text model
+        if (std::any_of(res.begin(), res.end(), [&](const listed_model & m) { return m.acronym == k.acronym; })) { continue; }
+        for (auto & m : res) {
+            const std::string first = file_of(m.path.substr(0, m.path.find(',')));
+            if (m.acronym.empty() && m.missing.empty() && pictures(m.type) == pictures(k.type) && m.type != TYPES[4] && std::any_of(k.urls.begin(), k.urls.end(), [&](const std::string & u) { return file_of(u) == first; })) {
+                m.acronym = k.acronym;
+                break;
+            }
+        }
+    }
     models_name(res);
     return res;
 }
@@ -439,8 +455,10 @@ std::vector<listed_model> models_meant(const std::vector<listed_model> & models,
         joined.erase(std::remove(joined.begin(), joined.end(), '-'), joined.end());
         if ((m.type == TYPES[4]) == loras && joined == w) { return { m }; }
     }
+    const auto known = [](const std::string & name) { return std::any_of(g_known.begin(), g_known.end(), [&](const named_model & k) { return k.acronym == name; }); };
     for (const auto & m : models) {
         if ((m.type == TYPES[4]) != loras) { continue; }
+        if (!loras && known(w) && known(m.acronym) && m.acronym.rfind(w, 0) == 0) { continue; } // wan22 is not wan22i: it is loaded from the web
         if (m.acronym == w || lower(m.name) == w) { return { m }; }
         if (m.acronym.rfind(w, 0) == 0 || lower(m.name).rfind(w, 0) == 0) { begins.push_back(m); }
         else if (w.size() > 2 && holds(lower(m.name), w.c_str()))         { inside.push_back(m); }

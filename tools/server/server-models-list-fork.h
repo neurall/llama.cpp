@@ -51,7 +51,8 @@ struct named_model {
     std::string oai, token, model;        // or a model of another server that speaks as OpenAI's: its address up to /v1, what it lets in, its name there
 };
 std::vector<named_model> models_ini_read(const std::string & folder);
-std::vector<named_model> models_known(const std::string & file); // models.ini: names with addresses, for models that are not here
+std::vector<named_model> models_known(const std::string & file); // models.ini beside the program: names with addresses
+void models_known_use(std::vector<named_model> known);           // from now on a model that is here has the name it has in that list
 void models_ini_add(const std::string & folder, const named_model & entry);
 bool models_ini_drop(const std::string & folder, const std::string & acronym); // the entry of a remote model, false: there is none
 
