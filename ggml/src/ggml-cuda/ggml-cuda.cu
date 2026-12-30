@@ -8917,6 +8917,7 @@ static bool ggml_backend_cuda_event_query_fork(ggml_backend_event_t event) {
 // then its streams. The thread that queues may stand inside a copy and hold the blocks' lock: read without it. The streams last: a query may wait for a driver lock that thread holds
 static void ggml_backend_cuda_standing_fork(ggml_backend_t backend) {
     ggml_backend_cuda_context * ctx = (ggml_backend_cuda_context *) backend->context;
+    ggml_cuda_set_device(ctx->device);
     const auto open = [](cudaEvent_t e) { return e != nullptr && cudaEventQuery(e) == cudaErrorNotReady; };
     for (int d = 0; d < GGML_CUDA_MAX_DEVICES; d++) {
         const ggml_cuda_xstage_ring & R = g_xstage[ctx->device][d];
