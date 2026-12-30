@@ -72,13 +72,9 @@ answer,Qwen3.8 27B,"TR, 1 card(s)",13k-16k/1k,o/s,44.3,89.7,2.02,b19745,b13515
 answer,Qwen3.8 27B,"TR, 2 card(s)",13k-16k/1k,o/s,60.9,81.5,1.34,b19745,b13515
 answer,Muse Glimmer 30B,"TR, 1 card(s)",13k-16k/1k,o/s,46.2,54.7,1.18,b19751,b13515
 answer,Muse Glimmer 30B,"TR, 2 card(s)",13k-16k/1k,o/s,65.9,67.0,1.02,b19748,b13515
-picture,FLUX.2 klein 4B,one GPU,"1024x1024, 4",s,4.9,2.4,2.04,b20361,stable-diffusion.cpp 1352
-picture,FLUX.2 klein 4B,two GPUs,"1024x1024, 4",s,4.9,1.7,2.88,b20361,stable-diffusion.cpp 1352
-picture,Stable Diffusion 1.5,one GPU,"512x512, 20",s,3.3,1.7,1.94,b20366,stable-diffusion.cpp 1352
-picture,Stable Diffusion 2.1,one GPU,"768x768, 20",s,5.1,3.1,1.65,b20366,stable-diffusion.cpp 1352
-picture,FLUX.3 klein,one GPU,"1024x1024, 16",s,13.0,8.4,1.55,b20374,stable-diffusion.cpp 1352
-picture,Stable Diffusion XL,one GPU,"1024x1024, 20",s,10.8,7.2,1.5,b20366,stable-diffusion.cpp 1352
-picture,"Wan 2.2 14B, picture to clip",one GPU,"832x480, 33 frames, 4",s,49.0,34.7,1.41,b20361,stable-diffusion.cpp 1352
-picture,"Wan 2.2 14B, picture to clip",two GPUs,"832x480, 33 frames, 4",s,49.0,18.6,2.63,b20361,stable-diffusion.cpp 1352
-picture,Krea 2 Turbo,one GPU,"1024x1024, 8",s,15.4,11.3,1.36,b20361,stable-diffusion.cpp 1352
-picture,Krea 2 Turbo,two GPUs,"1024x1024, 8",s,15.4,5.9,2.61,b20361,stable-diffusion.cpp 1352
+picture,Stable Diffusion 1.5,one GPU,"512x512, 20",s,2.0,1.74,1.15,b20502,stable-diffusion.cpp 1352
+picture,Stable Diffusion 1.5,two GPUs,"512x512, 20",s,2.0,1.03,1.94,b20502,stable-diffusion.cpp 1352
+picture,Stable Diffusion 2.1,one GPU,"768x768, 20",s,3.82,3.08,1.24,b20502,stable-diffusion.cpp 1352
+picture,Stable Diffusion 2.1,two GPUs,"768x768, 20",s,3.82,1.93,1.98,b20502,stable-diffusion.cpp 1352
+picture,Stable Diffusion XL,one GPU,"1024x1024, 20",s,8.8,7.38,1.19,b20502,stable-diffusion.cpp 1352
+picture,Stable Diffusion XL,two GPUs,"1024x1024, 20",s,8.8,4.42,1.99,b20502,stable-diffusion.cpp 1352

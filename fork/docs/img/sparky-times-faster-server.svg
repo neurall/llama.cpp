@@ -12,7 +12,7 @@
 <text x="482" y="133" font-size="16" fill="#38bdf8" font-weight="700">Writing answers</text>
 <text x="482" y="153" font-size="12.5" fill="#94a3b8">tokens per second (o/s)</text>
 <text x="772" y="133" font-size="19" fill="#f1f5f9" font-weight="700">Pictures and clips</text>
-<text x="772" y="153" font-size="13" fill="#e2e8f0">times faster than stable-diffusion.cpp (seconds a request)</text>
+<text x="772" y="153" font-size="13" fill="#e2e8f0">times faster than stable-diffusion.cpp, both as loaded servers</text>
 <rect x="998" y="121" width="14" height="13" rx="3" fill="url(#c)"/>
 <text x="1018" y="132" font-size="12.5" fill="#e2e8f0">1 GPU</text>
 <rect x="1072" y="121" width="14" height="13" rx="3" fill="#0f766e"/>
@@ -146,43 +146,32 @@
 <rect x="482" y="790" width="7.9" height="15" rx="4" fill="url(#a)"/>
 <text x="495.9" y="802" font-size="14" fill="#f8fafc" font-weight="700">1.2x</text>
 <text x="482" y="816" font-size="10.5" fill="#94a3b8">46.2 → 54.7 o/s</text>
-<text x="772" y="190" font-size="13.5" fill="#e2e8f0">FLUX.2 klein 4B</text>
+<text x="772" y="190" font-size="13.5" fill="#e2e8f0">Stable Diffusion XL</text>
 <rect x="772" y="199" width="320.0" height="20" rx="4" fill="#0f766e"/>
-<rect x="772" y="199" width="226.7" height="20" rx="4" fill="url(#c)"/>
-<text x="990.7" y="214" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">2.0x</text>
-<text x="1098" y="214" font-size="14" fill="#f8fafc" font-weight="700">2.9x</text>
-<text x="772" y="233" font-size="11" fill="#94a3b8">4.9 s → 2.4 s with 1 GPU, 1.7 s with 2 GPUs</text>
-<text x="772" y="261" font-size="13.5" fill="#e2e8f0">Wan 2.2 14B, picture to clip</text>
-<rect x="772" y="270" width="292.2" height="20" rx="4" fill="#0f766e"/>
-<rect x="772" y="270" width="156.7" height="20" rx="4" fill="url(#c)"/>
-<text x="920.7" y="285" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.4x</text>
-<text x="1070.2" y="285" font-size="14" fill="#f8fafc" font-weight="700">2.6x</text>
-<text x="772" y="304" font-size="11" fill="#94a3b8">49 s → 34.7 s with 1 GPU, 18.6 s with 2 GPUs</text>
-<text x="772" y="332" font-size="13.5" fill="#e2e8f0">Krea 2 Turbo</text>
-<rect x="772" y="341" width="290.0" height="20" rx="4" fill="#0f766e"/>
-<rect x="772" y="341" width="151.1" height="20" rx="4" fill="url(#c)"/>
-<text x="915.1" y="356" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.4x</text>
-<text x="1068" y="356" font-size="14" fill="#f8fafc" font-weight="700">2.6x</text>
-<text x="772" y="375" font-size="11" fill="#94a3b8">15.4 s → 11.3 s with 1 GPU, 5.9 s with 2 GPUs</text>
-<text x="772" y="403" font-size="13.5" fill="#e2e8f0">Stable Diffusion 1.5</text>
-<rect x="772" y="412" width="215.6" height="20" rx="4" fill="url(#c)"/>
-<text x="979.6" y="427" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.9x</text>
-<text x="772" y="446" font-size="11" fill="#94a3b8">3.3 s → 1.7 s with 1 GPU</text>
-<text x="772" y="474" font-size="13.5" fill="#e2e8f0">Stable Diffusion 2.1</text>
-<rect x="772" y="483" width="183.3" height="20" rx="4" fill="url(#c)"/>
-<text x="947.3" y="498" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.6x</text>
-<text x="772" y="517" font-size="11" fill="#94a3b8">5.1 s → 3.1 s with 1 GPU</text>
-<text x="772" y="545" font-size="13.5" fill="#e2e8f0">FLUX.3 klein</text>
-<rect x="772" y="554" width="172.2" height="20" rx="4" fill="url(#c)"/>
-<text x="936.2" y="569" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.5x</text>
-<text x="772" y="588" font-size="11" fill="#94a3b8">13 s → 8.4 s with 1 GPU</text>
-<text x="772" y="616" font-size="13.5" fill="#e2e8f0">Stable Diffusion XL</text>
-<rect x="772" y="625" width="166.7" height="20" rx="4" fill="url(#c)"/>
-<text x="930.7" y="640" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.5x</text>
-<text x="772" y="659" font-size="11" fill="#94a3b8">10.8 s → 7.2 s with 1 GPU</text>
-<text x="772" y="695" font-size="13.5" fill="#f1f5f9" font-weight="700">Also supported, speed not measured yet</text>
-<text x="772" y="719" font-size="13.5" fill="#e2e8f0">LTX 2.3: clips, no sound yet, work in progress</text>
-<text x="772" y="743" font-size="13.5" fill="#e2e8f0">LTX 2.5: clips, no sound yet, work in progress</text>
+<rect x="772" y="199" width="191.4" height="20" rx="4" fill="url(#c)"/>
+<text x="955.4" y="214" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.2x</text>
+<text x="1098" y="214" font-size="14" fill="#f8fafc" font-weight="700">2.0x</text>
+<text x="772" y="233" font-size="11" fill="#94a3b8">8.8 s → 7.38 s with 1 GPU, 4.42 s with 2 GPUs</text>
+<text x="772" y="261" font-size="13.5" fill="#e2e8f0">Stable Diffusion 2.1</text>
+<rect x="772" y="270" width="318.4" height="20" rx="4" fill="#0f766e"/>
+<rect x="772" y="270" width="199.4" height="20" rx="4" fill="url(#c)"/>
+<text x="963.4" y="285" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.2x</text>
+<text x="1096.4" y="285" font-size="14" fill="#f8fafc" font-weight="700">2.0x</text>
+<text x="772" y="304" font-size="11" fill="#94a3b8">3.82 s → 3.08 s with 1 GPU, 1.93 s with 2 GPUs</text>
+<text x="772" y="332" font-size="13.5" fill="#e2e8f0">Stable Diffusion 1.5</text>
+<rect x="772" y="341" width="312.0" height="20" rx="4" fill="#0f766e"/>
+<rect x="772" y="341" width="184.9" height="20" rx="4" fill="url(#c)"/>
+<text x="948.9" y="356" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.1x</text>
+<text x="1090" y="356" font-size="14" fill="#f8fafc" font-weight="700">1.9x</text>
+<text x="772" y="375" font-size="11" fill="#94a3b8">2 s → 1.74 s with 1 GPU, 1.03 s with 2 GPUs</text>
+<text x="772" y="411" font-size="13.5" fill="#f1f5f9" font-weight="700">Also supported, speed being measured again</text>
+<text x="772" y="435" font-size="13.5" fill="#e2e8f0">FLUX.2 klein 4B</text>
+<text x="772" y="459" font-size="13.5" fill="#e2e8f0">FLUX.3 klein</text>
+<text x="772" y="483" font-size="13.5" fill="#e2e8f0">Krea 2 Turbo</text>
+<text x="772" y="507" font-size="13.5" fill="#e2e8f0">LTX 2.3</text>
+<text x="772" y="531" font-size="13.5" fill="#e2e8f0">LTX 2.5</text>
+<text x="772" y="555" font-size="13.5" fill="#e2e8f0">Wan 2.2 14B, text to clip</text>
+<text x="772" y="579" font-size="13.5" fill="#e2e8f0">Wan 2.2 14B, picture to clip</text>
 <text x="36" y="878" font-size="14" fill="#f1f5f9" font-weight="700">Uses one or several GPUs, NVIDIA or AMD, on Linux and Windows. Planned: NVIDIA and AMD cards mixed in one computer.</text>
 <text x="36" y="901" font-size="12.5" fill="#94a3b8">Each column has its own scale. Rows with 2 GPUs: stable-diffusion.cpp ran on one. Tests, builds, answers: fork/docs/perf-history.md; all rows: fork/bench/readme-gains.csv.</text>
 </svg>

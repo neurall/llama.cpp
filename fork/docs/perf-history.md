@@ -441,7 +441,19 @@ Models without experts, with their draft model and copying. Two RTX 3090 (350 W 
 
 Muse Glimmer 30B on an RTX 4060 laptop (8 GB), a prompt of about 13,000 tokens: 269 → **447 i/s (1.65x)** against stock.
 
+### Pictures and clips, server against server
+
+Server against server, the model loaded in both before the first request: seconds from sending the request to the finished picture or clip, the third request of three with different prompts. Same model files, size, steps and seed, on RTX 3090 cards. Each two-GPU gain compares with stable-diffusion.cpp on one GPU.
+
+| model | size, steps | stable-diffusion.cpp server, one GPU | Sparky server, one GPU | Sparky server, two GPUs | Sparky build | stable-diffusion.cpp build |
+|---|---|---|---|---|---|---|
+| Stable Diffusion XL | 1024x1024, 20 | 8.80 s | **7.38 s** (**1.2x**) | **4.42 s** (**2.0x**) | b20502 | 1352 |
+| Stable Diffusion 2.1 | 768x768, 20 | 3.82 s | **3.08 s** (**1.2x**) | **1.93 s** (**2.0x**) | b20502 | 1352 |
+| Stable Diffusion 1.5 | 512x512, 20 | 2.00 s | **1.74 s** (**1.1x**) | **1.03 s** (**1.9x**) | b20502 | 1352 |
+
 ### Pictures and clips: gains against stable-diffusion.cpp
+
+These are single commands: stable-diffusion.cpp's times below include loading its weights, which it does inside each request, ours do not. For a server that keeps the model loaded, see the table above.
 
 Same model files, steps and seed. One RTX 3090 at 280 W against stable-diffusion.cpp **build 1352**, and ours on two. Seconds from the prompt to the finished picture or clip, without the program's start.
 
