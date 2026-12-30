@@ -211,6 +211,21 @@ What each part gained when it was new is in [perf-history.md](perf-history.md#wh
 
 Work of others that this builds on: the first expert cache of [@csantiago78](https://github.com/csantiago78) ([#27861](https://github.com/ggml-org/llama.cpp/pull/27861)).
 
+Model support that was merged here from pull requests of llama.cpp:
+
+| pull request | model |
+|---|---|
+| [#27773](https://github.com/ggml-org/llama.cpp/pull/27773) | GLM-5.3-Flash |
+| [#27917](https://github.com/ggml-org/llama.cpp/pull/27917) | GLM-5.3-Flash: its draft head (MTP) |
+| [#28243](https://github.com/ggml-org/llama.cpp/pull/28243) | Qwen3.8-Flash-Next: its draft head (MTP) |
+| [#32517](https://github.com/ggml-org/llama.cpp/pull/32517) | Hy 4 Flash |
+| [#35929](https://github.com/ggml-org/llama.cpp/pull/35929) | Hy 4 Flash and Hy 4.1 Flash: their DFly2 draft |
+| [#31925](https://github.com/ggml-org/llama.cpp/pull/31925) | ERNIE 5.5 |
+| [#33875](https://github.com/ggml-org/llama.cpp/pull/33875) | ERNIE 5.5: its DSpark draft |
+| [#32218](https://github.com/ggml-org/llama.cpp/pull/32218) | Inkling 2: its DSpark draft |
+| [#29672](https://github.com/ggml-org/llama.cpp/pull/29672) | Ternary-Bonsai 2.5 27B: its weight type PTQ1_0 |
+| [#29676](https://github.com/ggml-org/llama.cpp/pull/29676) | Ternary-Bonsai 2.5 27B on NVIDIA cards |
+
 ## Known limits
 
 - **Speech and pictures:** Clips on the server need ffmpeg.
