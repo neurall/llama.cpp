@@ -146,15 +146,7 @@ curl http://127.0.0.1:9931/v1/chat/completions -H "Content-Type: application/jso
 - **Several users at once** share the memory, each with the model's full context length as long as it fits (`-np N`).
 - **Draft models** beside the model are found, measured, and unloaded when they do not pay.
 
-## Models that fit the card
-
-With a draft model and copying, on RTX 3090 cards: a code review of 12,700 to 15,800 tokens and an answer of 1,024. Stock is b13515, on two cards the faster of its two modes. Speeds in tokens per second, stock → Sparky.
-
-| model | cards | answering | whole request | perplexity (ppl), stock / Sparky | Sparky build | stock build |
-|---|---|---|---|---|---|---|
-| Qwen3.8 27B | 1 | 44.3 → 89.7 (**2.0x**) | 32.4 → 20.6 s (**1.57x**) | 1.6360 / 1.6360 | b19745 | b13515 |
-| Qwen3.8 27B | 2 | 60.9 → 81.5 (**1.3x**) | 24.6 → 18.1 s (**1.36x**) | 1.6360 / 1.6360 | b19745 | b13515 |
-| Muse Glimmer 30B | 1 | 46.2 → 54.7 (**1.2x**) | 30.7 → 27.7 s (**1.11x**) | 1.741 / 1.740 | b19751 | b13515 |
+## Dense models
 
 Muse Glimmer 30B on an RTX 4060 laptop with 8 GB reads a prompt of about 13,000 tokens at **447 tokens/s**, stock at 269 (**1.65x**).
 
