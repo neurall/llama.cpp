@@ -6,7 +6,7 @@
 
 [Download](https://github.com/neurall/llama.cpp/releases/latest) · [Start](#start) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
 
-![Best gains against stock llama.cpp and stable-diffusion.cpp](fork/docs/img/gains.svg)
+![Best gains against stock llama.cpp and stable-diffusion.cpp](fork/docs/img/sparky-gains.svg)
 
 ## Text models against stock llama.cpp
 
