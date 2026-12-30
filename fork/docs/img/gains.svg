@@ -1,9 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" role="img" aria-label="Best gains against stock" font-family="Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 808" role="img" aria-label="Best gains against stock" font-family="Segoe UI,Helvetica,Arial,sans-serif">
 <defs><linearGradient id="p"><stop offset="0" stop-color="#f59e0b"/><stop offset="1" stop-color="#f43f5e"/></linearGradient><linearGradient id="a"><stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/></linearGradient><linearGradient id="c"><stop offset="0" stop-color="#a3e635"/><stop offset="1" stop-color="#10b981"/></linearGradient></defs>
-<rect width="1200" height="620" rx="18" fill="#0f172a"/>
+<rect width="1200" height="808" rx="18" fill="#0f172a"/>
 <text x="36" y="54" font-size="30" font-weight="700" fill="#f8fafc">Sparky: how many times faster than stock</text>
-<text x="36" y="82" font-size="15" fill="#94a3b8">Same machine, same model file, same request. The best measured row of each model. 1x = stock.</text>
-<rect x="24" y="104" width="368" height="474" rx="12" fill="#1e293b"/>
+<text x="36" y="82" font-size="15" fill="#94a3b8">Same machine, same model file. The best measured row of each model. 1x = stock. Kimi prompts: from two SSDs, stock read a shorter prompt.</text>
+<rect x="24" y="104" width="368" height="662" rx="12" fill="#1e293b"/>
 <text x="40" y="133" font-size="19" font-weight="700" fill="#f1f5f9">Reading prompts</text>
 <text x="40" y="153" font-size="12.5" fill="#94a3b8">tokens per second, against llama.cpp</text>
 <text x="40" y="188" font-size="13" fill="#e2e8f0">Kimi K3.1 Pro</text>
@@ -38,7 +38,23 @@
 <text x="376" y="517" font-size="11.5" text-anchor="end" fill="#94a3b8">177 → 1,934 i/s</text>
 <rect x="40" y="523" width="52.7" height="15" rx="4" fill="url(#p)"/>
 <text x="99.7" y="535.5" font-size="14.5" font-weight="700" fill="#f8fafc">11x</text>
-<rect x="404" y="104" width="368" height="474" rx="12" fill="#1e293b"/>
+<text x="40" y="564" font-size="13" fill="#e2e8f0">Qwen3-Next 80B</text>
+<text x="376" y="564" font-size="11.5" text-anchor="end" fill="#94a3b8">617 → 5,208 i/s</text>
+<rect x="40" y="570" width="40.7" height="15" rx="4" fill="url(#p)"/>
+<text x="87.7" y="582.5" font-size="14.5" font-weight="700" fill="#f8fafc">8.4x</text>
+<text x="40" y="611" font-size="13" fill="#e2e8f0">NemoChonk Flash 422B</text>
+<text x="376" y="611" font-size="11.5" text-anchor="end" fill="#94a3b8">146 → 1,204 i/s</text>
+<rect x="40" y="617" width="39.7" height="15" rx="4" fill="url(#p)"/>
+<text x="86.7" y="629.5" font-size="14.5" font-weight="700" fill="#f8fafc">8.3x</text>
+<text x="40" y="658" font-size="13" fill="#e2e8f0">Hy 4.1 Flash</text>
+<text x="376" y="658" font-size="11.5" text-anchor="end" fill="#94a3b8">252 → 1,728 i/s</text>
+<rect x="40" y="664" width="33.0" height="15" rx="4" fill="url(#p)"/>
+<text x="80.0" y="676.5" font-size="14.5" font-weight="700" fill="#f8fafc">6.9x</text>
+<text x="40" y="705" font-size="13" fill="#e2e8f0">DeepSeek 4.1 Flash</text>
+<text x="376" y="705" font-size="11.5" text-anchor="end" fill="#94a3b8">81 → 427 i/s</text>
+<rect x="40" y="711" width="25.4" height="15" rx="4" fill="url(#p)"/>
+<text x="72.4" y="723.5" font-size="14.5" font-weight="700" fill="#f8fafc">5.3x</text>
+<rect x="404" y="104" width="368" height="662" rx="12" fill="#1e293b"/>
 <text x="420" y="133" font-size="19" font-weight="700" fill="#f1f5f9">Writing answers</text>
 <text x="420" y="153" font-size="12.5" fill="#94a3b8">tokens per second, against llama.cpp</text>
 <text x="420" y="188" font-size="13" fill="#e2e8f0">DeepSeek 4.1 Flash</text>
@@ -73,7 +89,23 @@
 <text x="756" y="517" font-size="11.5" text-anchor="end" fill="#94a3b8">6.69 → 13.65 o/s</text>
 <rect x="420" y="523" width="25.3" height="15" rx="4" fill="url(#a)"/>
 <text x="452.3" y="535.5" font-size="14.5" font-weight="700" fill="#f8fafc">2.0x</text>
-<rect x="784" y="104" width="368" height="474" rx="12" fill="#1e293b"/>
+<text x="420" y="564" font-size="13" fill="#e2e8f0">Qwen3.8 27B</text>
+<text x="756" y="564" font-size="11.5" text-anchor="end" fill="#94a3b8">44.3 → 89.7 o/s</text>
+<rect x="420" y="570" width="25.1" height="15" rx="4" fill="url(#a)"/>
+<text x="452.1" y="582.5" font-size="14.5" font-weight="700" fill="#f8fafc">2.0x</text>
+<text x="420" y="611" font-size="13" fill="#e2e8f0">Qwen3.8 Flash Next</text>
+<text x="756" y="611" font-size="11.5" text-anchor="end" fill="#94a3b8">29.14 → 52.31 o/s</text>
+<rect x="420" y="617" width="22.3" height="15" rx="4" fill="url(#a)"/>
+<text x="449.3" y="629.5" font-size="14.5" font-weight="700" fill="#f8fafc">1.8x</text>
+<text x="420" y="658" font-size="13" fill="#e2e8f0">ERNIE 5.5 Flash</text>
+<text x="756" y="658" font-size="11.5" text-anchor="end" fill="#94a3b8">18.05 → 32.22 o/s</text>
+<rect x="420" y="664" width="22.2" height="15" rx="4" fill="url(#a)"/>
+<text x="449.2" y="676.5" font-size="14.5" font-weight="700" fill="#f8fafc">1.8x</text>
+<text x="420" y="705" font-size="13" fill="#e2e8f0">Hy 4.1 Flash</text>
+<text x="756" y="705" font-size="11.5" text-anchor="end" fill="#94a3b8">33.53 → 59.6 o/s</text>
+<rect x="420" y="711" width="22.1" height="15" rx="4" fill="url(#a)"/>
+<text x="449.1" y="723.5" font-size="14.5" font-weight="700" fill="#f8fafc">1.8x</text>
+<rect x="784" y="104" width="368" height="662" rx="12" fill="#1e293b"/>
 <text x="800" y="133" font-size="19" font-weight="700" fill="#f1f5f9">Pictures and clips</text>
 <text x="800" y="153" font-size="12.5" fill="#94a3b8">seconds a request, against stable-diffusion.cpp</text>
 <text x="800" y="188" font-size="13" fill="#e2e8f0">FLUX.2 klein 4B, 2 GPUs</text>
@@ -104,5 +136,5 @@
 <text x="1136" y="470" font-size="11.5" text-anchor="end" fill="#94a3b8">10.8 → 7.2 s</text>
 <rect x="800" y="476" width="144.8" height="15" rx="4" fill="url(#c)"/>
 <text x="951.8" y="488.5" font-size="14.5" font-weight="700" fill="#f8fafc">1.5x</text>
-<text x="36" y="603" font-size="12.5" fill="#94a3b8">Each panel has its own scale. Rows with 2 GPUs: stable-diffusion.cpp ran on one. Tests, builds and answers of every row: tables below; all rows: fork/bench/readme-gains.csv.</text>
+<text x="36" y="791" font-size="12.5" fill="#94a3b8">Each panel has its own scale. Rows with 2 GPUs: stable-diffusion.cpp ran on one. Tests, builds and answers of every row: full tables in fork/docs/perf-history.md; all rows: fork/bench/readme-gains.csv.</text>
 </svg>
