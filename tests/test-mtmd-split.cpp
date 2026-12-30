@@ -23,7 +23,7 @@ LLAMA_API void llama_pool_who_fork(int kind, const char * who);
 LLAMA_API bool llama_layer_pool_lay_fork(const llama_layer_list_fork & ll, size_t front);
 LLAMA_API void llama_layer_pool_lift_fork(void);
 LLAMA_API void llama_layer_pool_close_fork(void);
-GGML_API size_t ggml_backend_pool_left_fork(ggml_backend_dev_t dev);
+extern "C" GGML_API size_t ggml_backend_pool_left_fork(ggml_backend_dev_t dev);
 LLAMA_API bool llama_media_hold_fork(ggml_backend_dev_t dev, size_t bytes, ggml_backend_buffer_t * buf, size_t * at, size_t was[2]);
 LLAMA_API void llama_media_drop_fork(ggml_backend_dev_t dev, const size_t was[2]);
 
