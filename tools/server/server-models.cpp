@@ -1804,7 +1804,11 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                         if (entry.acronym.empty()) { entry.acronym = own; }
                         one = models_place(wanted.folder, known, url, name);
                         const std::string first = one.substr(0, one.size() - name.size());
-                        for (const auto & part : common_download_get_all_parts(url)) {
+                        const auto parts = common_download_get_all_parts(url);
+                        std::error_code ec;
+                        const std::string same = parts.size() == 1 && !std::filesystem::exists(std::filesystem::u8path(one), ec) ? models_text_here(there, name) : "";
+                        if (!same.empty()) { one = same; }
+                        for (const auto & part : same.empty() ? parts : decltype(parts)()) {
                             const std::string path = first + chat_url_file(part).second;
                             if (!std::filesystem::exists(std::filesystem::u8path(path))) { wanted.files.push_back({ own, part, path }); }
                         }

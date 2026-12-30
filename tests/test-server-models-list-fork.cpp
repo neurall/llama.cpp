@@ -105,6 +105,10 @@ int main() {
         assert(music().missing == "its text encoder");
         write("text.gguf", "qwen3", 1024, "token_embd.weight");
         assert(music().missing.empty() && music().path.find("sound.gguf") != std::string::npos && music().path.find("text.gguf") != std::string::npos && music().path.find("language") == std::string::npos);
+        // another model that reads the same text model takes it from here, a network of that name is none
+        const auto there = models_find({ d + "/music" });
+        assert(models_text_here(there, "text.gguf") == d + "/music/text.gguf" && models_text_here(there, "a-language-model.gguf") == d + "/music/a-language-model.gguf");
+        assert(models_text_here(there, "net.gguf").empty() && models_text_here(there, "ext.gguf").empty());
         std::filesystem::remove_all(d + "/music");
     }
     const auto k = models_ini_read(d);

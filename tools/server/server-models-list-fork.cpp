@@ -202,6 +202,16 @@ unsigned long long models_file_size(const std::string & path) {
     return res;
 }
 
+std::string models_text_here(const std::vector<listed_model> & there, const std::string & file) {
+    for (const auto & m : there) {
+        for (const auto & path : string_split<std::string>(m.path, ',')) {
+            std::error_code ec;
+            if (path.substr(path.find_last_of("/\\") + 1) == file && fs::is_regular_file(fs::u8path(path), ec) && mtmd_file_kind_of(path) == MTMD_FILE_TEXT) { return path; }
+        }
+    }
+    return "";
+}
+
 std::vector<listed_model> models_find(const std::vector<std::string> & folders) {
     static const std::regex shard("(.*)-([0-9]{5})-of-[0-9]{5}");
     std::vector<found_file> files;
