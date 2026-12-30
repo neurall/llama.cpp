@@ -403,7 +403,8 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 run.place_images();
                 const auto gp = run.make_params();
                 std::vector<unsigned char> out;
-                file = gp.n_frames > 1 ? media_new_name("clip-", ".mp4") : media_new_name("picture-", ".png");
+                const bool music = mtmd_support_gen_music(run.ctx.get());
+                file = media_new_name(run.file_kind(gp.n_frames).first, run.file_kind(gp.n_frames).second);
                 std::chrono::steady_clock::time_point second;
                 int n_steps = 0;
                 const auto step = [&](int i, int n) {
@@ -425,7 +426,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                     const float * sound = mtmd_gen_image_sound(run.ctx.get(), 0, &n_samples, &rate);
                     const std::string made_so = job->prompt + "\nSteps: " + std::to_string(n_steps) + ", Seed: " + std::to_string(run.o.seed) + string_format(", Size: %dx%d", gp.width, gp.height) + ", Model: " + name;
                     if (!write_result(params.media_path + file, gp.width, gp.height, gp.n_frames, run.o.fps, out.data(), sound, n_samples, rate, made_so) || !std::filesystem::exists(std::filesystem::u8path(params.media_path + file))) {
-                        error = "failed to write " + params.media_path + file + (gp.n_frames > 1 ? " (a clip needs ffmpeg)" : "");
+                        error = "failed to write " + params.media_path + file + (gp.n_frames > 1 && !music ? " (a clip needs ffmpeg)" : "");
                     } else {
                         if (!run.mask.empty()) { // can be given again: --mask mask-X.png
                             std::vector<unsigned char> grey;
@@ -433,7 +434,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                             const std::string name = media_new_name("mask-", ".png");
                             if (write_png(params.media_path + name, gp.width, gp.height, grey.data())) { mask = "\n\nmask: " + media_answer(job->url, name); }
                         }
-                        if (gp.n_frames > 1) { beside = write_beside(params.media_path + file, gp.n_frames); preview = true; } // waits here for those of the last clip
+                        if (gp.n_frames > 1 && !music) { beside = write_beside(params.media_path + file, gp.n_frames); preview = true; } // waits here for those of the last clip
                     }
                 }
                 };

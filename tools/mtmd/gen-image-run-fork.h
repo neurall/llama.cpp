@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -93,9 +94,29 @@ inline bool write_png(const std::string & path, int w, int h, const unsigned cha
     return f.good();
 }
 
+// pairs of a left and a right value, 16 bits each. A sound that is too loud becomes quieter as a whole, none of its waves is cut
+inline bool write_wav(const std::string & path, const float * sound, size_t n_samples, int rate) {
+    float most = 1.0f;
+    for (size_t i = 0; i < 2 * n_samples; i++) { most = std::max(most, std::fabs(sound[i])); }
+    std::string data;
+    auto put = [&](uint32_t v, int n_bytes) { for (int i = 0; i < n_bytes; i++) { data += (char) (v >> 8 * i & 255); } };
+    const uint32_t n = (uint32_t) (4 * n_samples);
+    data += "RIFF"; put(36 + n, 4);
+    data += "WAVEfmt "; put(16, 4); put(1, 2); put(2, 2); put((uint32_t) rate, 4); put(4 * (uint32_t) rate, 4); put(4, 2); put(16, 2);
+    data += "data"; put(n, 4);
+    for (size_t i = 0; i < 2 * n_samples; i++) { put((uint32_t) (int32_t) std::lround(sound[i] / most * 32767.0f), 2); }
+    std::ofstream f(std::filesystem::u8path(path), std::ios::binary);
+    f.write(data.data(), (std::streamsize) data.size());
+    f.close();
+    return f.good();
+}
+
 inline bool write_result(const std::string & path, int w, int h, int n_frames, int fps, const unsigned char * rgba,
         const float * sound = nullptr, size_t n_samples = 0, int sample_rate = 0, const std::string & about = "") {
     const std::string rate = std::to_string(fps > 0 ? fps : 24);
+    if (path.size() > 4 && path.compare(path.size() - 4, 4, ".wav") == 0) {
+        return sound && write_wav(path, sound, n_samples, sample_rate);
+    }
     if (n_frames == 1) {
         return path.size() > 4 && path.compare(path.size() - 4, 4, ".png") == 0 ? write_png(path, w, h, rgba, about) : write_pam(path.c_str(), w, h, rgba);
     }
@@ -140,6 +161,7 @@ struct gen_image_options {
     int  width      = 0; // 0 = not given, as for all numbers here
     int  height     = 0;
     int  n_frames   = 0;
+    int  seconds    = 0; // of music
     int  n_batch    = 0;
     int  n_requests = 1; // of the picture program
     int  n_steps    = 0;
@@ -232,6 +254,11 @@ struct gen_image_run {
         return true;
     }
 
+    // how the name of a result begins and ends
+    std::pair<const char *, const char *> file_kind(int n_frames) const {
+        return mtmd_support_gen_music(ctx.get()) ? std::pair<const char *, const char *>{ "sound-", ".wav" } : n_frames > 1 ? std::pair<const char *, const char *>{ "clip-", ".mp4" } : std::pair<const char *, const char *>{ "picture-", ".png" };
+    }
+
     // changes a picture as the prompt says. The others take one to start from (mtmd_helper_gen_image)
     bool edits() const {
         return !mtmd_support_gen_video(ctx.get()) && mtmd_gen_image_reads_layers(ctx.get()) == 0 && !mtmd_gen_image_has_text_encoder(ctx.get()) && mtmd_support_vision(ctx.get());
@@ -272,6 +299,10 @@ struct gen_image_run {
         gp.width      = o.width    > 0 ? o.width    : gp.width;
         gp.height     = o.height   > 0 ? o.height   : gp.height;
         gp.n_frames   = o.n_frames > 0 ? o.n_frames : gp.n_frames;
+        if (mtmd_support_gen_music(ctx.get())) {
+            gp = mtmd_gen_image_params_default(ctx.get()); // sizes and frames of pictures mean nothing to it
+            gp.n_frames = o.seconds > 0 ? mtmd_gen_music_frames(o.seconds) : gp.n_frames;
+        }
         gp.n_batch    = o.n_batch  > 0 ? o.n_batch  : gp.n_batch;
         gp.n_steps    = o.n_steps;
         gp.cfg_scale  = o.cfg_scale;

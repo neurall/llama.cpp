@@ -600,6 +600,49 @@ private:
     ggml_tensor * tones(ggml_tensor * x) const;                            // of a sound: [64, times, 2]
 };
 
+// the music model ACE-Step 1.5
+struct mtmd_graph_ace : mtmd_gen_image_graph {
+    static constexpr int n_latent = 128;       // values of a row: two latent frames of 64
+    static constexpr float rows_a_second = 12.5f;
+    static constexpr int n_rows_most = 7500;   // the file has the latent of so much silence: 600 s
+    static constexpr int window = 128;         // every second layer reads so many rows to each side
+
+    const mtmd_model & model;
+
+    mtmd_graph_ace(const mtmd_model & model, const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights), model(model) {}
+
+    // once for each prompt: "inp_text" [what goes into the text model and what comes out of it, rows of the description and then of the lyrics], "inp_pos" and "inp_mask" of the lyrics to
+    // "out" [width, text_rows()]
+    ggml_cgraph * build_text(int n_text, int n_lyrics);
+    static int text_rows(int n_tokens) { return n_tokens + 1; } // of both texts, and one for the voice
+    // a step: "inp_latent" [n_latent, n_rows], "inp_text", "inp_time", "inp_pos_0" and "inp_mask" to "out", the velocity
+    ggml_cgraph * build_velocity(int n_rows, int n_text);
+    static std::vector<ggml_fp16_t> near_rows(int n); // the mask of a layer with a window
+
+private:
+    ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * normed(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * attention(const std::string & name, ggml_tensor * x, ggml_tensor * from, ggml_tensor * pos, ggml_tensor * mask) const;
+    ggml_tensor * mlp(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * encoder(const std::string & name, ggml_tensor * x, ggml_tensor * pos, ggml_tensor * mask) const;
+};
+
+struct mtmd_graph_ace_sound : mtmd_graph_h3_sound {
+    static constexpr int rate = 48000;
+    static constexpr int dilations[3] = { 1, 3, 9 };
+    using mtmd_graph_h3_sound::mtmd_graph_h3_sound;
+
+    // "inp_latent" [64, n_frames] to "out" [n_per_frame() * n_frames, 2]
+    ggml_cgraph * build(int n_frames);
+    int n_per_frame() const;
+    int n_around() const; // latent frames to each side that a value depends on: a part with so many more around it is exact
+
+private:
+    int n_blocks() const;
+    int stride_of(int block) const;
+    ggml_tensor * wave(ggml_tensor * x, const std::string & name) const;
+};
+
 // the video model of LTX 2.3
 struct mtmd_graph_ltx : mtmd_graph_rows {
     static constexpr int n_text = 1024; // rows of the prompt the network reads
@@ -662,11 +705,12 @@ struct mtmd_gen_image_runner {
 
     bool is_ltx()   const { return model.proj_type == PROJECTOR_TYPE_LTX; }
     bool is_h3()    const { return model.proj_type == PROJECTOR_TYPE_MINIMAX_H3; }
-    bool is_video() const { return model.proj_type == PROJECTOR_TYPE_WAN || is_ltx() || is_h3(); }
+    bool is_ace()   const { return model.proj_type == PROJECTOR_TYPE_ACE_STEP; } // music: a clip of frames of one cell, each a row of its network
+    bool is_video() const { return model.proj_type == PROJECTOR_TYPE_WAN || is_ltx() || is_h3() || is_ace(); }
     int  latent_frames(int n_frames) const { return is_h3() ? mtmd_gen_image_h3_latent_frames(n_frames) : 1 + (n_frames - 1) / n_time; }
-    bool frames_ok(int n_frames) const { return is_h3() ? n_frames % 17 == 5 : n_frames % n_time == 1; }
+    bool frames_ok(int n_frames) const { return is_ace() ? n_frames <= mtmd_graph_ace::n_rows_most : is_h3() ? n_frames % 17 == 5 : n_frames % n_time == 1; }
     int  text_most() const { return is_ltx() ? mtmd_graph_ltx::n_text : mtmd_graph_wan::n_text; } // rows of a prompt that a video model reads
-    int  text_width() const { return is_ltx() || is_h3() ? model.hparams.n_embd : model.hparams.projection_dim; } // of the rows that the network reads
+    int  text_width() const { return is_ace() ? (int) model.cbx_tensors.at("v.gen.dit.condition_embedder.weight")->ne[0] : is_ltx() || is_h3() ? model.hparams.n_embd : model.hparams.projection_dim; } // of the rows that the network reads
     bool is_flux()  const { return model.proj_type == PROJECTOR_TYPE_FLUX2; }
     bool is_flux3() const { return is_flux() && model.cbx_tensors.count("v.gen.dit.emb_in.image.weight") > 0; }
     bool is_krea()  const { return model.proj_type == PROJECTOR_TYPE_KREA2; }
@@ -689,13 +733,13 @@ struct mtmd_gen_image_runner {
     // MiniMax H3: what a step of a clip knows beside its rows. Its x is the sound, one row of a token for each step of a channel, then the clip
     struct h3_clip { int n_text = 0, n_sound_steps = 0, n_latent = 0, rows = 0, cols = 0; float next = 0.0f; }; // LTX reads rows and cols too. next: the noise at the end of the step
     h3_clip h3;
-    bool has_sound() const { return model.cbx_tensors.count(is_ltx() ? "v.gen.sound.conv_in.weight" : "v.gen.sound.dec_in_proj.weight") > 0; }
+    bool has_sound() const { return is_ace() || model.cbx_tensors.count(is_ltx() ? "v.gen.sound.conv_in.weight" : "v.gen.sound.dec_in_proj.weight") > 0; }
     std::vector<std::vector<float>> sounds; // of the last request, for each time: a value of the left and one of the right channel, and so on
     // x: the rows of the sound behind the last step
     bool decode_sound(const std::vector<float> & x, std::vector<float> & out);
     int sound_rows() const { return is_h3() ? 2 * h3.n_sound_steps : is_ltx() && has_sound() ? h3.n_sound_steps : 0; } // of the clip that h3_begin named
     int sound_values() const { return is_ltx() ? mtmd_gen_image_ltx_sound_values : (int) mtmd_gen_image_h3_sound_values; }
-    int sound_rate() const { return is_ltx() ? mtmd_graph_ltx_sound::rate : mtmd_graph_h3_sound::rate; }
+    int sound_rate() const { return is_ace() ? mtmd_graph_ace_sound::rate : is_ltx() ? mtmd_graph_ltx_sound::rate : mtmd_graph_h3_sound::rate; }
     int sound_width() const { return (int) model.cbx_tensors.at("v.gen.dit.audio_patchify_proj.weight")->ne[1]; } // LTX: of its rows in the network
     void h3_begin(int n_text, int n_frames, int rows, int cols) { h3 = { n_text, is_ltx() ? mtmd_gen_image_ltx_sound_rows(n_frames) : mtmd_gen_image_h3_sound_steps(n_frames), latent_frames(n_frames), rows, cols, 0.0f }; }
 
@@ -703,6 +747,7 @@ struct mtmd_gen_image_runner {
     bool encode_text(const std::string & prompt, bool negative, int width, int height, std::vector<float> & rows);
     // LTX: the states of the text model for a prompt to the rows that its network reads
     bool encode_states(const float * states, int n_tokens, int n_states, std::vector<float> & rows);
+    bool encode_music_text(const float * states, int n_text, int n_lyrics, std::vector<float> & rows); // ACE-Step
     bool encode_states_of(const float * states, int n_tokens, int n_states, bool of_sound, std::vector<float> & rows);
     bool decode(const std::vector<float> & latent, int width, int height, int n_frames, uint8_t * rgba);
 
@@ -845,6 +890,7 @@ private:
     std::vector<double> took;
     double last_step = INFINITY; // seconds
     void compare_claim();
+    std::vector<ggml_fp16_t> near_rows; // ACE-Step: the mask of its network, for one length
     std::pair<std::string, size_t> said; // the stage and the bytes of its weights on the card that were warned about
 
     // tensors that several graphs read and write, on each card in front of its graphs or in RAM

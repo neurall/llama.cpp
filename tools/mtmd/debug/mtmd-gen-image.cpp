@@ -116,6 +116,7 @@ static const std::vector<option> & all_options() {
         { "",   "--strength",        "F",       "how far the picture to start from is changed, 0 to 1; default: 0.75", [](options & o, const std::string & v) { o.strength = (float) parse_number(v, 0, 1); } },
         { "-r", "--ref-image",       "FILE",    "picture to edit, can be given several times. Needs the vision file (mmproj) of the text encoder in -m",               [](options & o, const std::string & v) { o.ref_images.push_back(v); } },
         { "-f", "--video-frames",    "N",       "4 * n + 1 frames of a video, LTX 8 * n + 1, MiniMax H3 17 * n + 5",                 [](options & o, const std::string & v) { o.n_frames = parse_int(v, 1, 100001); } },
+        { "",   "--seconds",         "N",       "length of a piece of music, up to 600; default: 60. Its prompt is a description, then the lyrics from the first line that begins with [, as in [Verse 1]", [](options & o, const std::string & v) { o.seconds = parse_int(v, 1, 600); } },
         { "",   "--fps",             "N",       "frames per second of a video; default: 24",                 [](options & o, const std::string & v) { o.fps = parse_int(v, 1, 1000); } },
         { "",   "--requests",        "N",       "the whole request so many times in one start, each timed: what a server's later requests take", [](options & o, const std::string & v) { o.n_requests = parse_int(v, 1, 100); } },
         { "-b", "--batch-count",     "N",       "results to make, each with the next seed",                  [](options & o, const std::string & v) { o.n_batch = parse_int(v, 1, 1000); } },
@@ -276,7 +277,7 @@ int llama_pictures(int argc, char ** argv) {
             char when[32];
             const std::time_t now = std::time(nullptr);
             std::strftime(when, sizeof(when), "%Y%m%d-%H%M%S", std::localtime(&now));
-            args.back() = std::string(gp.n_frames > 1 ? "clip-" : "picture-") + when + (gp.n_frames > 1 ? ".mp4" : ".png");
+            args.back() = run.file_kind(gp.n_frames).first + std::string(when) + run.file_kind(gp.n_frames).second;
         }
 
         std::string times;

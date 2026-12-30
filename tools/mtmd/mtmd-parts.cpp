@@ -384,6 +384,7 @@ static bool split_lora(const std::string & key, std::string & base, std::string 
     return true;
 }
 
+static constexpr const char * ACE_FIRST = "decoder.proj_in.1.weight", * ACE_SOUND_FIRST = "decoder.conv1.weight_v"; // of ACE-Step 1.5
 static constexpr const char * UPSCALER_FIRST = "lq_proj_in.conv1.weight";
 
 static int scale_of(const safetensors & file) {
@@ -426,8 +427,11 @@ static part_kind kind_of(const std::string & entry) {
         if (split_lora(name, base, what) && what != "alpha") {
             return PART_LORA;
         }
-        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "emb_in.image.weight" || name == "txtfusion.projector.weight" || name == "embed_image_indicator.weight" || name == "patchify_proj.weight" || name == "video_patch_proj.weight" || name == SD_FIRST) {
+        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "emb_in.image.weight" || name == "txtfusion.projector.weight" || name == "embed_image_indicator.weight" || name == "patchify_proj.weight" || name == "video_patch_proj.weight" || name == ACE_FIRST || name == SD_FIRST) {
             return PART_NETWORK;
+        }
+        if (name == ACE_SOUND_FIRST) {
+            return PART_SOUND;
         }
     }
     const int64_t key = gguf_find_key(gguf.get(), "general.architecture");
@@ -569,6 +573,22 @@ std::vector<uint8_t> mtmd_parts::made::bytes() const {
             }
         }
         data = std::move(res);
+    }
+    if (how == NORMED) { // the direction of each part and its length are stored apart
+        const size_t n = data.size() / shape[0];
+        std::vector<uint8_t> raw(ggml_row_size(type, shape[0]));
+        std::vector<float> length(shape[0]);
+        std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+        if (!f.seekg(scales) || !f.read((char *) raw.data(), raw.size())) {
+            throw std::runtime_error("failed to read " + path);
+        }
+        if (type == GGML_TYPE_F32) { std::memcpy(length.data(), raw.data(), raw.size()); } else { ggml_get_type_traits(type)->to_float(raw.data(), length.data(), shape[0]); }
+        for (int64_t o = 0; o < shape[0]; o++) {
+            double sum = 0.0;
+            for (size_t i = 0; i < n; i++) { sum += (double) data[o * n + i] * data[o * n + i]; }
+            const float scale = sum > 0.0 ? (float) (length[o] / std::sqrt(sum)) : 0.0f;
+            for (size_t i = 0; i < n; i++) { data[o * n + i] *= scale; }
+        }
     }
     std::vector<uint8_t> res(ggml_row_size(to, data.size()));
     if (to == GGML_TYPE_F32) {
@@ -1389,6 +1409,122 @@ static mtmd_parts open_upscaler(const safetensors & net, const safetensors & vae
     return res;
 }
 
+// ACE-Step 1.5: its network and its sound decoder, both GGUF
+static mtmd_parts open_music(const network & net, const network & sound) {
+    const int64_t turbo = gguf_find_key(net.gguf.get(), "acestep.is_turbo"), window = gguf_find_key(net.gguf.get(), "acestep.sliding_window");
+    if (turbo < 0 || !gguf_get_val_bool(net.gguf.get(), turbo) || window < 0 || gguf_get_val_u32(net.gguf.get(), window) != mtmd_graph_ace::window) {
+        throw std::runtime_error(net.path + ": of the ACE-Step models only 1.5 turbo is supported"); // shortcut: the others need guidance and 50 steps
+    }
+    if (sound.tensors.count(ACE_SOUND_FIRST) == 0) {
+        throw std::runtime_error(sound.path + " is not the sound decoder of ACE-Step 1.5");
+    }
+    mtmd_parts res;
+    res.gguf.reset(gguf_init_empty());
+    gguf_context * g = res.gguf.get();
+    const int64_t n_embd = net.size_of(ACE_FIRST, 2);
+    gguf_set_val_str (g, "general.architecture", "clip");
+    gguf_set_val_str (g, "general.type", "mmproj");
+    gguf_set_val_str (g, "general.name", "ACE-Step 1.5");
+    gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", "ace_step");
+    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-6f);
+    gguf_set_val_u32 (g, "clip.gen.image.embedding_length",     (uint32_t) n_embd);
+    gguf_set_val_u32 (g, "clip.gen.image.feed_forward_length",  (uint32_t) net.size_of("decoder.layers.0.mlp.gate_proj.weight", 1));
+    gguf_set_val_u32 (g, "clip.gen.image.block_count",          (uint32_t) net.blocks("decoder.layers."));
+    gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", (uint32_t) (net.size_of("decoder.layers.0.self_attn.q_proj.weight", 1) / net.size_of("decoder.layers.0.self_attn.q_norm.weight", 0)));
+    gguf_set_val_u32 (g, "clip.gen.image.projection_dim",       (uint32_t) (2 * net.size_of("encoder.text_projector.weight", 0))); // what goes into the text model and what comes out
+    gguf_set_val_f32 (g, "clip.gen.image.sampling.cfg_scale", 1.0f);
+    static constexpr float shift = 3.0f; // the one that the model learned
+    std::vector<float> levels;
+    for (int i = 0; i < 8; i++) {
+        const float t = 1.0f - i / 8.0f;
+        levels.push_back(shift * t / (1.0f + (shift - 1.0f) * t));
+    }
+    gguf_set_val_u32 (g, "clip.gen.image.sampling.steps", (uint32_t) levels.size());
+    gguf_set_val_f32 (g, "clip.gen.image.sampling.flow_shift", shift);
+    gguf_set_arr_data(g, KEY_GEN_IMAGE_SIGMAS, GGUF_TYPE_FLOAT32, levels.data(), levels.size());
+
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * (net.tensors.size() + sound.tensors.size() + 2), nullptr, true }));
+    auto add = [&](const std::string & full, ggml_type type, const std::vector<int64_t> & ne, size_t offset) {
+        const std::string name = mtmd_tensor_name(full);
+        if (name != full) { res.full[name] = full; }
+        ggml_tensor * t = ggml_new_tensor(res.meta.get(), type, (int) ne.size(), ne.data());
+        ggml_set_name(t, name.c_str());
+        gguf_add_tensor(g, t);
+        res.offsets[name] = offset;
+        return ggml_nbytes(t);
+    };
+    res.files = { { net.path, 0, file_size(net.path) } };
+    res.size  = GGML_PAD(res.files[0].size, GRID);
+    auto convert = [&](const std::string & name, const std::vector<int64_t> & ne, mtmd_parts::made m) {
+        const size_t n = add(name, m.to, ne, res.size);
+        res.converted[res.size] = std::move(m);
+        res.size = GGML_PAD(res.size + n, 64);
+    };
+    auto from_file = [](const network & file, const std::string & key, std::vector<int64_t> shape) {
+        mtmd_parts::made m;
+        m.path  = file.path;
+        m.from  = file.offsets.at(key);
+        m.type  = file.tensors.at(key)->type;
+        m.shape = std::move(shape);
+        return m;
+    };
+    for (const auto & [key, t] : net.tensors) {
+        const bool is_text = key.rfind("encoder.", 0) == 0, is_silence = key == "silence_latent";
+        if (!is_text && !is_silence && key.rfind("decoder.", 0) != 0) {
+            continue; // shortcut: music from texts alone; the rest turns a given sound or the codes of a language model into what the network reads
+        }
+        const std::string name = is_text ? "v.gen.text." + key : is_silence ? "v.gen.dit.silence" : "v.gen.dit." + key.substr(8);
+        const std::vector<int64_t> ne(t->ne, t->ne + ggml_n_dims(t));
+        if (is_silence) {
+            convert("v.gen.text.silence", { t->ne[0] }, from_file(net, key, { t->ne[0] })); // its first frame
+        }
+        if (ne.size() == 3) { // both convolutions over two frames are matrices over a row
+            auto m = from_file(net, key, { ne[2], ne[1], 1, ne[0] });
+            m.how = mtmd_parts::made::PATCHES;
+            convert(name, { ne[0] * ne[1], ne[2] }, std::move(m));
+        } else if (t->type != GGML_TYPE_F32 && !ggml_is_quantized(t->type)) {
+            auto m = from_file(net, key, { ggml_nelements(t) });
+            const bool is_matrix = ne.size() == 2 && name.compare(name.size() - 7, 7, ".weight") == 0;
+            m.to = is_matrix ? GGML_TYPE_F16 : GGML_TYPE_F32;
+            convert(name, ne, std::move(m));
+        } else {
+            add(name, t->type, ne, net.offsets.at(key));
+        }
+    }
+    for (const auto & [key, t] : sound.tensors) {
+        if (key.rfind("decoder.", 0) != 0) {
+            continue; // its encoder is for a given sound
+        }
+        auto ends = [&](const std::string & end) { return key.size() > end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0; };
+        if (ends("_g")) {
+            continue; // read with the _v
+        }
+        if (ends("_v")) {
+            const std::string name = key.substr(0, key.size() - 2);
+            auto m = from_file(sound, key, { t->ne[2], t->ne[1], t->ne[0] });
+            if (sound.size_of(name + "_g", 2) != t->ne[2] || sound.tensors.at(name + "_g")->type != t->type) {
+                throw std::runtime_error(sound.path + ": the lengths of " + key + " do not fit");
+            }
+            m.how    = mtmd_parts::made::NORMED;
+            m.scales = sound.offsets.at(name + "_g");
+            convert("v.gen.sound." + name, { t->ne[0], t->ne[1], t->ne[2] }, std::move(m));
+            continue;
+        }
+        auto m = from_file(sound, key, { ggml_nelements(t) });
+        if (ends(".alpha") || ends(".beta")) {
+            const auto bytes = m.bytes();
+            std::vector<float> v(bytes.size() / sizeof(float));
+            std::memcpy(v.data(), bytes.data(), bytes.size());
+            for (float & x : v) { x = ends(".alpha") ? std::exp(x) : 1.0f / (std::exp(x) + 1e-9f); }
+            m = {};
+            m.values = std::move(v);
+        }
+        convert("v.gen.sound." + key, { ggml_nelements(t) }, std::move(m));
+    }
+    return res;
+}
+
 static mtmd_parts open_model(const std::vector<std::string> & paths, const std::string & list) {
     mtmd_parts res;
     if (mtmd_models_upscale(list)) {
@@ -1397,6 +1533,15 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         }
         const bool turned = kind_of(paths[0]) != PART_UPSCALER;
         return open_upscaler(safetensors(paths[turned]), safetensors(paths[!turned]));
+    }
+    for (size_t i = 0; paths.size() > 1 && i < paths.size(); i++) {
+        if (kind_of(paths[i]) != PART_NETWORK) { continue; }
+        network net(paths[i]);
+        if (net.tensors.count(ACE_FIRST) == 0) { continue; }
+        if (paths.size() != 2 || kind_of(paths[1 - i]) != PART_SOUND) {
+            throw std::runtime_error("ACE-Step is its network, its sound decoder and its text model, all GGUF: " + list);
+        }
+        return open_music(net, network(paths[1 - i]));
     }
     std::vector<std::string> networks, vaes, packed, to_rows, sounds;
     if (paths.size() == 1 && kind_of(paths[0]) == PART_NETWORK) {

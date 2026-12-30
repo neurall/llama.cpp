@@ -84,6 +84,8 @@ ggml_tensor * llama_model_qwen3::graph::build_backbone() {
 
     ggml_tensor * inp_out_ids = build_inp_out_ids();
 
+    const bool all_rows = cparams.embeddings_layer_inp[n_layer]; // fork: what comes out behind the last norm, of every token
+
     for (int il = 0; il < n_layer; ++il) {
         res->t_layer_inp[il] = inpL;
 
@@ -123,7 +125,7 @@ ggml_tensor * llama_model_qwen3::graph::build_backbone() {
                         model.layers[il].wo, model.layers[il].wo_b,
                         Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
         }
-        if (il == n_layer - 1 && inp_out_ids) {
+        if (il == n_layer - 1 && inp_out_ids && !all_rows) {
             cur   = ggml_get_rows(ctx0,   cur, inp_out_ids);
             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
         }
@@ -157,6 +159,11 @@ ggml_tensor * llama_model_qwen3::graph::build_backbone() {
     cur = build_norm(cur,
             model.output_norm, NULL,
             LLM_NORM_RMS, -1);
+
+    if (all_rows) {
+        res->t_layer_inp[n_layer] = cur;
+        cur = inp_out_ids ? ggml_get_rows(ctx0, cur, inp_out_ids) : cur;
+    }
 
     cb(cur, "result_norm", -1);
     res->t_embd = cur;

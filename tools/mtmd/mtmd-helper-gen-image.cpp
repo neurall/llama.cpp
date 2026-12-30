@@ -1,6 +1,7 @@
 #include "mtmd.h"
 #include "mtmd-helper.h"
 #include "mtmd-helper-common.h"
+#include "gen-music-text-fork.h"
 
 #include "llama.h"
 
@@ -180,7 +181,8 @@ const layers_recipe & recipe_of(int n_layers) {
         "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n", true, false, 0, { 4, 8, 12, 16, 20, 24, 28, 32 }, "FLUX.3 klein reads Qwen3-VL 4B", 80, 1 };
     static const layers_recipe ideogram = {
         "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n", true, false, 0, { 1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 34, 36 }, "Ideogram 4.6 reads Qwen3-VL 8B", 1, -1, true };
-    for (const auto * r : { &flux, &flux3, &krea, &ideogram, &ltx, &h3 }) {
+    static const layers_recipe ace = { "", "", true, false, 0, { 0, 28 }, "ACE-Step 1.5 reads Qwen3 Embedding 0.6B", 1, -1, true };
+    for (const auto * r : { &flux, &flux3, &krea, &ideogram, &ltx, &h3, &ace }) {
         if (n_layers == (int) r->layers.size()) {
             return *r;
         }
@@ -329,6 +331,24 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
     if (n_layers > 0) {
         const auto & recipe = recipe_of(n_layers);
         std::vector<float> text, text_neg;
+        if (mtmd_support_gen_music(ctx)) {
+            const auto texts = music_texts_of(input->prompt ? input->prompt : "", (int) (params->n_frames / 12.5));
+            std::vector<float> lyrics;
+            if (!encode_prompt_layers(lctx, seq_id, recipe, texts.about.c_str(), text) || !encode_prompt_layers(lctx, seq_id, recipe, texts.lyrics.c_str(), lyrics)) {
+                return 2;
+            }
+            const size_t n = mtmd_gen_image_n_embd(ctx);
+            std::vector<int32_t> slots(text.size() / n, 0); // 1 = a row of the lyrics
+            text.insert(text.end(), lyrics.begin(), lyrics.end());
+            slots.resize(text.size() / n, 1);
+            const mtmd_gen_image_input inp = {
+                text.data(), slots.size(), nullptr, 0, init.ptr.get(), /* images */ nullptr, 0, slots.data(), slots.size(), input->mask,
+            };
+            if (input->encoded) {
+                input->encoded(input->encoded_user_data);
+            }
+            return mtmd_gen_image(ctx, params, &inp, rgba);
+        }
         if (!encode_prompt_layers(lctx, seq_id, recipe, input->prompt, text) || (guided && !encode_prompt_layers(lctx, seq_id, recipe, input->negative_prompt, text_neg))) {
             return 2;
         }

@@ -1,6 +1,7 @@
 #include "testing.h"
 
 #include "mtmd-gen-image.h"
+#include "gen-music-text-fork.h"
 #include "mtmd-parts.h"
 #include "mtmd-lane-card.h"
 #include "llama-fork.h"
@@ -1874,6 +1875,119 @@ static void test_ltx_sound(testing & t) {
     t.assert_true("they are numbers", std::all_of(sound.begin(), sound.end(), [](float v) { return std::isfinite(v) && std::fabs(v) <= 1.0f; }));
 }
 
+// the sound decoder of ACE-Step with few channels: parts with the frames around them that a value depends on give the sound of one piece
+static void test_ace_sound(testing & t) {
+    small_sound w;
+    const std::vector<int> strides = { 10, 6, 4, 4, 2 };
+    w.conv("decoder.conv1", 7, 64, 64);
+    int n = 64;
+    for (size_t i = 0; i < strides.size(); i++, n /= 2) {
+        const std::string name = "decoder.block." + std::to_string(i);
+        w.add(name + ".snake1.alpha", n); w.add(name + ".snake1.beta", n);
+        w.add(name + ".conv_t1.weight", 2 * strides[i], n / 2, n); w.add(name + ".conv_t1.bias", n / 2);
+        for (int j = 1; j <= 3; j++) {
+            const std::string unit = name + ".res_unit" + std::to_string(j);
+            for (const char * snake : { ".snake1", ".snake2" }) { w.add(unit + snake + ".alpha", n / 2); w.add(unit + snake + ".beta", n / 2); }
+            w.conv(unit + ".conv1", 7, n / 2, n / 2); w.conv(unit + ".conv2", 1, n / 2, n / 2);
+        }
+    }
+    w.add("decoder.snake1.alpha", n); w.add("decoder.snake1.beta", n); w.add("decoder.conv2.weight", 7, n, 2);
+    auto run = [&](int from, int to) {
+        mtmd_graph_ace_sound g(w.weights);
+        ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+        ggml_cgraph * gf = g.build(to - from);
+        ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
+        ggml_gallocr_alloc_graph(alloc.get(), gf);
+        ggml_tensor * x = ggml_graph_get_tensor(gf, "inp_latent");
+        for (int64_t i = 0; i < ggml_nelements(x); i++) { ((float *) x->data)[i] = std::sin(0.37f * (i + 64 * from)); }
+        ggml_backend_graph_compute(backend.get(), gf);
+        ggml_tensor * out = ggml_graph_get_tensor(gf, "out");
+        return std::vector<float>((float *) out->data, (float *) out->data + ggml_nelements(out));
+    };
+    const mtmd_graph_ace_sound g(w.weights);
+    const int each = g.n_per_frame(), around = g.n_around(), n_frames = 3 * around + 5;
+    t.assert_equal("values of a latent frame", 1920, each);
+    const auto whole = run(0, n_frames);
+    t.assert_equal("values of both channels", (size_t) 2 * each * n_frames, whole.size());
+    const auto part = run(5, n_frames);
+    float most = 0.0f, loud = 0.0f;
+    for (int channel = 0; channel < 2; channel++) {
+        for (int i = (5 + around) * each; i < n_frames * each; i++) {
+            const float a = whole[(size_t) channel * n_frames * each + i], b = part[(size_t) channel * (n_frames - 5) * each + i - 5 * each];
+            most = std::max(most, std::fabs(a - b));
+            loud = std::max(loud, std::fabs(a));
+        }
+    }
+    t.assert_true("a part is the same as the piece of the whole", loud > 0.0f && most <= 1e-4f * loud);
+}
+
+// ACE-Step: what the prompt says to its text model, and the rows that a layer with a window reads
+static void test_ace_texts(testing & t) {
+    const auto a = music_texts_of("slow jazz\nwith a piano\n\n  [Verse 1]\nit rains\n", 30);
+    t.assert_true("the description", a.about.find("# Caption\nslow jazz\nwith a piano\n\n# Metas\n") != std::string::npos && a.about.find("- duration: 30 seconds\n<|endoftext|>\n<|endoftext|>") != std::string::npos);
+    t.assert_equal("the lyrics", std::string("# Languages\nunknown\n\n# Lyric\n[Verse 1]\nit rains<|endoftext|><|endoftext|>"), a.lyrics);
+    const auto b = music_texts_of("a loud [live] band", 10);
+    t.assert_true("a bracket inside a line begins no lyrics", b.about.find("a loud [live] band") != std::string::npos && b.lyrics.find("[Instrumental]") != std::string::npos);
+    t.assert_true("nothing at all", music_texts_of("", 10).lyrics.find("[Instrumental]") != std::string::npos && music_texts_of("\n  \n", 10).lyrics.find("[Instrumental]") != std::string::npos);
+    const int n = mtmd_graph_ace::window + 3;
+    const auto mask = mtmd_graph_ace::near_rows(n);
+    int n_far = 0;
+    for (ggml_fp16_t v : mask) { n_far += std::isinf(ggml_fp16_to_fp32(v)); }
+    t.assert_equal("only the pairs further apart than the window are closed", 2 * (2 + 1), n_far);
+}
+
+// its two files: the convolutions over two frames become matrices over a row, a direction and its length one weight
+static void test_separate_files_ace(testing & t) {
+    const std::string net = "test-gen-image-ace.gguf", sound = "test-gen-image-ace-sound.gguf";
+    const auto B = GGML_TYPE_BF16;
+    write_gguf(net, "acestep-dit", {
+        { "decoder.proj_in.1.weight", { 2, 6, 4 }, B }, { "decoder.proj_out.1.weight", { 2, 3, 4 }, B },
+        { "decoder.layers.0.self_attn.q_proj.weight", { 4, 8 } }, { "decoder.layers.0.self_attn.q_norm.weight", { 4 } }, { "decoder.layers.0.mlp.gate_proj.weight", { 4, 8 } },
+        { "encoder.text_projector.weight", { 4, 4 } }, { "silence_latent", { 3, 5 } }, { "tokenizer.x", { 4 } },
+    }, 1.0f);
+    t.assert_true("a model that is not made for few steps is refused", parts_refused(net + "," + sound));
+    {
+        gguf_context_ptr g(gguf_init_empty());
+        gguf_set_val_str(g.get(), "general.architecture", "acestep-dit");
+        gguf_set_val_bool(g.get(), "acestep.is_turbo", true);
+        gguf_set_val_u32(g.get(), "acestep.sliding_window", 128);
+        ggml_context * meta = nullptr;
+        gguf_context_ptr old(gguf_init_from_file(net.c_str(), { false, &meta }));
+        ggml_context_ptr keep(meta);
+        for (ggml_tensor * x = ggml_get_first_tensor(meta); x; x = ggml_get_next_tensor(meta, x)) {
+            if (gguf_find_tensor(old.get(), x->name) >= 0) { gguf_add_tensor(g.get(), x); }
+        }
+        const std::string made = net + ".new";
+        t.assert_true("file written", gguf_write_to_file(g.get(), made.c_str(), false));
+        old.reset();
+        std::remove(net.c_str());
+        std::rename(made.c_str(), net.c_str());
+    }
+    t.assert_true("file written", write_gguf(sound, "acestep-vae", {
+        { "decoder.conv1.weight_v", { 2, 1, 2 }, B }, { "decoder.conv1.weight_g", { 1, 1, 2 }, B }, { "decoder.snake1.alpha", { 1, 2, 1 }, B }, { "decoder.snake1.beta", { 1, 2, 1 }, B },
+        { "encoder.x", { 4 }, B },
+    }, 1.0f));
+    try {
+        const auto parts = mtmd_parts_open(net + "," + sound);
+        const auto in = values_of(parts, "v.gen.dit.proj_in.1.weight"), out = values_of(parts, "v.gen.dit.proj_out.1.weight"), v = values_of(parts, "v.gen.sound.decoder.conv1.weight");
+        bool ok = in.size() == 48 && out.size() == 24;
+        for (int h = 0; ok && h < 4; h++) { for (int p = 0; p < 2; p++) {
+            for (int c = 0; c < 6; c++) { ok = ok && in[h * 12 + p * 6 + c] == (float) (h * 12 + c * 2 + p) + 1.0f; }
+            for (int c = 0; c < 3; c++) { ok = ok && out[h * 6 + p * 3 + c] == (float) (h * 6 + c * 2 + p) + 1.0f; }
+        } }
+        t.assert_true("frame, then channel", ok);
+        t.assert_true("lengths 1 and 2", v.size() == 4 && std::fabs(std::hypot(v[0], v[1]) - 1.0f) < 1e-2f && std::fabs(std::hypot(v[2], v[3]) - 2.0f) < 1e-2f && std::fabs(v[1] / v[0] - 2.0f) < 1e-2f);
+        const auto alpha = values_of(parts, "v.gen.sound.decoder.snake1.alpha"), beta = values_of(parts, "v.gen.sound.decoder.snake1.beta");
+        t.assert_true("the waves", alpha.size() == 2 && std::fabs(alpha[1] - std::exp(2.0f)) < 1e-4f && beta.size() == 2 && std::fabs(beta[0] - std::exp(-1.0f)) < 1e-5f);
+        t.assert_true("one frame of silence for the voice", values_of(parts, "v.gen.text.silence") == std::vector<float>({ 1.0f, 2.0f, 3.0f }));
+        t.assert_true("what is not read stays out", !ggml_get_tensor(parts.meta.get(), "v.gen.sound.encoder.x"));
+    } catch (const std::exception & e) {
+        t.assert_true(e.what(), false);
+    }
+    std::remove(net.c_str());
+    std::remove(sound.c_str());
+}
+
 // the sound decoder of MiniMax H3 with few channels
 static void test_h3_sound(testing & t) {
     small_sound w;
@@ -2610,6 +2724,9 @@ int main(int argc, char ** argv) {
     t.test("names of tensors", test_tensor_names);
     t.test("the frames, sound and places of MiniMax H3", test_h3);
     t.test("the MiniMax H3 network in pieces", test_h3_network_in_pieces);
+    t.test("separate files of ACE-Step", test_separate_files_ace);
+    t.test("the texts of ACE-Step", test_ace_texts);
+    t.test("the sound decoder of ACE-Step", test_ace_sound);
     t.test("the sound decoder of MiniMax H3", test_h3_sound);
     t.test("the picture decoder of MiniMax H3", test_h3_pictures);
     t.test("the noise of Stable Diffusion", test_sd_levels);

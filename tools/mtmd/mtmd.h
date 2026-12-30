@@ -550,6 +550,8 @@ MTMD_API int32_t mtmd_gen_image(mtmd_context * ctx, const struct mtmd_gen_image_
 
 // the sound that belongs to a clip of the last request, MiniMax H3 with its sound decoder's file: n_samples pairs of a left and a right value in [-1, 1], valid until the next request.
 // nullptr: the clip has none
+MTMD_API bool mtmd_support_gen_music(const mtmd_context * ctx); // the result is that sound alone, the frames of the parameters are its length
+MTMD_API int32_t mtmd_gen_music_frames(int32_t seconds);
 MTMD_API const float * mtmd_gen_image_sound(const mtmd_context * ctx, int32_t i_batch, size_t * n_samples, int32_t * sample_rate);
 
 // optional, once at the start and before the text encoder is loaded: the one-time work for results of this size (kernels, memory pools, how fast each card is),

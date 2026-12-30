@@ -3173,6 +3173,14 @@ bool mtmd_support_gen_video(const mtmd_context * ctx) {
     return ctx->gen_image && ctx->gen_image->is_video();
 }
 
+bool mtmd_support_gen_music(const mtmd_context * ctx) {
+    return ctx->gen_image && ctx->gen_image->is_ace();
+}
+
+int32_t mtmd_gen_music_frames(int32_t seconds) {
+    return (int32_t) std::ceil(seconds * mtmd_graph_ace::rows_a_second);
+}
+
 int32_t mtmd_gen_image_size_multiple(const mtmd_context * ctx) {
     return ctx->gen_image ? ctx->gen_image->size_multiple() : 1;
 }
@@ -3186,6 +3194,10 @@ mtmd_gen_image_params mtmd_gen_image_params_default(const mtmd_context * ctx) {
     res.width      = own > 0 ? own : is_h3 ? 864 : is_ltx ? 768 : is_video ? 832 : 1024;
     res.height     = own > 0 ? own : is_ltx ? 512 : is_video ? 480 : 1024;
     res.n_frames   = is_h3 ? 56 : is_ltx ? 121 : is_video ? 33 : 1;
+    if (mtmd_support_gen_music(ctx)) {
+        res.width = res.height = 1;
+        res.n_frames = mtmd_gen_music_frames(60);
+    }
     res.n_batch    = 1;
     res.n_steps    = 0;
     res.cfg_scale  = -1.0f;
@@ -3390,12 +3402,12 @@ size_t mtmd_gen_image_encode_text(mtmd_context * ctx, const char * prompt, bool 
 static constexpr int32_t LTX_STATES = 49; // of Gemma 3 12B: what goes into each of its layers, and what comes out behind the last norm
 
 int32_t mtmd_gen_image_reads_layers(const mtmd_context * ctx) {
-    return !ctx->gen_image ? 0 : ctx->gen_image->is_flux3() ? 8 : ctx->gen_image->is_flux() ? 3 : ctx->gen_image->is_ideogram() ? mtmd_graph_ideogram::n_layers_text : ctx->gen_image->is_krea() ? (int32_t) ctx->gen_image->model.cbx_tensors.at("v.gen.dit.txtfusion.projector.weight")->ne[0] : ctx->gen_image->is_ltx() ? LTX_STATES : ctx->gen_image->is_h3() ? 1 : 0;
+    return !ctx->gen_image ? 0 : ctx->gen_image->is_flux3() ? 8 : ctx->gen_image->is_flux() ? 3 : ctx->gen_image->is_ideogram() ? mtmd_graph_ideogram::n_layers_text : ctx->gen_image->is_krea() ? (int32_t) ctx->gen_image->model.cbx_tensors.at("v.gen.dit.txtfusion.projector.weight")->ne[0] : ctx->gen_image->is_ltx() ? LTX_STATES : ctx->gen_image->is_h3() ? 1 : ctx->gen_image->is_ace() ? 2 : 0;
 }
 
 static bool gen_image_size_ok(const mtmd_gen_image_runner & runner, const mtmd_gen_image_params * params) {
     const int multiple = runner.size_multiple();
-    return params->width > 0 && params->height > 0 && params->width % multiple == 0 && params->height % multiple == 0 && params->n_frames > 0 && (!runner.is_h3() || runner.frames_ok(params->n_frames)); // else the request says what is wrong
+    return params->width > 0 && params->height > 0 && params->width % multiple == 0 && params->height % multiple == 0 && params->n_frames > 0 && ((!runner.is_h3() && !runner.is_ace()) || runner.frames_ok(params->n_frames)); // else the request says what is wrong
 }
 
 void mtmd_gen_image_prepare(mtmd_context * ctx, const mtmd_gen_image_params * params) try {
@@ -3498,7 +3510,11 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         LOG_ERR("%s: this model was made for a guidance of 1\n", __func__); // shortcut: its two texts would have passes of two lengths
         return 1;
     }
-    if (is_video && !runner.is_h3() && std::max(input->n_text, guided ? input->n_text_neg : 0) > (size_t) runner.text_most()) {
+    if (runner.is_ace() && (guided || !input->slots || input->n_slots != input->n_text)) {
+        LOG_ERR("%s: this music model needs a description and lyrics, and was made for a guidance of 1\n", __func__);
+        return 1;
+    }
+    if (is_video && !runner.is_h3() && !runner.is_ace() && std::max(input->n_text, guided ? input->n_text_neg : 0) > (size_t) runner.text_most()) {
         LOG_ERR("%s: the model reads at most %d rows of text\n", __func__, runner.text_most());
         return 1;
     }
@@ -3527,8 +3543,8 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     const int n_channels = runner.n_channels, n_downscale = runner.n_downscale;
     const int lw = w / n_downscale, lh = h / n_downscale, lt = runner.latent_frames(params->n_frames); // latent cells and frames
     const size_t n_noise = (size_t) lw * lh * lt * n_channels;
-    if (runner.is_h3() || runner.is_ltx()) {
-        runner.h3_begin((int) input->n_text, params->n_frames, lh / runner.n_patch, lw / runner.n_patch);
+    if (runner.is_h3() || runner.is_ltx() || runner.is_ace()) {
+        runner.h3_begin(runner.is_ace() ? mtmd_graph_ace::text_rows((int) input->n_text) : (int) input->n_text, params->n_frames, lh / runner.n_patch, lw / runner.n_patch);
     }
     const size_t n_sound = (size_t) runner.sound_rows() * n_channels * runner.n_patch * runner.n_patch; // values of x before the clip: a row of sound is as wide as one of the clip
 
@@ -3596,6 +3612,17 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         }
         texts_in[i]   = text_rows[i].data();
         n_texts_in[i] = runner.is_ltx() ? mtmd_graph_ltx::n_text : n_texts_in[i];
+        LOG_INF("%s: the prompt's rows in %d ms\n", __func__, (int) (ggml_time_ms() - t_start));
+    }
+    if (runner.is_ace()) {
+        const int64_t t_start = ggml_time_ms();
+        const int n_lyrics = (int) std::count(input->slots, input->slots + input->n_slots, 1);
+        if (!runner.encode_music_text(input->text, (int) input->n_text - n_lyrics, n_lyrics, text_rows[0])) {
+            LOG_ERR("%s: the text part of the model failed on the prompt\n", __func__);
+            return 2;
+        }
+        texts_in[0]   = text_rows[0].data();
+        n_texts_in[0] = mtmd_graph_ace::text_rows((int) input->n_text);
         LOG_INF("%s: the prompt's rows in %d ms\n", __func__, (int) (ggml_time_ms() - t_start));
     }
     std::vector<float> given; // latents of the pictures to edit
@@ -3716,6 +3743,10 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
                     v = normal(rng);
                 }
             }
+            if (runner.is_ace()) { // drawn frame by frame, in the half precision that the model was made in
+                for (float & v : noise) { v = ggml_bf16_to_fp32(ggml_fp32_to_bf16(v)); }
+                return;
+            }
             const std::vector<float> planes(noise.begin() + n_noise, noise.end());
             const auto sound = runner.is_ltx() ? mtmd_gen_image_ltx_sound_pack(planes) : mtmd_gen_image_pack(planes, runner.sound_values());
             noise.resize(n_noise);
@@ -3754,13 +3785,16 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         for (size_t j = 0; j < anew.size(); j++) { if (anew[j] == 0) { x[j] = init[j]; } }
         LOG_INF("%s: seed %u: %d steps with %d model calls in %d ms\n", __func__, seed, n_steps, n_calls, (int) (ggml_time_ms() - t_steps));
 
-        if (n_sound > 0 && runner.has_sound()) {
+        if ((n_sound > 0 || runner.is_ace()) && runner.has_sound()) {
             const int64_t t_sound = ggml_time_ms();
             runner.sounds.emplace_back();
-            if (!runner.decode_sound({ x.begin(), x.begin() + n_sound }, runner.sounds.back())) {
+            if (!runner.decode_sound({ x.begin(), runner.is_ace() ? x.end() : x.begin() + n_sound }, runner.sounds.back())) {
                 return 2;
             }
             LOG_INF("%s: %.2f s of sound decoded in %d ms\n", __func__, runner.sounds.back().size() / 2.0 / runner.sound_rate(), (int) (ggml_time_ms() - t_sound));
+        }
+        if (runner.is_ace()) {
+            continue;
         }
         x.erase(x.begin(), x.begin() + n_sound);
         if (runner.n_patch > 1) {
