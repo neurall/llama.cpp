@@ -327,7 +327,7 @@ void llama_kv_cache_msa_context::set_input_pos_slot(ggml_tensor * dst, const lla
 
         std::vector<int32_t> map(n_pos, 0);
 
-        for (uint32_t j = 0; j < cells.size(); ++j) {
+        for (uint32_t j = 0, e = cells.used_max_p1(); j < e; ++j) {
             if (cells.is_empty(j) || !cells.seq_has(j, seq_id)) {
                 continue;
             }
@@ -367,37 +367,45 @@ void llama_kv_cache_msa_context::set_input_pos_mask(ggml_tensor * dst, const lla
 
     float * data = (float *) dst->data;
 
-    std::fill(data, data + n_pos*n_tokens, -INFINITY);
+    // a token sees the positions its sequence holds up to its own: one row per sequence, a token takes its front. The cells were read once per token, all of the context's
+    // (1M cells: 1.1 s of host time in each pass of 4096 tokens, both cards waiting)
+    std::vector<float> row;
+    llama_seq_id row_seq = -1;
 
     for (int64_t i = 0; i < n_tokens; ++i) {
         const llama_seq_id seq_id = ubatch->seq_id[i][0];
 
-        const auto & cells = kv->get_base()->get_cells(seq_id);
+        if (row.empty() || seq_id != row_seq) {
+            row.assign(n_pos, -INFINITY);
+            row_seq = seq_id;
 
-        const llama_pos p1 = ubatch->pos[i];
+            const auto & cells = kv->get_base()->get_cells(seq_id);
 
-        for (uint32_t j = 0; j < cells.size(); ++j) {
-            if (cells.is_empty(j) || !cells.seq_has(j, seq_id)) {
-                continue;
+            for (uint32_t j = 0, e = cells.used_max_p1(); j < e; ++j) {
+                if (cells.is_empty(j) || !cells.seq_has(j, seq_id)) {
+                    continue;
+                }
+
+                const llama_pos p0 = cells.pos_get(j);
+
+                if (p0 >= 0 && p0 < n_pos) {
+                    row[p0] = 0.0f;
+                }
             }
+        }
 
-            const llama_pos p0 = cells.pos_get(j);
+        const llama_pos p1  = ubatch->pos[i];
+        const int64_t   n   = std::min<int64_t>(std::max<int64_t>((int64_t) p1 + 1, 0), n_pos);   // causal
+        float *         out = data + i*n_pos;
 
-            if (p0 < 0 || p0 >= n_pos) {
-                continue;
-            }
+        std::copy(row.begin(), row.begin() + n, out);
+        std::fill(out + n, out + n_pos, -INFINITY);
 
-            // causal mask
-            if (p0 > p1) {
-                continue;
-            }
-
-            // apply SWA if any
+        // apply SWA if any
+        for (int64_t p0 = 0; swa_type != LLAMA_SWA_TYPE_NONE && p0 < n; ++p0) {
             if (llama_hparams::is_masked_swa(n_swa, swa_type, p0, p1)) {
-                continue;
+                out[p0] = -INFINITY;
             }
-
-            data[i*n_pos + p0] = 0.0f;
         }
     }
 }

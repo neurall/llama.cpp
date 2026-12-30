@@ -8913,6 +8913,28 @@ static bool ggml_backend_cuda_event_query_fork(ggml_backend_event_t event) {
     return true;
 }
 
+// fork (hook ggml_backend_fork_standing_fork, ggml_backend_sched_standing_fork): what of this card has not passed, into the log: the blocks between the cards by their read and write halves,
+// then its streams. The thread that queues may stand inside a copy and hold the blocks' lock: read without it. The streams last: a query may wait for a driver lock that thread holds
+static void ggml_backend_cuda_standing_fork(ggml_backend_t backend) {
+    ggml_backend_cuda_context * ctx = (ggml_backend_cuda_context *) backend->context;
+    const auto open = [](cudaEvent_t e) { return e != nullptr && cudaEventQuery(e) == cudaErrorNotReady; };
+    for (int d = 0; d < GGML_CUDA_MAX_DEVICES; d++) {
+        const ggml_cuda_xstage_ring & R = g_xstage[ctx->device][d];
+        for (int i = 0; i < GGML_CUDA_XSTAGE_N_SMALL + GGML_CUDA_XSTAGE_N_BIG; i++) {
+            const ggml_cuda_xstage_block & e = i < GGML_CUDA_XSTAGE_N_SMALL ? R.small[i] : R.big[i - GGML_CUDA_XSTAGE_N_SMALL];
+            const bool rd = open(e.d2h_done), wr = open(e.h2d_done);
+            if (!rd && !wr && !e.early) { continue; }
+            GGML_LOG_WARN("standing: CUDA%d -> CUDA%d block %d of %.1f MiB%s%s: read half %s, write half %s\n", ctx->device, d, i, e.cap / 1048576.0, e.early ? ", sent ahead: " : "",
+                          e.early ? e.early->name : "", rd ? "waits" : "done", wr ? "waits" : "done");
+        }
+    }
+    for (int i = 0; i < GGML_CUDA_MAX_STREAMS; i++) {
+        const cudaStream_t st = ctx->streams[ctx->device][i];
+        if (st && cudaStreamQuery(st) == cudaErrorNotReady) { GGML_LOG_WARN("standing: CUDA%d stream %d holds work\n", ctx->device, i); }
+    }
+    (void) cudaGetLastError();
+}
+
 // fork: the cuBLAS handles (each with its workspace) of every stream a graph's parallel branches run on, made before the MoE pool reads the free VRAM: streams 0..3
 // (ggml_backend_cuda_graph_optimize fans out to 3 branches). Made in the first prompt pass instead, they found the pool's ~95 MiB margin gone: "the resource allocation
 // failed ... cublasCreate_v2" (Qwen3.8 IQ3_S, 2 x 3090, 2026-11-12). shortcut: 3 is that function's max_fan_out, raise both together.
@@ -9024,6 +9046,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_event_query_fork") == 0) {   // asked as ggml_backend_fork_event_query_fork (ggml-rampool-fork.cpp rp_ev_query): the prefix rewrite above maps it here; the neutral name itself never reaches this table (bug-log 44)
         return (void *)ggml_backend_cuda_event_query_fork;
+    }
+    if (strcmp(name, "ggml_backend_cuda_standing_fork") == 0) {
+        return (void *)ggml_backend_cuda_standing_fork;
     }
     if (strcmp(name, "ggml_backend_cuda_nvtx_push_fork") == 0) {
         return (void *)ggml_backend_cuda_nvtx_push_fork;

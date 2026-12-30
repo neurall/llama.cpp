@@ -42,6 +42,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cmath>
@@ -1929,8 +1930,8 @@ int ggml_backend_sched_chain_stats(struct ggml_sched_chain_stat * out, int cap, 
 // split. xin: the split reads a tensor another GPU computed (a hand-off); upin: one of its host weights is uploaded on the card's own compute stream (not
 // staged). ut0 / ut1: the staging upload of this split's experts on the card's upload stream (the ring), from its start to its end (0 when not staged).
 // nf / nl / ni / nn (debugging, GGML_SCHED_PASS_TRACE only): the names of the split's first and last op and of the first tensor it reads from another GPU, and its op
-// count, copied here because the graph is gone when the timeline is printed. They show what each split computes and what the next card waits for.
-struct ggml_sched_card_stamp { int backend_id; int moe; int xin; int upin; int64_t t0, tw, t1, ut0, ut1, up_host_us; int nn; char nf[40], nl[40], ni[40]; char ops[400]; };
+// count, copied here because the graph is gone when the timeline is printed. th: when the host queued the front stamp (a card that starts right then waited for the host). They show what each split computes and what the next card waits for.
+struct ggml_sched_card_stamp { int backend_id; int moe; int xin; int upin; int64_t t0, tw, t1, ut0, ut1, up_host_us, th; int nn; char nf[40], nl[40], ni[40]; char ops[400]; };
 // Every upload from host memory into a card's compute stream: the
 // user inputs (the attention mask and the KV row indices of a range: hundreds of MB at long context), expert ranges uploaded on the stream itself, the copy
 // callback's work. Stream stamps around each one of at least 1 MiB (an upload that blocks the host is timed on the host: up_host_us), each against the
@@ -1961,8 +1962,10 @@ static int  g_card_n[2]  = { 0, 0 };
 static int  g_card_live  = -1;
 static int  g_card_done  = -1;
 static long g_card_gen   = 0;
+static std::vector<int64_t> g_card_dense[GGML_SCHED_CARD_MAX_BE];   // of the measurement last summed: each card's dense us between its expert parts, layer by layer (under g_chain_mu)
 extern "C" {
     GGML_API int ggml_backend_sched_card_stats(struct ggml_sched_card_stat * out, int cap, long * gen);
+    GGML_API int ggml_backend_sched_card_dense_fork(ggml_backend_t backend, int64_t * out, int cap);
 }
 // The passes of a prompt call that overlap over the cards (the pipeline, n_copies > 1). The measurement above holds one pass at a time and never sees them: the next
 // pass is launched before the last one ended. A pass its caller marks gets one record: per card the stamp in front of its first split, behind the copies of its
@@ -2005,6 +2008,47 @@ static void ggml_backend_sched_up_end(ggml_backend_t b, int64_t * t1) {
 static void ggml_backend_sched_up_host(int64_t us) {   // an upload that blocked the host (the card's stream was drained before it)
     if (g_cs_cur_set >= 0 && g_cs_cur_entry >= 0) { g_card_buf[g_cs_cur_set][g_cs_cur_entry].up_host_us += us; }
 }
+// card's dense us per layer of the measurement ggml_backend_sched_card_stats summed last; returns how many (more than cap: only cap written)
+int ggml_backend_sched_card_dense_fork(ggml_backend_t backend, int64_t * out, int cap) {
+    std::lock_guard<std::mutex> lk(g_chain_mu);
+    for (int b = 0; g_card_done >= 0 && b < GGML_SCHED_CARD_MAX_BE; b++) {
+        if (g_card_be[g_card_done][b] != backend) { continue; }
+        for (int i = 0; i < cap && i < (int) g_card_dense[b].size(); i++) { out[i] = g_card_dense[b][i]; }
+        return (int) g_card_dense[b].size();
+    }
+    return 0;
+}
+// fork: where every card stands in the measured pass under way, into the log: for a pass that does not end (GET /moe/stats?standing=1). Asked from another thread than the one that
+// computes, which may stand inside a copy or a launch: nothing here waits for it. Per card the first split that has not ended and what it waits for by its stamps; then what the
+// card's backend can tell (hook ggml_backend_fork_standing_fork)
+GGML_FORK_API void ggml_backend_sched_standing_fork(void) {
+    const int s = g_card_live;
+    if (s < 0) { GGML_LOG_WARN("standing: no measured pass is under way\n"); return; }
+    const int64_t now = ggml_time_us();
+    for (int b = 0; b < GGML_SCHED_CARD_MAX_BE; b++) {
+        int n = 0, queued = 0, ended = 0, at = -1;
+        int64_t t_end = 0;
+        for (int i = 0; i < g_card_n[s]; i++) {
+            const struct ggml_sched_card_stamp & c = g_card_buf[s][i];
+            if (c.backend_id != b) { continue; }
+            n++; queued += c.th != 0; ended += c.t1 != 0;
+            t_end = std::max(t_end, c.t1);
+            if (c.t1 == 0 && at < 0) { at = i; }
+        }
+        if (at < 0) { continue; }
+        const struct ggml_sched_card_stamp & c = g_card_buf[s][at];
+        GGML_LOG_WARN("standing: %s: %d of %d splits ended, %d queued; the next, %s .. %s: %s (the last end %.1f ms ago)\n", ggml_backend_name(g_card_be[s][b]), ended, n, queued, c.nf, c.nl,
+                      c.th == 0 ? "not queued yet" : c.t0 == 0 ? "queued, its start not reached: the copies of its inputs wait for another card" :
+                      c.tw == 0 && strstr(c.nf, "ffn_moe_cs_slots-") ? "waits for the upload of its experts" : "its kernels run", t_end ? (now - t_end) / 1e3 : 0.0);
+    }
+    for (int b = 0; b < GGML_SCHED_CARD_MAX_BE; b++) {
+        ggml_backend_t be = g_card_be[s][b];
+        ggml_backend_dev_t dev = be ? ggml_backend_get_device(be) : NULL;
+        if (!dev || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU) { continue; }
+        const auto fn = (void (*)(ggml_backend_t)) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_fork_standing_fork");
+        if (fn) { fn(be); }
+    }
+}
 static void ggml_backend_sched_card_roll(void) {   // under g_chain_mu
     if (g_card_live < 0) { return; }
     for (int i = 0; i < g_card_n[g_card_live]; i++) {
@@ -2024,6 +2068,8 @@ int ggml_backend_sched_card_stats(struct ggml_sched_card_stat * out, int cap, lo
     if (gen) { *gen = g_card_gen; }
     if (g_card_done < 0 || out == NULL) { return 0; }
     struct ggml_sched_card_stat acc[GGML_SCHED_CARD_MAX_BE] = {};
+    bool in_moe[GGML_SCHED_CARD_MAX_BE] = {};
+    for (auto & d : g_card_dense) { d.assign(1, 0); }
     int64_t prev_t1[GGML_SCHED_CARD_MAX_BE] = {};   // the end of the card's previous split (stamps are in issue order, which is each stream's execution order)
     // the uploads in front of each split (stream-stamped ones by their entry, plus the host-timed ones on the entry itself), and where the first one started
     std::vector<int64_t> upe(g_card_n[g_card_done], 0), up0(g_card_n[g_card_done], 0);
@@ -2059,36 +2105,45 @@ int ggml_backend_sched_card_stats(struct ggml_sched_card_stat * out, int cap, lo
         const int64_t tw = c.tw >= c.t0 && c.tw <= c.t1 ? c.tw : c.t0;   // no stamp: nothing was staged for this split
         a.up_wait_us += tw - c.t0;
         if (c.ut1 > c.ut0 && c.ut0 > 0) { a.link_us += c.ut1 - c.ut0; }
+        if (!c.moe && in_moe[c.backend_id]) { g_card_dense[c.backend_id].push_back(0); }
+        in_moe[c.backend_id] = c.moe;
+        if (!c.moe) { g_card_dense[c.backend_id].back() += c.t1 - tw; }
         if (c.moe) { a.moe_us += c.t1 - tw; a.n_moe++; } else { a.dense_us += c.t1 - tw; a.n_dense++; }
         a.first_us = a.first_us == 0 ? c.t0 : std::min(a.first_us, c.t0);
         a.last_us  = std::max(a.last_us, c.t1);
     }
-    // GGML_SCHED_PASS_TRACE=N (debugging, needs the pass statistics): the timeline of 36 consecutive splits from the middle of the first N big passes, one line per
+    // GGML_SCHED_PASS_TRACE=1 (debugging, needs the pass statistics): the timeline of 120 consecutive splits from the middle of every pass longer than those before (2: of all its splits), one line per
     // split: which card ran it, dense or expert, whether it read another card's result, when it started and ended (ms from the pass's first split) and how long the card
     // had been idle before it. It shows whether the cards run side by side or in turn, which the per-card totals cannot (the expert card waited
     // 29-36% of every pass for the helper whatever the shares).
     static int trace_left = -1;
     static long traced_gen = -1;
-    if (trace_left < 0) { const char * e = getenv("GGML_SCHED_PASS_TRACE"); trace_left = e ? atoi(e) : 0; }
+    static int64_t traced_us = 0;   // the longest pass shown so far
+    static std::string traced_opt;
+    {   // read at every pass: switched on while the server runs, the next pass is shown, whatever its length
+        const char * e = getenv("GGML_SCHED_PASS_TRACE");
+        const std::string o = e ? e : "";
+        if (trace_left < 0 || o != traced_opt) { traced_opt = o; trace_left = atoi(o.c_str()); traced_us = 0; }
+    }
     int64_t tf = 0, tl = 0;   // the pass's first split start and last split end
     for (int i = 0; trace_left > 0 && i < g_card_n[g_card_done]; i++) {
         const struct ggml_sched_card_stamp & c = g_card_buf[g_card_done][i];
         if (c.t0 > 0 && c.t1 >= c.t0) { tf = tf == 0 ? c.t0 : std::min(tf, c.t0); tl = std::max(tl, c.t1); }
     }
-    if (trace_left > 0 && g_card_gen != traced_gen && g_card_n[g_card_done] > 200 && tl - tf > 5000000) {   // big passes only (5 s or more): not the startup calibration's, nor a cold start's small ones
+    if (trace_left > 0 && g_card_gen != traced_gen && g_card_n[g_card_done] > 200 && tl - tf > traced_us) {   // each pass longer than every one before it: the start's calibration and small passes come first
         traced_gen = g_card_gen;
-        trace_left--;
+        traced_us  = tl - tf;
         const int ne = g_card_n[g_card_done];
         int64_t pv[GGML_SCHED_CARD_MAX_BE] = {};
-        const int a0 = ne / 2, a1 = std::min(ne, a0 + 36);
+        const int a0 = trace_left > 1 ? 0 : ne / 2, a1 = trace_left > 1 ? ne : std::min(ne, a0 + 120);   // 2: the whole pass
         GGML_LOG_WARN("split timeline: %d splits, entries %d-%d, ms from the first split\n", ne, a0, a1 - 1);
         for (int i = 0; i < a1; i++) {
             const struct ggml_sched_card_stamp & c = g_card_buf[g_card_done][i];
             if (c.backend_id < 0 || c.backend_id >= GGML_SCHED_CARD_MAX_BE || c.t0 == 0 || c.t1 < c.t0) { continue; }
             if (i >= a0) {
                 ggml_backend_dev_t d = g_card_be[g_card_done][c.backend_id] ? ggml_backend_get_device(g_card_be[g_card_done][c.backend_id]) : NULL;
-                GGML_LOG_WARN("  #%d %s %s%s %.1f-%.1f (%.1f ms) idle before %.1f | %d ops: %s .. %s | reads %s\n", i, d ? ggml_backend_dev_name(d) : "?", c.moe ? "experts" : "dense", c.xin ? " (reads another card)" : "",
-                        (c.t0 - tf) / 1e3, (c.t1 - tf) / 1e3, (c.t1 - c.t0) / 1e3, pv[c.backend_id] > 0 && c.t0 > pv[c.backend_id] ? (c.t0 - pv[c.backend_id]) / 1e3 : 0.0, c.nn, c.nf, c.nl, c.ni);
+                GGML_LOG_WARN("  #%d %s %s%s %.1f-%.1f (%.1f ms) idle before %.1f, queued %.1f before | %d ops: %s .. %s | reads %s\n", i, d ? ggml_backend_dev_name(d) : "?", c.moe ? "experts" : "dense", c.xin ? " (reads another card)" : "",
+                        (c.t0 - tf) / 1e3, (c.t1 - tf) / 1e3, (c.t1 - c.t0) / 1e3, pv[c.backend_id] > 0 && c.t0 > pv[c.backend_id] ? (c.t0 - pv[c.backend_id]) / 1e3 : 0.0, c.th > 0 ? (c.t0 - c.th) / 1e3 : 0.0, c.nn, c.nf, c.nl, c.ni);
                 if (c.ops[0]) { GGML_LOG_WARN("        ops: %s\n", c.ops); }
             }
             pv[c.backend_id] = c.t1;
@@ -3152,6 +3207,28 @@ static struct sched_crossings ggml_backend_sched_crossings(ggml_backend_sched_t 
     return res;
 }
 
+// fork: every layer of a graph cuts its own view of what all layers read (a card's rows of the attention mask), and a copy is made per tensor: the same bytes went to a card once per
+// layer (MiniMax M3.1, a pass of 4096 tokens at 12k cells on two cards: 60 x 100 MB of mask from card to card and 60 x 100 MB from host memory to each card). So views of one tensor with
+// the same place and shape take one copy, the first one's. Only of the graph's inputs and of what it computes, and of a tensor no node writes into (a layer's rows stored in the KV cache):
+// there each view is read at its own time.
+struct sched_same_views {
+    std::unordered_set<const struct ggml_tensor *> written;
+    std::map<std::array<int64_t, 12>, struct ggml_tensor *> first;
+    explicit sched_same_views(const struct ggml_cgraph * graph) {
+        for (int i = 0; i < graph->n_nodes; i++) {
+            const struct ggml_tensor * n = graph->nodes[i];
+            if (n->view_src && !ggml_is_view_op(n->op)) { written.insert(n->view_src); }
+        }
+    }
+    struct ggml_tensor * of(struct ggml_tensor * t, int backend_id) {
+        const struct ggml_tensor * root = t->view_src;
+        if (!root || written.count(root) || (root->buffer && !(root->flags & GGML_TENSOR_FLAG_INPUT))) { return t; }
+        const std::array<int64_t, 12> key = { (int64_t) (intptr_t) root, (int64_t) t->view_offs, t->type, backend_id, t->ne[0], t->ne[1], t->ne[2], t->ne[3],
+                                              (int64_t) t->nb[0], (int64_t) t->nb[1], (int64_t) t->nb[2], (int64_t) t->nb[3] };
+        return first.insert({ key, t }).first->second;
+    }
+};
+
 // assigns backends to ops and splits the graph into subgraphs that can be computed on the same backend
 void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph) {
     // reset splits
@@ -3397,6 +3474,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
 
     // pass 5: split graph, find tensors that need to be copied
     {
+        sched_same_views same_views(graph);
         int i_split = 0;
         struct ggml_backend_sched_split * split = &sched->splits[0];
         // find the backend of the first split, skipping view ops
@@ -3475,7 +3553,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                             continue;
                         }
                         const int src_backend_id = tensor_backend_id(src);
-                        if (src_backend_id != -1 && src_backend_id != cur_backend_id && tensor_id_copy(hash_id(src), cur_backend_id, 0) == NULL &&
+                        if (src_backend_id != -1 && src_backend_id != cur_backend_id && tensor_id_copy(hash_id(same_views.of(src, src_backend_id)), cur_backend_id, 0) == NULL &&
                                 ggml_backend_dev_type(ggml_backend_get_device(sched->backends[src_backend_id])) == GGML_BACKEND_DEVICE_TYPE_GPU &&
                                 !ggml_backend_sched_buffer_supported(sched, src, cur_backend_id)) {
                             need_new_split = true;
@@ -3519,6 +3597,8 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                 GGML_ASSERT(src_backend_id != -1); // all inputs should be assigned by now
 
                 if (src_backend_id != cur_backend_id && !ggml_backend_sched_buffer_supported(sched, src, cur_backend_id)) {
+                    src    = same_views.of(src, src_backend_id);
+                    src_id = hash_id(src);
                     // create a copy of the input in the split's backend
                     if (tensor_id_copy(src_id, cur_backend_id, 0) == NULL) {
                         ggml_backend_t backend = sched->backends[cur_backend_id];
@@ -4559,7 +4639,8 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
     {   // link traffic (see sched_link_bytes): a card's input from another card, or from host memory (a tensor computed on the CPU, a weight copied whole)
         ggml_backend_dev_t dd = ggml_backend_get_device(split_backend), sd = ggml_backend_get_device(input_backend);
         if (ggml_backend_dev_type(dd) == GGML_BACKEND_DEVICE_TYPE_GPU && dd != sd) {
-            ggml_backend_sched_link_add(dd, ggml_backend_dev_type(sd) == GGML_BACKEND_DEVICE_TYPE_GPU ? sd : NULL, ggml_nbytes(input));
+            // the copy's bytes: a layer's rows inside the KV record span every layer's, but only its own cross (MiniMax M3.1 counted 94 GB a pass, 3 GB crossed)
+            ggml_backend_sched_link_add(dd, ggml_backend_dev_type(sd) == GGML_BACKEND_DEVICE_TYPE_GPU ? sd : NULL, ggml_nbytes(input_cpy));
         }
     }
     // try async copy, but if not possible, we can still use a sync copy without synchronizing the dst backend, since we handle the synchronization here with multiple copies and events
@@ -6163,7 +6244,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                 c.backend_id = sj->backend_id;
                 // (a stream pass: the layer's chain on a card that is not the router's starts a split of its own at its first MUL_MAT_ID, behind the copy of the
                 // hidden state: counted as dense, GLM 3.0's helper read 1247 us per token of dense where it computes 690, and its token share fell to a third)
-                c.moe = ggml_sched_split_moe(n0->op == GGML_OP_MUL_MAT_ID, cs_pass, ggml_fork_mmid_range_hi(n0) > ggml_fork_mmid_range_lo(n0), n0->name) ? 1 : 0;
+                c.moe = ggml_sched_split_moe_nodes(sj->graph.nodes, sj->graph.n_nodes, cs_pass, n0->name) ? 1 : 0;
                 c.xin = 0; c.upin = 0;
                 c.nn = sj->graph.n_nodes;
                 snprintf(c.nf, sizeof c.nf, "%s", ggml_op_name(n0->op)); snprintf(c.nl, sizeof c.nl, "%s", ggml_op_name(sj->graph.nodes[sj->graph.n_nodes - 1]->op)); c.ni[0] = 0;
@@ -6179,7 +6260,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                         l += snprintf(c.ops + l, sizeof c.ops - l, "%.*s ", 22, nm);
                     }
                 }
-                c.t0 = 0; c.tw = 0; c.t1 = 0; c.ut0 = 0; c.ut1 = 0; c.up_host_us = 0;
+                c.t0 = 0; c.tw = 0; c.t1 = 0; c.ut0 = 0; c.ut1 = 0; c.up_host_us = 0; c.th = 0;
                 cs_idx[j] = n++;
             }
             for (int b = 0; b < sched->n_backends; b++) { g_card_be[cs_set][b] = sched->backends[b]; }
@@ -6555,6 +6636,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                 if (ib >= 0 && ib != split_backend_id &&
                         ggml_backend_dev_type(ggml_backend_get_device(sched->backends[ib])) == GGML_BACKEND_DEVICE_TYPE_GPU) { if (!cst.xin) { snprintf(cst.ni, sizeof cst.ni, "%s", in->name); } cst.xin = 1; }
             }
+            cst.th = ggml_time_us();
             g_stamp_fn(split_backend, &cst.t0);
         }
         if (pf && pf->partial) {

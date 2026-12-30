@@ -4749,7 +4749,7 @@ private:
             llama_synchronize(ctx_tgt);
             return !draft || common_speculative_process(spec.get(), b);
         };
-        auto median = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v.empty() ? 0.0 : v[v.size() / 2]; };
+        auto median = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v.empty() ? 0.0 : v[(v.size() - 1) / 2]; };   // of two the faster
         double t[3] = { 0, 0, 0 };
         const int n_sizes = std::min(3, (int) params_base.speculative.draft.n_max);
         const int reps    = 5;   // of a size, its first round (a new graph) left out; 3 on a slow machine
@@ -4767,9 +4767,10 @@ private:
         void llama_experts_back_fork(llama_context * tgt);   // src/llama-context.cpp
         llama_synchronize(ctx_dft);
         llama_experts_back_fork(ctx_tgt);
-        for (int k = 1; ok && k <= n_sizes; ++k) {
-            std::vector<double> r;
-            for (int i = 0; ok && i < (median(r) > 150.0 ? 3 : reps) && pos + k + 1 < (int) toks.size(); ++i) {
+        // every size once a sweep: size by size, the first one alone paid for the experts still coming back (GLM 5.3 Flash 361 ms for 2 rows beside 101 for 3, Ergo 934 beside 343)
+        std::vector<double> r[3];
+        for (int i = 0; ok && i < (median(r[0]) > 150.0 ? 3 : reps); ++i) {
+            for (int k = 1; ok && k <= n_sizes && pos + k + 1 < (int) toks.size(); ++k) {
                 // in an answer the last token is always the model's own pick, here it is the text's: a draft after a word the model would not have written says little about it
                 const bool own = pick(-1) == toks[pos];
                 const int64_t t0 = ggml_time_us();
@@ -4783,7 +4784,7 @@ private:
                 llama_memory_seq_rm(llama_get_memory(ctx_dft), 0, pos, -1);
                 ok = feed(k + 1, true);
                 if (ok && !got.empty()) { common_speculative_accept(spec.get(), 0, (uint16_t) std::min(k, (int) got.size())); }
-                if (i > 0) { r.push_back((ggml_time_us() - t0) / 1e3); }
+                if (i > 0) { r[k - 1].push_back((ggml_time_us() - t0) / 1e3); }
                 if (ok && own && !got.empty()) {
                     n_first++; n_held += pick(0) == got[0];
                     const int from = pos - k - 1;   // the round's first row
@@ -4796,8 +4797,8 @@ private:
                     seen.round(asked, held);
                 }
             }
-            t[k - 1] = median(r);
         }
+        for (int k = 0; k < n_sizes; ++k) { t[k] = median(r[k]); }
         // one more round, untimed, with the numbers of the draft's attention read
         draft_att_max_fork llama_draft_att_max_fork(llama_context * ctx, bool on);   // src/llama-context.cpp
         draft_att_max_fork att;
@@ -8072,8 +8073,9 @@ void server_routes::init_routes() {
         return res;
     };
 
-    this->get_moe_stats = [this](const server_http_req &) {
+    this->get_moe_stats = [this](const server_http_req & req) {
         auto res = create_response(true);
+        if (!req.get_param("standing", "").empty()) { LLAMA_API void llama_moe_cache_standing_fork(void); llama_moe_cache_standing_fork(); }   // fork: where a pass that does not end stands, into the log
         json j = server_moe_stats_fork();
         // what the server runs with (settings chosen at start, auto or given): the status line of run.py shows them next to the engine's numbers
         llama_context * lc = ctx_server.moe_ctx();   // every value is read from the running context (the tuners change them), the start settings only before it exists; a router has neither
