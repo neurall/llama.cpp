@@ -1,4 +1,5 @@
 #include "mtmd-parts.h"
+#include "convrot-fork.h"
 #include "mtmd-gen-image.h"
 
 #include "mtmd-impl.h"
@@ -272,9 +273,42 @@ struct safetensors {
         tensors.erase("__metadata__");
         data = 8 + n_header;
     }
+    // an int8 matrix with a scale for every row: <module>.weight, .weight_scale and .comfy_quant, which says how it was made
+    mtmd_parts::made int8_rows(const std::string & key) const {
+        const std::string module = key.substr(0, key.rfind('.'));
+        const auto place = [&](const std::string & name, const char * dtype, size_t n) {
+            const auto & info = tensors.at(module + name);
+            const size_t from = info.at("data_offsets")[0].get<size_t>(), to = info.at("data_offsets")[1].get<size_t>();
+            if (info.at("dtype") != dtype || to < from || to > size - data || (n > 0 && to - from != n)) {
+                throw std::runtime_error(path + ": " + module + name + " does not fit an int8 matrix");
+            }
+            return std::make_pair(data + from, to - from);
+        };
+        mtmd_parts::made m;
+        m.path  = path;
+        m.type  = GGML_TYPE_I8;
+        m.shape = tensors.at(key).at("shape").get<std::vector<int64_t>>();
+        if (m.shape.size() != 2) {
+            throw std::runtime_error(path + ": " + key + " is int8 and no matrix");
+        }
+        m.from   = place(".weight", "I8", m.shape[0] * m.shape[1]).first;
+        m.scales = place(".weight_scale", "F32", m.shape[0] * sizeof(float)).first;
+        const auto [from, n] = place(".comfy_quant", "U8", 0);
+        std::string text(n, 0);
+        std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+        const auto how = f.seekg(from) && f.read(&text[0], n) ? nlohmann::json::parse(text, nullptr, false) : nlohmann::json();
+        if (!how.is_object() || how.value("format", "") != "int8_tensorwise") {
+            throw std::runtime_error(path + ": " + key + " is int8 of an unknown kind: " + text);
+        }
+        m.turned = how.value("convrot", false) ? how.value("convrot_groupsize", 256) : 0;
+        return m;
+    }
     mtmd_parts::made at(const std::string & key) const {
         const auto & info = tensors.at(key);
         const std::string dtype = info.at("dtype");
+        if (dtype == "I8") {
+            return int8_rows(key);
+        }
         if (dtype != "BF16" && dtype != "F16" && dtype != "F32") {
             throw std::runtime_error(path + ": " + key + " has the unexpected type " + dtype);
         }
@@ -480,6 +514,16 @@ std::vector<uint8_t> mtmd_parts::made::bytes() const {
         }
         data.resize(n);
         switch (type) {
+            case GGML_TYPE_I8: {
+                std::vector<float> scale(shape[0]);
+                if (!f.seekg(scales) || !f.read((char *) scale.data(), scale.size() * sizeof(float))) {
+                    throw std::runtime_error("failed to read " + path);
+                }
+                for (int64_t i = 0; i < shape[0]; i++) {
+                    convrot_row((const int8_t *) raw.data() + i * shape[1], scale[i], shape[1], turned, data.data() + i * shape[1]);
+                }
+                break;
+            }
             case GGML_TYPE_F32:  std::memcpy(data.data(), raw.data(), n * sizeof(float)); break;
             case GGML_TYPE_F16:  ggml_fp16_to_fp32_row((const ggml_fp16_t *) raw.data(), data.data(), n); break;
             case GGML_TYPE_BF16: ggml_bf16_to_fp32_row((const ggml_bf16_t *) raw.data(), data.data(), n); break;

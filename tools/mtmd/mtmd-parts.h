@@ -25,6 +25,8 @@ struct mtmd_parts {
         ggml_type   type   = GGML_TYPE_F32;     // there
         layout      how    = FLAT;
         std::vector<int64_t> shape;             // there, the slowest dimension first
+        size_t      scales = 0;                 // I8: where the scales of its rows begin (F32)
+        int64_t     turned = 0;                 // I8: the values of a row were turned in groups of so many (convrot-fork.h), 0: were not
         int64_t     frame  = 0;                 // FRAME: the part of a kernel over time that reads this frame
         std::vector<float> values;              // or no file: the values themselves
         ggml_type   to     = GGML_TYPE_F32;
