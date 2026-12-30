@@ -2503,7 +2503,7 @@ static int test_window_blocks(const std::string & arch_filter, const size_t seed
         }
         const double e = nmse(l[0], l[1]);
         // these attend whole: another kind of window, or a graph without the blocks. Any other that does lost them (20 did, all said ok)
-        static const std::set<std::string> no_blocks = { "llama4", "glm-loop", "dots3note", "hy_v4_flash", "lfm2", "lfm3", "quark", "moshi" };
+        static const std::set<std::string> no_blocks = { "llama4", "glm-loop", "dots3note", "lfm2", "lfm3", "quark", "moshi" };
         const bool ok = std::isfinite(e) && e <= 1e-6 && (of > 0 || no_blocks.count(llama_arch_name(arch))) && (of == 0 || read < of || long_window);   // the last window lies in the lowest cells
         (ok ? n_ok : n_fail)++;
         if (of == 0) { whole += std::string(" ") + llama_arch_name(arch); }

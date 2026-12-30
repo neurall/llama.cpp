@@ -17,6 +17,44 @@ bool llama_lm_split_fork();   // fork: --moe lm-split (llama-graph.cpp)
 size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
 std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_dev_t> & range_devs, const ggml_tensor * cache);   // llama-dsplit-fork.cpp
 ggml_tensor * llama_ds_k_on_card_fork(ggml_context * ctx, ggml_tensor * k, ggml_backend_dev_t dev);   // llama-graph.cpp
+llama_kv_run_fork llama_kv_window_run_fork(const llama_kv_cache_context * kv, const ggml_tensor * raw, const llama_ubatch & ubatch, const llama_cparams & cparams);   // there too
+ggml_tensor * llama_kv_runs_view_fork(ggml_context * ctx, ggml_tensor * x, int dim, const llama_kv_runs_fork & c);   // there too
+void         llama_kv_block_note_fork(int64_t read, int64_t of);   // there too
+int64_t      llama_dsplit_att_block_layer_fork(const llama_model & model, int il);   // llama-dsplit-fork.cpp: queries per block of a window layer
+bool         llama_window_blocks_fork();                           // there too: --moe window-blocks
+
+// a window layer's queries attend in blocks, each over the cells its window can reach (llama_kv_block_runs_fork): whole, a query read every cell the pass wrote before it.
+// q: the pass's tokens from `first` on; without a run of cells (h < 0, a reserve) every block reads all cells, so a real pass needs no more memory
+static ggml_tensor * hy_v4_flash_window_attn(const llm_graph_context & g, const llama_model & model, const llama_kv_run_fork & run, bool & used, ggml_tensor * k, ggml_tensor * q,
+        ggml_tensor * k_rot, ggml_tensor * mask, ggml_tensor * sinks, ggml_tensor * v_mla, int64_t n_v, float kq_scale, int64_t first, int il) {
+    const int64_t n_q = q->ne[2], n_kv = mask->ne[0];
+    const int64_t b   = g.cparams.flash_attn && mask->ne[2] == 1 && mask->ne[3] == 1 && llama_window_blocks_fork() ? llama_dsplit_att_block_layer_fork(model, il) : 0;
+    if (b <= 0 || n_q < 2*b) { return g.build_attn_k_out(k, q, k_rot, mask, nullptr, nullptr, sinks, v_mla, n_v, 0, kq_scale, il); }
+    ggml_context * ctx   = g.ctx0;
+    ggml_tensor  * m_all = ggml_cont(ctx, mask);   // one copy on the card, the blocks view it: a view of a graph input is a split input of its own
+    ggml_tensor  * res   = nullptr;
+    for (int64_t t0 = 0; t0 < n_q; t0 += b) {
+        const int64_t nt = std::min(b, n_q - t0);
+        const llama_kv_runs_fork all = { 0, n_kv, 0, 0 };
+        const llama_kv_runs_fork c   = run.h < 0 ? all : llama_kv_block_runs_fork(run, first + t0, nt, n_kv, g.hparams.n_swa, llama_kv_cache::n_pad_cells);
+        used = used || c.size() < n_kv;
+        ggml_tensor * m = llama_kv_runs_view_fork(ctx, ggml_view_2d(ctx, m_all, n_kv, nt, m_all->nb[1], t0*m_all->nb[1]), 0, c);
+        if (!ggml_is_contiguous(m)) { m = ggml_cont(ctx, m); }
+        ggml_tensor * q_b = ggml_view_3d(ctx, q, q->ne[0], q->ne[1], nt, q->nb[1], q->nb[2], t0*q->nb[2]);
+        ggml_tensor * out = g.build_attn_k_out(llama_kv_runs_view_fork(ctx, k, 2, c), q_b, k_rot, m, nullptr, nullptr, sinks, v_mla, n_v, 0, kq_scale, il);
+        res = res ? ggml_set_2d_inplace(ctx, res, out, res->nb[1], t0*res->nb[1]) : ggml_pad(ctx, out, 0, n_q - nt, 0, 0);
+        if (t0 + nt == n_q) {
+            llama_kv_block_note_fork(c.size(), n_kv);
+            static int64_t said = -1;   // once per pass size: the pass's last block
+            if (run.h >= 0 && said != n_kv) {
+                said = n_kv;
+                LLAMA_LOG_WARN("%s: window layers attend in blocks of %lld queries: layer %d, queries [%lld, %lld) read %lld of %lld cells\n", __func__, (long long) b, il,
+                        (long long) (first + t0), (long long) (first + n_q), (long long) c.size(), (long long) n_kv);
+            }
+        }
+    }
+    return res;
+}
 
 // hy_v4 iHC, gated MLA and sinks, plus: sparse and sliding-window layers over one MLA geometry,
 // sandwich norms, and routed experts at n_expert_latent instead of n_embd
@@ -713,6 +751,7 @@ public:
         res &= tail_idxs->ne[1]  == params.ubatch.n_tokens;
         res &= n_kv              == mctx->get_idx()->get_n_kv();
         res &= n_new             == mctx->get_n_kpool_new();
+        if (blk_used) { res &= llama_kv_window_run_fork(mctx->get_swa(), win_mask, params.ubatch, params.cparams) == blk_run; }   // the blocks were cut for these cells
         return res;
     }
 
@@ -729,6 +768,10 @@ public:
     const llama_memory_idx_iswa_context * mctx;
     uint32_t n_new = 0;
     uint32_t n_kv  = 0;
+
+    ggml_tensor *     win_mask = nullptr;   // the window layers' mask and the run of cells of this pass
+    llama_kv_run_fork blk_run;
+    bool              blk_used = false;
 };
 
 llama_model_hy_v4_flash::llm_graph_input_pool * llama_model_hy_v4_flash::graph::build_inp_pool(
@@ -754,6 +797,9 @@ llama_model_hy_v4_flash::llm_graph_input_pool * llama_model_hy_v4_flash::graph::
 
     inp->n_kv  = mctx_lid->get_n_kv();
     inp->n_new = mctx_idx->get_n_kpool_new();
+
+    inp->win_mask = inp_attn->self_attn_mask_swa.raw;
+    inp->blk_run  = llama_kv_window_run_fork(mctx_idx->get_swa(), inp->win_mask, ubatch, cparams);
 
     inp->new_pool_idxs = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, kpool, inp->n_new);
     ggml_set_input(inp->new_pool_idxs);
@@ -988,9 +1034,12 @@ ggml_tensor * llama_model_hy_v4_flash::graph::build_attention(
     ggml_tensor * attn;
 
     if (hparams.is_swa(il)) {
-        attn = build_attn(inp_attn,
-                nullptr, nullptr,
-                Qcur, Kcur, Vcur, nullptr, layer.attn_sinks, layer.wv_b, kq_scale, il);
+        const auto * kv = inp_attn->mctx->get_swa();
+        ggml_tensor * k_rot = build_attn_k_rotate(kv, &Qcur, &Kcur, il);
+        ggml_build_forward_expand(gf, Qcur);
+        ggml_build_forward_expand(gf, kv->cpy_k(ctx0, Kcur, inp_attn->get_k_idxs_swa(), il));
+        attn = hy_v4_flash_window_attn(*this, model, inp_pool->blk_run, inp_pool->blk_used, kv->get_k(ctx0, il), Qcur, k_rot, inp_attn->self_attn_mask_swa.raw,
+                layer.attn_sinks, layer.wv_b, Vcur->ne[0], kq_scale, 0, il);
     } else {
         // the shared iSWA attention (cache write, K rotation, wv_b), with the cells of the picked pools in place of the kq_mask
         ggml_tensor * sel = build_pool_select(cur, qr, inp_pos, freq_base_l, layer,
@@ -1329,8 +1378,10 @@ llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph
                             mask  = build_top_k_mask(mask, tail ? ggml_concat(ctx0, cells, tail, 0) : cells, il);
                         }
                     }
-                    ggml_tensor * a = build_attn_k_out(llama_ds_k_on_card_fork(ctx0, kv->get_k(ctx0, il), ds_r[r].dev), q[r], k_rot, mask, nullptr, nullptr, L[r].attn_sinks, L[r].wv_b, n_lora,
-                            swa ? 0 : hparams.indexer_top_k, 1.0f / sqrtf(float(n_ek)), il);
+                    ggml_tensor * kr = llama_ds_k_on_card_fork(ctx0, kv->get_k(ctx0, il), ds_r[r].dev);
+                    const float   ks = 1.0f / sqrtf(float(n_ek));
+                    ggml_tensor * a  = swa ? hy_v4_flash_window_attn(*this, model, inp_pool->blk_run, inp_pool->blk_used, kr, q[r], k_rot, mask, L[r].attn_sinks, L[r].wv_b, n_lora, ks, ds_r[r].t0, il)
+                                           : build_attn_k_out(kr, q[r], k_rot, mask, nullptr, nullptr, L[r].attn_sinks, L[r].wv_b, n_lora, hparams.indexer_top_k, ks, il);
                     a = ggml_mul(ctx0, a, ggml_sigmoid(ctx0, build_lora_mm(L[r].wqkv_gate, c[r])));
                     out[r] = build_norm(build_lora_mm(L[r].wo, a), L[r].attn_post_norm, nullptr, LLM_NORM_RMS, il);
                     ds_pin(ds_r[r].b);

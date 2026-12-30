@@ -2789,13 +2789,14 @@ uint32_t llama_kv_cache::kq_mask_k0(const slot_info & sinfo, uint32_t n_kv) cons
 // fork: host-memory KV is excluded: its attention may run off the card on kernels that take whole masks, and each block's view would be a copy of its own
 bool llama_kv_cache::ubatch_run_fork(const slot_info & sinfo, const llama_ubatch & ubatch, llama_kv_run_fork & run) const {
     run = llama_kv_run_fork();
-    if (v_cells.size() != 1 || kv_rev || llama_moe_cache_kv_any_host_fork() || ubatch.n_pos != 1 || ubatch.n_tokens == 0 || sinfo.n_stream() != 1 || sinfo.idxs[0].size() != ubatch.n_tokens) {
+    if (v_cells.size() != 1 || kv_rev || llama_moe_cache_kv_any_host_fork() || ubatch.n_tokens == 0 || sinfo.n_stream() != 1 || sinfo.idxs[0].size() != ubatch.n_tokens) {
         return false;
     }
     const auto & cells = v_cells[0];
     const auto & idxs  = sinfo.idxs[0];
     const uint32_t n = ubatch.n_tokens;
     uint32_t n1 = n;   // the first token of the second run
+    // a token with several positions (text and image axes) has the one the mask compares first; an image's tokens share it and end the run below
     for (uint32_t i = 1; i < n; ++i) {
         if (ubatch.pos[i] != ubatch.pos[0] + (llama_pos) i) {
             return false;

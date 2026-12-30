@@ -1420,6 +1420,10 @@ static llama_kv_run_fork rel_run_fork(const KV * kv, const ggml_tensor * raw, co
     }
     return run;
 }
+// the same for a model whose own code cuts its window layers into blocks (models/hy-v4-flash.cpp)
+llama_kv_run_fork llama_kv_window_run_fork(const llama_kv_cache_context * kv, const ggml_tensor * raw, const llama_ubatch & ubatch, const llama_cparams & cparams) {
+    return rel_run_fork(kv, raw, ubatch, cparams);
+}
 
 bool llm_graph_input_attn_kv_iswa::can_reuse(const llm_graph_params & params) {
     const auto * mctx = static_cast<const llama_kv_cache_iswa_context *>(params.mctx);
