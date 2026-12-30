@@ -3143,6 +3143,17 @@ int main(int argc, char ** argv) {
         };
         apply(3, true); apply(1, false); apply(3, true); apply(0, false);
     }
+    {   // a run that grows while a graph lies in it (poolx_class_grow): what is lent stays lent, the new blocks are free once each
+        struct { std::vector<int32_t> owner, free; int32_t home_lo = 0, home_hi = 0; } ps;
+        poolx_class_grow(ps, 6, true);
+        poolx_zone_take(ps, { 0, 1, 2, 3 }, nullptr, [](int32_t, int32_t) {}, [](int32_t) {}, -2);
+        poolx_class_grow(ps, 10, true);
+        std::vector<int32_t> f = ps.free;
+        std::sort(f.begin(), f.end());
+        GGML_ASSERT(ps.home_hi == 10 && f == std::vector<int32_t>({ 4, 5, 6, 7, 8, 9 }) && std::count(ps.owner.begin(), ps.owner.end(), -2) == 4 && std::count(ps.owner.begin(), ps.owner.end(), -1) == 6);
+        poolx_class_grow(ps, 10, true);
+        GGML_ASSERT(ps.free.size() == 6);
+    }
     {   // no free run is long enough: which neighbouring blocks go (poolx_cheapest_window)
         const std::vector<int32_t> who = { 0, 0, 0, -1, -1, 1, 1, -2, -1, 2, 2, 2, -1 };
         GGML_ASSERT(poolx_cheapest_window(who, { 9, 1, 5 }, 2, false) == 3);    // a free run costs nothing

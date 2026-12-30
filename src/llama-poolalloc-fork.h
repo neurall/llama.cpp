@@ -656,6 +656,13 @@ static inline size_t poolx_pins_vram(size_t pin_total, size_t pinned) {
     return pin_total > pinned ? (pin_total - pinned) / 4096 * 8 + ((size_t) 2 << 20) : 0;
 }
 // An expert takes a free block for layer li: the block popped off the free stack, or -1. A block that is not free (stale entry) is dropped, never handed out.
+// a class has n blocks from now on, the new ones behind the others: free ones of its own (home), or another class's bytes. The free list gives the lowest new block first
+template <class PS> static void poolx_class_grow(PS & ps, int32_t n, bool home) {
+    const int32_t was = (int32_t) ps.owner.size();
+    ps.owner.resize((size_t) n, home ? -1 : -4);
+    for (int32_t b = n - 1; home && b >= was; --b) { ps.free.push_back(b); }
+    ps.home_hi = home ? n : 0;
+}
 template <class PS> static int32_t poolx_claim_free(PS & ps, int32_t li) {
     while (!ps.free.empty()) {
         const int32_t b = ps.free.back(); ps.free.pop_back();

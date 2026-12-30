@@ -15515,21 +15515,28 @@ static int32_t pool_class_add(moe_cache * mc, ggml_backend_dev_t dev, size_t B, 
     ps.dev  = dev;
     ps.B    = B;
     ps.tens = !home;
-    ps.owner.assign((size_t) n, home ? -1 : -4);
-    for (int32_t b = n - 1; home && b >= 0; --b) { ps.free.push_back(b); }
-    ps.home_hi = home ? n : 0;
+    poolx_class_grow(ps, n, home);
     mc->pool.push_back(std::move(ps));
     return (int32_t) mc->pool.size() - 1;
 }
 
 // a card's map, class behind class from the pool's start: n more blocks of B bytes (the first class: the 2 MiB area the lends and the KV take). Returns the pool class
+static void alias_span_add(moe_cache::alias_pool & ap, size_t bytes) {
+    ap.span += bytes;
+    ap.tail_real = ap.room_lo = ap.span;
+}
+// no ring and no tail area: every bound is the pool's end
+static poolx_bounds plain_bounds(const moe_cache::alias_pool & ap) {
+    poolx_bounds b;
+    b.floor_end = b.tail_end = b.vol_lo = b.room_lo = b.tail_real = ap.tail_real;
+    return b;
+}
 static int32_t alias_class_add(moe_cache * mc, moe_cache::alias_pool & ap, size_t B, int32_t n) {
     moe_cache::alias_pool::seg sg;
     sg.pcls = pool_class_add(mc, ap.dev, B, n, true); sg.base = ap.span; sg.B = B; sg.n = n;
     if (ap.segs.empty()) { ap.pcls = sg.pcls; ap.B = B; ap.n = n; }
     ap.segs.push_back(sg);
-    ap.span += (size_t) n * B;
-    ap.tail_real = ap.room_lo = ap.span;
+    alias_span_add(ap, (size_t) n * B);
     return sg.pcls;
 }
 
@@ -15872,9 +15879,7 @@ static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll, s
                 tpc[c] = alias_class_add(mc, ap, tcls[c].B, tcls[c].n);
             }
         }
-        poolx_bounds b;   // no ring and no tail area: every bound is the pool's end
-        b.floor_end = b.tail_end = b.vol_lo = b.room_lo = b.tail_real = ap.tail_real;
-        GGML_ASSERT(pool_map_set(mc, ap, b, "the dense pool's build") && "dense-pool: the pool map refused the build's bounds");
+        GGML_ASSERT(pool_map_set(mc, ap, plain_bounds(ap), "the dense pool's build") && "dense-pool: the pool map refused the build's bounds");
         room_ask(ap, ap.tail_real);
         kv_tail_bind(mc, ap);
         poolx_gate_publish(ap.gate, ap);
@@ -16087,15 +16092,11 @@ static bool net_front_grow(ggml_backend_dev_t dev, size_t need) {
         if (in.dev != dev) { continue; }
         {
             std::lock_guard<llama_checked_mutex> lk2(g_cache->mtx);
-            auto & ps = g_cache->pool[(size_t) in.pcls];
-            for (int32_t b = to - lo - 1; b >= in.n; --b) { ps.free.push_back(b); }
-            ps.owner.resize((size_t) (to - lo), -1);
-            ps.home_hi = in.n = in.segs[0].n = to - lo;
-            in.span = in.tail_real = in.room_lo = (size_t) in.n * in.B;
+            poolx_class_grow(g_cache->pool[(size_t) in.pcls], to - lo, true);
+            alias_span_add(in, (size_t) (to - lo - in.n) * in.B);
+            in.n = in.segs[0].n = to - lo;
         }
-        poolx_bounds b;
-        b.floor_end = b.tail_end = b.vol_lo = b.room_lo = b.tail_real = in.tail_real;
-        GGML_ASSERT(pool_map_set(g_cache, in, b, "the network's longer run"));
+        GGML_ASSERT(pool_map_set(g_cache, in, plain_bounds(in), "the network's longer run"));
     }
     return true;
 }
