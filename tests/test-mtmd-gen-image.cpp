@@ -1180,6 +1180,11 @@ static void test_separate_files(testing & t) {
     t.assert_equal("high", 1, mtmd_noise_level("LowNoise/w_high_noise.gguf"));
     t.assert_equal("low", -1, mtmd_noise_level("w-low-noise.gguf"));
     t.assert_equal("nothing said", 0, mtmd_noise_level("flower.gguf"));
+    for (const auto & [name, n] : std::map<std::string, int>{ { "sdxl_lightning_4step.q8_0.gguf", 4 }, { "sdxl_lightning_8step_lora.safetensors", 8 }, { "sd_turbo-f16-q8_0.gguf", 4 }, { "DreamShaper8_LCM.safetensors", 4 },
+            { "wan2.2_t2v_A14b_high_noise_lora_rank64_lightx2v_4step_1217.safetensors", 4 }, { "WAN-4STEP-GGUF/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf", 0 }, { "my-style-2000-steps.safetensors", 0 },
+            { "stable-diffusion-xl-base-1.0-Q8_0.gguf", 0 }, { "falcmine.gguf", 0 }, { "8stepsister.gguf", 0 } }) {
+        t.assert_equal("few steps: " + name, n, mtmd_few_steps(name));
+    }
 
     const std::string dir = "test-mtmd-parts-";
     const std::string low = dir + "low_noise.gguf", high = dir + "high_noise.gguf", vae = dir + "vae.safetensors", text = dir + "text.gguf";
@@ -2280,6 +2285,27 @@ static void test_one_file_sd(testing & t) {
     }
 }
 
+// only the name of a file tells that it was made for few steps: without that it ran 20 of them, with guidance
+static void test_few_steps_sd(testing & t) {
+    const std::vector<small_tensor> tensors = {
+        { "model.diffusion_model.input_blocks.0.0.weight", { 3, 3, 4, 32 } }, { "model.diffusion_model.input_blocks.4.1.transformer_blocks.0.attn2.to_k.weight", { 2048, 2 } },
+        { "first_stage_model.decoder.conv_in.weight", { 3, 3, 4, 8 } }, { "cond_stage_model.transformer.text_model.embeddings.token_embedding.weight", { 1024, 3 } },
+    };
+    struct want { const char * file, * schedule, * sampler; uint32_t steps, size; float cfg; };
+    for (const want & w : { want{ "test-xl-base.gguf", "", "", 20, 1024, 7.0f }, want{ "test-xl_lightning_4step.gguf", "sgm_uniform", "", 4, 1024, 1.0f }, want{ "test-xl_lcm.gguf", "", "lcm", 4, 1024, 1.0f }, want{ "test-xl_turbo.gguf", "", "", 4, 512, 1.0f } }) {
+        t.assert_true("file written", write_long_names(w.file, tensors));
+        const auto parts = mtmd_parts_open(w.file);
+        gguf_context * g = parts.gguf.get();
+        const auto text = [&](const char * key) { const int64_t k = gguf_find_key(g, key); return std::string(k < 0 ? "" : gguf_get_val_str(g, k)); };
+        t.assert_equal(std::string(w.file) + " steps",    w.steps, gguf_get_val_u32(g, gguf_find_key(g, "clip.gen.image.sampling.steps")));
+        t.assert_equal(std::string(w.file) + " guidance", w.cfg,   gguf_get_val_f32(g, gguf_find_key(g, "clip.gen.image.sampling.cfg_scale")));
+        t.assert_equal(std::string(w.file) + " pixels",   w.size,  gguf_get_val_u32(g, gguf_find_key(g, "clip.gen.image.sampling.size")));
+        t.assert_equal(std::string(w.file) + " schedule", std::string(w.schedule), text("clip.gen.image.sampling.schedule"));
+        t.assert_equal(std::string(w.file) + " sampler",  std::string(w.sampler),  text("clip.gen.image.sampling.sampler"));
+        std::remove(w.file);
+    }
+}
+
 // every new model came with names that the reader refused, each time others: Qwen-Image, Stable Diffusion, LTX
 static void test_long_names(testing & t) {
     const std::string path = "test-mtmd-long-names.gguf", again = "test-mtmd-long-names-again.gguf", same(200, 'n');
@@ -2491,6 +2517,7 @@ int main(int argc, char ** argv) {
     t.test("the noise of Stable Diffusion", test_sd_levels);
     t.test("the tokens of CLIP", test_clip_tokens);
     t.test("one file of Stable Diffusion", test_one_file_sd);
+    t.test("a model of few steps is known by its name", test_few_steps_sd);
     t.test("weights straight from the drive", test_read_from_drive);
     return t.summary();
 }

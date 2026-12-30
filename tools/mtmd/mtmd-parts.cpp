@@ -81,6 +81,33 @@ int mtmd_noise_level(const std::string & path) {
     return res;
 }
 
+int mtmd_few_steps(const std::string & path) {
+    static const std::regex number("(^|[^0-9])([1-8])[ _-]?steps?([^a-z]|$)", std::regex::icase), word("turbo|lightning|(^|[^a-z])lcm([^a-z]|$)", std::regex::icase);
+    const std::string name = path.substr(path.find_last_of("/\\") + 1);
+    std::smatch m;
+    return std::regex_search(name, m, number) ? std::stoi(m[2].str()) : std::regex_search(name, word) ? 4 : 0;
+}
+
+// a model or LoRA that was made for few steps: as many of them, without guidance
+static void set_few_steps(gguf_context * g, const std::string & path) {
+    const int n = mtmd_few_steps(path);
+    if (n == 0) {
+        return;
+    }
+    gguf_set_val_u32(g, "clip.gen.image.sampling.steps",     (uint32_t) n);
+    gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 1.0f);
+    const std::string type = gguf_get_val_str(g, gguf_find_key(g, "clip.gen.image.projector_type"));
+    static const std::regex lightning("lightning", std::regex::icase), lcm("(^|[^a-z])lcm([^a-z]|$)", std::regex::icase);
+    const std::string name = path.substr(path.find_last_of("/\\") + 1);
+    if (type == "wan") {
+        gguf_set_val_str(g, "clip.gen.image.sampling.schedule", "simple");
+    } else if (type == "stable_diffusion" && std::regex_search(name, lightning)) {
+        gguf_set_val_str(g, "clip.gen.image.sampling.schedule", "sgm_uniform");
+    } else if (type == "stable_diffusion" && std::regex_search(name, lcm)) {
+        gguf_set_val_str(g, "clip.gen.image.sampling.sampler", "lcm");
+    }
+}
+
 std::string mtmd_noise_other(const std::string & path) {
     static const std::regex word("(high|low)(?=[ _.-]?noise)", std::regex::icase);
     std::string res;
@@ -820,8 +847,8 @@ static mtmd_parts open_stable_diffusion(const std::string & path) {
     gguf_set_val_u32 (g, "clip.gen.image.block_count",          (uint32_t) net.blocks("input_blocks."));
     gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", 8);
     gguf_set_val_u32 (g, "clip.gen.image.projection_dim",       (uint32_t) n_embd_text);
-    gguf_set_val_f32 (g, "clip.gen.image.sampling.cfg_scale",   turbo ? 1.0f : 7.0f);
-    gguf_set_val_u32 (g, "clip.gen.image.sampling.steps",       turbo ? 4 : 20);
+    gguf_set_val_f32 (g, "clip.gen.image.sampling.cfg_scale",   7.0f); // both are others for a model of few steps: set_few_steps
+    gguf_set_val_u32 (g, "clip.gen.image.sampling.steps",       20);
     // only the name tells: the 2.1 for 768 pixels gives a velocity, "base" is the one for 512 pixels, and both have the same tensors
     const bool velocity = n_embd_text == 1024 && !named("base") && !turbo;
     gguf_set_val_u32 (g, "clip.gen.image.sampling.size",         n_embd_text == 2048 && !turbo ? 1024 : velocity ? 768 : 512);
@@ -1166,9 +1193,17 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     if (!eyes.empty()) {
         add_vision(res, eyes[0]);
     }
+    // Wan and Stable Diffusion have the same tensors for many steps and for few, only the name tells
+    const int64_t type = gguf_find_key(res.gguf.get(), "clip.gen.image.projector_type");
+    const std::string family = type < 0 ? "" : gguf_get_val_str(res.gguf.get(), type);
+    for (const auto & path : model) {
+        // a file that tells its steps itself counts more than its name, but none of those published for other programs does
+        if (family == "stable_diffusion" || (family == "wan" && gguf_find_key(res.gguf.get(), "clip.gen.image.sampling.steps") < 0)) { set_few_steps(res.gguf.get(), path); }
+    }
     for (size_t i = 0; i < loras.size(); i++) {
         const auto [path, strength] = with_strength(loras[i]);
         mix_in(res, path, strength);
+        set_few_steps(res.gguf.get(), path);
         // for two networks one of two files is enough, as with the networks
         const std::string other = mtmd_noise_other(path);
         const bool two = gguf_find_key(res.gguf.get(), "clip.gen.image.sampling.boundary") >= 0;

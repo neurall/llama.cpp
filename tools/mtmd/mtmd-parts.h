@@ -73,6 +73,9 @@ mtmd_makes mtmd_models_make(const std::string & list);
 enum mtmd_file_kind { MTMD_FILE_TEXT, MTMD_FILE_NETWORK, MTMD_FILE_VAE, MTMD_FILE_PACKED, MTMD_FILE_TO_ROWS, MTMD_FILE_TEXT_TO_ROWS, MTMD_FILE_SOUND, MTMD_FILE_LORA, MTMD_FILE_UNKNOWN };
 mtmd_file_kind mtmd_file_kind_of(const std::string & path);
 
+// the steps that a model or LoRA was made for, when its name says that they are few: 4 for ..._4step..., turbo, lightning and lcm alone, 0 = the name says nothing
+int mtmd_few_steps(const std::string & path);
+
 // models with two networks have a file for high and one for low noise levels, the names differ in that word alone.
 // 1 = high, -1 = low, 0 = the name says nothing
 int mtmd_noise_level(const std::string & path);
