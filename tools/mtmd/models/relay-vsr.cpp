@@ -35,12 +35,10 @@ void mtmd_graph_relay_vsr::set_inputs(const std::vector<upscale_plane> & planes)
         k_pos[i] = input(GGML_TYPE_I32, ("inp_k_pos_" + std::to_string(i)).c_str(), n * planes.size());
     }
     int64_t n_reads = 0, n_mask = 0;
-    for (const auto & t : *tiles) {
-        n_reads += t.reads.size();
-        n_mask  += t.all ? 0 : t.mask.size();
-    }
+    for (const auto & t : tiles->tiles) { n_reads += t.reads.size(); }
+    for (const auto & m : tiles->masks) { n_mask += m.size(); }
     inp_cells = input(GGML_TYPE_I32, "inp_cells", n);
-    inp_order = tiles->size() > 1 ? input(GGML_TYPE_I32, "inp_order", n) : nullptr;
+    inp_order = tiles->tiles.size() > 1 ? input(GGML_TYPE_I32, "inp_order", n) : nullptr;
     inp_reads = input(GGML_TYPE_I32, "inp_reads", n_reads);
     inp_mask  = n_mask > 0 ? ggml_cast(ctx0, input(GGML_TYPE_F32, "inp_mask", n_mask), GGML_TYPE_F16) : nullptr;
 }
@@ -52,27 +50,41 @@ ggml_tensor * mtmd_graph_relay_vsr::attend(ggml_tensor * q, ggml_tensor * k, ggm
     k = rope(ggml_reshape_3d(ctx0, k, d_head, k->ne[0] / d_head, k->ne[1]), k_pos, rope_dims);
     q = ggml_reshape_2d(ctx0, q, n_out, q->ne[2]);
     k = ggml_reshape_2d(ctx0, k, d_head * k->ne[1], k->ne[2]);
+    // keys and values are read as F16. Converted once and gathered as pairs of them, for ggml gathers I32 as it is and makes F32 of F16: a tile copies a quarter of the bytes
+    auto as = [&](ggml_tensor * x, ggml_type type) {
+        ggml_tensor * res = ggml_view_2d(ctx0, x, x->ne[0], x->ne[1], x->nb[1], 0);
+        res->ne[0] = x->ne[0] * ggml_type_size(x->type) / ggml_type_size(type);
+        res->nb[0] = ggml_type_size(type);
+        res->type  = type;
+        return res;
+    };
+    k = as(ggml_cast(ctx0, k, GGML_TYPE_F16), GGML_TYPE_I32);
+    v = as(ggml_cast(ctx0, v, GGML_TYPE_F16), GGML_TYPE_I32);
+    std::vector<int64_t> mask_from;
+    int64_t n_mask = 0;
+    for (const auto & m : tiles->masks) {
+        mask_from.push_back(n_mask);
+        n_mask += m.size();
+    }
     ggml_tensor * res = nullptr;
-    int64_t at_cell = 0, at_read = 0, at_mask = 0;
-    for (const auto & t : *tiles) {
+    int64_t at_cell = 0, at_read = 0;
+    for (const auto & t : tiles->tiles) {
         const int64_t n_q = t.cells.size(), n_k = t.reads.size();
         ggml_tensor * cells = ggml_view_1d(ctx0, inp_cells, n_q, at_cell * sizeof(int32_t));
         ggml_tensor * reads = ggml_view_1d(ctx0, inp_reads, n_k, at_read * sizeof(int32_t));
-        auto heads = [&](ggml_tensor * x, ggml_tensor * which) {
-            x = ggml_get_rows(ctx0, x, which);
+        auto heads = [&](ggml_tensor * x) {
             return ggml_permute(ctx0, ggml_reshape_3d(ctx0, x, d_head, x->ne[0] / d_head, x->ne[1]), 0, 2, 1, 3);
         };
-        ggml_tensor * mask = t.all ? nullptr : ggml_view_2d(ctx0, inp_mask, n_k, n_q, n_k * sizeof(ggml_fp16_t), at_mask * sizeof(ggml_fp16_t));
-        ggml_tensor * tk = ggml_cast(ctx0, heads(k, reads), GGML_TYPE_F16), * tv = ggml_cast(ctx0, heads(v, reads), GGML_TYPE_F16);
-        ggml_tensor * out = ggml_flash_attn_ext(ctx0, heads(q, cells), tk, tv, mask, 1.0f / std::sqrt((float) d_head), 0.0f, 0.0f);
+        ggml_tensor * mask = t.mask < 0 ? nullptr : ggml_view_2d(ctx0, inp_mask, n_k, n_q, n_k * sizeof(ggml_fp16_t), mask_from[t.mask] * sizeof(ggml_fp16_t));
+        ggml_tensor * tk = heads(as(ggml_get_rows(ctx0, k, reads), GGML_TYPE_F16)), * tv = heads(as(ggml_get_rows(ctx0, v, reads), GGML_TYPE_F16));
+        ggml_tensor * out = ggml_flash_attn_ext(ctx0, heads(ggml_get_rows(ctx0, q, cells)), tk, tv, mask, 1.0f / std::sqrt((float) d_head), 0.0f, 0.0f);
         ggml_prec_set_acc(out, GGML_PREC_F32);
         out = ggml_reshape_2d(ctx0, out, n_out, n_q);
         res = res ? ggml_concat(ctx0, res, out, 1) : out;
         at_cell += n_q;
         at_read += n_k;
-        at_mask += t.all ? 0 : t.mask.size();
     }
-    return tiles->size() == 1 ? res : ggml_get_rows(ctx0, res, inp_order);
+    return tiles->tiles.size() == 1 ? res : ggml_get_rows(ctx0, res, inp_order);
 }
 
 std::vector<int32_t> mtmd_graph_relay_vsr::places(int w, int h, const std::vector<int> & times, int axis) {

@@ -983,14 +983,13 @@ struct upscale_inputs {
     std::vector<float>   mask;
     size_t n_tiles = 0;
     upscale_inputs(upscale_windows & windows, int w, int h, const std::vector<upscale_plane> & planes, const std::vector<int> & times) {
-        for (const auto & t : windows.of(w, h, planes)) {
+        const auto & made = windows.of(w, h, planes);
+        for (const auto & t : made.tiles) {
             n_tiles++;
             cells.insert(cells.end(), t.cells.begin(), t.cells.end());
             reads.insert(reads.end(), t.reads.begin(), t.reads.end());
-            if (!t.all) {
-                mask.insert(mask.end(), t.mask.begin(), t.mask.end());
-            }
         }
+        for (const auto & m : made.masks) { mask.insert(mask.end(), m.begin(), m.end()); }
         order.resize(cells.size());
         for (size_t i = 0; i < cells.size(); i++) {
             order[cells[i]] = (int32_t) i;
@@ -1119,6 +1118,7 @@ bool mtmd_gen_image_runner::upscale(const uint8_t * rgba, int width, int height,
     const double t_network = seconds() - t_begin;
     const bool ok = run(DECODER, ", decoder", graphs, true, [&](bool & no_room) {
         size_t i_key = 0;
+        std::future<void> picture; // of the last frame: put together while the card computes the next one
         for (const auto & [first, n] : runs) {
             std::vector<float> more;
             for (int slot = 0; slot < (n > 1 ? 2 : 1); slot++) {
@@ -1130,7 +1130,7 @@ bool mtmd_gen_image_runner::upscale(const uint8_t * rgba, int width, int height,
                 }
             }
             for (int i = 0; i < n; i++) {
-                const auto pixels = input_of(first + i);
+                auto pixels = input_of(first + i);
                 const auto & at = i > 0 ? later : earlier;
                 inputs inp = { { "inp_pixels", bytes_of(pixels) } };
                 at.add_to(inp);
@@ -1141,15 +1141,21 @@ bool mtmd_gen_image_runner::upscale(const uint8_t * rgba, int width, int height,
                 t_graphs += seconds() - t;
                 if (i > 0 || first == 0) { // the run before made this frame
                     const double t = seconds();
-                    upscale_output(pixels, more, width, height, scale, out + (first + i) * n_out);
+                    if (picture.valid()) { picture.get(); }
+                    picture = std::async(std::launch::async, [pixels = std::move(pixels), more = std::exchange(more, {}), width, height, scale, to = out + (first + i) * n_out]() {
+                        upscale_output(pixels, more, width, height, scale, to);
+                    });
                     t_pictures += seconds() - t;
                 }
             }
         }
+        const double t = seconds();
+        picture.get();
+        t_pictures += seconds() - t;
         return true;
     });
     windows = {};
-    LOG_INF("%s: %d frames of %d x %d, %d times larger: network %.2f s, decoder %.2f s, of it its graphs %.2f s and the pictures %.2f s\n", __func__, n_frames, width, height, scale,
+    LOG_INF("%s: %d frames of %d x %d, %d times larger: network %.2f s, decoder %.2f s, of it its graphs %.2f s and waiting for the pictures %.2f s\n", __func__, n_frames, width, height, scale,
         t_network, seconds() - t_begin - t_network, t_graphs, t_pictures);
     return ok;
 }

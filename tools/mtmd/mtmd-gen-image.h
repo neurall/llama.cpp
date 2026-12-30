@@ -495,7 +495,7 @@ struct mtmd_graph_relay_vsr : mtmd_gen_image_graph {
     }
 
 private:
-    const std::vector<upscale_tile> * tiles = nullptr;
+    const upscale_tiling * tiles = nullptr;
     ggml_tensor * q_pos[3], * k_pos[3], * inp_cells, * inp_order, * inp_reads, * inp_mask;
     void set_inputs(const std::vector<upscale_plane> & planes);
     ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
