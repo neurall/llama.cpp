@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "llama-layerneed-fork.h"   // layer_need: what a pass waits for the layers in RAM
 #include "llama-misssplit-fork.h"   // moe_no_fetch_override_fork (pp_after_overrides)
 #include "llama-waypick-fork.h"   // way_pick: the lowest claim wins
 #include "llama-rls-fork.h"   // rls_voi_pick: the pick among the prompt paths (pp_pick)
@@ -1262,12 +1263,15 @@ struct dense_req_fork {
 };
 struct dense_plan_fork { int32_t n_in_layers = 0, n_out_layers = 0; double pass = 0, in_s = 0, move_s = 0, out_s = 0; double total() const { return in_s + move_s + out_s; } };
 static inline double dense_in_s_fork(const dense_req_fork & r, int32_t on_card, double pass) {
-    return std::ceil(r.n_in / std::max(1.0, pass)) * (r.n_layer - on_card) * r.layer_b / r.link_bps + r.n_in * r.in_tok_s;
+    const double n = std::max(1.0, pass), full = std::floor(r.n_in / n), rest = r.n_in - full * n;   // the last pass computes less, so it hides less
+    const layer_need need = { r.layer_b, r.n_layer };
+    return full * need.waits(on_card, n * r.in_tok_s, r.link_bps) + (rest > 0 ? need.waits(on_card, rest * r.in_tok_s, r.link_bps) : 0.0) + r.n_in * r.in_tok_s;
 }
 static inline double dense_out_s_fork(const dense_req_fork & r, int32_t on_card) {
     return r.n_out * (on_card * r.out_gpu_s + (r.n_layer - on_card) * r.out_cpu_s);
 }
-// moves: the layers that left for the prompt come back for the answer (their transfer is in the sum); false: one placement for both, as at a model's load
+// moves: the layers that left for the prompt come back for the answer (their transfer is in the sum); false: one placement for both, as at a model's load, or no answer (an encoder).
+// Two counts of the same time: the fewer layers, the room serves others
 static inline dense_plan_fork dense_plan_calc_fork(const dense_req_fork & r, bool moves, double pass_min = 512) {
     const int32_t most = (int32_t) std::min<double>(std::min(r.n_layer, r.n_card), std::max(0.0, std::floor((r.room_b - r.graph_tok_b) / r.layer_b)));   // beside a one-token graph
     dense_plan_fork best;
@@ -1279,7 +1283,7 @@ static inline dense_plan_fork dense_plan_calc_fork(const dense_req_fork & r, boo
         p.in_s   = dense_in_s_fork(r, k, pass);
         p.move_s = (p.n_out_layers - k) * r.layer_b / r.link_bps;
         p.out_s  = dense_out_s_fork(r, p.n_out_layers);
-        if (best.pass <= 0 || p.total() < best.total()) { best = p; }
+        if (best.pass <= 0 || p.total() <= best.total() * (1 + 1e-9)) { best = p; }
     }
     return best;
 }

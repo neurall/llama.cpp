@@ -1026,6 +1026,23 @@ int main() {
                 if (pass >= 512) { check("layers come and go: the pick is the fastest", b.total() <= dense_in_s_fork(r, k, pass) + (b.n_out_layers - k) * r.layer_b / r.link_bps + 1e-9); }
             }
         }
+        {   // a layer waits in RAM when its upload hides behind the compute of a pass (layer_need, the rule of the picture networks): 20 GB in 40 layers, 25 GB/s, 25e12 bytes x tokens a second:
+            // a pass of 1,000 tokens computes a layer as long as the link brings one
+            dense_req_fork r;
+            r.n_layer = r.n_card = 40; r.layer_b = 500e6; r.link_bps = 25e9; r.in_tok_s = 20e9 / 25e12; r.graph_tok_b = 1; r.room_b = 30e9; r.pass_max = 2000;
+            r.n_in = 2000;
+            const double all = dense_in_s_fork(r, 40, 2000), none = dense_in_s_fork(r, 0, 2000);
+            check("one layer rule: a long pass hides every upload", std::fabs(all - none) < 1e-9 && std::fabs(all - 1.6) < 1e-9);
+            check("one layer rule: no answer follows, so no layer keeps room", dense_plan_calc_fork(r, false).n_in_layers == 0);
+            check("one layer rule: an answer follows and needs them back: all stay", dense_plan_calc_fork(r, true).n_in_layers == 40);
+            r.n_in = 500;   // computes 10 ms a layer, a layer comes in 20 ms
+            check("one layer rule: a short pass waits for the rest of each upload", std::fabs(dense_in_s_fork(r, 0, 500) - (0.4 + 40 * 0.01)) < 1e-9);
+            check("one layer rule: ... so all stay, for an encoder too", dense_plan_calc_fork(r, false).n_in_layers == 40);
+            r.n_in = 2500;  // the last pass of 500 hides less than the first
+            check("one layer rule: the last pass is counted by its own length", std::fabs(dense_in_s_fork(r, 0, 2000) - (2.0 + 0.4)) < 1e-9);
+            r.in_tok_s = 0;
+            check("one layer rule: a card of unknown speed hides nothing", std::fabs(dense_in_s_fork(r, 0, 2500) - 0.8) < 1e-9);
+        }
         check("dense pool: never above the context, never under 512", dense_pool_ubatch(1500, false, false) == 1500 && dense_pool_ubatch(256, false, false) == 512);
         const moe_place fits = moe_place_pick(2, false, "", true, need(11.4 * G, 8.4 * G, 2), free2);
         check("a model that fits the VRAM runs the cache (Qwen3.6)", fits.cache && fits.why.find("the pool always") == 0);

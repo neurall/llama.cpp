@@ -15186,6 +15186,9 @@ static size_t dense_layers_for_prompt(const moe_cache::alias_pool & ap, const de
     r.n_in = n_tokens; r.n_card = (int32_t) dc.l.size(); r.n_layer = r.n_card + dc.n_cpu;
     r.pass_max = ubatch; r.layer_b = (double) (sum + dc.cpu_b) / r.n_layer; r.room_b = (double) ap.tail_real - kv - ap.draft_c;
     r.graph_tok_b = (double) (ap.graph_tok + ap.scr_tok); r.link_bps = link;
+    const auto * prb = llama_gpu_probe_find_fork(ap.dev);
+    const double rate = prb ? llama_gpu_probe_rate_fork(*prb) : 0.0;   // weight bytes x tokens a second; 0: not measured, no upload counts as hidden
+    r.in_tok_s = rate > 0.0 ? r.layer_b * r.n_layer / rate : 0.0;
     const dense_plan_fork p = dense_plan_calc_fork(r, true);
     llama_moe_decision_fork("dense_layers", std::to_string(p.n_in_layers).c_str(), tr_fmt("a prompt of %u tokens in passes of %.0f: %d of %zu layers stay on %s, %.2f s to send the others, "
             "%.2f s to bring them back (link %.1f GB/s, %.0f KB of graph a token)", n_tokens, p.pass, p.n_in_layers, dc.l.size(), ggml_backend_dev_name(ap.dev), p.in_s, p.move_s, link / 1e9, r.graph_tok_b / 1024).c_str());
