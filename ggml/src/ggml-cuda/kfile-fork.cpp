@@ -15,6 +15,7 @@
 // module, and calls the HIP runtime's own through its library (the one that holds hipGetDeviceCount). The files are kernels/amd/<gfx>/<source>.hsaco, code
 // objects of one target each (the 8 GB laptop's ROCm 7.13 runtime runs a two-card machine-built gfx1103 code object), joined into a clang offload bundle for the cards present.
 
+#include "ggml-impl.h"
 #include "kfile-archive-fork.h"
 #include "kfile-neutral-fork.h"
 #include <algorithm>
@@ -289,7 +290,7 @@ struct kfiles {
             const std::filesystem::path to = base / folder, part = base / (".part-" + folder + "-" + std::to_string(pid));
             std::error_code ec;
             if (ggml_kf_folder_rev(to.string()) != GGML_KF_REV) {
-                fprintf(stderr, KF_LOG ": first start on this card: unpacking its kernels into %s\n", to.string().c_str());
+                GGML_LOG_WARN(KF_LOG ": first start on this card: unpacking its kernels into %s\n", to.string().c_str());
                 const auto t0 = std::chrono::steady_clock::now();
                 if (!(err = ggml_kf_archive_unpack(archive(), packed[folder], KF_KIND "/" + folder, part)).empty()) {
                     fprintf(stderr, KF_LOG ": %s\n", err.c_str());
@@ -303,7 +304,7 @@ struct kfiles {
                     fprintf(stderr, KF_LOG ": %s\n", err.c_str());
                     continue;
                 }
-                fprintf(stderr, KF_LOG ": %s ready in %.1f s\n", to.string().c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+                GGML_LOG_WARN(KF_LOG ": %s ready in %.1f s\n", to.string().c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
             }
             if (base != nv) { at[folder] = to; }
             return "";
@@ -595,7 +596,7 @@ void ggml_kf_flush_fork() {
     k.archs = use;
 #if defined(GGML_USE_HIP) || defined(GGML_KF_SHARED) || defined(GGML_KF_HOST_ONLY)   // the module's own code is a slow fallback or nothing
     if (!all && n > 0 && !(mode && strcmp(mode, "debug") == 0)) {   // the cards without kernels stay unused (ggml_cuda_init): one such card put every card of the PC on the
-        fprintf(stderr, KF_LOG ": kernels from %s (%s; %zu names indexed); a card with none is not used\n", k.nv.string().c_str(), said.c_str(), k.names.size());   // fallback
+        GGML_LOG_WARN(KF_LOG ": kernels from %s (%s; %zu names indexed); a card with none is not used\n", k.nv.string().c_str(), said.c_str(), k.names.size());   // fallback
         for (tu * t : pending()) { finish(t); }
         pending().clear();
         return;
@@ -607,7 +608,7 @@ void ggml_kf_flush_fork() {
         k.archs.clear();   // finish(): the embedded image for every .cu file
         fprintf(stderr, KF_LOG ": kernel files in %s do not serve every card (%s): the embedded images\n", k.nv.string().c_str(), said.empty() ? "no device" : said.c_str());
     } else {
-        fprintf(stderr, KF_LOG ": kernels from %s (%s; %zu names indexed)\n", k.nv.string().c_str(), said.c_str(), k.names.size());
+        GGML_LOG_WARN(KF_LOG ": kernels from %s (%s; %zu names indexed)\n", k.nv.string().c_str(), said.c_str(), k.names.size());
     }
     for (tu * t : pending()) {
         finish(t);

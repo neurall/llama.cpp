@@ -3022,7 +3022,7 @@ static void ggml_cuda_area_say(void) {   // the harness compares it with what th
     size_t now, most, heap, used, fn, fb;
     ggml_pheap_areas_fork(&now, &most);
     ggml_pheap_stats_fork(&heap, &used, &fn, &fb);
-    fprintf(stderr, "ram pool: %.1f MiB of pinned buffers, %.1f MiB of heap\n", now / 1048576.0, heap / 1048576.0);
+    GGML_LOG_WARN("ram pool: %.1f MiB of pinned buffers, %.1f MiB of heap\n", now / 1048576.0, heap / 1048576.0);
 }
 static void * ggml_cuda_area_map(size_t bytes, size_t align, size_t used) {
     void * p = ggml_pheap_area_map_fork(bytes, align, used);
@@ -3350,7 +3350,7 @@ static bool ggml_cuda_register_chunked(char * ptr, size_t size, std::unique_ptr<
         return false;
     }
     if (first >= (1ull << 30)) {
-        fprintf(stderr, "ggml_cuda_host_malloc_registered: pinned %.1f GiB in %.2f s (%.0f MB/s, limit %.0f s); %s\n", first / 1073741824.0, took, first / 1e6 / std::max(took, 1e-3), limit_s, mem);
+        GGML_LOG_WARN("ggml_cuda_host_malloc_registered: pinned %.1f GiB in %.2f s (%.0f MB/s, limit %.0f s); %s\n", first / 1073741824.0, took, first / 1e6 / std::max(took, 1e-3), limit_s, mem);
     }
     if (locked) { munlock(ptr, first); }
     st->done = first;
@@ -3366,10 +3366,10 @@ static bool ggml_cuda_register_chunked(char * ptr, size_t size, std::unique_ptr<
                 munlock(sp->base + off, std::min(sp->chunk, sp->size - off));   // populated locked, see ggml_cuda_populate
                 sp->done = std::min(sp->size, off + sp->chunk);
             }
-            fprintf(stderr, "ggml_cuda_host_malloc_registered: all registered %.1f s after populate\n", (ggml_time_us() - t_pop) / 1e6);
+            GGML_LOG_WARN("ggml_cuda_host_malloc_registered: all registered %.1f s after populate\n", (ggml_time_us() - t_pop) / 1e6);
         });
     } else {
-        fprintf(stderr, "ggml_cuda_host_malloc_registered: registered in %.1f s\n", (ggml_time_us() - t_pop) / 1e6);
+        GGML_LOG_WARN("ggml_cuda_host_malloc_registered: registered in %.1f s\n", (ggml_time_us() - t_pop) / 1e6);
     }
     std::lock_guard<std::mutex> lk(g_cuda_reg_mtx);
     g_cuda_reg[ptr] = std::move(st);
@@ -3416,7 +3416,7 @@ static void ggml_cuda_hugefs_evict(const std::string & dir, size_t need) {
         const int fd = open(x.path.c_str(), O_RDWR);
         if (fd < 0) { continue; }
         if (flock(fd, LOCK_EX | LOCK_NB) == 0) {                      // nobody maps it
-            fprintf(stderr, "ggml_cuda_host_malloc_registered: pool full, evicting %s\n", x.path.c_str());
+            GGML_LOG_WARN("ggml_cuda_host_malloc_registered: pool full, evicting %s\n", x.path.c_str());
             unlink(x.path.c_str());
         }
         close(fd);                                                     // the pages return to the pool once the file is closed and unlinked
@@ -3438,7 +3438,7 @@ static void ggml_cuda_hugefs_purge(const std::string & dir) {
         const int fd = open(path.c_str(), O_RDWR);
         if (fd < 0) { continue; }
         if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
-            fprintf(stderr, "ggml_cuda_host_malloc_registered: removing unfinished fill %s\n", path.c_str());
+            GGML_LOG_WARN("ggml_cuda_host_malloc_registered: removing unfinished fill %s\n", path.c_str());
             unlink(path.c_str());
         }
         close(fd);
@@ -3515,7 +3515,7 @@ static void * ggml_cuda_host_malloc_registered(size_t size) {
         if (char * hp = ggml_cuda_hugefs_map(size, g_host_cache_key, st)) {
             const int64_t t_pop = ggml_time_us();
             const bool warm = st->warm; const size_t len = st->map_len; const int fd = st->fd; const std::string part = st->part;
-            fprintf(stderr, "%s: %.1f GiB hugetlbfs cache %s mapped in %.1f s\n", __func__, size / 1073741824.0, warm ? "(warm)" : "(cold, filling)", (t_pop - t_start) / 1e6);
+            GGML_LOG_WARN("%s: %.1f GiB hugetlbfs cache %s mapped in %.1f s\n", __func__, size / 1073741824.0, warm ? "(warm)" : "(cold, filling)", (t_pop - t_start) / 1e6);
             if (ggml_cuda_register_chunked(hp, size, st, t_pop, [hp, len, fd, warm, part] { munmap(hp, len); close(fd); if (!warm) { unlink(part.c_str()); } })) {
                 return hp;
             }
@@ -3545,7 +3545,7 @@ static void * ggml_cuda_host_malloc_registered(size_t size) {
         std::lock_guard<std::mutex> lk(g_cuda_reg_mtx);
         g_cuda_reg[ptr] = std::move(st);
         g_cuda_deferred.push_back({ ptr, size, locked, g_cuda_pin_defer.load() == 1 });
-        fprintf(stderr, "%s: %.1f GiB handed out unpinned%s, pinned in place after the loader's reads\n", __func__, size / 1073741824.0, locked ? " (pages locked as they fault in)" : "");
+        GGML_LOG_WARN("%s: %.1f GiB handed out unpinned%s, pinned in place after the loader's reads\n", __func__, size / 1073741824.0, locked ? " (pages locked as they fault in)" : "");
         return ptr;
     }
     // 1. reserved huge pages (1 GiB first, then 2 MiB): taken whole from the pool, no compaction, no stall; the part before the first aligned
@@ -3584,7 +3584,7 @@ static void * ggml_cuda_host_malloc_registered(size_t size) {
         ggml_cuda_populate(rest + huge, rest_n - huge, true);
     }
     const int64_t t_pop = ggml_time_us();
-    fprintf(stderr, "%s: %.1f GiB populated in %.1f s (%.1f reserved %zu MiB pages, %.1f THP, %.1f small)\n", __func__, size / 1073741824.0,
+    GGML_LOG_WARN("%s: %.1f GiB populated in %.1f s (%.1f reserved %zu MiB pages, %.1f THP, %.1f small)\n", __func__, size / 1073741824.0,
         (t_pop - t_start) / 1e6, reserved / 1073741824.0, rpage >> 20, huge / 1073741824.0, (rest_n - huge) / 1073741824.0);
     auto st = std::make_unique<ggml_cuda_reg_state>();
     st->map_len = size_r;
@@ -3600,7 +3600,7 @@ static void * ggml_cuda_host_malloc_registered(size_t size) {
         if (reserved && head > 0) { munlock(ptr, head); madvise(ptr, head, MADV_DONTNEED); }   // the 4 KiB head; reserved huge pages are never in CMA
         munlock(rest, rest_n);
         madvise(rest, rest_n, MADV_DONTNEED);
-        fprintf(stderr, "%s: %.1f GiB: %.2f GiB of it landed in CMA page blocks (more than 1/8), pages given back, the register faults them in outside CMA\n",
+        GGML_LOG_WARN("%s: %.1f GiB: %.2f GiB of it landed in CMA page blocks (more than 1/8), pages given back, the register faults them in outside CMA\n",
                 __func__, size / 1073741824.0, cma_landed / 1073741824.0);
     }
     if (!ggml_cuda_register_chunked(ptr, size, st, t_pop, [ptr] { ggml_cuda_area_unmap(ptr); }, cma_landed, !fault_in_register)) {
@@ -3660,7 +3660,7 @@ static void ggml_backend_cuda_pin_defer(int on) {
         const int64_t t0 = ggml_time_us();
         size_t pinned = 0;
         for (const auto & b : mine) { if (ggml_cuda_pin_deferred_buf(b)) { pinned += b.n; } }
-        fprintf(stderr, "ggml_cuda_host_malloc_registered: %zu buffers without weights (%.1f GiB) pinned in place while the weights read, in %.2f s\n", mine.size(), pinned / 1073741824.0, (ggml_time_us() - t0) / 1e6);
+        GGML_LOG_WARN("ggml_cuda_host_malloc_registered: %zu buffers without weights (%.1f GiB) pinned in place while the weights read, in %.2f s\n", mine.size(), pinned / 1073741824.0, (ggml_time_us() - t0) / 1e6);
         return;
     }
     g_cuda_pin_defer = 0;
@@ -3683,7 +3683,7 @@ static void ggml_backend_cuda_pin_defer(int on) {
     if (g_cuda_deferred_early_n.load() == 0 && todo.empty()) { return; }
     char refused[64] = "";
     if (g_cuda_deferred_refused.load()) { snprintf(refused, sizeof refused, ", %zu refused: pageable", g_cuda_deferred_refused.load()); }
-    fprintf(stderr, "ggml_cuda_host_malloc_registered: pinned in place: %zu buffers (%.1f GiB) as their reads ended, %zu (%.1f GiB) after the loader's reads in %.2f s%s\n",
+    GGML_LOG_WARN("ggml_cuda_host_malloc_registered: pinned in place: %zu buffers (%.1f GiB) as their reads ended, %zu (%.1f GiB) after the loader's reads in %.2f s%s\n",
             g_cuda_deferred_early_n.load(), g_cuda_deferred_early_b.load() / 1073741824.0, todo.size(), pinned.load() / 1073741824.0, (ggml_time_us() - t0) / 1e6, refused);
 }
 #endif

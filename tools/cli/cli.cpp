@@ -70,6 +70,7 @@ int llama_cli(int argc, char ** argv) {
     common_params params;
 
     params.verbosity = LOG_LEVEL_ERROR; // by default, less verbose logs
+    common_log_set_verbosity_thold(params.verbosity); // the options are not read yet, a GPU module may load before
 
     common_init();
 

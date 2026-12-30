@@ -193,7 +193,7 @@ private:
 
     void on_line(child_t & c, server_subproc_stream stream, const std::string & line) {
         if (stream == SERVER_SUBPROC_STDERR) {
-            LOG("[%5d] %s", c.port, line.c_str()); // forward log
+            LOGV(LOG_LEVEL_WARN, "[%5d] %s", c.port, line.c_str()); // forward log; the command line shows it with -v only
             if (c.role != SERVER_ROLE_MEASURE) {
                 models.on_child_log(c.name, line);
             }
