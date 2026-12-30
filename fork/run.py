@@ -4667,7 +4667,7 @@ def url_size(url):
 
 def dev_asset(b):
     """True when the fork has the dev release dev-BUILD with the asset BUILD.tar.gz (made by `run.py devpub BUILD`)"""
-    r = subprocess.run(["gh", "release", "view", f"dev-{b}", "-R", "neurall/sparky", "--json", "assets", "-q", ".assets[].name"], capture_output=True, text=True)
+    r = subprocess.run(["gh", "release", "view", f"dev-{b}", "-R", "neurall/Sparky", "--json", "assets", "-q", ".assets[].name"], capture_output=True, text=True)
     return r.returncode == 0 and f"{b}.tar.gz" in r.stdout.split()
 
 
@@ -4676,8 +4676,8 @@ def cmd_devpub(a):
     b = a.build; src = os.path.realpath(os.path.join(DEVBUILDS, resolve_build(b)))
     tgz = os.path.join(tempfile.gettempdir(), f"{b}.tar.gz")
     subprocess.run(["tar", "--exclude=libcudart*", "--exclude=libcublas*", "-czf", tgz, "-C", src, "."], check=True)
-    if dev_asset(b): rc = subprocess.run(["gh", "release", "upload", f"dev-{b}", tgz, "--clobber", "-R", "neurall/sparky"]).returncode
-    else: rc = subprocess.run(["gh", "release", "create", f"dev-{b}", tgz, "-R", "neurall/sparky", "--prerelease", "--latest=false", "--title", f"dev {b} (not a release)", "--notes", "Dev build for test machines. Not a release."]).returncode
+    if dev_asset(b): rc = subprocess.run(["gh", "release", "upload", f"dev-{b}", tgz, "--clobber", "-R", "neurall/Sparky"]).returncode
+    else: rc = subprocess.run(["gh", "release", "create", f"dev-{b}", tgz, "-R", "neurall/Sparky", "--prerelease", "--latest=false", "--title", f"dev {b} (not a release)", "--notes", "Dev build for test machines. Not a release."]).returncode
     os.unlink(tgz); return rc
 
 
@@ -4699,21 +4699,21 @@ def build_plan(m, b):
     rel = info.get("release", "")
     gh = lambda *a: subprocess.run(["gh", *a], capture_output=True, text=True).stdout.split()
     if rel:
-        tag = next((t for t in gh("release", "list", "-R", "neurall/sparky", "--limit", "200", "--json", "tagName", "-q", ".[].tagName") if t.startswith("release-" + rel.split("-")[2] + "-" + rel.split("-")[3])), "")
+        tag = next((t for t in gh("release", "list", "-R", "neurall/Sparky", "--limit", "200", "--json", "tagName", "-q", ".[].tagName") if t.startswith("release-" + rel.split("-")[2] + "-" + rel.split("-")[3])), "")
         if tag:
             if present: return [], None
-            tars(f"https://github.com/neurall/sparky/releases/download/{tag}", [rel + ".tar.gz", "cudart-" + rel + ".tar.gz"], b)
+            tars(f"https://github.com/neurall/Sparky/releases/download/{tag}", [rel + ".tar.gz", "cudart-" + rel + ".tar.gz"], b)
             return items, None
-    tag = (gh("release", "list", "-R", "neurall/sparky", "-L", "1", "--exclude-pre-releases", "--json", "tagName", "-q", ".[0].tagName") or [""])[0]
-    cud = next((a for a in gh("release", "view", tag, "-R", "neurall/sparky", "--json", "assets", "-q", ".assets[].name") if a.startswith("cudart-llama-release") and "ubuntu" in a), "") if tag else ""
+    tag = (gh("release", "list", "-R", "neurall/Sparky", "-L", "1", "--exclude-pre-releases", "--json", "tagName", "-q", ".[0].tagName") or [""])[0]
+    cud = next((a for a in gh("release", "view", tag, "-R", "neurall/Sparky", "--json", "assets", "-q", ".assets[].name") if a.startswith("cudart-llama-release") and "ubuntu" in a), "") if tag else ""
     # a dev build published with `run.py devpub BUILD` (prerelease dev-BUILD on the fork, the build without the CUDA runtime): the machine downloads it from there, the uplink here is not used
     if tag and cud and dev_asset(b):
-        if not present: tars(f"https://github.com/neurall/sparky/releases/download/dev-{b}", [b + ".tar.gz"], b); tars(f"https://github.com/neurall/sparky/releases/download/{tag}", [cud], b)
+        if not present: tars(f"https://github.com/neurall/Sparky/releases/download/dev-{b}", [b + ".tar.gz"], b); tars(f"https://github.com/neurall/Sparky/releases/download/{tag}", [cud], b)
         return items, None
     have = {}   # an unreleased build may have changed under the same name: only the files that are missing there or differ in size travel again, the CUDA libraries only when missing
     for ln in remote_sh(m, f"cd {dst} 2>/dev/null && stat -L -c '%n %s' * 2>/dev/null", 30).splitlines():
         if ln.count(" ") == 1 and ln.split()[1].isdigit(): have[ln.split()[0]] = int(ln.split()[1])
-    if cud and not any(f.startswith("libcudart") for f in have): tars(f"https://github.com/neurall/sparky/releases/download/{tag}", [cud], b)
+    if cud and not any(f.startswith("libcudart") for f in have): tars(f"https://github.com/neurall/Sparky/releases/download/{tag}", [cud], b)
     if not os.path.isdir(src): sys.exit(f"build {b}: no such build ({src}); builds here: {', '.join(sorted(os.listdir(os.path.dirname(src)))[-5:])}")
     files = sorted(f for f in os.listdir(src) if not (cud and f.startswith(("libcudart", "libcublas"))) and have.get(f) != os.path.getsize(os.path.join(src, f)))
     # a new build name starts with an empty folder, but most files are the same as in a build already there (the 159 MB CUDA library only changes with CUDA code): files that have the same name, size and
@@ -5839,7 +5839,7 @@ def _publish_db(here, push=True):
 
 def cmd_publish(a):
     """run.py publish [--tree DIR] [--name NAME --notes FILE [--replace OLDTAG]]: pushes the tree's branch to the fork (remote neurall, explicit refspec, no force), replaces runs.db there (branch runs-db), and with --name tags the head
-    release-b<build>-<hash>-<name> and makes the GitHub release (neurall/sparky) from the archives of that build in REL_OUT; --replace OLDTAG deletes that release and its tag first. Never origin."""
+    release-b<build>-<hash>-<name> and makes the GitHub release (neurall/Sparky) from the archives of that build in REL_OUT; --replace OLDTAG deletes that release and its tag first. Never origin."""
     tree = os.path.abspath(a.tree); here = os.path.dirname(os.path.abspath(__file__))
     if getattr(a, "local", False):   # the runs-db commit (runs.db and the hot maps) built locally, nothing pushed
         return _publish_db(here, push=False)
@@ -5868,7 +5868,7 @@ def cmd_publish(a):
             sys.exit(f"publish: {f} has no hotmaps/ (the release build packs them from {os.environ.get('RUN_HOT_DIR', '/p/bw/data/hot')})")
     arch += [f for f in os.listdir(REL_OUT) if f.startswith("cudart-llama-bin-win-") and any("-bin-win-cuda-" in x for x in arch)]   # the shared Windows CUDA runtime has no hash in its name: without it every Windows release ran on the CPU (b14965 and before)
     b = re.search(r"llama-release-b(\d+)-", arch[0]).group(1); tag = f"release-b{b}-{h}-{a.name}"
-    gh = ["gh", "-R", "neurall/sparky"]
+    gh = ["gh", "-R", "neurall/Sparky"]
     if a.replace:
         subprocess.run(gh + ["release", "delete", a.replace, "--cleanup-tag", "-y"], check=True)
     subprocess.run(["git", "-C", tree, "tag", "-a", tag, "-m", f"b{b} {a.name}", rev], check=True)
@@ -5876,7 +5876,7 @@ def cmd_publish(a):
     subprocess.run(gh + ["release", "create", tag, "--title", f"b{b} {a.name}", "--notes-file", a.notes, "--latest"] + [os.path.join(REL_OUT, f) for f in arch], check=True)
     # every published release is the default (user 2026-11-08: "make it default too. change publish code to do so always"): GitHub latest (above) and the
     # repository's default branch is `release` (pushed by the caller when the tree is another branch: it must hold the tagged commit)
-    subprocess.run(["gh", "repo", "edit", "neurall/sparky", "--default-branch", "release"], check=True)   # `repo edit` takes the repository as its argument, not -R (gh 2.45)
+    subprocess.run(["gh", "repo", "edit", "neurall/Sparky", "--default-branch", "release"], check=True)   # `repo edit` takes the repository as its argument, not -R (gh 2.45)
     print(f"published {tag}: {', '.join(arch)}; latest, default branch release", flush=True)
 
 
