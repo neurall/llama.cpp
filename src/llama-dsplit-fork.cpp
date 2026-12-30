@@ -176,11 +176,11 @@ void llama_dsplit_mirror_build_fork(llama_model & model) {
     size_t n_cards = 0;
     for (const auto & d : model.devices) { n_cards += ggml_backend_dev_is_gpu(d.dev); }
     if (n_cards >= 2 && !(caps & 1)) {
-        LLAMA_LOG_ERROR("%s: WARNING: the two-card split is not implemented for %s (src/models): it needs token ranges in the model's graph file. Prompts run in stock mode, "
+        LLAMA_LOG_WARN("%s: WARNING: the two-card split is not implemented for %s (src/models): it needs token ranges in the model's graph file. Prompts run in stock mode, "
                        "layer by layer over the cards\n", __func__, llm_arch_name(model.arch));
     }
     if (n_cards >= 1 && model.hparams.n_expert > 0 && !(caps & 2)) {
-        LLAMA_LOG_ERROR("%s: WARNING: the layer-by-layer prompt (each expert uploaded once) is not implemented for %s (src/models). Prompts run in stock mode, in passes\n",
+        LLAMA_LOG_WARN("%s: WARNING: the layer-by-layer prompt (each expert uploaded once) is not implemented for %s (src/models). Prompts run in stock mode, in passes\n",
                        __func__, llm_arch_name(model.arch));
     }
     // no entry in g_sets without ranges: the planner only manages a model it can split. An entry for every model made it plan, time and report a split for

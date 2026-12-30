@@ -4050,7 +4050,7 @@ common_gguf_info common_get_gguf_info(const std::string & fname) {
         /* .ctx      = */ nullptr,
     };
 
-    gguf_context_ptr gguf_ctx(gguf_init_from_file(fname.c_str(), gguf_params));
+    gguf_context_ptr gguf_ctx(gguf_init_from_file_long_names(fname.c_str(), gguf_params)); // the server asks about picture models too
     if (!gguf_ctx) {
         return info; // missing or unreadable file
     }
