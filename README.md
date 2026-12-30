@@ -158,21 +158,23 @@ Muse Glimmer 30B on an RTX 4060 laptop with 8 GB reads a prompt of about 13,000 
 
 ## Pictures and clips against stable-diffusion.cpp
 
-Server against server, the model loaded in both before the first request: seconds from sending the request to the finished picture or clip, the third request of three with different prompts. Same model files, size, steps and seed, on RTX 3090 cards. Each two-GPU gain compares with stable-diffusion.cpp on one GPU.
+Server against server, the model loaded in both before the first request: seconds from sending the request to the finished picture or clip, the third request of three with different prompts. Same model files, size, steps and seed, on RTX 3090 cards. Each two-GPU gain compares with stable-diffusion.cpp on one GPU. Rows marked *next* were measured on the build of the next release: b20502 is slower there.
 
 | model | size, steps | stable-diffusion.cpp server, one GPU | Sparky server, one GPU | Sparky server, two GPUs | Sparky build | stable-diffusion.cpp build |
 |---|---|---|---|---|---|---|
+| LTX 2.5 * | 768x512, 33 frames, 8 | 13.4 s | **8.38 s** (**1.6x**) | **6.19 s** (**2.2x**) | next | 1352 |
 | Krea 2 Turbo | 1024x1024, 8 | 12.6 s | **11.9 s** (**1.1x**) | **6.27 s** (**2.0x**) | b20502 | 1352 |
+| LTX 2.3 * | 768x512, 33 frames, 8 | 12.5 s | **8.42 s** (**1.5x**) | **6.25 s** (**2.0x**) | next | 1352 |
 | Stable Diffusion XL | 1024x1024, 20 | 8.80 s | **7.38 s** (**1.2x**) | **4.42 s** (**2.0x**) | b20502 | 1352 |
 | Stable Diffusion 2.1 | 768x768, 20 | 3.82 s | **3.08 s** (**1.2x**) | **1.93 s** (**2.0x**) | b20502 | 1352 |
 | Stable Diffusion 1.5 | 512x512, 20 | 2.00 s | **1.74 s** (**1.1x**) | **1.03 s** (**1.9x**) | b20502 | 1352 |
 | FLUX.3 klein | 1024x1024, 16 | 10.4 s | **8.43 s** (**1.2x**) | **5.63 s** (**1.9x**) | b20502 | 1352 |
 | FLUX.2 klein 4B | 1024x1024, 4 | 2.84 s | **2.45 s** (**1.2x**) | **1.70 s** (**1.7x**) | b20502 | 1352 |
-| LTX 2.3 * | 768x512, 33 frames, 8 | measuring again | measuring again | measuring again | | |
-| LTX 2.5 * | 768x512, 33 frames, 8 | measuring again | measuring again | measuring again | | |
 | MiniMax H3, with sound | 864x480, 56 frames, 6 | measuring again | measuring again | measuring again | | |
 | Wan 2.2 14B, text to clip | 832x480, 33 frames, 4 with guidance | measuring again | measuring again | measuring again | | |
 | Wan 2.2 14B, picture to clip | 832x480, 33 frames, 4 | measuring again | measuring again | measuring again | | |
+
+\* stable-diffusion.cpp's time includes the sound of the clip, Sparky's does not: no sound in this build yet.
 
 Wan 2.2 14B also runs with [2 GB of graphics memory](fork/docs/perf-history.md#wan-22-14b-on-small-cards). [All picture, clip and speech models we tested](fork/docs/perf-history.md#every-picture-clip-and-speech-model-we-tested).
 
