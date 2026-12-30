@@ -1294,6 +1294,8 @@ static mtmd_parts open_upscaler(const safetensors & net, const safetensors & vae
     gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", (uint32_t) (n_embd / 128));
     gguf_set_val_u32 (g, "clip.gen.image.projection_dim",       (uint32_t) text.at(1));
 
+    res.files = { { net.path, 0, file_size(net.path) } }; // the loader opens the first file, though every tensor is converted
+    res.size  = GGML_PAD(res.files[0].size, GRID);
     res.meta.reset(ggml_init({ ggml_tensor_overhead() * (net.tensors.size() + vae.tensors.size()), nullptr, true }));
     for (const auto * file : { &net, &vae }) {
         for (const auto & [key, info] : file->tensors.items()) {
