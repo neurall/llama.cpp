@@ -116,7 +116,7 @@ inline std::string upscale_file(mtmd_context * ctx, const std::string & in, std:
             n_done += n_now - skip;
             std::memmove(small.data(), small.data() + (n_now - 1) * n_small, n_small);
             n_now = 1;
-            if (!said(n_done, info.n_frames)) {
+            if (!said(n_done, info.n_frames > 0 ? std::max(n_done, info.n_frames) : -1)) { // a picture that starts behind the sound gives a few more
                 error = "stopped";
             }
         }

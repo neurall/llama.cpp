@@ -210,7 +210,7 @@ int llama_pictures(int argc, char ** argv) {
     const bool quiet = level < LOG_LEVEL_WARN;
     common_log_set_verbosity_thold(level);
     mtmd_helper_log_set(common_log_default_callback, nullptr);
-    ggml_log_set(common_log_default_callback, nullptr);
+    llama_log_set(common_log_default_callback, nullptr); // of ggml too
     ggml_backend_load_all();
     gen_image_run run;
     run.o     = o;
