@@ -167,7 +167,7 @@ static double schedule_logit_normal(int i, int n_steps, double shift) {
         const double z = (lo + hi) / 2;
         (0.5 * std::erfc(z / std::sqrt(2.0)) > p ? lo : hi) = z;
     }
-    return 1.0 / (1.0 + std::max(std::exp(-2.25 * lo) / (shift > 0.0 ? shift : 1.0), std::exp(-9.0))); // the highest level that it knows
+    return 1.0 / (1.0 + std::exp(-2.25 * lo) / (shift > 0.0 ? shift : 1.0));
 }
 
 static const std::vector<std::pair<const char *, double (*)(int, int, double)>> schedules = {

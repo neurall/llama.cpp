@@ -1985,7 +1985,7 @@ static void test_ideogram_network_in_pieces(testing & t) {
 static void test_ideogram_schedule(testing & t) {
     const auto s = mtmd_gen_image_schedule("logit_normal", 4, mtmd_gen_image_shift_ideogram(1024));
     auto level = [](double z) { return 1.0 / (1.0 + std::exp(-(1.25 + 2.25 * z))); };
-    t.assert_true("the first one", std::fabs(s[0] - 1.0 / (1.0 + std::exp(-9.0))) < 1e-6);
+    t.assert_true("the first one", std::fabs(s[0] - 1.0) < 1e-6);
     t.assert_true("a quarter, the half, three quarters", std::fabs(s[1] - level(0.6744897502)) < 1e-6 && std::fabs(s[2] - level(0.0)) < 1e-6 && std::fabs(s[3] - level(-0.6744897502)) < 1e-6);
     t.assert_true("four times the tokens", std::fabs(std::log(mtmd_gen_image_shift_ideogram(4096)) - (1.25 + 0.25 * std::log(4.0))) < 1e-5);
 }

@@ -1,5 +1,6 @@
 #include "../mtmd-gen-image.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 
@@ -89,14 +90,15 @@ ggml_cgraph * mtmd_graph_ideogram::build_velocity(int n_text, int n_image, int n
             on_lane(j, [&](int, int) { // all cards compute this part before one reads what the others made
                 lane_t & l = ls[j];
                 auto & m = ms[j].m;
+                if (alone) {
+                    in_new_pieces(l, true);
+                }
+                const bool any_read = !alone || std::any_of(l.pieces.begin(), l.pieces.end(), [](const piece_t & c) { return c.image; });
                 ggml_tensor * mod = linear(name + ".adaln_modulation", ms[j].time);
-                for (int i = 0; i < 4; i++) {
+                for (int i = 0; i < (any_read ? 4 : 1); i++) {
                     m[i] = ggml_view_1d(ctx0, mod, n_embd, i * n_embd * sizeof(float));
                     m[i] = i % 2 ? ggml_tanh(ctx0, m[i]) : ggml_scale_bias(ctx0, m[i], 1.0f, 1.0f);
                     ggml_build_forward_expand(gf, m[i]);
-                }
-                if (alone) {
-                    in_new_pieces(l, true);
                 }
                 l.k = l.v = nullptr;
                 for (auto & c : l.pieces) {
