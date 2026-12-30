@@ -345,6 +345,7 @@ static __device__ __forceinline__ uint32_t ggml_hip_perm(const uint32_t hi, cons
 #define cudaStreamCaptureStatusNone hipStreamCaptureStatusNone
 #define cudaStreamIsCapturing       hipStreamIsCapturing
 #define cudaEventQuery              hipEventQuery
+#define cudaStreamQuery             hipStreamQuery
 #define cudaHostRegisterMapped      hipHostRegisterMapped
 #define cudaSetDeviceFlags          hipSetDeviceFlags
 #define cudaDeviceScheduleSpin      hipDeviceScheduleSpin
