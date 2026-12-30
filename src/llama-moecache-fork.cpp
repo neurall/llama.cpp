@@ -1824,6 +1824,7 @@ static int64_t           g_pp_want  = 0;         // tokens x experts per token o
 static std::atomic<int64_t> g_pp_mb{0};          // this prompt call: the largest pass the prompt chain takes (llama_moe_cache_pp_decide_fork)
 static bool              g_pp_mix_graph = false; // the graph being built has layers on the prompt mix (llama_moe_cache_pp_mix_fork)
 static std::atomic<bool> g_pp_cstream_call{false};   // this prompt call streams into the cache's own blocks (--moe pp-path=cstream): the graph reads every expert through the tables, no staging
+static std::atomic<bool> g_pp_shared_call{false};   // this prompt call left the prompt chain for the split's stream (dsx_shared_stream_takes)
 static bool g_pp_cs_reported = false;   // the call llama_moe_cache_prefill_report_fork reports streamed into the blocks (g_pp_cstream_call is reset when decode() returns, before the report)
 static std::atomic<bool> g_pp_call_forced{false};   // this prompt call's path is forced (--moe pp-path or the pp-check=2 rotation): the dense split leaves it
 static std::atomic<bool> g_pp_cs_split{false};   // this call's stream into the blocks runs under the dense split (llama_moe_cache_pp_yield_fork): said once per call
@@ -26569,6 +26570,19 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
             g_pp_mb = chain || dec || mc->v2.on ? ub_max : 0;
         }
     }
+    g_pp_shared_call = false;
+    if (chain && !force && k_auto && pp_no_staging() && cs_fits && !mc->v2.on) {
+        double llama_dsplit_shared_stream_us_fork(double c0, int64_t n);   // llama-dsplit-fork.cpp (no header edit)
+        const double tx = llama_dsplit_shared_stream_us_fork(g_pp_cells > n_tokens ? (double) (g_pp_cells - n_tokens) : 0.0, (int64_t) n_tokens), tc = comp_at(n) + up;
+        const double mx = pp_took_us(PP_DENSE, n), mcn = pp_took_us(PP_CHAIN, n);
+        const bool take = tx > 0.0 && dsx_shared_stream_takes(mx, tx, mcn, tc);
+        LLAMA_LOG_WARN("moe-cache: prompt call of %.0f tokens: experts over every card's link at once %.0f ms calculated, %.0f taken; prompt chain %.0f calculated, %.0f taken: %s\n",
+                n, tx / 1e3, mx / 1e3, tc / 1e3, mcn / 1e3, take ? "the split's stream" : "the chain");
+        if (take) {
+            chain = false; g_pp_dec = false; why = "experts over every card's link at once";
+            g_pp_pick = PP_RING; g_pp_shared_call = true;
+        }
+    }
     // The stream into the cache's blocks (cs_begin, cs_layer): the stream's own copies (whole layers, ahead of compute, on the expert card's upload stream) with the cache's
     // blocks as their destination, the kernels reading the tables. --moe pp-path=cstream forces it; with --moe staging=0 every stream pick is it (the
     // staging removal changes only where the stream uploads to; 11-11 had dropped the stream for the chains instead, which upload one expert at a time, 3x slower at 12k).
@@ -26754,6 +26768,7 @@ uint32_t llama_moe_cache_pp_refused_fork(uint32_t n_tokens, uint64_t cells, doub
     return r.retry_pass;
 }
 
+bool llama_moe_cache_shared_stream_call_fork() { return g_pp_shared_call.load(std::memory_order_relaxed) && g_pp_cstream_call.load(std::memory_order_relaxed); }   // the second is reset behind every call
 // the split is expected faster than this call's path: the call streams instead (no decode chain, no prompt chain, no predicted staging), so the split can run under it
 bool llama_moe_cache_pp_yield_fork(const char * why) {
     static const bool k_auto = moe_opt("pp-k") == nullptr;

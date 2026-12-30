@@ -916,6 +916,7 @@ double llama_moe_cache_pp_saving_us_fork();                     // llama-moecach
 double llama_moe_cache_pp_best_one_us_fork(int64_t n_tokens);  // llama-moecache-fork.cpp: the fastest one-card path measured at this pass size (us), 0 = none
 bool   llama_moe_cache_pp_no_dense_fork();                      // llama-moecache-fork.cpp: a one-card path was measured faster than the split at this size
 bool   llama_moe_cache_pp_planned_fork();                       // llama-moecache-fork.cpp: this call has one-card candidates (the moe-cache planned it)
+bool   llama_moe_cache_shared_stream_call_fork();   // llama-moecache-fork.cpp: this prompt call was moved from the prompt chain to the split's stream
 bool   llama_moe_cache_pp_yield_fork(const char * why);         // llama-moecache-fork.cpp: the call's one-card path gives the pass to the split (the stream runs); false: a path the user set keeps it
 static dsf_pass g_dsf_ps;                // the prompt pass decided last (open until the synchronize after it)
 double llama_moe_cache_pp_one_draw_fork(int64_t n, int64_t c, double * mu, double * var, int * path, bool * known, int * n_obs);   // llama-moecache-fork.cpp: the call's lowest drawn one-card pass
@@ -2435,6 +2436,20 @@ bool llama_dsplit_pass_cost_fork(double c0, uint32_t p, const ppx_att_kind * att
     double llama_lm_graph_us_fork();   // llama-context.cpp
     us += llama_lm_graph_us_fork();
     return true;
+}
+
+static const char * dsplit_ctx_refusal_now();   // below: why this context's graph takes no token ranges
+// The calculated time (us) of a pass of n tokens after c0 cells as the dense split with every layer's experts shared over the cards. -1: not possible here, or no plan yet
+double llama_dsplit_shared_stream_us_fork(double c0, int64_t n) {
+    if (n < DSF_LEAST_SPLIT_T || !dsplit_opt_auto() || !dsplit_split_model_on() || llama_dsplit_experts_mode_fork() != -1 || dsplit_ctx_refusal_now()) { return -1.0; }
+    std::lock_guard<llama_checked_mutex> lk(g_plan_mu);
+    if (g_sched_in.L <= 0 || g_cards.size() < 2) { return -1.0; }
+    dsxn_in in = g_sched_in;
+    in.T = n; in.c0 = c0;
+    dsplit_sched_rel(in);
+    const dsxn_out o = dsxn_plan(in);
+    if (!(o.t_split > 0.0)) { return -1.0; }
+    return dsxn_split_x_us(in, o.s, dsxn_expert_shares(in)) * g_sched_split;
 }
 
 double llama_dsplit_plan_share_fork(int64_t n_tokens) {
@@ -4354,6 +4369,9 @@ std::string llama_dsplit_card_parts_fork() {
 static std::atomic<uint32_t> g_ctx_rs_seq{0};
 static std::atomic<size_t>   g_ctx_loras{0};
 bool llama_kv_parts_on_fork();   // llama-kv-cache.cpp
+static const char * dsplit_ctx_refusal_now() {
+    return llama_dsplit_ctx_refusal_fork(g_ctx_rs_seq.load(std::memory_order_relaxed), g_ctx_loras.load(std::memory_order_relaxed), llama_kv_parts_on_fork());
+}
 void llama_dsplit_ctx_set_fork(uint32_t n_rs_seq, size_t n_loras) { g_ctx_rs_seq.store(n_rs_seq, std::memory_order_relaxed); g_ctx_loras.store(n_loras, std::memory_order_relaxed); }
 static std::atomic<int> g_ds_rot{-1};
 void llama_dsplit_rot_set_fork(int choice) { g_ds_rot.store(choice, std::memory_order_relaxed); }
@@ -4435,6 +4453,12 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
         } else if (const char * w = llama_dsplit_ctx_refusal_fork(g_ctx_rs_seq.load(std::memory_order_relaxed), g_ctx_loras.load(std::memory_order_relaxed), llama_kv_parts_on_fork())) {
             choice = 0;   // this context's graph takes no ranges: no split to weigh, no fill, no call taken from its one-card path
             why = w;
+        } else if (llama_moe_cache_shared_stream_call_fork()) {   // the call left the prompt chain for this split: on one card its stream would be the slowest of the three
+            (void) dsf_plan(model, n_tokens, g_plan_why);   // teaches and prices as on every call
+            const llama_dsplit_plan_fork plan = llama_dsplit_plan_get_fork(model, n_tokens);
+            { std::lock_guard<llama_checked_mutex> dl(g_dsf_mu); g_dsf_fx = plan.fx; g_dsf_xl_K.store(0); }
+            choice = llama_moe_cache_pp_yield_fork("the experts load over every card's link at once") ? 1 : 0;
+            why = "the experts load over every card's link at once: faster than the prompt chain";
         } else if (dsplit_split_model_on() && (choice = dsf_plan(model, n_tokens, g_plan_why)) >= 0) {
             // the learned plan (one predictor per path, one pick): the only preference; what follows are facts (a path the user forced, the graph did not fit)
             (void) llama_dsplit_plan_get_fork(model, n_tokens);   // the balance's shares (not a decision input)

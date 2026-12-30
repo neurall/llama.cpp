@@ -585,6 +585,13 @@ static inline dsf_xmode dsf_split_mode(const std::vector<double> & m, const std:
 // layer copied when its layer came up (Qwen3.8 IQ3_S 2442 tokens, 2 x 3090: 50 GB at 15.9 GB/s, 3.0 s against the chain's 2.45). Staged: any call.
 static inline bool llama_dsplit_may_take_call_fork(bool no_staging, bool stream_call) { return !no_staging || stream_call; }
 
+// A call picked for the prompt chain goes to the split's stream instead, every layer's experts shared over the cards: the chain sends a layer's misses over its home card's link alone, one card
+// after the other (GLM 5.3, 2317 tokens: 6.1 s, both cards waiting 4.7 s of it, against 2.7 s with both links busy). Times in us of the same call, a measured one before a calculated one; <= 0: unknown
+static inline bool dsx_shared_stream_takes(double split_took, double split_calc, double chain_took, double chain_calc) {
+    const double s = split_took > 0.0 ? split_took : split_calc, c = chain_took > 0.0 ? chain_took : chain_calc;
+    return s > 0.0 && c > 0.0 && s < c;
+}
+
 // Why a context's graph cannot take token ranges, nullptr when it can: one rule for the planner's pick (llama_dsplit_decide_fork) and the graph builder
 // (ds_plan), so the planner considers the split only where it is possible. They were the builder's alone: Qwen4 16k with the MTP draft
 // (bug-log 60) keeps recurrent state per sequence for the draft's rollback; the planner chose the split, filled the copies and streamed 8.29 GB

@@ -762,6 +762,12 @@ static void test_ratio_search() {
     ok &= c.T == 4096;
     report("the ratio search ends near equal finish in a few passes", ok);
 }
+// measured on GLM 5.3 (3203, 2317, 270 tokens) and MiMo: the split's stream over both links against the prompt chain
+static void test_shared_stream() {
+    bool ok = dsx_shared_stream_takes(0.0, 2.1e6, 0.0, 3.9e6) && dsx_shared_stream_takes(2.7e6, 5.0e6, 6.1e6, 3.9e6) && dsx_shared_stream_takes(2.65e6, 0.0, 3.9e6, 0.0);
+    ok &= !dsx_shared_stream_takes(2.8e6, 1.0e6, 0.4e6, 0.0) && !dsx_shared_stream_takes(0.0, -1.0, 0.0, 3.9e6) && !dsx_shared_stream_takes(0.0, 2.0e6, 0.0, 0.0);
+    report("a call leaves the prompt chain for both links only where that is faster, measured before calculated", ok);
+}
 // the experts' shares after a measured pass end the cards' experts together (Flash-Next: 48% took 1245 ms, 52% 1567)
 static void test_own_one_card() {
     const bool ok = !rls_own_one_card(3.31e6, 0.28e12, 37e12, 12450.0, 4096.0) && rls_own_one_card(3.5e6, 0.02e12, 4e12, 3205.0, 4096.0) &&
@@ -1167,6 +1173,7 @@ int main(int argc, char ** argv) {
     test_ctx_can_range();
     test_arch_caps();
     test_ratio_search();
+    test_shared_stream();
     test_own_one_card();
     test_expert_shares_after_pass();
     test_shares_after_pass();

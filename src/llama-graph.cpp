@@ -7684,7 +7684,7 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
     ds_cut.clear();
     ds_mark = nullptr;
     const double  share0  = llama_live_opt([]() -> double { const char * e = llama_moe_get_opt("dense-split-share"); return e ? atof(e) : -1.0; });   // set: fixed by hand (tests)
-    const int64_t min_tok = llama_live_opt([]() -> int64_t { const char * e = llama_moe_get_opt("dense-split-min");   return e ? (int64_t) atoll(e) : (int64_t) 512; });
+    const int64_t min_tok = llama_live_opt([]() -> int64_t { const char * e = llama_moe_get_opt("dense-split-min");   return e ? (int64_t) atoll(e) : (int64_t) 64; });   // 64: the planner's own least split
     // --moe one-range=1 (research, off): a pass that runs on one card (the split planner or the measured choice said so) still takes the token-range path, as
     // ONE range on the card with the fastest link: every layer's dense part then runs there from that card's copies of the other cards' layers, instead of on
     // the card that owns the layer with two hand-offs per layer (nsys, Qwen3.8-Flash-Next 3k tokens on one x16: the x4's 8 layers cost about 0.27 s of a
