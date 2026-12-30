@@ -4,9 +4,9 @@
 
 **Run large AI models on the hardware you already have.** Sparky keeps the busy parts of a model on your graphics cards, computes the rest on the processor at the same time, and decides by itself what goes where. Text, pictures, video clips and speech, in one program.
 
-[Download](https://github.com/neurall/llama.cpp/releases/latest) · [Start](#start) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
+[Download](https://github.com/neurall/sparky/releases/latest) · [Start](#start) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
 
-![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp](fork/docs/img/sparky-times-faster-server.svg)
+![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp](fork/docs/img/sparky-times-faster-with-sound.svg)
 
 ## Text models against stock llama.cpp
 
@@ -34,7 +34,7 @@ Same machine for both, stock with its default settings. Speeds in tokens per sec
 
 ## Start
 
-1. Download `sparky-b….zip` from the [latest release](https://github.com/neurall/llama.cpp/releases/latest) and unpack it. The same zip serves Linux and Windows. NVIDIA cards without CUDA 13: unpack the `cudart-` archive for your system into the same folder.
+1. Download `sparky-b….zip` from the [latest release](https://github.com/neurall/sparky/releases/latest) and unpack it. The same zip serves Linux and Windows. NVIDIA cards without CUDA 13: unpack the `cudart-` archive for your system into the same folder.
 2. Run `sparky` (`sparky.exe` on Windows). **No switches needed, everything is set automatically.**
 3. **Ctrl+click the link** it prints: `Chat page: http://localhost:9931/`. The chat page opens in your browser.
 4. Begin a message with the model you want. Sparky finds models in the folder it was started from, loads a file you name, or downloads one:
