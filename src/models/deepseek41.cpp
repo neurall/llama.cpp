@@ -1333,8 +1333,8 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
         const size_t NR = ds_r.size();
         const size_t xr = llama_ds_xr_fork(ds_r);
         rng41.assign(NR, range41());
-        // the attention per range too: --moe dense-split-attn=1. Off: a 13.5k prompt over two cards ends in NaN logits, right when the cards are drained after every step
-        const bool att_ranges = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("dense-split-attn"); return e && atoi(e) != 0; });
+        // todo: the attention per range too. A 13.5k prompt over two cards ends in NaN logits, right when the cards are drained after every step: no switch until that is understood
+        const bool att_ranges = false;
         for (auto & g : rng41) { g.topk_of.assign(n_layer, nullptr); }
         std::vector<ggml_tensor *> x(NR), pre(NR, nullptr), h(NR), apre(NR), cc(NR), lg(NR), fpost(NR), fcomb(NR);
         for (size_t r = 0; r < NR; ++r) { ds_skip(); x[r] = ggml_cont(ctx0, ds_rows(inpL, r)); ds_pin(ds_r[r].b); }
