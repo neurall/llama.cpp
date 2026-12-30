@@ -102,6 +102,56 @@ static void moved_ahead(ggml_backend_t gpu, ggml_backend_t cpu) {
     }
 }
 
+// a product whose first input the graph computes itself, in memory marked as weights (the expert pool lends a graph such memory): the plan left the first input of every product in
+// such a buffer out of its reads, so the product ran beside the kernel that writes it. MiniMax M3.1 scores its attention blocks this way: NaN in the pass that recorded the graph.
+// The input's memory is filled with NaN before every call
+static void computed_first_input(ggml_backend_t gpu, ggml_backend_t cpu, int calls) {
+    const int64_t n = 1000, rows = 64;
+    const int n_layer = 12;   // a graph under 32 nodes gets no plan
+    ggml_context * ctx = ggml_init({ 256 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true });
+    ggml_cgraph * gf = ggml_new_graph(ctx);
+    ggml_tensor * big = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, n), * in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, rows);
+    ggml_set_input(big);
+    ggml_set_input(in);
+    ggml_tensor * key[n_layer], * cur = in;
+    for (int il = 0; il < n_layer; ++il) {
+        ggml_tensor * a = ggml_mul_mat(ctx, big, cur);
+        ggml_build_forward_expand(gf, a);
+        key[il] = ggml_scale(ctx, big, 1.0f + il);
+        ggml_build_forward_expand(gf, key[il]);
+        ggml_tensor * p = ggml_mul_mat(ctx, key[il], cur);
+        ggml_set_output(p);
+        cur = ggml_rms_norm(ctx, ggml_add(ctx, a, p), 1e-6f);
+        ggml_build_forward_expand(gf, cur);
+    }
+    ggml_set_output(cur);
+    ggml_backend_t backends[2] = { gpu, cpu };
+    ggml_backend_sched_t sched = ggml_backend_sched_new(backends, nullptr, 2, 2048, false, true);
+    for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) { ggml_backend_sched_set_tensor_backend(sched, ggml_graph_node(gf, i), gpu); }   // no weights here: nothing else ties it to the card
+    CHECK(ggml_backend_sched_alloc_graph(sched, gf));
+    ggml_backend_buffer_set_usage(key[0]->buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<float> uni(-1.0f, 1.0f);
+    std::vector<float> bv(n * n), x(n * rows), nan(n * n, NAN), ref(n * rows), out(n * rows);
+    for (float & v : bv) { v = uni(rng) / std::sqrt((float) n); }
+    for (float & v : x)  { v = uni(rng); }
+    int bad = 0;
+    for (int c = 0; c < calls; ++c) {
+        for (ggml_tensor * k : key) { ggml_backend_tensor_set(k, nan.data(), 0, ggml_nbytes(k)); }
+        ggml_backend_tensor_set(big, bv.data(), 0, ggml_nbytes(big));
+        ggml_backend_tensor_set(in, x.data(), 0, ggml_nbytes(in));
+        CHECK(ggml_backend_sched_graph_compute(sched, gf) == GGML_STATUS_SUCCESS);
+        ggml_backend_tensor_get(cur, c ? out.data() : ref.data(), 0, ggml_nbytes(cur));
+        double err = 0, nrm = 0;
+        for (size_t i = 0; i < out.size(); ++i) { const double d = c ? out[i] - ref[i] : 0.0; err += d * d; nrm += ref[i] * (double) ref[i]; }
+        if (!(nrm > 0 && err / nrm < 1e-6)) { bad++; }   // a NaN is bad too
+    }
+    printf("computed first input: %d of %d calls wrong, %d nodes\n", bad, calls, ggml_graph_n_nodes(gf));
+    CHECK(bad == 0);
+    ggml_backend_sched_free(sched);
+    ggml_free(ctx);
+}
+
 int main(int argc, char ** argv) {
     const int calls = argc > 1 ? atoi(argv[1]) : 200;
 #ifdef _WIN32
@@ -115,6 +165,7 @@ int main(int argc, char ** argv) {
     ggml_backend_t cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
 
     moved_ahead(gpu, cpu);
+    computed_first_input(gpu, cpu, 20);
 
     const int64_t n_embd = 4096, n_ff = 8192, rows = 2;
     const int n_layer = 4;   // 4 x 12 nodes: a graph under 32 nodes gets no plan

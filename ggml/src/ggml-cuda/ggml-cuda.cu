@@ -5362,7 +5362,7 @@ static ggml_stream_unit ggml_cuda_stream_unit_fork(const ggml_cgraph * cgraph, i
             if (s == nullptr || s->data == nullptr) {
                 continue;
             }
-            // the weights of a product are read and never written by a graph: not a range of the plan (the expert cache's block tensor spans memory the graph
+            // the experts of a routed product are read and never written by a graph: not a range of the plan (the expert cache's block tensor spans memory the graph
             // itself is lent, every unit would wait for the experts)
             if (j == 0 && (t->op == GGML_OP_MUL_MAT_ID ||
                            (t->op == GGML_OP_MUL_MAT && s->buffer && ggml_backend_buffer_get_usage(s->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS))) {
@@ -5370,7 +5370,8 @@ static ggml_stream_unit ggml_cuda_stream_unit_fork(const ggml_cgraph * cgraph, i
                 // the decode plan put the shared work on 2 side streams with 32 waits a chunk where the stock graph keeps 1 stream and 18)
                 bytes += t->op == GGML_OP_MUL_MAT_ID && t->src[2] ? (double) ggml_row_size(s->type, s->ne[0]) * (double) s->ne[1] * (double) ggml_nelements(t->src[2])
                                                                   : (double) ggml_nbytes(s);
-                continue;
+                if (t->op == GGML_OP_MUL_MAT_ID) { continue; }   // a plain product's first input may be computed by this graph: the pool that lends a graph its memory is
+                                                                 // marked as weights too (MiniMax M3.1's block scores ran before their keys were gathered: NaN)
             }
             u.reads.push_back({ (uintptr_t) s->data, (uintptr_t) s->data + ggml_nbytes(s) });
         }
