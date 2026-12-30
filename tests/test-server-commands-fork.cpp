@@ -21,6 +21,11 @@ static bool refused(const std::string & text) {
 #define EXPANDED(...) AS_TEXT(__VA_ARGS__)
 
 int main() {
+    {   // the language of a speaking model
+        chat_state state;
+        chat_apply(state, { "--tts-lang", "german" });
+        assert(state.fields.at("lang") == "german");
+    }
     // the picture library names its own log macros the same: a server file that sees them prints nothing at the normal level
     for (const char * line : { EXPANDED(LOG_TRC("a")), EXPANDED(LOG_DBG("a")), EXPANDED(LOG_INF("a")), EXPANDED(LOG_WRN("a")), EXPANDED(LOG_ERR("a")), EXPANDED(LOG_CNT("a")) }) {
         assert(strstr(line, "common_log_add"));

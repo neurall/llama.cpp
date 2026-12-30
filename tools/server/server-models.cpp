@@ -2259,7 +2259,15 @@ static server_http_res_ptr chat_others(server_models & models, const common_para
 static server_http_res_ptr chat_speak(const common_params & params, server_http_req asked, const json & body, const std::function<server_http_res_ptr(const server_http_req &)> & post) {
     const std::string url = media_url_fork(params, asked);
     asked.path = "/v1/audio/speech";
-    asked.body = safe_json_to_str({ {"model", body.at("model")}, {"input", picture_prompt_of(body)}, {"response_format", "wav"} });
+    json request = { {"model", body.at("model")}, {"response_format", "wav"} };
+    if (const std::string voice = voice_of(body); !voice.empty()) { request["speaker_ref_b64"] = voice; }
+    for (const char * key : { "lang", "seed" }) { if (body.contains(key)) { request[key] = body.at(key); } }
+    json words = body;
+    if (json & content = words["messages"].back()["content"]; content.is_array()) {
+        for (auto & part : content) { if (json_value(part, "type", std::string()) == "input_audio") { part["of_chat"] = true; } } // the voice, not words
+    }
+    request["input"] = picture_prompt_of(words);
+    asked.body = safe_json_to_str(request);
     auto got = post(asked);
     std::string sound = got->data;
     for (bool more = got->is_stream(); more;) {

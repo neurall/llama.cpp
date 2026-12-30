@@ -65,6 +65,18 @@ inline std::string picture_prompt_of(const json & body) {
     return res;
 }
 
+// the sound that the last message itself gives, as base64: the voice a speaking model copies, "" = none
+inline std::string voice_of(const json & body) {
+    const json content = body.at("messages").back().at("content");
+    if (!content.is_array()) { return ""; }
+    for (const auto & part : content) {
+        if (json_value(part, "type", std::string()) != "input_audio" || json_value(part, "of_chat", false)) { continue; }
+        const std::string data = json_value(part.at("input_audio"), "data", std::string());
+        return data.rfind("data:", 0) == 0 ? data.substr(data.find(',') + 1) : data;
+    }
+    return "";
+}
+
 // takes the picture options out of the arguments of the server, as the request fields they mean: they are what a request without that field gets
 inline json picture_flags_of(int & argc, char ** argv) {
     static const std::map<std::string, std::string> fields = {
@@ -371,7 +383,7 @@ inline void media_feed(json & body, const std::vector<std::string> & takes, cons
         if (data.empty()) { return; }
         const std::string uri = "data:" + kind + "/any;base64," + base64::encode(data);
         if (kind == "image")      { waiting.push_back({ {"type", "image_url"},   {"image_url",   { {"url",  uri} }}, {"of_chat", !must} }); }
-        else if (kind == "audio") { waiting.push_back({ {"type", "input_audio"}, {"input_audio", { {"data", uri} }} }); }
+        else if (kind == "audio") { waiting.push_back({ {"type", "input_audio"}, {"input_audio", { {"data", uri} }}, {"of_chat", !must} }); }
         else                      { waiting.push_back({ {"type", "input_video"}, {"input_video", { {"data", uri} }} }); }
         waiting.push_back({ {"type", "text"}, {"text", "\n"}, {"of_chat", true} });
         if (kind == "video") { clip_to = waiting.size(); }

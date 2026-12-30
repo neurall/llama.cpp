@@ -176,6 +176,16 @@ int main() {
         media_feed(with, { "text", "image" }, read);
         assert(picture_prompt_of(with) == "remove the ball" && picture_inputs_of(with, true) == std::vector<std::string> { uri("/x/hat.png") } && picture_inputs_of(with, false).size() == 1);
     }
+    {   // a model that speaks: a sound made before in the chat is not its input, one the message gives is the voice
+        json b = { {"messages", json::array({ { {"role", "user"}, {"content", "one"} }, { {"role", "assistant"}, {"content", media_answer("http://h/media?file=", "sound-1-a.wav")} }, { {"role", "user"}, {"content", "two"} } })} };
+        json with = b;
+        with["messages"][2]["media_fork"] = json::array({ json::array({ "audio", "/x/anna.wav" }) });
+        const auto read = [](const std::string & file, bool) { return file; };
+        media_feed(b, { "text", "audio" }, read);
+        assert(voice_of(b).empty());
+        media_feed(with, { "text", "audio" }, read);
+        assert(voice_of(with) == base64::encode(std::string("/x/anna.wav")));
+    }
     {   // an upscaler takes the last picture or clip of the chat, whoever brought it; a sound is none
         const auto said = [](const char * role, const json & content) { return json { {"role", role}, {"content", content} }; };
         json b = { {"messages", json::array({ said("user", "a fox") })} };

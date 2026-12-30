@@ -109,6 +109,7 @@ inline void chat_apply(chat_state & state, std::vector<std::string> words) {
             for (const auto & file : string_split<std::string>(argv[i + 1], ',')) { now.media.push_back(json::array({ arg.substr(2), file })); }
             continue;
         }
+        if (arg == "--tts-lang" && i + 1 < argc) { now.fields["lang"] = argv[i + 1]; continue; }
         const auto number = chat_number_options().find(arg);
         if (!name && number == chat_number_options().end()) { throw std::invalid_argument(arg + " cannot be given in a chat"); }
         if (i + 1 >= argc)                                  { throw std::invalid_argument(arg + " needs a value"); }
@@ -199,7 +200,7 @@ inline bool chat_command_of(std::string & text, std::string & command, const std
         int argc = 3;
         bool picture = false;
         try { picture_flags_of(argc, argv); picture = argc == 1; } catch (const std::exception &) { picture = true; }
-        known = picture || chat_model_option(word) || chat_media_option(word) || chat_number_options().count(word);
+        known = picture || word == "--tts-lang" || chat_model_option(word) || chat_media_option(word) || chat_number_options().count(word);
     }
     if (!known) { return false; }
     command = text.substr(from, end - from);
