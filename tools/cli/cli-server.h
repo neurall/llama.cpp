@@ -31,7 +31,7 @@ struct cli_server {
     }
 
     // spawn llama-server in a thread and interact with it via a random port
-    bool start(common_params & params) {
+    bool start(common_params & params, std::vector<std::string> args = {}) {
         port = common_http_get_free_port();
         if (port <= 0) {
             fprintf(stderr, "failed to get a free port\n");
@@ -43,9 +43,12 @@ struct cli_server {
         common_params server_params = params; // copy
         server_params.port = port;
 
-        th = std::thread([this, server_params]() mutable {
-            // argc / argv are only used in router mode, we can skip them for now
-            int res = llama_server(server_params, 0, nullptr);
+        th = std::thread([this, server_params, args]() mutable {
+            // argc / argv are only used in router mode
+            std::vector<char *> argv;
+            for (auto & a : args) { argv.push_back(a.data()); }
+            argv.push_back(nullptr);
+            int res = llama_server(server_params, (int) args.size(), argv.data());
             if (res != 0) {
                 fprintf(stderr, "llama_server exited with code %d\n", res);
             }

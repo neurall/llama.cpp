@@ -1,0 +1,88 @@
+#pragma once
+// fork: -p without a model is read like a message of the chat page: sparky -p "draw a fox", sparky -p ".. sdxl .. a red fox". The server with all its models
+// runs for this one message, text goes to the terminal and what is made into the folder one stands in (another one: --media-path, a name: -o)
+
+#include <cstring>
+#include <string>
+#include <vector>
+
+struct cli_message {
+    bool        on = false; // no model is named
+    std::string text, out;
+    std::vector<std::string> media;  // --image, --audio, --video, as given
+    std::vector<std::string> server; // options for the server and its models
+};
+
+inline cli_message cli_message_of(int argc, const char * const * argv) {
+    cli_message res;
+    bool asks = false;
+    for (int i = 1; i < argc; i++) {
+        const std::string arg = argv[i];
+        const auto is = [&](std::initializer_list<const char *> names) { for (const char * n : names) { if (arg == n) { return true; } } return false; };
+        if (is({ "-m", "--model", "-hf", "-hfr", "--hf-repo", "-mu", "--model-url", "-dr", "--docker-repo", "--server-base", "-h", "--help", "--usage" })) { return {}; }
+        if (is({ "-st", "--single-turn" })) { continue; }
+        const bool prompt = is({ "-p", "--prompt" }), out = is({ "-o", "--output", "--output-file" }), media = is({ "--image", "--audio", "--video" });
+        if ((prompt || out || media) && i + 1 < argc) {
+            const std::string value = argv[++i];
+            if (prompt) { res.text = value; asks = true; } else if (out) { res.out = value; } else { res.media.push_back(value); }
+            continue;
+        }
+        res.server.push_back(arg);
+    }
+    res.on = asks && !res.text.empty();
+    return res;
+}
+
+// a streamed answer for the terminal: a link to a file that was made becomes the name of the file, the picture above it goes
+struct cli_media_text {
+    std::vector<std::string> files; // named so far
+    std::string rest;
+
+    std::string take(const std::string & piece, bool last = false) {
+        static const std::string page = "/media?file=", own = "\xe2\x81\xa3"; // MEDIA_PAGE and CHAT_OWN of the server
+        rest += piece;
+        std::string res;
+        while (!rest.empty()) {
+            const size_t at = std::min(rest.find_first_of("![\xe2"), rest.size());
+            res += rest.substr(0, at);
+            rest.erase(0, at);
+            if (rest.empty()) { break; }
+            if (rest[0] == '\xe2') {
+                if (rest.size() < own.size() && !last) { break; }
+                if (rest.compare(0, own.size(), own) == 0) { rest.erase(0, own.size()); } else { res += rest[0]; rest.erase(0, 1); }
+                continue;
+            }
+            const bool shown = rest[0] == '!';
+            const size_t mid = rest.find("]("), end = mid == std::string::npos ? mid : rest.find(')', mid), line = rest.find('\n');
+            const bool open = !(shown && rest.size() > 1 && rest[1] != '[') && line == std::string::npos && rest.size() < 1000 && end == std::string::npos;
+            if (open && !last) { break; } // the rest of the link is on its way
+            const size_t name = end == std::string::npos ? end : rest.find(page, mid);
+            if ((shown && rest.compare(0, 2, "![") != 0) || end == std::string::npos || line < end || name == std::string::npos || name > end) {
+                res += rest[0];
+                rest.erase(0, 1);
+                continue;
+            }
+            const std::string file = rest.substr(name + page.size(), end - name - page.size());
+            if (shown) { // its name stands two lines below
+                if (rest.size() < end + 3 && !last) { break; }
+                rest.erase(0, end + 1);
+                rest.erase(0, std::min(rest.find_first_not_of('\n'), rest.size()));
+                continue;
+            }
+            files.push_back(file);
+            res += file;
+            rest.erase(0, end + 1);
+        }
+        return res;
+    }
+};
+
+// -o fox.png: the last file of this kind that was made gets the name. "": none was
+inline std::string cli_file_for(const std::vector<std::string> & files, const std::string & out) {
+    const size_t dot = out.rfind('.');
+    const std::string kind = dot == std::string::npos ? "" : out.substr(dot);
+    for (size_t i = files.size(); i-- > 0 && !kind.empty();) {
+        if (files[i].size() > kind.size() && files[i].compare(files[i].size() - kind.size(), kind.size(), kind) == 0) { return files[i]; }
+    }
+    return "";
+}

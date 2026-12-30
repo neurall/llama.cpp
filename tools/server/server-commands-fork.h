@@ -481,19 +481,14 @@ inline json * chat_last_text(json & body) {
     return nullptr;
 }
 
-// What a model is told by .. teach rules @NAME ..: how it uses the others. models: lines with their names. The words that load a projector or ask for a part of a clip
-// (chat_looks, chat_frames_asked) do not stand here
-inline std::string chat_rules(const std::string & sep, const std::string & models) {
-    const auto line = [&](const std::string & options, const std::string & text) { return sep + " " + options + " " + sep + (text.empty() ? "" : " " + text) + "\n"; };
-    return "You can use the other models of this computer. Write a command on a line of its own, without backticks or quotes. The commands of your answer run when it is complete, one after the "
-        "other in the order of their lines. The user sees what each one gives below your answer; you see it with the next message.\n\n" +
-        line("NAME", "TEXT") +
-        "gives TEXT to the model NAME. A model for pictures or clips draws TEXT, so say in it all that is to be seen; it knows nothing else of your answer. A text model answers TEXT.\n" +
-        line("NAME --steps 20 --seed 7 -W 1024 -H 768", "TEXT") + "with settings, all of them optional.\n" +
-        line("NAME LORA", "TEXT") + "with a LoRA.\n" +
-        line("NAME", "What is in the picture?") + "asks about the last picture; NAME must be one that sees pictures. It may stand right behind the command that makes the picture.\n" +
-        line("set audio", "") + "puts the last sound on the last clip.\n\n"
-        "Write only the commands that the task needs, with names from this list, and never an example of one.\n\n" + models;
+// What a text model is told by .. teach rules @NAME ..: which command it writes for what. text: teach-rules.txt, a plain file that anyone may change, with .. for the separator
+// and {models} for the lines with the names of the models. "describe" and "frame" may not stand in it: they load a projector or ask for a part of a clip (chat_looks, chat_frames_asked)
+inline std::string chat_rules(std::string text, const std::string & sep, const std::string & models) {
+    string_replace_all(text, "\r", "");
+    string_replace_all(text, "..", sep);
+    if (text.find("{models}") == std::string::npos) { text += "\n{models}"; }
+    string_replace_all(text, "{models}", models);
+    return text.substr(0, text.find_last_not_of(" \t\n") + 1);
 }
 
 // .. teach rules @far .. text for a model of another server: "@far RULES text", so it stands in what is said to that model. false: something else
@@ -506,6 +501,24 @@ inline bool chat_teach_far(std::string & text, const std::string & sep, const st
     if (words.size() < 2 || words.size() > 3 || named(name[0] == '@' ? name.erase(0, 1) : name) != 3) { return false; }
     text = "@" + name + " " + rules + "\n\n" + rest;
     return true;
+}
+
+// A message from the command line: a text model that answers it is told which command draws, speaks or looks (.. teach rules ..). A message that names no model goes to
+// `name`. is_text: this name or file is a text model. One that names a picture model, asks for a list or teaches by itself stays as it is
+inline std::string chat_taught(const std::string & text, const std::string & sep, const std::function<int(const std::string &)> & named, const std::function<bool(const std::string &)> & is_text, const std::string & name) {
+    std::string rest = text, command, model;
+    while (chat_command_of(rest, command, sep, named)) {
+        auto words = chat_words(command);
+        if (words[0] == "teach") { return text; }
+        words = chat_lists(words, named);
+        for (size_t i = 0; i + 1 < words.size(); i++) {
+            const char * option = chat_model_option(words[i]);
+            if (option && !strcmp(option, "-m")) { model = words[i + 1]; } else if (option && !strncmp(option, "--lora", 6) && model.empty()) { return text; } // its model is not known
+        }
+    }
+    if (rest.empty() || rest[rest.find_first_not_of(" \t\r\n")] == '@' || (model.empty() ? name.empty() : !is_text(model))) { return text; }
+    const std::string teach = sep + " teach rules " + sep + " ";
+    return model.empty() ? sep + " " + name + " " + sep + " " + teach + text : text.substr(0, text.size() - rest.size()) + teach + rest;
 }
 
 // reads the commands of a chat request and takes them out of it. named: 1 a model, 2 a LoRA, 3 a model of another server. rules: stands in front of the text behind .. teach rules @NAME ..

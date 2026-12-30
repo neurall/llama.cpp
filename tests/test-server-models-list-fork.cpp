@@ -2,6 +2,8 @@
 #include "ca-certs-fork.h"
 #include "server-models-list-fork.h"
 #undef NDEBUG
+#include <algorithm>
+#include <fstream>
 #include <cassert>
 #include <cstdio>
 #include <filesystem>
@@ -41,6 +43,14 @@ int main() {
     models_ini_add(d, far);
     assert(models_ini_read(d).back().token == "sk-a=b,c" && models_ini_read(d).back().oai == "https://h/v1" && models_ini_read(d).back().model == "big");
     assert(!models_ini_drop(d, "muse") && models_ini_drop(d, "gpt") && !models_ini_drop(d, "gpt")); // only a remote one
+    {   // names for models that are not here: the shipped list, and what is not whole in one
+        const auto known = models_known(KNOWN_MODELS_FILE);
+        const auto has = [&](const char * name, size_t n, const char * type) { return std::any_of(known.begin(), known.end(), [&](const named_model & e) { return e.acronym == name && e.urls.size() == n && e.type.rfind(type, 0) == 0; }); };
+        assert(has("35b", 2, "Text") && has("sd", 1, "Pictures") && has("ltx", 5, "Clips"));
+        for (const auto & e : known) { for (const auto & url : e.urls) { assert(url.rfind("https://", 0) == 0 && (url.find(".gguf") == url.size() - 5 || url.find(".safetensors") == url.size() - 12)); } }
+        std::ofstream(d + "/known.ini") << "[a]\nurl = https://h/a.gguf\ntype = Txt\n[b]\ntype = Text\n[c]\nurl = https://h/c.gguf\ntype = Text\n";
+        assert(models_known(d + "/known.ini").size() == 1 && models_known(d + "/none.ini").empty());
+    }
     const auto k = models_ini_read(d);
     assert(k.size() == 2 && k[0].acronym == "muse" && !k[0].lora && k[0].files.size() == 2 && k[0].urls[1] == "https://h/1/v.safetensors" && k[1].lora && k[1].files[0] == d + "/p.safetensors");
     assert(models_place(d, k, "https://h/1/a.gguf", "a.gguf") == d + "/a.gguf" && models_place(d, k, "https://h/2/a.gguf", "a.gguf") == d + "/2-a.gguf" && models_place(d, k, "https://h/b.gguf", "b.gguf") == d + "/b.gguf");

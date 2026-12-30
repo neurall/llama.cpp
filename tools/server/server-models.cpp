@@ -1,5 +1,6 @@
 #include "server-common.h"
 #include "http.h"
+#include "server-teach-rules-fork.h"
 #include "server-commands-fork.h"
 #include "server-models-list-fork.h"
 #include "server-place-fork.h"
@@ -1519,22 +1520,57 @@ static std::vector<named_model> chat_remotes(const common_params & params) {
     return res;
 }
 
+// a shipped file beside the program
+static std::string beside_program(const char * name) { return (get_server_exec_path().parent_path() / name).u8string(); }
+
+// a model that is loaded from the web when it is named: { its name, its addresses with commas between them }, by one or the other
+static std::pair<std::string, std::string> chat_known(const std::string & name, const std::string & url = "") {
+    for (const auto & e : models_known(beside_program("models.ini"))) {
+        if (url.empty() ? e.acronym == name : std::find(e.urls.begin(), e.urls.end(), url) != e.urls.end()) { return { e.acronym, string_join(e.urls, ",") }; }
+    }
+    return {};
+}
+
 static std::string chat_rules_here(const std::vector<listed_model> & there) {
     std::map<std::string, std::string> names;
-    for (const auto & m : there) { if (m.missing.empty()) { std::string & all = names[m.type]; all += (all.empty() ? "" : ", ") + m.acronym; } }
+    for (const auto & m : there) { if (m.missing.empty()) { std::string & all = names[m.clips ? "Clips" : m.type]; all += (all.empty() ? "" : ", ") + m.acronym; } }
+    for (const auto & e : models_known(beside_program("models.ini"))) { names.insert({ e.type, e.acronym }); } // nothing of its kind is here: it comes when it is asked for
     std::string res;
     for (const auto & [type, all] : names) {
-        const std::string does = type == "Pictures and clips" ? "Draw or change pictures and clips, cannot answer a question" : type == "Text, reads pictures or sound" ? "See pictures and answer questions about them, answer text too" :
+        const std::string does = type == "Clips" ? "Make clips, from words alone or from the last picture, cannot answer a question" : type == "Pictures and clips" ? "Draw or change pictures, cannot answer a question" : type == "Text, reads pictures or sound" ? "See pictures and answer questions about them, answer text too" :
             type == "Text" ? "Answer text only, see no picture" : type == "Speech" ? "Speak TEXT" : type;
         res += does + ": " + all + "\n";
     }
-    return chat_rules(common_chat_separator_fork(), res);
+    const std::string file = media_read(beside_program("teach-rules.txt"));
+    return chat_rules(file.empty() ? TEACH_RULES : file, common_chat_separator_fork(), res);
 }
 
 // what a word of a chat names: 1 a model, 2 a LoRA, 3 a model of another server, 0 nothing
 static int chat_named(const std::string & word, const std::vector<listed_model> & there, const std::vector<named_model> & remotes) {
     if (std::any_of(remotes.begin(), remotes.end(), [&](const named_model & e) { return e.acronym == word; })) { return 3; }
-    return !models_meant(there, word, false).empty() ? 1 : !models_meant(there, word, true).empty() ? 2 : 0;
+    return !models_meant(there, word, false).empty() ? 1 : !models_meant(there, word, true).empty() ? 2 : chat_known(word).first.empty() ? 0 : 1;
+}
+
+// a message from the command line with the rules for the text model that answers it. Named none: 35b, without that one the largest text model that the cards and the RAM hold, and when none is here 35b from the web
+static std::string chat_taught_here(const common_params & params, const std::string & text) {
+    const auto there = models_find(model_folders_looked(params.models_dir, chat_download_folder()));
+    const auto is_text = [&](const std::string & word) {
+        const auto meant = models_meant(there, word, false);
+        if (meant.empty()) { for (const auto & e : models_known(beside_program("models.ini"))) { if (e.acronym == word) { return e.type.rfind("Text", 0) == 0; } } }
+        return !meant.empty() ? meant[0].type.rfind("Text", 0) == 0 : !chat_is_url(word) && mtmd_models_make(word) == MTMD_MAKES_TEXT;
+    };
+    std::string name = !models_meant(there, "35b", false).empty() && is_text("35b") ? "35b" : "";
+    if (name.empty()) {
+        double room = common_ram_fork().second;
+        for (const auto & card : chat_memory_now({}, get_server_exec_path().string()).cards) { room += card.all * 1024 * 1024 * 1024; }
+        unsigned long long most = 0;
+        for (const auto & m : there) { if (m.type.rfind("Text", 0) == 0 && m.missing.empty() && m.size > most && m.size < room) { most = m.size; name = m.acronym; } }
+    }
+    if (name.empty()) { name = chat_known("35b").first; }
+    const std::string res = chat_taught(text, common_chat_separator_fork(), [&](const std::string & w) { return chat_named(w, there, chat_remotes(params)); }, is_text, name);
+    const std::string begin = common_chat_separator_fork() + " " + name + " ";
+    if (!name.empty() && name != "35b" && text.rfind(begin, 0) != 0 && res.rfind(begin, 0) == 0) { fprintf(stderr, "no model is named and none is called 35b: %s answers\n", name.c_str()); }
+    return res;
 }
 
 // .. add oai ADDRESS TOKEN NAME MODEL .. and .. remove NAME ..; what the chat is told
@@ -1714,6 +1750,14 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             chat_answer(*res, body, shown, shows + "\n\nFrame " + number + " of " + clip.substr(clip.find_last_of("/\\") + 1));
             return res;
         }
+        if (const auto it = c.state.model.find("-m"); it != c.state.model.end()) { // a known name that means nothing here: its addresses
+            std::string all;
+            for (const auto & one : string_split<std::string>(it->second, ',')) {
+                const std::string from = models.get_meta(one).has_value() || !models_meant(look(), one, false).empty() ? "" : chat_known(one).second;
+                all += (all.empty() ? "" : ",") + (from.empty() ? one : from);
+            }
+            it->second = all;
+        }
         const auto web = [&](const char * key) { const auto it = c.state.model.find(key); return it != c.state.model.end() && it->second.find("://") != std::string::npos; };
         if (web("-m") || web("--mmproj") || web("-md") || web("--lora") || web("--lora-scaled")) {
             if (open) { return say(std::string(CHAT_NOT_DONE) + "this server is open to other computers, so a chat downloads nothing."); }
@@ -1748,7 +1792,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                     if (chat_is_url(one)) {
                         const auto [url, name] = chat_url_file(one);
                         entry.urls.back() = url;
-                        const std::string own = models_new_name(there, name, lora);
+                        const std::string known_as = chat_known("", url).first, own = known_as.empty() ? models_new_name(there, name, lora) : known_as;
                         if (entry.acronym.empty()) { entry.acronym = own; }
                         one = models_place(wanted.folder, known, url, name);
                         const std::string first = one.substr(0, one.size() - name.size());
@@ -1876,7 +1920,9 @@ static server_http_res_ptr chat_download(const chat_downloads & wanted, const js
         std::chrono::steady_clock::time_point t0;
         double said = 0; // seconds
 
+        bool loud = false; // a model wrote the command: its answer has no place for this, the terminal has
         void tell(const std::string & line) {
+            if (loud) { fprintf(stderr, "%s\n", line.c_str()); return; }
             std::lock_guard<std::mutex> lock(mutex);
             text += line + "\n";
             changed.notify_all();
@@ -1918,6 +1964,7 @@ static server_http_res_ptr chat_download(const chat_downloads & wanted, const js
         }
     };
     auto res = std::make_unique<answer>();
+    res->s->loud = json_value(body, "of_model", false);
     res->thread = std::thread([s = res->s, wanted] {
         for (const auto & [name, url, path] : wanted.files) {
             s->name = name;
@@ -3616,6 +3663,13 @@ void server_models_routes::init_routes() {
             return proxy_post(req);
         }
         json body = json::parse(req.body);
+        if (json_value(body, "teach", false)) { // from the command line
+            server_http_req one = req;
+            body.erase("teach");
+            if (json * text = chat_last_text(body)) { *text = chat_taught_here(params, text->get<std::string>()); }
+            one.body = safe_json_to_str(body);
+            return post_chat_fork(one);
+        }
         // the answer comes under the name that was asked for: a page sends no message to a model that is not in its list
         const std::string shown = json_value(body, "model", std::string("sparky"));
         const bool of_model = json_value(body, "of_model", false); // a command that a model wrote: it asks no others, and commands in its answer are text

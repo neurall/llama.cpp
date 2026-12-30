@@ -11,6 +11,7 @@ struct listed_model {
     std::string path;    // the value of -m or --lora: more files behind commas
     std::string missing; // a picture model whose other files do not lie beside it, "" = complete
     unsigned long long size = 0; // of all its files
+    bool clips = false;          // a picture model that makes clips
 };
 
 // folders with commas between them, also a folder that has one in its name
@@ -46,9 +47,11 @@ struct named_model {
     std::string acronym;
     bool lora = false;
     std::vector<std::string> files, urls; // one address for each file, "" for a file that was here
+    std::string type;                     // what it is, as in listed_model: only in the list of known models
     std::string oai, token, model;        // or a model of another server that speaks as OpenAI's: its address up to /v1, what it lets in, its name there
 };
 std::vector<named_model> models_ini_read(const std::string & folder);
+std::vector<named_model> models_known(const std::string & file); // models.ini: names with addresses, for models that are not here
 void models_ini_add(const std::string & folder, const named_model & entry);
 bool models_ini_drop(const std::string & folder, const std::string & acronym); // the entry of a remote model, false: there is none
 

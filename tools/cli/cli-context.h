@@ -4,6 +4,7 @@
 
 #include "cli-client.h"
 #include "cli-server.h"
+#include "cli-commands-fork.h"
 
 #include <atomic>
 #include <memory>
@@ -36,6 +37,8 @@ struct cli_context {
 
     std::optional<std::ofstream> output_file;
 
+    std::vector<std::string> server_args; // fork: not empty: one message with chat commands, the server starts with these
+
     cli_context(const common_params & params);
     ~cli_context();
 
@@ -53,6 +56,9 @@ struct cli_context {
     static std::atomic<bool> & interrupted();
 
 private:
+    int run_message();
+    cli_media_text media;
+
     struct generated_content {
         std::string reasoning;
         std::string content;

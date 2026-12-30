@@ -1,5 +1,6 @@
 // options inside a chat message (tools/server/server-commands-fork.h), no model needed
 #include "server-commands-fork.h"
+#include "cli-commands-fork.h"
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
@@ -277,7 +278,10 @@ int main() {
         const std::string page = chat_page_told({ "unix:///tmp/a", "http://localhost:9931" }, "", true);
         assert(page.find("Chat page:     http://localhost:9931/ ") != std::string::npos && page.find("http://localhost:9931/v1 ") != std::string::npos && page.find("--host 0.0.0.0") != std::string::npos);
         assert(chat_page_told({ "http://0.0.0.0:80" }, "/a", false).find("Chat page:     http://localhost:80/a/ ") == 1 && chat_page_told({ "unix:///tmp/a" }, "", true).empty());
-        const json told = chat({ {"user", chat_rules("..", "Text: olmo")}, {"assistant", "clip-1-aaaaaaaa.mp4"}, {"user", chat_rules("..", "Text: olmo")} });
+        const std::string file = media_read(TEACH_RULES_FILE), all = chat_rules(file, "..", "Text: olmo");
+        assert(all.find(".. NAME .. TEXT\n") != std::string::npos && all.rfind("\n\nText: olmo") == all.size() - 12 && all.find("{models}") == std::string::npos);
+        assert(chat_rules("a .. b", "##", "Text: olmo") == "a ## b\nText: olmo");
+        const json told = chat({ {"user", all}, {"assistant", "clip-1-aaaaaaaa.mp4"}, {"user", all} });
         assert(!chat_looks(told) && chat_frames_asked(told).empty());
         chat_stream_more h { [](const std::string &) { return std::string(); } };
         h.hold = true;
@@ -305,6 +309,34 @@ int main() {
         assert(!why({ { "-m", in + "/m.gguf" } }, false, "").empty());
         assert(chat_media_allowed(dir + "/out.gguf", true, {}) && chat_media_allowed(in + "/m.gguf", false, { "", in }) && !chat_media_allowed(in + "/../out.gguf", false, { "", in }) && !chat_media_allowed(dir + "/out.gguf", false, {}));
         std::filesystem::remove_all(dir);
+    }
+    {   // a message from the command line: the text model that answers is told how to draw
+        const auto named = [](const std::string & w) { return w == "sd" || w == "olmo" || w == "35b" ? 1 : w == "pixel" ? 2 : 0; };
+        const auto taught = [&](const std::string & text, const std::string & name = "35b") { return chat_taught(text, "..", named, [](const std::string & w) { return w == "olmo" || w == "35b" || w == "/m/a.gguf"; }, name); };
+        const auto stays = [&](const std::string & text) { return taught(text) == text; };
+        assert(taught("draw a fox") == ".. 35b .. .. teach rules .. draw a fox" && taught("draw a fox", "") == "draw a fox");
+        assert(taught(".. olmo .. draw a fox") == ".. olmo .. .. teach rules .. draw a fox");
+        assert(taught(".. -m /m/a.gguf --temp 0.5 .. a fox") == ".. -m /m/a.gguf --temp 0.5 .. .. teach rules .. a fox");
+        assert(taught(".. --temp 0.5 .. a fox") == ".. 35b .. .. teach rules .. .. --temp 0.5 .. a fox" && taught("well .. ok") == ".. 35b .. .. teach rules .. well .. ok");
+        assert(stays(".. sd .. draw a fox") && stays(".. sd --steps 8 .. .. pixel .. a fox") && stays(".. pixel .. a fox") && stays(".. teach rules @olmo .. a book") && stays(".. models ..") && stays("@olmo hi"));
+        json b = chat({ {"user", taught("draw a fox")} });
+        const auto c = chat_commands_of(b, {}, "..", named, [] { return std::string("RULES"); });
+        assert(c.state.model.at("-m") == "35b" && b["messages"][0]["content"] == "RULES\n\ndraw a fox");
+    }
+    {   // its options and what the terminal shows of the answer
+        const auto of = [](std::vector<const char *> args) { args.insert(args.begin(), "sparky"); return cli_message_of((int) args.size(), args.data()); };
+        assert(!of({ "-m", "a.gguf", "-p", "x" }).on && !of({ "--server-base", "http://x", "-p", "x" }).on && !of({ "-o", "x" }).on && !of({ "-p" }).on);
+        const auto m = of({ "--models-dir", "/m", "-p", "-m", "--image", "a.png", "-o", "b.png", "-st" });
+        assert(m.on && m.text == "-m" && m.out == "b.png" && m.media == std::vector<std::string> { "a.png" } && m.server == (std::vector<std::string> { "--models-dir", "/m" }));
+        const std::string said = std::string(CHAT_OWN) + "Here [1] it is! \xe2\x9c\x93\n" + media_answer(std::string("http://127.0.0.1:1") + MEDIA_PAGE, "picture-1.png") + "\n\nseed 7, see [this](https://e.org) and [open";
+        for (const size_t n : { (size_t) 1, (size_t) 2, (size_t) 7, said.size() }) { // however it is cut
+            cli_media_text t;
+            std::string got;
+            for (size_t i = 0; i < said.size(); i += n) { got += t.take(said.substr(i, n)); }
+            got += t.take("", true);
+            assert(got == "Here [1] it is! \xe2\x9c\x93\npicture-1.png\n\nseed 7, see [this](https://e.org) and [open" && t.files == std::vector<std::string> { "picture-1.png" });
+        }
+        assert(cli_file_for({ "a.png", "b.png", "c.wav" }, "x/fox.png") == "b.png" && cli_file_for({ "a.png" }, "fox.mp4").empty() && cli_file_for({ "a.png" }, "fox").empty());
     }
     printf("ok\n");
 }

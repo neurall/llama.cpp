@@ -1,0 +1,3 @@
+#pragma once
+// made from teach-rules.txt at the build: what a text model is told when that file does not lie beside the program
+static constexpr const char * TEACH_RULES = R"RULES(@TEACH_RULES@)RULES";

@@ -25,12 +25,14 @@ inline const char * sparky_command(int argc, const char * const * argv) {
     if (argc < 2 || argv[1][0] != '-' || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h") || !strcmp(argv[1], "--version") || !strcmp(argv[1], "--licenses") || !strcmp(argv[1], "--credits")) {
         return nullptr;
     }
+    bool asks = false; // -p TEXT: one answer from the command line, also with folders of models
+    for (int i = 1; i < argc; i++) { asks = asks || !strcmp(argv[i], "-p") || !strcmp(argv[i], "--prompt"); }
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-p") || !strcmp(argv[i], "--prompt")) {
             i++;   // a prompt may be anything
         } else {
             for (const char * server : { "--port", "--host", "--models-dir", "--models-preset", "-sint", "--chat-commands" }) {
-                if (!strcmp(argv[i], server)) { return "serve-child"; }   // llama-server as it is; the router starts its models with the same command
+                if (!strcmp(argv[i], server) && !(asks && !strncmp(server, "--models-", 9))) { return "serve-child"; }   // llama-server as it is; the router starts its models with the same command
             }
         }
     }

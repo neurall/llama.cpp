@@ -22,6 +22,8 @@ int main() {
     is({ "-m", "model.gguf", "--chat-commands" }, "serve-child");
     is({ "-m", "model.gguf", "-p", "--models-dir" }, "cli");
     is({ "-m", "model.gguf", "-p", "--port" }, "cli");
+    is({ "-p", "draw a fox" }, "cli");
+    is({ "--models-dir", "/models", "-p", ".. sdxl .. a fox" }, "cli");
     is({ "serve", "-m", "model.gguf" }, "");
     is({ "cli", "--port", "1" }, "");
     is({}, ""); is({ "--help" }, ""); is({ "-h" }, ""); is({ "--version" }, "");

@@ -50,7 +50,7 @@ struct file_facts {
     unsigned long long size = 0;
     fs::file_time_type time {};
     mtmd_file_kind kind = MTMD_FILE_UNKNOWN;
-    bool chats = false, sees = false, hears = false, speaks = false, makes_pictures = false;
+    bool chats = false, sees = false, hears = false, speaks = false, makes_pictures = false, makes_clips = false;
     bool whole = false; // a network that has its text encoder and VAE in the same file
     long long width = 0; // of a text model's rows, of what a projector gives
     std::string of; // the model a projector says it belongs to
@@ -69,7 +69,9 @@ static file_facts read_facts(const std::string & path) {
     }
     if (res.kind == MTMD_FILE_NETWORK) {
         for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()) && !res.whole; i++) {
-            res.whole = holds(gguf_get_tensor_name(gguf.get(), i), "first_stage_model.");
+            const std::string name = gguf_get_tensor_name(gguf.get(), i);
+            res.whole = holds(name, "first_stage_model.");
+            for (const char * of : { "patch_embedding.weight", "patchify_proj.weight", "video_patch_proj.weight" }) { res.makes_clips = res.makes_clips || (holds(name, of) && !holds(name, "audio_")); } // Wan, LTX, MiniMax H3
         }
         return res;
     }
@@ -92,6 +94,8 @@ static file_facts read_facts(const std::string & path) {
         };
         res.of = text("general.base_model.0.name");
         if (res.of.empty()) { res.of = text("general.name"); }
+        const std::string net = text("clip.gen.image.projector_type");
+        res.makes_clips = net == "wan" || net == "ltx" || net == "minimax_h3";
         res.width  = std::max({ number("clip.vision.projection_dim"), number("clip.audio.projection_dim"), number("clip.projection_dim") });
         return res;
     }
@@ -231,7 +235,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
             const std::string other = mtmd_noise_other(f.path);
             if (std::any_of(files.begin(), files.end(), [&](const found_file & x) { return x.path == other; })) { continue; }
         }
-        listed_model m { TYPES[3], f.name, "", f.path, "", f.size };
+        listed_model m { TYPES[3], f.name, "", f.path, "", f.size, f.facts.makes_clips };
         if (lower(m.name).rfind("mmproj-", 0) == 0) { m.name = m.name.substr(7); }
         if (!f.facts.whole) {
             const bool packed = f.facts.kind == MTMD_FILE_PACKED; // it has its VAE
@@ -296,9 +300,9 @@ static std::string trimmed(const std::string & s) {
     return a == std::string::npos ? "" : s.substr(a, b - a + 1);
 }
 
-std::vector<named_model> models_ini_read(const std::string & folder) {
+static std::vector<named_model> read_ini(const fs::path & file) {
     std::vector<named_model> res;
-    std::ifstream in(fs::u8path(folder) / "models.ini");
+    std::ifstream in(file);
     for (std::string line; std::getline(in, line);) {
         line = trimmed(line);
         if (line.size() > 2 && line[0] == '[' && line.back() == ']') {
@@ -310,7 +314,8 @@ std::vector<named_model> models_ini_read(const std::string & folder) {
         const std::string key = trimmed(line.substr(0, is));
         const auto values = string_split<std::string>(trimmed(line.substr(is + 1)), ',');
         const std::string value = trimmed(line.substr(is + 1));
-        if (key == "; url") { res.back().urls = values; }
+        if (key == "; url" || key == "url") { res.back().urls = values; }
+        if (key == "type")  { res.back().type = value; }
         if (key == "oai")   { res.back().oai = value; }
         if (key == "token") { res.back().token = value; }
         if (key == "name")  { res.back().model = value; }
@@ -319,6 +324,14 @@ std::vector<named_model> models_ini_read(const std::string & folder) {
             res.back().lora  = key == "lora";
         }
     }
+    return res;
+}
+
+std::vector<named_model> models_ini_read(const std::string & folder) { return read_ini(fs::u8path(folder) / "models.ini"); }
+
+std::vector<named_model> models_known(const std::string & file) {
+    auto res = read_ini(fs::u8path(file));
+    res.erase(std::remove_if(res.begin(), res.end(), [](const named_model & e) { return e.urls.empty() || (e.type != "Clips" && std::find(TYPES.begin(), TYPES.end(), e.type) == TYPES.end()); }), res.end());
     return res;
 }
 

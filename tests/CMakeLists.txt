@@ -407,10 +407,12 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-server-models-list-fork.cpp  LABEL behavior) # short names of the models in a chat
     target_include_directories(test-server-models-list-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/server ${PROJECT_SOURCE_DIR}/tools/mtmd)
     target_link_libraries(test-server-models-list-fork PRIVATE server-context mtmd)
+    target_compile_definitions(test-server-models-list-fork PRIVATE KNOWN_MODELS_FILE="${PROJECT_SOURCE_DIR}/tools/server/models.ini")
 
     llama_build_and_test(test-server-commands-fork.cpp  LABEL behavior) # options inside a chat message, -sint
-    target_include_directories(test-server-commands-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/server ${PROJECT_SOURCE_DIR}/tools/mtmd)
+    target_include_directories(test-server-commands-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/server ${PROJECT_SOURCE_DIR}/tools/mtmd ${PROJECT_SOURCE_DIR}/tools/cli)
     target_link_libraries(test-server-commands-fork PRIVATE server-context mtmd)
+    target_compile_definitions(test-server-commands-fork PRIVATE TEACH_RULES_FILE="${PROJECT_SOURCE_DIR}/tools/server/teach-rules.txt")
     llama_build_and_test(test-json-schema-to-grammar.cpp  LABEL behavior)
 
     if (NOT GGML_BACKEND_DL)

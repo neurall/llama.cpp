@@ -5,6 +5,7 @@
 #include "cli-context.h"
 #include "mtmd-parts.h"
 
+#include <filesystem>
 #include <signal.h>
 
 #if defined(_WIN32)
@@ -34,10 +35,30 @@ int llama_cli(int argc, char ** argv);
 int llama_pictures(int argc, char ** argv); // tools/mtmd/debug/mtmd-gen-image.cpp
 int llama_speech(int argc, char ** argv);   // tools/tts/tts.cpp
 
+// fork: -p without a model: a message with chat commands. The server of all models runs in this process, each model in one of its own
+static bool cli_message_params(const cli_message & message, const char * program, common_params & params, std::vector<std::string> & args) {
+    args = { program, "-sint", "--media-path", std::filesystem::current_path().string() };
+    args.insert(args.end(), message.server.begin(), message.server.end());
+    std::vector<char *> argv;
+    for (auto & a : args) { argv.push_back(a.data()); }
+    argv.push_back(nullptr);
+    if (!common_params_parse((int) args.size(), argv.data(), params, LLAMA_EXAMPLE_SERVER)) { return false; }
+    params.prompt   = message.text;
+    params.out_file = message.out;
+    for (const auto & files : message.media) { for (const auto & file : string_split<std::string>(files, ',')) { params.image.push_back(file); } }
+#ifdef _WIN32
+    _putenv_s("LLAMA_APP_CMD", "serve-child"); // what the models are started with
+#else
+    setenv("LLAMA_APP_CMD", "serve-child", 1);
+#endif
+    return true;
+}
+
 int llama_cli(int argc, char ** argv) {
     // fork: the model says what it makes. Pictures, clips and speech have options of their own
     // shortcut: a model named by -m only; one of -hf is not on the drive yet
-    for (int i = 1; i + 1 < argc; i++) {
+    const cli_message message = cli_message_of(argc, argv);
+    for (int i = 1; i + 1 < argc && !message.on; i++) {
         if (const std::string arg = argv[i]; arg == "-m" || arg == "--model") {
             const auto makes = mtmd_models_make(argv[i + 1]);
             if (makes != MTMD_MAKES_TEXT) {
@@ -52,7 +73,8 @@ int llama_cli(int argc, char ** argv) {
 
     common_init();
 
-    if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_CLI)) {
+    std::vector<std::string> server_args;
+    if (message.on ? !cli_message_params(message, argv[0], params, server_args) : !common_params_parse(argc, argv, params, LLAMA_EXAMPLE_CLI)) {
         return 1;
     }
 
@@ -77,6 +99,7 @@ int llama_cli(int argc, char ** argv) {
 #endif
 
     cli_context ctx_cli(params);
+    ctx_cli.server_args = server_args;
 
     if (!ctx_cli.init()) {
         return 1;

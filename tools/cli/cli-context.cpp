@@ -101,7 +101,7 @@ bool cli_context::init() {
 
         spinner.emplace("Connecting to server at " + base);
     } else {
-        if (params.model.path.empty() && params.model.url.empty() &&
+        if (server_args.empty() && params.model.path.empty() && params.model.url.empty() &&
                 params.model.hf_repo.empty() && params.model.docker_repo.empty()) {
             ui::show_error(
                 "no model specified",
@@ -111,7 +111,7 @@ bool cli_context::init() {
             return false;
         }
 
-        spinner.emplace("\n\nLoading model...");
+        spinner.emplace(server_args.empty() ? "\n\nLoading model..." : "");
 
         // A start that dies (CUDA out of memory with the expert cache on a small card) records its placement as failed (common_moe_cache_auto: the abort callback), so the
         // next start places differently: try again, up to two more times, instead of leaving the user with a crash he would repeat for ever.
@@ -127,7 +127,7 @@ bool cli_context::init() {
 #endif
             }
             server.emplace();
-            if (!server->start(params)) {
+            if (!server->start(params, server_args)) {
                 ui::show_error("server start failed");
                 return false;
             }
@@ -186,7 +186,7 @@ bool cli_context::init() {
 
     fetch_server_props();
 
-    if (!params.out_file.empty()) {
+    if (!params.out_file.empty() && server_args.empty()) {
         output_file.emplace(params.out_file);
         if (!output_file->is_open()) {
             ui::show_error(string_format("failed to open output file '%s'", params.out_file.c_str()));
@@ -372,10 +372,12 @@ bool cli_context::generate_completion(generated_content & content_out, cli_timin
     if (!client.model.empty()) {
         body["model"] = client.model;
     }
+    if (!server_args.empty()) { body["teach"] = true; } // a text model is told how it draws
 
     bool stream_error = false;
 
     ui::assistant_turn a;
+    const auto shown = [&](const std::string & text, bool last) { return server_args.empty() ? text : media.take(text, last); };
 
     std::string err = client.post_sse("/v1/chat/completions", body.dump_safe(), should_stop, [&](const std::string & payload) {
         json chunk = json::parse_no_throw(payload);
@@ -427,10 +429,11 @@ bool cli_context::generate_completion(generated_content & content_out, cli_timin
             const std::string text = delta.at("content").get<std::string>();
             if (!text.empty()) {
                 content_out.content += text;
-                a.push(ui::ASSISTANT_DISPLAY_MODE_CONTENT, text);
+                if (const std::string out = shown(text, false); !out.empty()) { a.push(ui::ASSISTANT_DISPLAY_MODE_CONTENT, out); }
             }
         }
     });
+    if (const std::string out = shown("", true); !out.empty()) { a.push(ui::ASSISTANT_DISPLAY_MODE_CONTENT, out); }
 
     cli_context::interrupted().store(false);
 
@@ -441,7 +444,37 @@ bool cli_context::generate_completion(generated_content & content_out, cli_timin
     return !stream_error;
 }
 
+// one message, its answer, and the name of -o for what was made
+int cli_context::run_message() {
+    add_system_prompt();
+    for (const auto & file : params.image) {
+        if (!stage_media_file(file, media_type_from_ext(file))) {
+            ui::show_error(string_format("file does not exist or cannot be opened: '%s'", file.c_str()));
+            return 1;
+        }
+    }
+    push_user_message(params.prompt);
+    cli_timings timings;
+    generated_content content;
+    if (!generate_completion(content, timings) || content.content.rfind("\xe2\x81\xa3Not done: ", 0) == 0) { return 1; } // CHAT_OWN and CHAT_NOT_DONE of the server
+    if (!params.out_file.empty()) {
+        const std::string made = cli_file_for(media.files, params.out_file);
+        std::error_code ec;
+        if (!made.empty()) { std::filesystem::rename(std::filesystem::u8path(params.media_path + made), std::filesystem::u8path(params.out_file), ec); }
+        if (made.empty() || ec) {
+            ui::show_error(string_format("nothing was written to '%s': %s", params.out_file.c_str(), made.empty() ? "no file of this kind was made" : ec.message().c_str()));
+            return 1;
+        }
+        ui::show_message("\n" + made + " is now " + params.out_file);
+    }
+    ui::show_message("");
+    return 0;
+}
+
 int cli_context::run() {
+    if (!server_args.empty()) {
+        return run_message();
+    }
     add_system_prompt();
 
     std::string modalities = "text";
