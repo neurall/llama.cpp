@@ -8,6 +8,7 @@
 size_t              llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);   // llama-graph.cpp
 uint32_t            llama_dsplit_max_pass_fork(const llama_model * model, uint32_t n_ubatch);   // llama-dsplit-fork.cpp
 std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_dev_t> & range_devs, const ggml_tensor * cache);   // llama-dsplit-fork.cpp
+ggml_tensor * llama_ds_k_on_card_fork(ggml_context * ctx, ggml_tensor * k, ggml_backend_dev_t dev);   // llama-graph.cpp
 
 #include <limits>
 
@@ -463,7 +464,7 @@ llama_model_glm_dsa::graph::graph(const llm_graph_params & params) :
                 ggml_tensor * picks = second ? loop_sel[visit - end][r] : sel[r];
                 GGML_ASSERT(picks != nullptr && "shared indexer layer must follow a full indexer layer");
                 if (visit >= start && visit < end) { loop_sel[visit - start][r] = picks; }
-                ggml_tensor * kc   = mla->get_k(ctx0, il_kv);
+                ggml_tensor * kc   = llama_ds_k_on_card_fork(ctx0, mla->get_k(ctx0, il_kv), ds_r[r].dev);
                 ggml_tensor * mask = build_top_k_mask(ds_rows(second ? mask_mla : mask_sel, r), picks, il);
                 if (second) {   // one softmax over the picked cells of the first visit and the window of the second
                     kc   = ggml_concat(ctx0, kc, swa->mctx->get_k(ctx0, il), 2);

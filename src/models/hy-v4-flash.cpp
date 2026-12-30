@@ -15,6 +15,8 @@ int  llama_lm_phase_fork();                                    // fork: which ha
 // fork (llama-graph.cpp): the index in ds_r of the expert card's range (as deepseek4.cpp)
 bool llama_lm_split_fork();   // fork: --moe lm-split (llama-graph.cpp)
 size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
+std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_dev_t> & range_devs, const ggml_tensor * cache);   // llama-dsplit-fork.cpp
+ggml_tensor * llama_ds_k_on_card_fork(ggml_context * ctx, ggml_tensor * k, ggml_backend_dev_t dev);   // llama-graph.cpp
 
 // hy_v4 iHC, gated MLA and sinks, plus: sparse and sliding-window layers over one MLA geometry,
 // sandwich norms, and routed experts at n_expert_latent instead of n_embd
@@ -797,6 +799,45 @@ ggml_tensor * llama_model_hy_v4_flash::graph::build_indexer_rope(
     return ggml_concat(ctx0, ggml_cont(ctx0, front), back, 0);
 }
 
+// the pooled keys of the pools this ubatch completes or regroups, written into their rows of the k-pool cache; behind the ubatch's own rows
+static ggml_tensor * hy_v4_flash_pool_keys(
+        const llama_model_hy_v4_flash::graph & g, const llama_layer & layer, const llama_kv_cache_kpool_context::kpool_access & kpool_cache,
+        const llama_model_hy_v4_flash::llm_graph_input_pool * inp_pool, float freq_base, const llama_hparams & hparams, int il) {
+    ggml_context * ctx0 = g.ctx0;
+    const int64_t n_idx = hparams.indexer_head_size;
+    const int64_t kpool = hparams.indexer_kpool;
+    const int64_t n_new = inp_pool->n_new;
+
+    // only the pools this ubatch completes or regroups are pooled, from the cache this ubatch just wrote to
+    ggml_tensor * rows = kpool_cache.gather_key_gate(inp_pool->new_pool_flat);
+    rows = ggml_reshape_3d(ctx0, rows, 2*n_idx, kpool, n_new);
+
+    ggml_tensor * pv = ggml_view_3d(ctx0, rows, n_idx, kpool, n_new, rows->nb[1], rows->nb[2], 0);
+    ggml_tensor * pg = ggml_view_3d(ctx0, rows, n_idx, kpool, n_new, rows->nb[1], rows->nb[2],
+            ggml_row_size(rows->type, n_idx));
+
+    // per channel softmax over the members of the gate plus the member's position bias, then the weighted sum of the values
+    ggml_tensor * logits = ggml_add(ctx0, pg, layer.indexer_kpool_ape);
+    logits = ggml_cont(ctx0, ggml_permute(ctx0, logits, 1, 0, 2, 3)); // [kpool, n_idx, n_new]
+    // fold the pool axis into rows: soft_max maps ne[2] to a CUDA gridDim.y that caps at 65535
+    ggml_tensor * probs = ggml_soft_max(ctx0, ggml_reshape_2d(ctx0, logits, kpool, n_idx*n_new));
+    probs = ggml_reshape_3d(ctx0, probs, kpool, n_idx, n_new);
+
+    pv = ggml_cont(ctx0, ggml_permute(ctx0, pv, 1, 0, 2, 3));
+    ggml_tensor * pooled = ggml_sum_rows(ctx0, ggml_mul(ctx0, probs, pv)); // [1, n_idx, n_new]
+    pooled = ggml_reshape_2d(ctx0, pooled, n_idx, n_new);
+
+    // the pooled key is normed, then rotated at the position of its first member
+    pooled = g.build_norm(pooled, layer.indexer_comp_norm, nullptr, LLM_NORM_RMS, il);
+    pooled = g.build_indexer_rope(ggml_reshape_3d(ctx0, pooled, n_idx, 1, n_new), inp_pool->new_pool_pos, n_idx, freq_base, il);
+    pooled = ggml_reshape_2d(ctx0, pooled, n_idx, n_new);
+    g.cb(pooled, "indexer_pool_k_new", il);
+
+    // the fresh pooled keys into their rep rows; the indexer reads every pool's key from those rows in place (older pools from earlier ubatches)
+    ggml_tensor * written = kpool_cache.scatter_pooled(pooled, inp_pool->new_pool_rep);
+    return written;
+}
+
 // the cells a token attends to: the best scored pools of its sequence plus its own pool
 ggml_tensor * llama_model_hy_v4_flash::graph::build_pool_select(
         ggml_tensor * cur, ggml_tensor * qr, ggml_tensor * inp_pos, float freq_base,
@@ -809,7 +850,6 @@ ggml_tensor * llama_model_hy_v4_flash::graph::build_pool_select(
     const int64_t n_idx      = hparams.indexer_head_size;
     const int64_t kpool      = hparams.indexer_kpool;
     const int64_t n_pool     = inp_pool->pool_cells->ne[0];
-    const int64_t n_new      = inp_pool->n_new;
 
     // the query comes from the q lora residual of the main attention
     ggml_tensor * iq = build_lora_mm(layer.indexer_attn_q_b, qr);
@@ -832,33 +872,7 @@ ggml_tensor * llama_model_hy_v4_flash::graph::build_pool_select(
     auto kpool_cache = mctx_idx->get_kpool_access(ctx0, il, n_idx);
     ggml_build_forward_expand(gf, kpool_cache.store_key_gate(ggml_concat(ctx0, iv, ig, 0), inp_pool->k_idxs));
 
-    // only the pools this ubatch completes or regroups are pooled, from the cache this ubatch just wrote to
-    ggml_tensor * rows = kpool_cache.gather_key_gate(inp_pool->new_pool_flat);
-    rows = ggml_reshape_3d(ctx0, rows, 2*n_idx, kpool, n_new);
-
-    ggml_tensor * pv = ggml_view_3d(ctx0, rows, n_idx, kpool, n_new, rows->nb[1], rows->nb[2], 0);
-    ggml_tensor * pg = ggml_view_3d(ctx0, rows, n_idx, kpool, n_new, rows->nb[1], rows->nb[2],
-            ggml_row_size(rows->type, n_idx));
-
-    // per channel softmax over the members of the gate plus the member's position bias, then the weighted sum of the values
-    ggml_tensor * logits = ggml_add(ctx0, pg, layer.indexer_kpool_ape);
-    logits = ggml_cont(ctx0, ggml_permute(ctx0, logits, 1, 0, 2, 3)); // [kpool, n_idx, n_new]
-    // fold the pool axis into rows: soft_max maps ne[2] to a CUDA gridDim.y that caps at 65535
-    ggml_tensor * probs = ggml_soft_max(ctx0, ggml_reshape_2d(ctx0, logits, kpool, n_idx*n_new));
-    probs = ggml_reshape_3d(ctx0, probs, kpool, n_idx, n_new);
-
-    pv = ggml_cont(ctx0, ggml_permute(ctx0, pv, 1, 0, 2, 3));
-    ggml_tensor * pooled = ggml_sum_rows(ctx0, ggml_mul(ctx0, probs, pv)); // [1, n_idx, n_new]
-    pooled = ggml_reshape_2d(ctx0, pooled, n_idx, n_new);
-
-    // the pooled key is normed, then rotated at the position of its first member
-    pooled = build_norm(pooled, layer.indexer_comp_norm, nullptr, LLM_NORM_RMS, il);
-    pooled = build_indexer_rope(ggml_reshape_3d(ctx0, pooled, n_idx, 1, n_new), inp_pool->new_pool_pos, n_idx, freq_base, il);
-    pooled = ggml_reshape_2d(ctx0, pooled, n_idx, n_new);
-    cb(pooled, "indexer_pool_k_new", il);
-
-    // the fresh pooled keys into their rep rows; the indexer reads every pool's key from those rows in place (older pools from earlier ubatches)
-    ggml_tensor * written = kpool_cache.scatter_pooled(pooled, inp_pool->new_pool_rep);
+    ggml_tensor * written = hy_v4_flash_pool_keys(*this, layer, kpool_cache, inp_pool, freq_base, hparams, il);
     ggml_build_forward_expand(gf, written);
 
     ggml_tensor * weights = build_lora_mm(layer.indexer_proj, cur);
@@ -1215,15 +1229,15 @@ llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph
     cb(inpL, "hc_init", -1);
 
     // ---- fork: dense split (token ranges, one per card; as deepseek4.cpp) --------------------------------------------------------------------------------
-    // The attention (its pools and the DSA selection read the whole cache) and Engram (its rows are the batch's) stay whole: the ranges are gathered on the
-    // layer's card, run there with the one-card builders and are cut again. Per range, on its card with its own copies of the dense weights: the
-    // hyper-connection mix and merge, the norms, the router, the latent down / up projections, the shared expert and the leading dense FFNs. The routed
+    // Engram (its rows are the batch's) stays whole: the ranges are gathered on the layer's card, run there with the one-card builder and are cut again.
+    // Per range, on its card with its own copies of the dense weights: the attention (its rows go into the caches first, the new pools are pooled once, where
+    // the cache is), the hyper-connection mix and merge, the norms, the router, the latent projections, the shared expert and the leading dense FFNs. The routed
     // experts are shared by id range (build_moe_ffn in range mode with the ranges' router logits).
     bool ds_done = false;
     {
         const bool ds_ok = lm_lo == 0 && lm_hi == n_layer && lm_phase == 0 && !ubatch.has_embd() && !cparams.embeddings_nextn &&
                 std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
-        if (ds_ok && ds_plan(64)) {
+        if (ds_ok && cparams.kv_offload_dir.empty() && ds_plan(64)) {
             const size_t NR = ds_r.size();
             std::vector<ggml_tensor *> x(NR), residual(NR), post(NR), cur_r(NR), ffn_in(NR), f(NR), lg(NR), rin(NR);
             for (size_t r = 0; r < NR; ++r) { ds_skip(); x[r] = ggml_cont(ctx0, ds_rows(inpL, r)); ds_pin(ds_r[r].b); }
@@ -1233,6 +1247,106 @@ llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph
                 for (size_t r = 1; r < v.size(); ++r) { all = ggml_concat(ctx0, all, v[r], dim); }
                 ds_pin(b);
                 return all;
+            };
+            const std::vector<ggml_tensor *> pos = ds_pos(inp_pos);
+            std::vector<ggml_backend_dev_t> rdev;
+            for (const auto & rr : ds_r) { rdev.push_back(rr.dev); }
+            // build_attention and build_pool_select in token ranges
+            const auto attention = [&](const std::vector<ggml_tensor *> & c, const std::vector<llama_layer> & L, int il) {
+                const auto *  mctx_idx = static_cast<const llama_memory_idx_iswa_context *>(inp_attn->mctx);
+                const bool    swa     = hparams.is_swa(il);
+                const auto *  kv      = swa ? inp_attn->mctx->get_swa() : inp_attn->mctx->get_base();
+                ggml_tensor * k_rot   = swa ? inp_attn->self_k_rot_swa[il] : inp_attn->self_k_rot[il];
+                ggml_tensor * kq_mask = swa ? inp_attn->self_attn_mask_swa.raw : inp_attn->self_attn_mask.raw;
+                const int64_t n_h     = hparams.n_head(il);
+                const int64_t n_ek    = hparams.n_embd_head_k_mla();
+                const int64_t n_nope  = n_ek - n_rot;
+                const int64_t n_lora  = hparams.n_lora_kv;
+                const int64_t n_idx   = hparams.indexer_head_size;
+                const int64_t n_idx_h = hparams.indexer_n_head;
+                const int64_t kpool   = hparams.indexer_kpool;
+                const float   freq    = model.get_rope_freq_base(cparams, il);
+                std::vector<ggml_tensor *> q(NR), k(NR), iq(NR), ikg(NR), iw(NR), picks(NR), out(NR);
+                // 1. the projections
+                for (size_t r = 0; r < NR; ++r) {
+                    const int64_t nr = ds_r[r].t1 - ds_r[r].t0;
+                    ds_skip();
+                    ggml_tensor * qr = build_norm(build_lora_mm(L[r].wq_a, c[r]), L[r].attn_q_a_norm, nullptr, LLM_NORM_RMS, il);
+                    ggml_tensor * qa = build_lora_mm(L[r].wq_b, qr);
+                    const size_t row = ggml_row_size(qa->type, n_ek);
+                    ggml_tensor * q_nope = ggml_view_3d(ctx0, qa, n_nope, n_h, nr, row, row * n_h, 0);
+                    ggml_tensor * q_pe   = ggml_view_3d(ctx0, qa, n_rot,  n_h, nr, row, row * n_h, ggml_row_size(qa->type, n_nope));
+                    ggml_tensor * kvc    = build_lora_mm(L[r].wkv_a_mqa, c[r]);
+                    const size_t row_kv  = ggml_row_size(kvc->type, n_lora + n_rot);
+                    ggml_tensor * kc     = ggml_view_2d(ctx0, kvc, n_lora, nr, row_kv, 0);
+                    ggml_tensor * k_pe   = ggml_view_3d(ctx0, kvc, n_rot, 1, nr, row_kv, row_kv, ggml_row_size(kvc->type, n_lora));
+                    if (hparams.use_mrope()) { q_pe = rope_to_neox(ctx0, q_pe); k_pe = rope_to_neox(ctx0, k_pe); }
+                    kc     = build_norm(kc, L[r].attn_kv_a_norm, nullptr, LLM_NORM_RMS, il);
+                    q_nope = ggml_permute(ctx0, build_lora_mm(L[r].wk_b, ggml_permute(ctx0, q_nope, 0, 2, 1, 3)), 0, 2, 1, 3);
+                    q[r] = ggml_concat(ctx0, q_nope, build_rope(q_pe, pos[r], il), 0);
+                    k[r] = ggml_concat(ctx0, ggml_reshape_3d(ctx0, kc, n_lora, 1, nr), build_rope(k_pe, pos[r], il), 0);
+                    if (k_rot) { q[r] = llama_mul_mat_hadamard(ctx0, q[r], k_rot); k[r] = llama_mul_mat_hadamard(ctx0, k[r], k_rot); }
+                    if (!swa) {
+                        iq[r] = ggml_reshape_3d(ctx0, build_lora_mm(L[r].indexer_attn_q_b, qr), n_idx, n_idx_h, nr);
+                        iq[r] = build_indexer_rope(iq[r], pos[r], n_idx, freq, il);
+                        ggml_tensor * ik = build_norm(build_lora_mm(L[r].indexer_attn_k, c[r]), L[r].indexer_k_norm, nullptr, LLM_NORM_RMS, il);
+                        ikg[r] = ggml_concat(ctx0, build_lora_mm(L[r].indexer_kpool_value, ik), build_lora_mm(L[r].indexer_kpool_gate, ik), 0);
+                        iw[r]  = ggml_scale(ctx0, build_lora_mm(L[r].indexer_proj, c[r]), 1.0f / sqrtf(float(n_idx * n_idx_h)));
+                    }
+                    ds_pin(ds_r[r].b);
+                }
+                // 2. every range's rows into the caches, behind all projections (no card waits for the other's rows first), then the new pools, where the cache is
+                for (size_t r = 0; r < NR; ++r) { for (ggml_tensor * t : { q[r], k[r], iq[r], ikg[r], iw[r] }) { if (t) { ggml_build_forward_expand(gf, t); } } }
+                ds_skip();
+                for (size_t r = 0; r < NR; ++r) {
+                    ggml_build_forward_expand(gf, kv->cpy_k(ctx0, k[r], ds_rows(swa ? inp_attn->get_k_idxs_swa() : inp_attn->get_k_idxs(), r), il));
+                }
+                ggml_tensor * pooled = nullptr;
+                if (!swa) {
+                    auto kpool_cache = mctx_idx->get_kpool_access(ctx0, il, n_idx);
+                    for (size_t r = 0; r < NR; ++r) { ggml_build_forward_expand(gf, kpool_cache.store_key_gate(ikg[r], ds_rows(inp_pool->k_idxs, r))); }
+                    ggml_build_forward_expand(gf, hy_v4_flash_pool_keys(*this, model.layers[il], kpool_cache, inp_pool, freq, hparams, il));
+                    pooled = ggml_reshape_3d(ctx0, kpool_cache.gather_pooled(inp_pool->pool_cells), n_idx, 1, inp_pool->pool_cells->ne[0]);
+                    ggml_build_forward_expand(gf, pooled);
+                }
+                ds_skip();
+                // 3. the picks and the attention over the whole cache
+                for (size_t r : llama_dsplit_attn_order_fork(rdev, kv->get_k(ctx0, il))) {   // the range on the cache's own card last (see there)
+                    const int64_t nr = ds_r[r].t1 - ds_r[r].t0;
+                    ds_skip();
+                    ggml_tensor * mask = ds_rows(kq_mask, r);
+                    if (!swa) {
+                        ggml_tensor * score = ggml_lightning_indexer(ctx0, iq[r], pooled, iw[r], ds_rows(inp_pool->pool_mask, r));
+                        const int64_t n_top = std::min<int64_t>(score->ne[0], hparams.indexer_top_k / kpool - hparams.indexer_kpool_select_tail);
+                        ggml_tensor * tail  = hparams.indexer_kpool_select_tail ? ds_rows(inp_pool->tail_idxs, r) : nullptr;
+                        picks[r] = ggml_top_k(ctx0, score, n_top);
+                        if (cparams.fused_top_k_mask) {
+                            mask = ggml_top_k_mask(ctx0, mask, picks[r], score, inp_pool->pool_idxs, tail);
+                            res->add_fused_node({LLM_FUSED_OP_TOP_K_MASK, mask, il});
+                        } else {
+                            ggml_tensor * cells = ggml_get_rows(ctx0, inp_pool->pool_idxs, ggml_reshape_1d(ctx0, ggml_cont(ctx0, picks[r]), n_top * nr));
+                            cells = ggml_reshape_2d(ctx0, cells, kpool * n_top, nr);
+                            mask  = build_top_k_mask(mask, tail ? ggml_concat(ctx0, cells, tail, 0) : cells, il);
+                        }
+                    }
+                    ggml_tensor * a = build_attn_k_out(llama_ds_k_on_card_fork(ctx0, kv->get_k(ctx0, il), ds_r[r].dev), q[r], k_rot, mask, nullptr, nullptr, L[r].attn_sinks, L[r].wv_b, n_lora,
+                            swa ? 0 : hparams.indexer_top_k, 1.0f / sqrtf(float(n_ek)), il);
+                    a = ggml_mul(ctx0, a, ggml_sigmoid(ctx0, build_lora_mm(L[r].wqkv_gate, c[r])));
+                    out[r] = build_norm(build_lora_mm(L[r].wo, a), L[r].attn_post_norm, nullptr, LLM_NORM_RMS, il);
+                    ds_pin(ds_r[r].b);
+                }
+                // the cells a DFly draft reads for the output rows, as build_pool_select
+                if (!swa && inp_out_ids && n_outputs > 0 && hparams.indexer_kpool_select_tail && inp_pool->n_kv > hparams.indexer_top_k &&
+                        std::binary_search(cparams.dfly_layers.begin(), cparams.dfly_layers.end(), il)) {
+                    ggml_tensor * all = gather(picks, 1, ds_backend(model.dev_layer(il)));
+                    ds_skip();
+                    ggml_tensor * sel = ggml_get_rows(ctx0, inp_pool->pool_idxs, ggml_reshape_1d(ctx0, ggml_get_rows(ctx0, all, inp_out_ids), all->ne[0] * n_outputs));
+                    sel = ggml_concat(ctx0, ggml_reshape_2d(ctx0, sel, kpool * all->ne[0], n_outputs), ggml_get_rows(ctx0, inp_pool->tail_idxs, inp_out_ids), 0);
+                    ggml_set_output(sel);
+                    ggml_build_forward_expand(gf, sel);
+                    res->t_dfly_cells[il] = sel;
+                }
+                return out;
             };
             for (int il = 0; il < n_layer; ++il) {
                 std::vector<llama_layer> L;
@@ -1253,14 +1367,11 @@ llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph
                     cur_r[r] = build_norm(cur_r[r], L[r].attn_norm, nullptr, LLM_NORM_RMS, il);
                     ds_pin(ds_r[r].b);
                 }
-                ggml_tensor * all = gather(cur_r, 1, bl);
-                ds_skip();
-                ggml_tensor * att = build_attention(model, inp_attn, inp_pool, all, inp_pos, il);
-                ds_pin(bl);
+                const std::vector<ggml_tensor *> att = attention(cur_r, L, il);
                 const bool dense = (uint32_t) il < hparams.n_layer_dense_lead;
                 for (size_t r = 0; r < NR; ++r) {
                     ds_skip();
-                    ggml_tensor * h = build_hc_post(ggml_cont(ctx0, ds_rows(att, r)), residual[r], post[r], il);
+                    ggml_tensor * h = build_hc_post(att[r], residual[r], post[r], il);
                     residual[r] = h;
                     { hc_pre hp = build_hc_pre(h, L[r].hc_ffn_fn, L[r].hc_ffn_scale, L[r].hc_ffn_base, il); cur_r[r] = hp.cur; post[r] = hp.post; }
                     ffn_in[r] = build_norm(cur_r[r], L[r].ffn_norm, nullptr, LLM_NORM_RMS, il);

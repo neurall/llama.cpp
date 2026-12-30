@@ -6220,6 +6220,14 @@ ggml_tensor * llama_kv_runs_copy_fork(ggml_context * ctx, ggml_tensor * x, llama
     return llama_kv_runs_view_fork(ctx, x, 2, held);
 }
 
+// fork: a K-only (MLA) cache for the queries of a range on card dev: the cache where it is there, else one copy that K and V both view. Without it each crossed the link by
+// itself, and the kernel that reads V from K's rows (576 = 512 + 64 wide) refused them: the tile kernel ran, or none for a head count it does not have
+ggml_tensor * llama_ds_k_on_card_fork(ggml_context * ctx, ggml_tensor * k, ggml_backend_dev_t dev) {
+    const ggml_tensor * mem = k->view_src ? k->view_src : k;
+    if (!mem->buffer || ggml_backend_buft_get_device(ggml_backend_buffer_get_type(mem->buffer)) == dev) { return k; }
+    return ggml_is_quantized(k->type) ? llama_kv_runs_copy_fork(ctx, k, { 0, k->ne[2], 0, 0 }) : ggml_cont(ctx, k);
+}
+
 // the outputs of the blocks of queries joined pairwise: a chain of concats copied the growing output once per block (a 12000-token pass in 94 blocks of 128:
 // 47 x the output per layer; pairwise: 7 x)
 static ggml_tensor * join_blocks(ggml_context * ctx, std::vector<ggml_tensor *> outs) {
@@ -7689,6 +7697,8 @@ void llama_dsplit_single_dev_fork(ggml_backend_dev_t dev);   // llama-dsplit-for
 bool llama_dsplit_single_pays_fork(const llama_model & model, int64_t n_tokens);   // llama-dsplit-fork.cpp
 
 static std::atomic<int64_t> g_ds_graphs { 0 };
+static std::atomic<int64_t> g_ds_refused { 0 };
+int64_t llama_ds_refused_fork() { return g_ds_refused.load(); }   // graphs of passes the planner chose the split for and the builder made whole (the same test)
 int64_t llama_ds_graphs_fork() { return g_ds_graphs.load(); }   // the graphs built in token ranges since the start of the process (tests/test-llama-archs.cpp --token-ranges)
 
 bool llm_graph_context::ds_plan(int64_t min_tokens) const {
@@ -7696,7 +7706,9 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
     // as a dense split while its graph had no ranges; the balance's "0 cards in the range" was the only trace.
     const auto refuse = [&](const char * why) {
         static int n_log = 0;
-        if ((llama_dsplit_cur_fork() == 1 || (llama_lm_phase_fork() == 2 && llama_lm_split_fork())) && n_log++ < 4) {
+        const bool planned = llama_dsplit_cur_fork() == 1 || (llama_lm_phase_fork() == 2 && llama_lm_split_fork());
+        if (planned) { g_ds_refused++; }
+        if (planned && n_log++ < 4) {
             LLAMA_LOG_WARN("DECISION dense_split: the planner chose it for this pass of %lld tokens, the graph is built without ranges: %s\n", (long long) n_tokens, why);
         }
         return false;
@@ -7726,7 +7738,7 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
         if (ggml_backend_dev_type(model.dev_layer(il)) == GGML_BACKEND_DEVICE_TYPE_CPU) { return refuse("a layer runs on the CPU (stock placement): no split"); }
     }
     if (lm_split && !llama_dsplit_ready_fork(model)) { return refuse("layer-major split: the dense copies are not on the cards"); }
-    if (ubatch.n_seqs != 1)    { return refuse("the pass holds more than one sequence"); }
+    if (ubatch.n_seqs_unq != 1) { return refuse("the pass holds more than one sequence"); }   // not n_seqs: a simple split counts every token as a sequence set, Hy 4.1 ran each prompt with its cards taking turns
     // the cards of the split (llama-dsplit-fork.cpp, g_cards): every GPU whose copies have memory, the slowest link first and the expert card (the fastest
     // link) last; any number of cards, any links and compute. Each takes one range of the tokens, sized by the live balance (equal time per card).
     std::vector<ggml_backend_dev_t> cards;

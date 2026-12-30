@@ -2620,7 +2620,9 @@ static int test_kv_file(const std::string & arch_filter, const size_t seed, cons
 // tokens in passes of 48, which are not split. Every architecture whose graph has ranges (llm_arch_caps_fork), with its cache as f16 and as q8_0. The rows of a
 // q8_0 cache are rotated, and a rotation belongs on the card of its range: DeepSeek V4 Flash's ran on the other card (right numbers, three times the
 // time), so what crosses between the cards is counted too: q8_0 rows are half as large, so no more than with f16 may cross. Two GPUs or it tests nothing
+int64_t  llama_ds_refused_fork();             // llama-graph.cpp
 int64_t  llama_ds_graphs_fork();              // llama-graph.cpp
+void     llama_ds_experts_fork(int64_t out[2]);   // llama-graph.cpp: layers whose planned shares run on several cards, on one
 GGML_FORK_API void ggml_backend_sched_late_note_fork(bool on);                        // ggml-backend.cpp: results a card keeps back behind its own attention
 GGML_FORK_API int  ggml_backend_sched_late_fork(const char ** names, int64_t out[3]);
 GGML_FORK_API void ggml_xstage_stats_fork(uint64_t out[6], int reset);   // ggml-backend.cpp: [3] = bytes copied from card to card
@@ -2658,8 +2660,10 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
         if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT || arch == LLM_ARCH_HY_V4_NEXT_DFLY || !(llm_arch_caps_fork(arch) & 1)) { continue; }
         double cross_f16 = 0;
         for (const ggml_type type : { GGML_TYPE_F16, GGML_TYPE_Q8_0 }) {
-            std::vector<float> l[6];   // passes of 48 tokens, two split passes, the same with rollback states, then layer by layer with them, then behind 6 tokens a rollback kept (copying is on by default; Kimi K3.1 and GLM 5 ran whole with it)
-            int64_t n[6] = { 0, 0, 0, 0, 0, 0 }, n_walk = 0;   // graphs in ranges
+            std::vector<float> l[7];   // passes of 48 tokens, two split passes, the same with rollback states, then layer by layer with them, then behind 6 tokens a rollback kept (copying is on by default; Kimi K3.1 and GLM 5 ran whole with it)
+            int64_t n[7] = { 0, 0, 0, 0, 0, 0, 0 }, n_walk = 0;   // graphs in ranges
+            int64_t refused = 0;   // split passes built whole: Hy 4.1's reserved graphs were in ranges, every real pass was not
+            int64_t x_shared = 0, x_lost = 0;   // layers whose experts the plan shares over the cards: built so, built on one card
             uint64_t xs[6] = {};
             int64_t read = 0, of = 0;  // the cells the last block of a split pass read (0 of 0: no blocks)
             int late = 0;   // results a card kept back behind its own attention: the other card waited for all of it
@@ -2667,24 +2671,27 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
             std::string late_of;
             bool made = true;
             size_t n_vocab = 0;
+            const bool has_experts = moe_mandatory(arch);
             try {
-                gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe_mandatory(arch));
+                gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, has_experts);
                 llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, gpus);
                 n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
-                for (int k = 0; k < 6 && made; ++k) {   // 5: as 1, with the rows an MTP draft reads from its target
+                for (int k = 0; k < 7 && made; ++k) {   // 5: as 1, with the rows an MTP draft reads from its target; 6: as 1, half of every layer's experts planned for the other card
+                    llama_moe_set_opt("split-experts-share", k == 6 ? "0.5" : "-1");
+                    int64_t x0[2] = { 0, 0 }, x1[2] = { 0, 0 };
+                    llama_ds_experts_fork(x0);
                     llama_moe_set_opt("layer-major", k == 3 ? "1" : "0");   // an architecture it does not know stays in split passes: as arm 2
                     llama_context_params cp = llama_context_default_params();
                     cp.n_ctx = 2048; cp.n_batch = n_long; cp.n_ubatch = k == 0 ? 48 : n_long / 2; cp.n_threads = 4; cp.n_threads_batch = 4;
                     cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
                     cp.type_k = cp.type_v = type;
                     cp.n_rs_seq = k >= 2 && k < 5 ? 16 : 0;
-                    const int64_t n0 = llama_ds_graphs_fork();
                     llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
                     if (!lctx) { made = false; break; }
                     if (k == 5) { llama_set_embeddings_nextn(lctx.get(), true, false); }
                     if (k < 2) { ggml_xstage_stats_fork(xs, 1); llama_kv_block_last_fork(&read, &of); }
                     ggml_backend_sched_late_note_fork(k == 1);
-                    const int64_t n1 = llama_ds_graphs_fork();
+                    const int64_t n1 = llama_ds_graphs_fork(), f0 = llama_ds_refused_fork();
                     if (k == 4) {   // 10 tokens, the last 4 taken back: the first split pass replays the 6 kept ones. The second half's logits are compared
                         decode_range(lctx.get(), tokens.data(), 10, 0, 0, false);
                         if (!llama_memory_seq_rm(llama_get_memory(lctx.get()), 0, 6, -1)) { continue; }
@@ -2697,7 +2704,9 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
                     if (k == 1) { const char * nm = ""; late = ggml_backend_sched_late_fork(&nm, att); late_of = nm; }
                     ggml_backend_sched_late_note_fork(false);
                     if (k < 2) { ggml_xstage_stats_fork(xs, 1); llama_kv_block_last_fork(&read, &of); }
-                    n[k] = llama_ds_graphs_fork() - n0;
+                    n[k] = llama_ds_graphs_fork() - n1;
+                    if (k == 1) { refused = llama_ds_refused_fork() - f0; }
+                    if (k == 6) { llama_ds_experts_fork(x1); x_shared = x1[0] - x0[0]; x_lost = x1[1] - x0[1]; }
                 }
             } catch (const std::exception &) {
                 made = false;
@@ -2706,7 +2715,7 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
             // one token's part of the squared error. A window or state handed over wrong spoils the few tokens behind a cut or a pass and hides in the mean: Qwen4's
             // first three tokens of each split pass read an overwritten window, 35 % of the error on one of 917 tokens at 6e-6 in all
             double one = 0;
-            for (int k = 1; k < 6 && made; ++k) {
+            for (int k = 1; k < 7 && made; ++k) {
                 const size_t row = n_vocab, off = l[0].size() - l[k].size();
                 double all = 0, most = 0;
                 for (size_t i = 0; i < l[k].size(); i += row) {
@@ -2730,10 +2739,15 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
             const double e_mtp = made ? nmse(l[0], l[5]) : NAN;
             const bool mtp_ok = std::isfinite(e_mtp) && e_mtp <= e_max && (no_mtp || n[5] == n[1]);
             if (!mtp_ok) { fprintf(stderr, "%s: %s: with the rows of an MTP draft: nmse %.2e, %lld graphs in ranges against %lld without\n", __func__, llama_arch_name(arch), e_mtp, (long long) n[5], (long long) n[1]); }
-            const bool ok = mtp_ok && one <= 0.1 && std::isfinite(e) && e <= e_max && std::isfinite(e_rs) && e_rs <= e_max && n[2] == n[1] && std::isfinite(e_lm) && e_lm <= e_max && std::isfinite(e_kept) && e_kept <= e_max && (l[4].empty() || (n[4] > 0) == (n[1] > 0)) && n[0] == 0 && (none || n[1] > 0) && (!win || (of > 0 && read < of)) && late == 0 &&
+            // Hy 4.1, ERNIE 5.5 and Kimi K3.1 hand in their router's logits: their planned shares were dropped and the second card computed no expert, 0 ms beside a planned 52 %
+            const double e_x = made ? nmse(l[0], l[6]) : NAN;
+            const bool x_ok = std::isfinite(e_x) && e_x <= e_max && x_lost == 0 && (x_shared > 0 || n[6] == 0 || !has_experts);
+            if (!x_ok) { fprintf(stderr, "%s: %s: half the experts planned for the other card: nmse %.2e, %lld layers computed on both cards, %lld on one\n", __func__, llama_arch_name(arch), e_x, (long long) x_shared, (long long) x_lost); }
+            const bool ok = mtp_ok && x_ok && one <= 0.1 && std::isfinite(e) && e <= e_max && std::isfinite(e_rs) && e_rs <= e_max && n[2] == n[1] && std::isfinite(e_lm) && e_lm <= e_max && std::isfinite(e_kept) && e_kept <= e_max && (l[4].empty() || (n[4] > 0) == (n[1] > 0)) && n[0] == 0 && (none || (n[1] > 0 && refused == 0)) && (!win || (of > 0 && read < of)) && late == 0 &&
                 cross <= cross_f16 + 0.25;   // the rotations' constants, 64 KiB each
             (ok ? n_ok : n_fail)++;
             if (n[1] > 0 && att[2] >= n_long / 2 && type == GGML_TYPE_F16) { one_card += std::string(one_card.empty() ? "" : " ") + llama_arch_name(arch); }
+            if (refused > 0) { fprintf(stderr, "%s: %s: %lld passes planned as a split were built whole\n", __func__, llama_arch_name(arch), (long long) refused); }
             if (late > 0) { fprintf(stderr, "%s: %s: %d results wait behind the own attention of the card that made them: %s\n", __func__, llama_arch_name(arch), late, late_of.c_str()); }
             fprintf(stderr, "%s: %-16s %-4s cache: nmse %.2e, with rollback states %.2e (%lld graphs), layer by layer %.2e (%lld graphs), behind kept tokens %.2e (%lld graphs), one token at most %.0f %% of it, %lld graphs in ranges against %lld, %.1f MiB between the cards, the last block reads %lld of %lld cells, attention %lld + %lld of up to %lld tokens  %s\n", __func__,
                     llama_arch_name(arch), ggml_type_name(type), e, e_rs, (long long) n[2], e_lm, (long long) n_walk, e_kept, (long long) n[4], 100 * one, (long long) n[1], (long long) n[0], cross, (long long) read, (long long) of, (long long) att[0], (long long) att[1], (long long) att[2], ok ? "ok" : made ? "FAIL" : "FAIL: no context");
