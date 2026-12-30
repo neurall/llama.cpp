@@ -1,0 +1,66 @@
+run 59196 | stock-b13729-official | edit4c | Hy4.1-flash-GSQ-RCO-Q3_K_M-00001-of-00002.gguf | decode 33.53 o/s | prompt 251.6 i/s | 438 tokens | args: -np 1 -c 0 -fitc 32768 | power 280+280 W | 2026-12-29 18:48:27
+
+
+---
+You can add a small helper function near the top/bottom of the file that opens the source file itself and counts lines. Since this file is `common/json-schema-to-grammar.cpp`, you can hardcode that path or pass it as an argument.
+
+For example, add this function:
+
+```cpp
+static void print_file_line_count(const std::string & path = "common/json-schema-to-grammar.cpp") {
+    std::ifstream in(path);
+    if (!in) {
+        std::cerr << "Failed to open file: " << path << "\n";
+        return;
+    }
+
+    std::size_t line_count = 0;
+    std::string line;
+    while (std::getline(in, line)) {
+        ++line_count;
+    }
+
+    std::cout << path << ": " << line_count << " lines\n";
+}
+```
+
+Make sure you include `<fstream>` and `<iostream>`:
+
+```cpp
+#include <fstream>
+#include <iostream>
+```
+
+Then call it wherever you want, for example from `main()` or another entry point:
+
+```cpp
+print_file_line_count();
+```
+
+If you want it to count the lines of whatever source file is currently being compiled, you can use `__FILE__`:
+
+```cpp
+static void print_current_file_line_count() {
+    std::ifstream in(__FILE__);
+    if (!in) {
+        std::cerr << "Failed to open file: " << __FILE__ << "\n";
+        return;
+    }
+
+    std::size_t line_count = 0;
+    std::string line;
+    while (std::getline(in, line)) {
+        ++line_count;
+    }
+
+    std::cout << __FILE__ << ": " << line_count << " lines\n";
+}
+```
+
+Then call:
+
+```cpp
+print_current_file_line_count();
+```
+
+Note: `__FILE__` may be a relative or absolute path depending on how the compiler was invoked, so opening it may fail if the build system changes directories during compilation. Passing an explicit path is usually more reliable.

@@ -23,7 +23,7 @@ measured. A number in the column of answers links to the stored answers of the t
 
 ## Draft models and copying
 
-A draft model proposes the next tokens and the big model checks several in one pass. Copying does the same without a draft model: it proposes text that already stands in the prompt, the answer or an earlier request. Copying is on by default, and both work together. Threadripper PRO 3975WX, both RTX 3090 at 280 W, first request.
+A draft model proposes the next tokens and the big model checks several in one pass. Copying does the same without a draft model: it proposes text that already stands in the prompt, the answer or an earlier request. Copying is on by default, and both work together. Threadripper PRO 3975WX, both RTX 3090 at 280 W, right after the start.
 
 | model | test | build | without (o/s) | with (o/s) | gain | answers |
 |---|---|---|---|---|---|---|
@@ -101,7 +101,7 @@ Our builds in the table: b14965, b14939-b14954 (2026-11-08), b14563 (2026-11-02)
 |---|---|---|
 | **Prompt passes on the GPUs** | Experts the GPU does not hold are streamed to it during the prompt, in passes of up to 16k tokens, so every upload serves many tokens; stock computes them on the CPU | 16x-23x prompt speed on GLM and MiMo on the previous machine (stock 42-49 prompt t/s, ours 700-1150), 12.6x on the current one (MiMo 12k: 115.6 to 1458 prompt t/s); micro-batch 1024 to 4096 alone: 2.1x (GLM 12k: 176.6 to 370.1 prompt t/s) |
 | **Expert cache in free VRAM (VRAM hot map)** | All free VRAM becomes one pool of expert blocks shared by all layers; the experts the tokens use most stay there, misses run on the CPU in parallel | decode +20% to +150% against stock on models that do not fit (table above); global pool against fixed slots per layer +2-4% |
-| **Learned hot map kept between runs** | Each expert's lifetime use is saved per model (`moe-state.ini`) and preloaded at the next start; after a prompt, the blocks it borrowed are refilled with the hottest experts | first request after a restart +4-6% decode; decode after a 12k prompt +12.7% (cache hits 43% to 55%) |
+| **Learned hot map kept between runs** | Each expert's lifetime use is saved per model (`moe-state.ini`) and preloaded at the next start; after a prompt, the blocks it borrowed are refilled with the hottest experts | right after a restart +4-6% decode; decode after a 12k prompt +12.7% (cache hits 43% to 55%) |
 | **RAM pool with direct SSD reads (RAM hot map)** | Experts live in a pinned RAM pool sized from free memory; experts outside it are read from the SSD with direct I/O, never through the page cache or a file mapping | DeepSeek generation +29-31%, first short prompt after a start 3-5x, MiMo edit prompt +28% (b14965 against b14929); models larger than RAM run at all |
 | **Dynamic context and KV in the same pool** | No context is reserved: each request claims the KV it needs from the same VRAM as the experts and gives it back; if it does not fit, the KV converts in place to q8_0, then q4_0, then moves layers to RAM | no `-c` to guess; prompts that stock refuses at its automatic context (30k, 60k) run at full speed; MiMo 200k-token prompt 794 prompt t/s, 400k 363 prompt t/s; Qwen3.6-35B 200k 3259 prompt t/s; q8_0 KV perplexity within noise of f16 |
 | **Compute buffer lent per pass** | The large prompt micro-batch borrows expert-cache blocks only for the pass and returns them for generation | +6.6% decode after a long prompt at the same prompt speed |
@@ -175,7 +175,7 @@ Each row is one paired A/B on the same binary and settings, measured when the fe
 | Big micro-batch (`-ub` 1024 to 4096) | GLM 12k prompt, prompt speed | 176.6 pp t/s | 370.1 pp t/s | 2.1x |
 | Micro-batch buffer lent to the prompt pass only | GLM 12k prompt then decode, `-ub` 4096 | 17.81 t/s (static buffer) | 18.99 t/s | +6.6% decode, same prompt speed (368.9 vs 367.6) |
 | Prefill preheat | GLM 12k prompt then 256 tokens, 1 GPU, decode | 13.5 t/s (cache hits 43%) | 15.3 t/s (55%) | +12.7% |
-| Learned hot experts kept between runs | GLM first request after restart, decode | 20.5-20.9 t/s | 21.8 t/s | +4-6% |
+| Learned hot experts kept between runs | GLM right after a restart, decode | 20.5-20.9 t/s | 21.8 t/s | +4-6% |
 | Global expert pool (vs fixed slots per layer) | decode with 20-35% of the experts in VRAM | 132.5-177.5 t/s | 137.3-181.7 t/s | +2.1% to +3.6% (no change when most of the model fits) |
 | Dense split over two cards (forced path) | Qwen 3.8 Next 4k prompt, prompt speed, 180+220 W | 1065 and 1113 pp t/s | 1274 and 1275 pp t/s | +17% (held back by the second card sitting in a slow x4 slot, 6 GB/s against 13 GB/s on the x16 card; cards on equal links gain more) |
 
@@ -351,7 +351,7 @@ because the model is bigger than RAM.
 § The 12k test generates only 32 tokens: too few for the MTP depth tuner to finish a comparison,
 so these decode numbers are mostly probing overhead and vary a lot (28-40 t/s); MTP pays off on
 longer replies (short-prompt row).
-\* Model already in RAM (OS page cache), as on a server after its first request. The
+\* Model already in RAM (OS page cache), as on a server that has answered before. The
 first run after switching to another large model is slower, once, while the file is
 read from disk. MiMo (132 GB) can't fully stay in 125 GB RAM, so it always reads part of
 the model from disk. Multipliers are vs stock.
@@ -373,3 +373,151 @@ weights (the server default when the model fits in RAM) GLM-5.3-Flash is 1.21x s
 1.08x; with mmap both are 17-26% below stock.
 Decode speed depends on how often generated tokens reuse cached experts: ~75% of
 experts are hits on GLM chat, ~95% on Qwen.
+
+<!-- full tables -->
+
+## Full tables
+
+The tables the README is cut from.
+
+### Text models: best gains against stock llama.cpp
+
+One row per model and machine: our best valid run against the official stock binary, on the same machine and with the same request, each build on its own defaults (`-np 1` only). **i/s** = prompt tokens per second, **o/s** = generated tokens per second. Both answers are linked (ours, then stock). Sorted by the bigger of the two gains.
+
+| model | machine | test | prompt i/s: stock → ours | decode o/s: stock → ours | ours | stock | answers |
+|---|---|---|---|---|---|---|---|
+| Kimi K3.1 Pro IQ1_S, 2 SSDs | TR | 13k/1k§ | 1.49 → 86.0 (**58x**, the model on both drives, `--multissd`) | 0.31 → 2.74 (8.8x) | b16028 | b12426 | [31951](../outputs/31951.txt), [29437s](../outputs/29437s.txt) |
+| Kimi K3.1 Pro IQ1_S, 1 SSD | TR | 13k/1k§ | 1.49 → 67.5 (**45x**) | 0.31 → 2.88 (**9.3x**) | b16019 | b12426 | [31920](../outputs/31920.txt), [29437s](../outputs/29437s.txt) |
+| Kimi K3.1 Pro IQ1_S | TR | 4k edit/1k§§ | 1.58 → 48.1 (**30x** with 1 SSD) | 0.30 → 2.70 (**9.0x**) | b19611 | b13171 | [54624](../outputs/54624.txt), [47887s](../outputs/47887s.txt) |
+| MiMo 2.6 Flash 3-bit | R7 | 12k/1k | 49.4 → 1241.1 (**25.1x**) | 13.99 → 25.71 (1.8x) | b14965 | b11829 | [24369](../outputs/24369.txt), [18221s](../outputs/18221s.txt) |
+| DeepSeek 4.1 Flash IQ2_XXS | R7 | short/1k | - | 1.47 → 32.95 (**22.4x**) | b14939 | b11887 | [24094](../outputs/24094.txt), [19818s](../outputs/19818s.txt) |
+| MiMo 2.6 Flash 3-bit | TR | 12k/1k◊ | 115.6 → 2562.8 (**22.2x**) | 30.01 → 47.90 (1.6x) | b20462, b17365 | b12317 | [59294](../outputs/59294.txt), [38640](../outputs/38640.txt), [26475s](../outputs/26475s.txt) |
+| Ling 3.2 Flash 189G | TR | 12k/1k | 36.6 → 781.9 (**21.4x**) | 5.51 → 19.17 (3.5x) | b18571 | b13146 | [45432](../outputs/45432.txt), [45118s](../outputs/45118s.txt), [45125s](../outputs/45125s.txt) |
+| MiMo 2.6 Flash 3-bit | 5090 | 12k/1k | 141.3 → 3016.3 (**21.3x**) | 6.83 → 36.13 (5.3x) | b13348 | b11799 | [14701](../outputs/14701.txt), [14700s](../outputs/14700s.txt) |
+| GLM 5.4 IQ2_XXS | TR | 11k recall (stock 8k/1k)‖ | 24.3 → 515.4 (**21.2x**) | 6.69 → 13.65 (**2.0x**) | b20483 | b13729 | [59487](../outputs/59487.txt), [59199s](../outputs/59199s.txt) |
+| GLM 5.3 Flash 3-bit | R7 | 16k/1k† | 41.7 → 869.6 (**20.9x**) | 12.53 → 19.56 (1.6x†) | b14939 | b11887 | [24065](../outputs/24065.txt), [19572s](../outputs/19572s.txt) |
+| GLM 5.3 Flash 3.5-bit | R7 | 12k/1k | 34.3 → 614.9 (**17.9x**) | 10.72 → 15.18 (1.4x) | b14954 | b11829 | [24296](../outputs/24296.txt), [18275s](../outputs/18275s.txt) |
+| Ergo IQ2_XXS (265 GiB) | TR | 12k/1k | 25.5 → 377.7 (**14.8x**) | 0.84 → 10.54 (12.5x) | b18088 | b13086 | [44325](../outputs/44325.txt), [44313s](../outputs/44313s.txt) |
+| ERNIE 5.5 Flash IQ3_XXS/IQ4_XS | TR | 12k/1k◊ | 116.3 → 1549.4 (**13.3x**) | 18.05 → 32.22 (1.8x) | b20462, b17365 | stock + PR‡ | [59297](../outputs/59297.txt), [37969](../outputs/37969.txt), [36687s](../outputs/36687s.txt) |
+| GLM 5.4 IQ2_XXS | TR | 4k edit/1k | 26.4 → 290.3 (**11.0x**) | 7.27 → 14.09 (1.9x) | b20438 | b13729 | [59124](../outputs/59124.txt), [59200s](../outputs/59200s.txt) |
+| Qwen3.8 Flash Next IQ4_XS | R7 | 15k/1k | 176.8 → 1934.1 (**10.9x**) | 29.14 → 52.31 (1.8x) | b13845, b14705 | b12131 | [23477](../outputs/23477.txt), [23510](../outputs/23510.txt), [23452s](../outputs/23452s.txt) |
+| GLM 5.4 IQ2_XXS | TR | 8k/1k | 24.3 → 258.7 (**10.6x**) | 6.69 → 11.63 (1.7x) | b20456 | b13729 | [59175](../outputs/59175.txt), [59199s](../outputs/59199s.txt) |
+| NemoChonk Flash 422B IQ1_S, 2 cards | TR | 12k/1k (stock 16k) | 145.9 → 1204.0 (8.3x) | 3.43 → 36.39 (**10.6x**) | b19618 | b13515 | [54775](../outputs/54775.txt), [53669s](../outputs/53669s.txt) |
+| DeepSeek 4.1 Flash IQ2_XXS | TR | 2k/1k | 81.0 → 427.2 (5.3x) | 5.02 → 52.09 (**10.4x**) | b18613 | b12317 | [46069](../outputs/46069.txt), [26797s](../outputs/26797s.txt) |
+| Inkling 2 Mini IQ4_XS | 4060L | 12k/1k | 196.7 → 556.2 (2.8x) | 3.78 → 36.59 (**9.7x**) | b18096, b18077 | b12833 | [44066](../outputs/44066.txt), [43879](../outputs/43879.txt), [37377s](../outputs/37377s.txt) |
+| Qwen3-Next 80B IQ4_XS, 1 card at 370 W | TR | 12k/1k | 617.3 → 5207.9 (**8.4x**) | 83.58 → 146.69 (1.8x) | b19611 | b13515 | [54683](../outputs/54683.txt), [54679s](../outputs/54679s.txt) |
+| NemoChonk Flash 422B IQ1_S | TR | 3k/1k | 159.6 → 687.0 (4.3x) | 3.76 → 29.81 (**7.9x**) | b19510 | b13515 | [53664](../outputs/53664.txt), [53673s](../outputs/53673s.txt) |
+| Hy 4.1 Flash Q3_K_M | TR | 16k/1k | 251.7 → 1727.5 (**6.9x**) | 30.90 → 51.27 (1.7x) | b20462 | b13729 | [59256](../outputs/59256.txt), [59167s](../outputs/59167s.txt) |
+| Qwen3.8 Flash Next IQ4_XS | TR | 14k/1k | 443.2 → 2769.1 (**6.2x**) | 50.42 → 80.67 (1.6x) | b17509 | b12499 | [40135](../outputs/40135.txt), [30903s](../outputs/30903s.txt) |
+| Hy 4.1 Flash Q3_K_M | TR | 4k edit/1k | 251.6 → 1253.7 (**5.0x**) | 33.53 → 59.60 (1.8x) | b20456 | b13729 | [59186](../outputs/59186.txt), [59196s](../outputs/59196s.txt) |
+| Qwen3.8 Flash Next IQ3_S | R7 | 3k/1k | 387.2 → 1777.2 (**4.6x**) | 44.59 → 56.18 (1.3x) | b14939 | b11829 | [24122](../outputs/24122.txt), [18270s](../outputs/18270s.txt) |
+| Hy 4.1 Flash Q3_K_M | TR | program/1k¶ | – | 33.27 → 148.24 (**4.5x**) | b20456 | b13729 | [59192](../outputs/59192.txt), [59197s](../outputs/59197s.txt) |
+| NemoChonk Nano 95B IQ2_M | 4060L | 12k/1k | 122.2 → 534.8 (**4.4x**) | 17.63 → 25.00 (1.4x) | b20397 | b13515 | [58902](../outputs/58902.txt), [54750s](../outputs/54750s.txt) |
+| NemoChonk Nano 95B IQ2_M, 1 card at 370 W | TR | 12k/1k | 631.6 → 2425.0 (**3.8x**) | 61.26 → 72.60 (1.2x) | b19611 | b13515 | [54677](../outputs/54677.txt), [54675s](../outputs/54675s.txt) |
+| Qwen3.8 Flash Next IQ3_S | TR | 16k/1k (stock 14k) | 754.5 → 2797.3 (**3.7x**) | 58.22 → 89.36 (1.5x) | b16851 | b12499 | [35023](../outputs/35023.txt), [30905s](../outputs/30905s.txt) |
+| Hy4 Flash IQ2_AH | TR | 4k edit | 329.4 → 1104.6 (**3.4x**) | 28.2 → 39.37 (1.4x) | b16907, b16923 | b12804 | [36108](../outputs/36108.txt), [36465](../outputs/36465.txt), [36475s](../outputs/36475s.txt) |
+| Qwen3.6 35B-A3B 2-bit | 4060L | 12k/1k | 874.6 → 2336.2 (**2.7x**) | 42.84 → 62.26 (1.5x) | b17210 | b12833 | [37331](../outputs/37331.txt), [37351s](../outputs/37351s.txt) |
+| GLM 5.4 IQ2_XXS | TR | program/1k¶ | – | 7.13 → 13.63 (**1.9x**) | b20456 | b13729 | [59183](../outputs/59183.txt), [59201s](../outputs/59201s.txt) |
+| NemoChonk Nano 95B IQ2_M, 2 cards | TR | 12k/1k | 1655.7 → 2530.8 (**1.5x**) | 82.47 → 83.94 (1.0x) | b19611 | b13515 | [54665](../outputs/54665.txt), [54663s](../outputs/54663s.txt) |
+| Qwen4 35B-A3B IQ4_XS, 1 card at 370 W | TR | 12k/1k | 3928.5 → 6049.5 (**1.5x**) | 122.20 → 148.63 (1.2x) | b19611 | b13515 | [54688](../outputs/54688.txt), [54686s](../outputs/54686s.txt) |
+| Qwen3.6 35B-A3B 2-bit, 1 card at 370 W | TR | 12k/1k | 5188.7 → 7401.7 (**1.4x**) | 164.92 → 168.23 (1.0x) | b19611 | b13515 | [54698](../outputs/54698.txt), [54696s](../outputs/54696s.txt) |
+
+**Tests:** 12k/1k = 12.4k-13.8k-token code-review prompt, 1024 tokens out (13k-16k: the same review, longer); 2k/1k and 3k/1k = a 2k-3k-token source file to review or edit; 4k edit = a 4k-token source file plus an edit instruction; short/1k = one-line prompt, 1024 tokens out (too short to time the prompt).
+**Machines:** **TR** = Threadripper PRO 3975WX (32 cores), 256 GB DDR4-3200 in 8 channels, 2x RTX 3090 (both PCIe 4.0 x16); **R7** = Ryzen 7 3700X, 128 GB DDR4-3200, 2x RTX 3090 (x16 + x4); **5090** = a rented server with one RTX 5090 (PCIe 5.0 x16); **4060L** = laptop, Ryzen 9 8945HS (8 cores), 32 GB RAM, RTX 4060 Laptop 8 GB, Windows 10.
+§§ stock read a 4.6k-token review prompt, ours a 4k-token source file with an edit instruction; both wrote 1024 tokens. ¶ the same request again, for the 5th time: copying takes from the source code and from earlier answers, which a coding agent sends again with every step. Sent once, the program is answered at 53.1 o/s (1.6x). The 16k review of Hy 4.1 sent for the 4th time is answered at 70.16 o/s (2.3x, [59161](../outputs/59161.txt)). ◊ prompt speed from a run on the same source files that wrote 64 tokens, answer speed from a run that wrote 1024. ‖ stock read 8,192 tokens of a review; ours read 11,461 tokens of records and wrote them down again, 60 of 60 right, in 578 tokens. † stock was asked for 64 tokens there, so that decode gain is for information. ‡ stock has no ERNIE 5.5 support yet: stock b12220 plus upstream PR #31925 and our model loader. NemoChonk (Mistral): the Xylolabs GGUF has no chat template, both builds ran with `--jinja --chat-template-file models/templates/mistralai-NemoChonk.jinja --special`. Two-card runs on TR were capped at 280 W a card because the Dell card overheats above that; the one-card rows ran on the other card at 370 W. The b19611 one-card rows and NemoChonk Nano ran without the automatic draft (`--moe spec-auto=0`). Dense models have their own table below; most expert models that fit in VRAM run at stock speed and are left out. Older tables, the per-feature gains and perplexity: [fork/docs/perf-history.md](#performance-history), [fork/docs/features.md](features.md). § stock got a 1.2k-token prompt and 357 tokens out there; with a 4.6k-token prompt and 1024 out (b13171) it reads 1.58 i/s and writes 0.30 o/s.
+
+### Dense models against stock llama.cpp
+
+Models without experts, with their draft model and copying. Two RTX 3090 (350 W and 280 W), a code review of 12,700 to 15,800 tokens, 1024 tokens out, right after the start. Stock is b13515, on two cards the faster of its default mode and `-sm tensor`.
+
+| model | cards | answer o/s: stock → ours | whole request: stock → ours |
+|---|---|---|---|
+| Qwen3.8 27B | 1 | 44.3 → 89.7 (**2.0x**) | 32.4 → 20.6 s (**1.57x**) |
+| Qwen3.8 27B | 2 | 60.9 → 81.5 (**1.3x**) | 24.6 → 18.1 s (**1.36x**) |
+| Muse Glimmer 30B | 1 | 46.2 → 54.7 (**1.2x**) | 30.7 → 27.7 s (**1.11x**) |
+| Muse Glimmer 30B | 2 | 65.9 → 67.0 (**1.0x**) | 22.4 → 21.2 s (**1.06x**) |
+
+Muse Glimmer 30B on an RTX 4060 laptop (8 GB), a prompt of about 13,000 tokens: 269 → **447 i/s (1.65x)** against stock.
+
+### Pictures and clips: gains against stable-diffusion.cpp
+
+Same model files, steps and seed. One RTX 3090 at 280 W against stable-diffusion.cpp **build 1352**, and ours on two. Seconds from the prompt to the finished picture or clip, without the program's start.
+
+| model | size, steps | stable-diffusion.cpp, one GPU | ours, one GPU | ours, two GPUs |
+|---|---|---|---|---|
+| FLUX.2 klein 4B | 1024x1024, 4 | 4.9 s | **2.4 s** (**2.0x**) | **1.7 s** (**2.9x**) |
+| Stable Diffusion 1.5 | 512x512, 20 | 3.3 s | **1.7 s** (**1.9x**) | not measured |
+| Stable Diffusion 2.1 | 768x768, 20 | 5.1 s | **3.1 s** (**1.6x**) | not measured |
+| FLUX.3 klein | 1024x1024, 16 | 13.0 s | **8.4 s** (**1.5x**) | not measured |
+| Stable Diffusion XL | 1024x1024, 20 | 10.8 s | **7.2 s** (**1.5x**) | not measured |
+| Wan 2.2 14B, picture to clip | 832x480, 33 frames, 4 | 49.0 s | **34.7 s** (**1.4x**) | **18.6 s** (**2.6x**) |
+| Krea 2 Turbo | 1024x1024, 8 | 15.4 s | **11.3 s** (**1.4x**) | **5.9 s** (**2.6x**) |
+
+#### Wan 2.2 14B on small cards
+
+Picture to clip, 832x480, 33 frames, 4 steps. An RTX 3090 (280 W) held to each size, all rows from one development build on the same morning. The layers that do not fit come from RAM. The build of this release is faster on a whole card (table above); the small sizes are not measured again with it.
+
+| video memory | peak use | one step | the clip, whole request |
+|---|---|---|---|
+| 24 GB, everything on the card | 24,072 MiB | 9.26 s | 46.6 s |
+| 6 GB | 6,096 MiB | 9.24 s | 47.3 s |
+| 4 GB | 4,050 MiB | 9.21 s | 53.8 s |
+| 3 GB | 3,024 MiB | 9.26 s | 51.3 s |
+| 2 GB | 2,002 MiB | 10.31 s | 63.1 s |
+| two cards of 6 GB (the second at 100 W) | 6,114 + 6,134 MiB | **7.42 s** | **40.4 s** |
+
+With 4 GB and less the last stage (the decoder) works in tiles, which takes most of the extra time.
+
+Our program can take up to about 8 s longer to start; a running server starts once.
+
+### Every picture, clip and speech model we tested
+
+| model | makes | accelerated | measured |
+|---|---|---|---|
+| FLUX.2 klein 4B, FLUX.3 klein, Krea 2 Turbo | pictures | fused GPU kernels, both GPUs share a step, weights from the shared pool | table above |
+| Stable Diffusion 1.5, 2.1, XL | pictures, edits, masks, LoRAs | the same | table above |
+| Wan 2.2 14B | clips from text or from a picture, LoRAs | the same; layers come from RAM on small cards | table above |
+| LTX 2.3, LTX 2.5 | clips, without sound | the same | works; no speed comparison, because stable-diffusion.cpp computes the sound too |
+| Kokoro 82M | speech from text | runs on the GPU from the shared pool | 6.0 s of speech in 0.55 s |
+| Qwen3-ASR 0.6B | text from speech | copying from earlier answers | a 17.5 s recording, third request: 0.57 → **0.12 s** with copying |
+| Cohere Transcribe 2.0 | text from speech | copying from earlier answers | the same recording: 0.74 → **0.39 s** with copying |
+| Gemma 4, Qwen3.6, Qwen4, Muse Glimmer | text from pictures | the text model's own speed | their projector loads only when a message needs it |
+
+Speech rows: one RTX 3090. stable-diffusion.cpp has no speech models, so these compare our own switch off and on. The licences are the models' own; LTX and FLUX have revenue limits.
+
+### Draft models and copying: gains at full power
+
+A draft model proposes the next tokens and the big model checks several in one pass. Copying does the same without a draft model: it proposes text that already stands in the prompt, the answer or an earlier request, and it is on by default. One row per model, the fastest setup we measured. **TR** with both RTX 3090 at 280 W, right after the start, one run each.
+
+| model | test | without (o/s) | fastest (o/s) | how | prompt i/s: without → fastest | answers |
+|---|---|---|---|---|---|---|
+| Qwen3.6 35B-A3B 2-bit | repeat a file | 174.8 | **361.7** (**2.07x**) | MTP draft + copying | 5514 → 4579 | [55168](../outputs/55168.txt), [55172](../outputs/55172.txt) |
+| NemoChonk Nano 95B IQ2_M | repeat a file | 86.7 | **168.4** (**1.94x**) | MTP draft + copying | 2122 → 1668 | [55145](../outputs/55145.txt), [55147](../outputs/55147.txt) |
+| Qwen3.8 Flash Next IQ4_XS | repeat a file | 77.1 | **137.3** (**1.78x**) | MTP draft + copying | 1878 → 1669 | [55148](../outputs/55148.txt), [55150](../outputs/55150.txt) |
+| NemoChonk Flash 422B IQ1_S | 12k/1k | 33.9 | **44.3** (**1.31x**) | MTP draft | 1118 → 833 | [54785](../outputs/54785.txt), [54790](../outputs/54790.txt) |
+
+**Repeat a file** = explain a 3k-token source file, then write it out again with comments: the best case for copying. On new text the draft does most of the work. The draft slows prompts; it held 1 % (Qwen3.6) and 4 % (Nano, Qwen3.8) of the expert cache here, and a small card gives up a bigger share. For long prompts with short answers leave out `-md`. First three rows b19694, last row b19618 and a development build after it. Each setup on its own: [fork/docs/perf-history.md](#performance-history).
+
+### Where it wins
+
+- **Wins:** MoE models that do not fit in VRAM. The less of the model fits, the bigger the gain, down to models larger than RAM (Kimi K3.1, DeepSeek), which run partly from the SSD.
+- **Dense models:** Qwen3.8 27B and Muse Glimmer 30B answer whole requests 1.1 to 1.6 times faster than stock with their draft models, and models that do not fit the card read prompts 1.2 to 1.65 times faster.
+- **8 GB cards:** Qwen3.8 Flash Next and Inkling 2 Mini run on 8 GB GPUs from b17211 (on b17220 both failed there).
+- **Little free RAM (Windows laptops):** the RAM pool fills at the SSD's speed (Inkling 2 Mini on a 31 GiB laptop with 12 GB left for the pool: 5.2 GiB in 3.4 s, decode 20-28 o/s; before: 65 s and 5-6 o/s).
+- **MiniMax M3.1 Flash** (block-sparse attention with an indexer in every layer) loads and answers; stock llama.cpp b13515 refuses the file (it expects no indexer in the first three layers).
+- **Draft models (MTP heads, DSpark)** take their VRAM from the expert cache, never beside it. A draft that does not pay is unloaded once after a request, and its VRAM goes back to the experts: NemoChonk Nano on the 8 GB laptop, 22.0 o/s with its draft, 26.8 o/s once it is unloaded.
+
+### Against Strata on an 8 GB laptop
+
+Same session, 2026-12-18, **4060L** (ASUS GA403UV: RTX 4060 Laptop 8 GB, Ryzen 9 8945HS, 32 GB RAM, Windows), Qwen4-35B-A3B UD-IQ4_XS (about twice the card), 13.8k-token code-review prompt, 1024 tokens out, two runs each. Ours is b18904, a development build (layer_time_w10).
+
+| engine | drafting | prompt i/s | decode o/s | answers |
+|---|---|---|---|---|
+| **ours b18904** | MTP (`--spec-type draft-mtp`) | 1714 / 1747 | **65.2 / 68.8** | [50894](../outputs/50894.txt), [50895](../outputs/50895.txt) |
+| **ours b18904** | none | **1470 / 1828** | 54.9 / 54.5 | [50890](../outputs/50890.txt), [50891](../outputs/50891.txt) |
+| Strata 0.2.29 | its default | 1222 / 1297 | 54.5 / 60.3 | [50885](../outputs/50885.txt), [50886](../outputs/50886.txt) |
+| Strata 0.2.29 | no draft model, its suffix copying still on (`--drafting off --mtp off`) | 758 / 950 | 52.7 / 52.3 | [50887](../outputs/50887.txt), [50888](../outputs/50888.txt) |
+
+With drafting on in both: prompt +35-43%, decode +8-26%.
+
+Strata also drafts by copying repeats from the text (suffix drafts), in both of its rows. Ours ran without any copying.

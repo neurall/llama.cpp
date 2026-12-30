@@ -1,0 +1,44 @@
+run 59197 | stock-b13729-official | tetrisc | Hy4.1-flash-GSQ-RCO-Q3_K_M-00001-of-00002.gguf | decode 33.27 o/s | prompt 72.4 i/s | 1024 tokens | args: -np 1 -c 0 -fitc 32768 | power 280+280 W | 2026-12-29 18:49:31
+
+
+---
+Here's a **minimal, playable Tetris** in a single HTML file (~2.5 KB), no external libs.  
+Controls: **← → move**, **↑ rotate**, **↓ soft drop**, **Space hard drop**.
+
+```html
+<!doctype html><title>Tetris</title><style>
+body{margin:0;background:#111;color:#fff;font:16px monospace;display:flex;justify-content:center;gap:20px;padding:20px}
+canvas{background:#000;border:2px solid #444}#s{font:14px monospace;line-height:1.6}
+</style><canvas id=c width=240 height=480></canvas><pre id=s></pre><script>
+const X=10,Y=20,S=24,c=c.getContext('2d'),
+T=[[[1,1,1,1]],[[1,1],[1,1]],[[0,1,0],[1,1,1]],[[1,0,0],[1,1,1]],[[0,0,1],[1,1,1]],[[1,1,0],[0,1,1]],[[0,1,1],[1,1,0]]],
+C=['#0ff','#ff0','#a0f','#f80','#08f','#0f0','#f08'];
+let b=Array.from({length:Y},()=>Array(X).fill(0)),p,score=0,over=0,t=0,iv=500;
+function spawn(){p={t:Math.random()*7|0,m:[[0,0,0,0],[0,0,0,0],[0,0,0,0],[0,0,0,0]],x:3,y:0};
+T[p.t].forEach((r,i)=>r.forEach((v,j)=>p.m[i][j]=v));if(hit(p.x,p.y,p.m))over=1}
+function hit(x,y,m){for(let i=0;i<4;i++)for(let j=0;j<4;j++)if(m[i][j]&&(x+j<0||x+j>=X||y+i>=Y||b[y+i][x+j]))return 1}
+function rot(m){return m[0].map((_,i)=>m.map(r=>r[i]).reverse())}
+function merge(){p.m.forEach((r,i)=>r.forEach((v,j)=>{if(v)b[p.y+i][p.x+j]=p.t+1}));
+let n=0;for(let i=Y-1;i>=0;i--)if(b[i].every(v=>v)){b.splice(i,1);b.unshift(Array(X).fill(0));n++;i++}
+score+=[0,100,300,500,800][n];iv=Math.max(80,500-score/50);spawn()}
+function draw(){c.fillStyle='#000';c.fillRect(0,0,240,480);
+b.forEach((r,y)=>r.forEach((v,x)=>{if(v){c.fillStyle=C[v-1];c.fillRect(x*S,y*S,S-1,S-1)}}));
+if(!over)p.m.forEach((r,i)=>r.forEach((v,j)=>{if(v){c.fillStyle=C[p.t];c.fillRect((p.x+j)*S,(p.y+i)*S,S-1,S-1)}}));
+s.textContent=`SCORE ${score}\n${over?'GAME OVER':'↑ rotate'}`}
+function step(){if(over)return;if(!hit(p.x,p.y+1,p.m))p.y++;else merge();draw()}
+addEventListener('keydown',e=>{if(over)return;
+let k=e.key;
+if(k=='ArrowLeft'&&!hit(p.x-1,p.y,p.m))p.x--;
+if(k=='ArrowRight'&&!hit(p.x+1,p.y,p.m))p.x++;
+if(k=='ArrowDown'&&!hit(p.x,p.y+1,p.m))p.y++;
+if(k=='ArrowUp'){let m=rot(p.m);if(!hit(p.x,p.y,m))p.m=m}
+if(k==' '){while(!hit(p.x,p.y+1,p.m))p.y++;merge()}
+draw();e.preventDefault()});
+spawn();draw();setInterval(()=>{t++;if(t>=iv/50){t=0;step()}},50);
+</script>
+```
+
+### Why it’s tiny
+- 4×4 matrix per piece (no special-case rotation offsets)
+- Single `hit()` collision check reused for move / rotate / drop
+- `setInterval` at 50 ms with a simple tick counter

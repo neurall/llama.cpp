@@ -1,0 +1,46 @@
+run 59192 | hy41_matrix_split_and_dense_sent_ahead | tetrisc | Hy4.1-flash-GSQ-RCO-Q3_K_M-00001-of-00002.gguf | decode 148.24 o/s | prompt 55.8 i/s | 1024 tokens | args: -np 1 --moe spec-auto=0 | power 280+280 W | 2026-12-29 18:41:55
+
+
+---
+Here's a **minimal, playable Tetris** in a single HTML file (~2.5 KB), no external libs.  
+Controls: **← → move**, **↑ rotate**, **↓ soft drop**, **Space hard drop**, **P pause**.
+
+```html
+<!doctype html><title>Tetris</title><style>
+body{margin:0;background:#111;color:#fff;font:16px monospace;display:flex;justify-content:center;gap:20px;padding:20px}
+canvas{background:#000;border:2px solid #444}#h{font:14px monospace;line-height:1.6}
+</style><canvas id=c width=200 height=400></canvas><div id=h></div><script>
+const W=10,H=20,S=20,c=c.getContext('2d'),h=h;
+const T=[[[1,1,1,1]],[[1,1],[1,1]],[[0,1,0],[1,1,1]],[[1,0,0],[1,1,1]],[[0,0,1],[1,1,1]],[[1,1,0],[0,1,1]],[[0,1,1],[1,1,0]]];
+const C=['#0ff','#ff0','#a0f','#f80','#08f','#0f0','#f08'];
+let b=Array.from({length:H},()=>Array(W).fill(0)),p,score=0,over=0,t=0,last=0,pause=0;
+function spawn(){p={x:3,y:0,t:Math.random()*7|0,m:T[Math.random()*7|0].map(r=>[...r])};if(hit(p.x,p.y,p.m))over=1}
+function hit(x,y,m){return m.some((r,dy)=>r.some((v,dx)=>v&&(x+dx<0||x+dx>=W||y+dy>=H||(y+dy>=0&&b[y+dy][x+dx]))))}
+function rot(m){return m[0].map((_,i)=>m.map(r=>r[i]).reverse())}
+function merge(){p.m.forEach((r,dy)=>r.forEach((v,dx)=>v&&(b[p.y+dy][p.x+dx]=p.t+1)))}
+function clear(){for(let y=H-1;y>=0;y--)if(b[y].every(v=>v)){b.splice(y,1);b.unshift(Array(W).fill(0));score+=10;y++}}
+function draw(){c.fillStyle='#000';c.fillRect(0,0,200,400);
+ b.forEach((r,y)=>r.forEach((v,x)=>v&&(c.fillStyle=C[v-1],c.fillRect(x*S,y*S,S-1,S-1))));
+ if(!over)p.m.forEach((r,dy)=>r.forEach((v,dx)=>v&&(c.fillStyle=C[p.t],c.fillRect((p.x+dx)*S,(p.y+dy)*S,S-1,S-1))));
+ h.innerHTML=`SCORE ${score}<br>${over?'GAME OVER':'P = pause'}`}
+function step(){if(over||pause)return;if(!hit(p.x,p.y+1,p.m))p.y++;else{merge();clear();spawn()}draw()}
+addEventListener('keydown',e=>{if(over)return;
+ const k=e.key;if(k=='p'||k=='P'){pause=!pause;draw();return}if(pause)return;
+ if(k=='ArrowLeft'&&!hit(p.x-1,p.y,p.m))p.x--;
+ if(k=='ArrowRight'&&!hit(p.x+1,p.y,p.m))p.x++;
+ if(k=='ArrowDown'&&!hit(p.x,p.y+1,p.m))p.y++;
+ if(k=='ArrowUp'){const m=rot(p.m);if(!hit(p.x,p.y,m))p.m=m}
+ if(k==' '){while(!hit(p.x,p.y+1,p.m))p.y++;merge();clear();spawn()}
+ draw();e.preventDefault()});
+function loop(ts){if(ts-last>(pause?0:400)){last=ts;step()}requestAnimationFrame(loop)}
+spawn();draw();requestAnimationFrame(loop);
+</script>
+```
+
+### Features
+- 7 standard tetrominoes + colors
+- Collision, rotation, line clear, scoring
+- Hard drop, soft drop, pause
+- Zero dependencies, runs offline
+
+Want me to **golf it even smaller**

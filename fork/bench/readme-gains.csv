@@ -1,0 +1,82 @@
+kind,model,machine,test,unit,stock,ours,gain,our_build,stock_build
+prompt,"Kimi K3.1 Pro IQ1_S, 2 SSDs",TR,13k/1k,i/s,1.49,86.0,57.72,b16028,b12426
+answer,"Kimi K3.1 Pro IQ1_S, 2 SSDs",TR,13k/1k,o/s,0.31,2.74,8.84,b16028,b12426
+prompt,"Kimi K3.1 Pro IQ1_S, 1 SSD",TR,13k/1k,i/s,1.49,67.5,45.3,b16019,b12426
+answer,"Kimi K3.1 Pro IQ1_S, 1 SSD",TR,13k/1k,o/s,0.31,2.88,9.29,b16019,b12426
+prompt,Kimi K3.1 Pro IQ1_S,TR,4k edit/1k,i/s,1.58,48.1,30.44,b19611,b13171
+answer,Kimi K3.1 Pro IQ1_S,TR,4k edit/1k,o/s,0.3,2.7,9.0,b19611,b13171
+prompt,MiMo 2.6 Flash 3-bit,R7,12k/1k,i/s,49.4,1241.1,25.12,b14965,b11829
+answer,MiMo 2.6 Flash 3-bit,R7,12k/1k,o/s,13.99,25.71,1.84,b14965,b11829
+answer,DeepSeek 4.1 Flash IQ2_XXS,R7,short/1k,o/s,1.47,32.95,22.41,b14939,b11887
+prompt,MiMo 2.6 Flash 3-bit,TR,12k/1k◊,i/s,115.6,2562.8,22.17,"b20462, b17365",b12317
+answer,MiMo 2.6 Flash 3-bit,TR,12k/1k◊,o/s,30.01,47.9,1.6,"b20462, b17365",b12317
+prompt,Ling 3.2 Flash 189G,TR,12k/1k,i/s,36.6,781.9,21.36,b18571,b13146
+answer,Ling 3.2 Flash 189G,TR,12k/1k,o/s,5.51,19.17,3.48,b18571,b13146
+prompt,MiMo 2.6 Flash 3-bit,5090,12k/1k,i/s,141.3,3016.3,21.35,b13348,b11799
+answer,MiMo 2.6 Flash 3-bit,5090,12k/1k,o/s,6.83,36.13,5.29,b13348,b11799
+prompt,GLM 5.4 IQ2_XXS,TR,11k recall (stock 8k/1k),i/s,24.3,515.4,21.21,b20483,b13729
+answer,GLM 5.4 IQ2_XXS,TR,11k recall (stock 8k/1k),o/s,6.69,13.65,2.04,b20483,b13729
+prompt,GLM 5.3 Flash 3-bit,R7,16k/1k,i/s,41.7,869.6,20.85,b14939,b11887
+answer,GLM 5.3 Flash 3-bit,R7,16k/1k,o/s,12.53,19.56,1.56,b14939,b11887
+prompt,GLM 5.3 Flash 3.5-bit,R7,12k/1k,i/s,34.3,614.9,17.93,b14954,b11829
+answer,GLM 5.3 Flash 3.5-bit,R7,12k/1k,o/s,10.72,15.18,1.42,b14954,b11829
+prompt,Ergo IQ2_XXS (265 GiB),TR,12k/1k,i/s,25.5,377.7,14.81,b18088,b13086
+answer,Ergo IQ2_XXS (265 GiB),TR,12k/1k,o/s,0.84,10.54,12.55,b18088,b13086
+prompt,ERNIE 5.5 Flash IQ3_XXS/IQ4_XS,TR,12k/1k◊,i/s,116.3,1549.4,13.32,"b20462, b17365",stock + PR‡
+answer,ERNIE 5.5 Flash IQ3_XXS/IQ4_XS,TR,12k/1k◊,o/s,18.05,32.22,1.79,"b20462, b17365",stock + PR‡
+prompt,GLM 5.4 IQ2_XXS,TR,4k edit/1k,i/s,26.4,290.3,11.0,b20438,b13729
+answer,GLM 5.4 IQ2_XXS,TR,4k edit/1k,o/s,7.27,14.09,1.94,b20438,b13729
+prompt,Qwen3.8 Flash Next IQ4_XS,R7,15k/1k,i/s,176.8,1934.1,10.94,"b13845, b14705",b12131
+answer,Qwen3.8 Flash Next IQ4_XS,R7,15k/1k,o/s,29.14,52.31,1.8,"b13845, b14705",b12131
+prompt,GLM 5.4 IQ2_XXS,TR,8k/1k,i/s,24.3,258.7,10.65,b20456,b13729
+answer,GLM 5.4 IQ2_XXS,TR,8k/1k,o/s,6.69,11.63,1.74,b20456,b13729
+prompt,"NemoChonk Flash 422B IQ1_S, 2 cards",TR,12k/1k (stock 16k),i/s,145.9,1204.0,8.25,b19618,b13515
+answer,"NemoChonk Flash 422B IQ1_S, 2 cards",TR,12k/1k (stock 16k),o/s,3.43,36.39,10.61,b19618,b13515
+prompt,DeepSeek 4.1 Flash IQ2_XXS,TR,2k/1k,i/s,81.0,427.2,5.27,b18613,b12317
+answer,DeepSeek 4.1 Flash IQ2_XXS,TR,2k/1k,o/s,5.02,52.09,10.38,b18613,b12317
+prompt,Inkling 2 Mini IQ4_XS,4060L,12k/1k,i/s,196.7,556.2,2.83,"b18096, b18077",b12833
+answer,Inkling 2 Mini IQ4_XS,4060L,12k/1k,o/s,3.78,36.59,9.68,"b18096, b18077",b12833
+prompt,"Qwen3-Next 80B IQ4_XS, 1 card at 370 W",TR,12k/1k,i/s,617.3,5207.9,8.44,b19611,b13515
+answer,"Qwen3-Next 80B IQ4_XS, 1 card at 370 W",TR,12k/1k,o/s,83.58,146.69,1.76,b19611,b13515
+prompt,NemoChonk Flash 422B IQ1_S,TR,3k/1k,i/s,159.6,687.0,4.3,b19510,b13515
+answer,NemoChonk Flash 422B IQ1_S,TR,3k/1k,o/s,3.76,29.81,7.93,b19510,b13515
+prompt,Hy 4.1 Flash Q3_K_M,TR,16k/1k,i/s,251.7,1727.5,6.86,b20462,b13729
+answer,Hy 4.1 Flash Q3_K_M,TR,16k/1k,o/s,30.9,51.27,1.66,b20462,b13729
+prompt,Qwen3.8 Flash Next IQ4_XS,TR,14k/1k,i/s,443.2,2769.1,6.25,b17509,b12499
+answer,Qwen3.8 Flash Next IQ4_XS,TR,14k/1k,o/s,50.42,80.67,1.6,b17509,b12499
+prompt,Hy 4.1 Flash Q3_K_M,TR,4k edit/1k,i/s,251.6,1253.7,4.98,b20456,b13729
+answer,Hy 4.1 Flash Q3_K_M,TR,4k edit/1k,o/s,33.53,59.6,1.78,b20456,b13729
+prompt,Qwen3.8 Flash Next IQ3_S,R7,3k/1k,i/s,387.2,1777.2,4.59,b14939,b11829
+answer,Qwen3.8 Flash Next IQ3_S,R7,3k/1k,o/s,44.59,56.18,1.26,b14939,b11829
+answer,Hy 4.1 Flash Q3_K_M,TR,program/1k,o/s,33.27,148.24,4.46,b20456,b13729
+prompt,NemoChonk Nano 95B IQ2_M,4060L,12k/1k,i/s,122.2,534.8,4.38,b20397,b13515
+answer,NemoChonk Nano 95B IQ2_M,4060L,12k/1k,o/s,17.63,25.0,1.42,b20397,b13515
+prompt,"NemoChonk Nano 95B IQ2_M, 1 card at 370 W",TR,12k/1k,i/s,631.6,2425.0,3.84,b19611,b13515
+answer,"NemoChonk Nano 95B IQ2_M, 1 card at 370 W",TR,12k/1k,o/s,61.26,72.6,1.19,b19611,b13515
+prompt,Qwen3.8 Flash Next IQ3_S,TR,16k/1k (stock 14k),i/s,754.5,2797.3,3.71,b16851,b12499
+answer,Qwen3.8 Flash Next IQ3_S,TR,16k/1k (stock 14k),o/s,58.22,89.36,1.53,b16851,b12499
+prompt,Hy4 Flash IQ2_AH,TR,4k edit,i/s,329.4,1104.6,3.35,"b16907, b16923",b12804
+answer,Hy4 Flash IQ2_AH,TR,4k edit,o/s,28.2,39.37,1.4,"b16907, b16923",b12804
+prompt,Qwen3.6 35B-A3B 2-bit,4060L,12k/1k,i/s,874.6,2336.2,2.67,b17210,b12833
+answer,Qwen3.6 35B-A3B 2-bit,4060L,12k/1k,o/s,42.84,62.26,1.45,b17210,b12833
+answer,GLM 5.4 IQ2_XXS,TR,program/1k,o/s,7.13,13.63,1.91,b20456,b13729
+prompt,"NemoChonk Nano 95B IQ2_M, 2 cards",TR,12k/1k,i/s,1655.7,2530.8,1.53,b19611,b13515
+answer,"NemoChonk Nano 95B IQ2_M, 2 cards",TR,12k/1k,o/s,82.47,83.94,1.02,b19611,b13515
+prompt,"Qwen4 35B-A3B IQ4_XS, 1 card at 370 W",TR,12k/1k,i/s,3928.5,6049.5,1.54,b19611,b13515
+answer,"Qwen4 35B-A3B IQ4_XS, 1 card at 370 W",TR,12k/1k,o/s,122.2,148.63,1.22,b19611,b13515
+prompt,"Qwen3.6 35B-A3B 2-bit, 1 card at 370 W",TR,12k/1k,i/s,5188.7,7401.7,1.43,b19611,b13515
+answer,"Qwen3.6 35B-A3B 2-bit, 1 card at 370 W",TR,12k/1k,o/s,164.92,168.23,1.02,b19611,b13515
+answer,Qwen3.8 27B,"TR, 1 card(s)",13k-16k/1k,o/s,44.3,89.7,2.02,this release,b13515
+answer,Qwen3.8 27B,"TR, 2 card(s)",13k-16k/1k,o/s,60.9,81.5,1.34,this release,b13515
+answer,Muse Glimmer 30B,"TR, 1 card(s)",13k-16k/1k,o/s,46.2,54.7,1.18,this release,b13515
+answer,Muse Glimmer 30B,"TR, 2 card(s)",13k-16k/1k,o/s,65.9,67.0,1.02,this release,b13515
+picture,FLUX.2 klein 4B,one GPU,"1024x1024, 4",s,4.9,2.4,2.04,this release,stable-diffusion.cpp 1352
+picture,FLUX.2 klein 4B,two GPUs,"1024x1024, 4",s,4.9,1.7,2.88,this release,stable-diffusion.cpp 1352
+picture,Stable Diffusion 1.5,one GPU,"512x512, 20",s,3.3,1.7,1.94,this release,stable-diffusion.cpp 1352
+picture,Stable Diffusion 2.1,one GPU,"768x768, 20",s,5.1,3.1,1.65,this release,stable-diffusion.cpp 1352
+picture,FLUX.3 klein,one GPU,"1024x1024, 16",s,13.0,8.4,1.55,this release,stable-diffusion.cpp 1352
+picture,Stable Diffusion XL,one GPU,"1024x1024, 20",s,10.8,7.2,1.5,this release,stable-diffusion.cpp 1352
+picture,"Wan 2.2 14B, picture to clip",one GPU,"832x480, 33 frames, 4",s,49.0,34.7,1.41,this release,stable-diffusion.cpp 1352
+picture,"Wan 2.2 14B, picture to clip",two GPUs,"832x480, 33 frames, 4",s,49.0,18.6,2.63,this release,stable-diffusion.cpp 1352
+picture,Krea 2 Turbo,one GPU,"1024x1024, 8",s,15.4,11.3,1.36,this release,stable-diffusion.cpp 1352
+picture,Krea 2 Turbo,two GPUs,"1024x1024, 8",s,15.4,5.9,2.61,this release,stable-diffusion.cpp 1352

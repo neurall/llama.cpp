@@ -1,0 +1,66 @@
+run 59186 | hy41_matrix_split_and_dense_sent_ahead | edit4c | Hy4.1-flash-GSQ-RCO-Q3_K_M-00001-of-00002.gguf | decode 59.6 o/s | prompt 1253.7 i/s | 423 tokens | args: -np 1 --moe spec-auto=0 | power 280+280 W | 2026-12-29 18:36:49
+
+
+---
+You can add a small helper function near the top/bottom of the file and call it when needed. For example, add this function:
+
+```cpp
+static void print_file_line_count(const std::string & file_path) {
+    std::ifstream file(file_path);
+    if (!file.is_open()) {
+        std::cerr << "Failed to open file: " << file_path << '\n';
+        return;
+    }
+
+    std::size_t line_count = 0;
+    std::string line;
+    while (std::getline(file, line)) {
+        ++line_count;
+    }
+
+    std::cout << file_path << ": " << line_count << " lines\n";
+}
+```
+
+Make sure you include `<fstream>` and `<iostream>` if they are not already included:
+
+```cpp
+#include <fstream>
+#include <iostream>
+```
+
+Then call it like this, for example from `main()` or wherever appropriate:
+
+```cpp
+print_file_line_count(__FILE__);
+```
+
+If you want the function to count the lines of **this source file itself**, `__FILE__` works when passed to the function.
+
+Example placement near the end of the file:
+
+```cpp
+static void print_file_line_count(const std::string & file_path) {
+    std::ifstream file(file_path);
+    if (!file.is_open()) {
+        std::cerr << "Failed to open file: " << file_path << '\n';
+        return;
+    }
+
+    std::size_t line_count = 0;
+    std::string line;
+    while (std::getline(file, line)) {
+        ++line_count;
+    }
+
+    std::cout << file_path << ": " << line_count << " lines\n";
+}
+```
+
+And call:
+
+```cpp
+print_file_line_count(__FILE__);
+```
+
+Note: `__FILE__` may be a relative path depending on how the file is compiled. If you want an absolute path, you would need a platform-specific helper or pass the path explicitly.

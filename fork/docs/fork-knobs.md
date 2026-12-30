@@ -367,11 +367,19 @@ The CPU and the uploads read the same RAM. An upload at the wrong moment slows t
 | key | default | what it does |
 |---|---|---|
 | `split=mem\|dec\|bw` | `dec` when an expert model does not fit, else `mem` | how layers are shared: by free memory; the same, but the card with the fastest link gets the first layers; by the speed of the links |
-| `dense-split-min=N`, `dense-split-share=F` | `512`, planned | the smallest pass that is shared, and the other cards' share of the tokens |
+| `dense-split-min=N`, `dense-split-share=F` | `64`, planned | the smallest pass that is shared, and the other cards' share of the tokens |
 | `dense-split=one` | | the copies are made, but every pass runs on one card |
 | `split-experts=0\|1` | automatic | the other cards compute experts too |
 | `split-f16=0\|in\|1` | `0` | what crosses between the cards: 32-bit numbers, or 16-bit ones in one or both directions |
 | `split-plan=0` | on | only measured times decide, not the plan |
+| `pass-price=0` | on | how long the prompt's passes are and whether several cards share them is decided by two different prices, as in earlier releases; on: one price for both, calculated from this machine's measured speeds and corrected by the passes that ran |
+| `split-experts-share=F` | planned | the other cards' share of every layer's experts |
+| `ds-check=3`, `4`, `5`, `6` | off | for measuring: the ways in turn, or always one card, always shared tokens, always shared tokens and experts |
+| `split-by-layer=0` | on | the experts' shares are set from the totals instead of layer by layer |
+| `split-send-first=0` | on | a card sends its rows to the other one after its own part of the next step instead of before it |
+| `split-sums-first=1\|2\|3` | `0` | the expert sums of the other cards' tokens are computed and sent first |
+| `cs-early=0` | on | a layer's upload waits for the whole layer before it instead of only for the memory blocks it overwrites |
+| `pp-ahead-pred=MB` | `0` | up to this much of the next layer's most likely experts is sent ahead in a prompt |
 | `pipe-stock=0\|1` | automatic | passes overlap on the cards as in llama.cpp |
 | `prefill-d2d=0` | on | experts are not copied from card to card |
 

@@ -1,0 +1,36 @@
+run 59175 | hy41_matrix_split_and_dense_sent_ahead | pf8k | GLM-5.4-GSQ-RCO-IQ2_XXS-00001-of-00006.gguf | decode 11.63 o/s | prompt 258.6 i/s | 1024 tokens | args: -np 1 -md /m/drafters/glm54/GLM-5.4-DFlash2-Q4_K_M.gguf --spec-type draft-dflash2 | power 280+280 W | 2026-12-29 18:11:53
+
+<think>Let me carefully review this code. It's a JSON schema to grammar converter (GBNF format for llama.cpp). The file appears to be truncated at the end (the code cuts off mid-function `_visit_all_of`), but I should review what's provided.
+
+Let me go through the code systematically:
+
+1. **`build_repetition`** - builds repetition rules for grammar. Looks reasonable. Edge cases: max_items == 0 returns "", min 0/max 1 returns `item_rule + "?"`. With separator, recursion. One thing: `build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1, has_max ? max_items - 1 : max_items)` — if max_items is INT_MAX (no max), passes INT_MAX. OK. If min_items==0, wraps in `(...)?`. Looks fine.
+
+2. **`build_min_max_int`** - complex recursive function to build digit range rules. This is known code from llama.cpp. Potential issues:
+   - `std::stoll(min_s.substr(1))` — could overflow? min_s is derived from an int64 value, substr(1) removes first char, so it's smaller. OK.
+   - The `uniform_range` lambda is recursive via std::function — inefficiency but fine.
+   - `decimals_left` default 16 — int64 max has 19 digits, but the builtin rules limit integral-part to 16 digits (`[1-9] [0-9]{0,15}`). So values with more than 16 digits... Actually int64 can have up to 19 digits (9,223,372,036,854,775,807). The grammar limits to 16 digits, so numbers beyond 16 digits can't be represented exactly. This is a known limitation in the original code. Hmm, actually in the original llama.cpp code, decimals_left = 16 by default. This is a known trade-off. Could mention it.
+
+3. **`PRIMITIVE_RULES` and `STRING_FORMAT_RULES` as non-const static mutable globals** — they're `static std::unordered_map` but not const. Should be `const` or `static const`. Minor.
+
+4. **`is_reserved_name`** — fine, uses static initialization.
+
+5. **Regex globals** — `static std::regex INVALID_RULE_CHARS_RE` etc. Constructing std::regex at static init time is fine, but there's a known issue: std::regex construction is expensive and not constexpr; fine as static. OK.
+
+6. **`replacePattern`** — iterates and builds result. `result.append(searchStart, searchStart + match.position())` — note: `match.position()` is relative to searchStart. OK. Then `searchStart = match.suffix().first;` OK. This is fine but could use std::regex_replace with format; but they need custom replacement per char. OK.
+
+7. **`format_literal`** — escapes \r \n " \\ but GRAMMAR_LITERAL_ESCAPES also contains '-' and ']' entries which are unused by GRAMMAR_LITERAL_ESCAPE_RE (only used for ranges presumably elsewhere... wait, GRAMMAR_RANGE_LITERAL_ESCAPE_RE is defined but where is it used? Searching the given code... `GRAMMAR_RANGE_LITERAL_ESCAPE_RE` is defined but never used in the shown code. Possibly used in the truncated portion. Hmm, the file is truncated, so I can't be sure. In the actual llama.cpp file, there's `format_pattern_literal`? Let me recall: In the actual json-schema-to-grammar.cpp there's a function that uses GRAMMAR_RANGE_LITERAL_ESCAPE_RE? Actually I recall in the original file there's `static std::string format_literal(const std::string & literal)` and the range one is used in `_visit_pattern`? Hmm. Actually I don't remember exactly. Since the file is truncated, I'll note it might be unused if not used later.
+
+Wait — the code we have is truncated mid-`_visit_all_of`. The user pasted the file twice partially (the second paste is cut off at `build_repetition`). So the actual content ends at `add_component(*child, true);` inside `_visit_all_of`. I should review what's visible and note the truncation.
+
+Let me look for bugs:
+
+**`_add_rule`**: 
+```cpp
+std::string esc_name = regex_replace(name, INVALID_RULE_CHARS_RE, "-");
+if (_rules.find(esc_name) == _rules.end() || _rules[esc_name] == rule) {
+    _rules[esc_name] = rule;
+    return esc_name;
+}
+int i = 0;
+while (_rules.find(esc_name + std::to_string(i)) != _rules.end() && _rules[esc_name + std::to_string(i)] != rule)

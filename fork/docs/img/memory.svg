@@ -1,0 +1,476 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 1190" role="img" aria-label="How Sparky shares RAM and two GPUs" font-family="Segoe UI,Helvetica,Arial,sans-serif"><defs><marker id="w" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#f8fafc"/></marker><marker id="b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#93c5fd"/></marker><marker id="v" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#c4b5fd"/></marker><marker id="g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#86efac"/></marker></defs>
+<rect x="0" y="0" width="1400" height="1190" rx="18" fill="#0f172a" />
+<text x="36" y="54" font-size="30" fill="#f8fafc" font-weight="700" text-anchor="start" >Where everything lives: one pool per GPU, shared by all</text>
+<text x="36" y="82" font-size="15" fill="#94a3b8" font-weight="400" text-anchor="start" >Nothing is reserved for good. Each request takes the room it needs and gives it back. Schematic, not to scale.</text>
+<rect x="36" y="98" width="16" height="16" rx="4" fill="#f59e0b" />
+<text x="58" y="111" font-size="13.5" fill="#cbd5e1" font-weight="400" text-anchor="start" >working memory</text>
+<rect x="186.2" y="98" width="16" height="16" rx="4" fill="#3b82f6" />
+<text x="208.2" y="111" font-size="13.5" fill="#cbd5e1" font-weight="400" text-anchor="start" >context (KV cache)</text>
+<rect x="365.6" y="98" width="16" height="16" rx="4" fill="#22c55e" />
+<text x="387.6" y="111" font-size="13.5" fill="#cbd5e1" font-weight="400" text-anchor="start" >experts in use</text>
+<rect x="515.8" y="98" width="16" height="16" rx="4" fill="#14532d" />
+<text x="537.8" y="111" font-size="13.5" fill="#cbd5e1" font-weight="400" text-anchor="start" >experts waiting in RAM</text>
+<rect x="724.4" y="98" width="16" height="16" rx="4" fill="#a78bfa" />
+<text x="746.4" y="111" font-size="13.5" fill="#cbd5e1" font-weight="400" text-anchor="start" >layers of a dense model</text>
+<rect x="940.3" y="98" width="16" height="16" rx="4" fill="#4c3d80" />
+<text x="962.3" y="111" font-size="13.5" fill="#cbd5e1" font-weight="400" text-anchor="start" >copy of layers in RAM</text>
+<rect x="1141.6" y="98" width="16" height="16" rx="4" fill="#64748b" />
+<text x="1163.6" y="111" font-size="13.5" fill="#cbd5e1" font-weight="400" text-anchor="start" >always on the card</text>
+<defs><marker id="y" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="3" markerHeight="3" orient="auto"><path d="M0 0L10 5L0 10z" fill="#fbbf24"/></marker></defs>
+<text x="36" y="156" font-size="21" fill="#fbbf24" font-weight="700" text-anchor="start" >1</text>
+<text x="59.6" y="156" font-size="21" fill="#f8fafc" font-weight="700" text-anchor="start" >Expert models (MoE) larger than the VRAM</text>
+<text x="36" y="178" font-size="14" fill="#94a3b8" font-weight="400" text-anchor="start" >The busiest experts live on the cards, the CPU computes the others at the same time.</text>
+<rect x="36" y="194" width="632" height="262" rx="12" fill="#1e293b" />
+<text x="54" y="224" font-size="18" fill="#f8fafc" font-weight="700" text-anchor="start" >Reading a long prompt</text>
+<text x="54" y="244" font-size="13" fill="#94a3b8" font-weight="400" text-anchor="start" >Large passes need much working memory. The coldest experts make room.</text>
+<rect x="732" y="194" width="632" height="262" rx="12" fill="#1e293b" />
+<text x="750" y="224" font-size="18" fill="#f8fafc" font-weight="700" text-anchor="start" >Writing the answer</text>
+<text x="750" y="244" font-size="13" fill="#94a3b8" font-weight="400" text-anchor="start" >The working memory is given back at once and fills with experts again.</text>
+<text x="54" y="302.0" font-size="15" fill="#f1f5f9" font-weight="700" text-anchor="start" >GPU 1</text>
+<rect x="117" y="271" width="526" height="52" rx="8" fill="#0b1220" stroke="#475569" stroke-width="1.5"/>
+<rect x="121" y="274" width="39.6" height="46" rx="5" fill="#64748b" />
+<rect x="162.6" y="274" width="237.2" height="46" rx="5" fill="#f59e0b" />
+<text x="281.2" y="294.5" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >working memory</text>
+<text x="281.2" y="309.5" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >for the prompt</text>
+<rect x="401.8" y="274" width="70.8" height="46" rx="5" fill="#3b82f6" />
+<text x="437.2" y="302.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >KV</text>
+<rect x="474.6" y="274" width="164.4" height="46" rx="5" fill="#22c55e" />
+<text x="556.8" y="294.5" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >hottest</text>
+<text x="556.8" y="309.5" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >experts</text>
+<text x="750" y="302.0" font-size="15" fill="#f1f5f9" font-weight="700" text-anchor="start" >GPU 1</text>
+<rect x="813" y="271" width="526" height="52" rx="8" fill="#0b1220" stroke="#475569" stroke-width="1.5"/>
+<rect x="817" y="274" width="39.6" height="46" rx="5" fill="#64748b" />
+<rect x="858.6" y="274" width="29.2" height="46" rx="5" fill="#f59e0b" />
+<rect x="889.8" y="274" width="81.2" height="46" rx="5" fill="#3b82f6" />
+<text x="930.4" y="302.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >KV</text>
+<rect x="973.0" y="274" width="29.2" height="46" rx="5" fill="#0b1220"  stroke="#94a3b8" stroke-dasharray="4 3"/>
+<rect x="1004.2" y="274" width="330.8" height="46" rx="5" fill="#22c55e" />
+<text x="1169.6" y="302.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >experts in use</text>
+<line x1="964.2" y1="297" x2="1000.6" y2="297" stroke="#93c5fd" stroke-width="4" marker-end="url(#b)"/>
+<text x="54" y="360.0" font-size="15" fill="#f1f5f9" font-weight="700" text-anchor="start" >GPU 2</text>
+<rect x="117" y="329" width="526" height="52" rx="8" fill="#0b1220" stroke="#475569" stroke-width="1.5"/>
+<rect x="121" y="332" width="39.6" height="46" rx="5" fill="#64748b" />
+<rect x="162.6" y="332" width="237.2" height="46" rx="5" fill="#f59e0b" />
+<text x="281.2" y="352.5" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >working memory</text>
+<text x="281.2" y="367.5" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >for the prompt</text>
+<rect x="401.8" y="332" width="70.8" height="46" rx="5" fill="#3b82f6" />
+<text x="437.2" y="360.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >KV</text>
+<rect x="474.6" y="332" width="164.4" height="46" rx="5" fill="#22c55e" />
+<text x="556.8" y="352.5" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >hottest</text>
+<text x="556.8" y="367.5" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >experts</text>
+<text x="750" y="360.0" font-size="15" fill="#f1f5f9" font-weight="700" text-anchor="start" >GPU 2</text>
+<rect x="813" y="329" width="526" height="52" rx="8" fill="#0b1220" stroke="#475569" stroke-width="1.5"/>
+<rect x="817" y="332" width="39.6" height="46" rx="5" fill="#64748b" />
+<rect x="858.6" y="332" width="29.2" height="46" rx="5" fill="#f59e0b" />
+<rect x="889.8" y="332" width="81.2" height="46" rx="5" fill="#3b82f6" />
+<text x="930.4" y="360.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >KV</text>
+<rect x="973.0" y="332" width="29.2" height="46" rx="5" fill="#0b1220"  stroke="#94a3b8" stroke-dasharray="4 3"/>
+<rect x="1004.2" y="332" width="330.8" height="46" rx="5" fill="#22c55e" />
+<text x="1169.6" y="360.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >experts in use</text>
+<line x1="964.2" y1="355" x2="1000.6" y2="355" stroke="#93c5fd" stroke-width="4" marker-end="url(#b)"/>
+<text x="54" y="422.0" font-size="15" fill="#f1f5f9" font-weight="700" text-anchor="start" >RAM</text>
+<rect x="117" y="391" width="526" height="52" rx="8" fill="#0b1220" stroke="#475569" stroke-width="1.5"/>
+<rect x="121" y="394" width="518.0" height="46" rx="5" fill="#14532d" />
+<text x="380.0" y="422.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >all experts of the model</text>
+<text x="750" y="422.0" font-size="15" fill="#f1f5f9" font-weight="700" text-anchor="start" >RAM</text>
+<rect x="813" y="391" width="526" height="52" rx="8" fill="#0b1220" stroke="#475569" stroke-width="1.5"/>
+<rect x="817" y="394" width="320.4" height="46" rx="5" fill="#14532d" />
+<text x="977.2" y="422.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >all experts of the model</text>
+<rect x="1139.4" y="394" width="195.6" height="46" rx="5" fill="#22c55e" />
+<text x="1237.2" y="414.5" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >the CPU computes</text>
+<text x="1237.2" y="429.5" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >the missing ones</text>
+<text x="982.4" y="265" font-size="12" fill="#93c5fd" font-weight="600" text-anchor="middle" >KV grows with every token</text>
+<line x1="674" y1="316" x2="726" y2="316" stroke="#fbbf24" stroke-width="6" marker-end="url(#y)"/>
+<text x="36" y="500" font-size="21" fill="#fbbf24" font-weight="700" text-anchor="start" >2</text>
+<text x="59.6" y="500" font-size="21" fill="#f8fafc" font-weight="700" text-anchor="start" >Dense models larger than the VRAM</text>
+<text x="36" y="522" font-size="14" fill="#94a3b8" font-weight="400" text-anchor="start" >Every layer is needed for every token, so whole layers move instead of experts.</text>
+<rect x="36" y="538" width="632" height="262" rx="12" fill="#1e293b" />
+<text x="54" y="568" font-size="18" fill="#f8fafc" font-weight="700" text-anchor="start" >Reading a long prompt</text>
+<text x="54" y="588" font-size="13" fill="#94a3b8" font-weight="400" text-anchor="start" >Some layers leave the card. Larger passes read the prompt faster.</text>
+<rect x="732" y="538" width="632" height="262" rx="12" fill="#1e293b" />
+<text x="750" y="568" font-size="18" fill="#f8fafc" font-weight="700" text-anchor="start" >Writing the answer</text>
+<text x="750" y="588" font-size="13" fill="#94a3b8" font-weight="400" text-anchor="start" >The layers come back in about 30 to 110 ms.</text>
+<text x="54" y="646.0" font-size="15" fill="#f1f5f9" font-weight="700" text-anchor="start" >GPU 1</text>
+<rect x="117" y="615" width="526" height="52" rx="8" fill="#0b1220" stroke="#475569" stroke-width="1.5"/>
+<rect x="121" y="618" width="227.7" height="46" rx="5" fill="#f59e0b" />
+<text x="234.9" y="638.5" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >working memory</text>
+<text x="234.9" y="653.5" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >for the prompt</text>
+<rect x="350.7" y="618" width="71.1" height="46" rx="5" fill="#3b82f6" />
+<text x="386.3" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >KV</text>
+<rect x="423.8" y="618" width="25.1" height="46" rx="5" fill="#a78bfa" />
+<text x="436.4" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >1</text>
+<rect x="451.0" y="618" width="25.1" height="46" rx="5" fill="#a78bfa" />
+<text x="463.5" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >2</text>
+<rect x="478.1" y="618" width="25.1" height="46" rx="5" fill="#a78bfa" />
+<text x="490.7" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >3</text>
+<rect x="505.3" y="618" width="25.1" height="46" rx="5" fill="#a78bfa" />
+<text x="517.8" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >4</text>
+<rect x="532.4" y="618" width="25.1" height="46" rx="5" fill="#a78bfa" />
+<text x="545.0" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >5</text>
+<rect x="559.6" y="618" width="25.1" height="46" rx="5" fill="#a78bfa" />
+<text x="572.1" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >6</text>
+<rect x="586.7" y="618" width="25.1" height="46" rx="5" fill="#a78bfa" />
+<text x="599.3" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >7</text>
+<rect x="613.9" y="618" width="25.1" height="46" rx="5" fill="#a78bfa" />
+<text x="626.4" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >8</text>
+<text x="750" y="646.0" font-size="15" fill="#f1f5f9" font-weight="700" text-anchor="start" >GPU 1</text>
+<rect x="813" y="615" width="526" height="52" rx="8" fill="#0b1220" stroke="#475569" stroke-width="1.5"/>
+<rect x="817" y="618" width="29.2" height="46" rx="5" fill="#f59e0b" />
+<rect x="848.2" y="618" width="76.0" height="46" rx="5" fill="#3b82f6" />
+<text x="886.2" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >KV</text>
+<rect x="926.2" y="618" width="30.2" height="46" rx="5" fill="#0b1220"  stroke="#94a3b8" stroke-dasharray="4 3"/>
+<rect x="958.4" y="618" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="971.0" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >1</text>
+<rect x="985.5" y="618" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="998.0" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >2</text>
+<rect x="1012.5" y="618" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1025.0" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >3</text>
+<rect x="1039.6" y="618" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1052.1" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >4</text>
+<rect x="1066.6" y="618" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1079.1" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >5</text>
+<rect x="1093.6" y="618" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1106.2" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >6</text>
+<rect x="1120.7" y="618" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1133.2" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >7</text>
+<rect x="1147.7" y="618" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1160.2" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >8</text>
+<rect x="1174.8" y="618" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1187.3" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >9</text>
+<rect x="1201.8" y="618" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1214.3" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >10</text>
+<rect x="1228.8" y="618" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1241.4" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >11</text>
+<rect x="1255.9" y="618" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1268.4" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >12</text>
+<rect x="1282.9" y="618" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1295.4" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >13</text>
+<rect x="1310.0" y="618" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1322.5" y="646.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >14</text>
+<line x1="917.4" y1="641" x2="953.8" y2="641" stroke="#93c5fd" stroke-width="4" marker-end="url(#b)"/>
+<text x="54" y="704.0" font-size="15" fill="#f1f5f9" font-weight="700" text-anchor="start" >GPU 2</text>
+<rect x="117" y="673" width="526" height="52" rx="8" fill="#0b1220" stroke="#475569" stroke-width="1.5"/>
+<rect x="121" y="676" width="227.7" height="46" rx="5" fill="#f59e0b" />
+<text x="234.9" y="696.5" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >working memory</text>
+<text x="234.9" y="711.5" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >for the prompt</text>
+<rect x="350.7" y="676" width="71.1" height="46" rx="5" fill="#3b82f6" />
+<text x="386.3" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >KV</text>
+<rect x="423.8" y="676" width="25.1" height="46" rx="5" fill="#a78bfa" />
+<text x="436.4" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >15</text>
+<rect x="451.0" y="676" width="25.1" height="46" rx="5" fill="#a78bfa" />
+<text x="463.5" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >16</text>
+<rect x="478.1" y="676" width="25.1" height="46" rx="5" fill="#a78bfa" />
+<text x="490.7" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >17</text>
+<rect x="505.3" y="676" width="25.1" height="46" rx="5" fill="#a78bfa" />
+<text x="517.8" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >18</text>
+<rect x="532.4" y="676" width="25.1" height="46" rx="5" fill="#a78bfa" />
+<text x="545.0" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >19</text>
+<rect x="559.6" y="676" width="25.1" height="46" rx="5" fill="#a78bfa" />
+<text x="572.1" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >20</text>
+<rect x="586.7" y="676" width="25.1" height="46" rx="5" fill="#a78bfa" />
+<text x="599.3" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >21</text>
+<rect x="613.9" y="676" width="25.1" height="46" rx="5" fill="#a78bfa" />
+<text x="626.4" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >22</text>
+<text x="750" y="704.0" font-size="15" fill="#f1f5f9" font-weight="700" text-anchor="start" >GPU 2</text>
+<rect x="813" y="673" width="526" height="52" rx="8" fill="#0b1220" stroke="#475569" stroke-width="1.5"/>
+<rect x="817" y="676" width="29.2" height="46" rx="5" fill="#f59e0b" />
+<rect x="848.2" y="676" width="76.0" height="46" rx="5" fill="#3b82f6" />
+<text x="886.2" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >KV</text>
+<rect x="926.2" y="676" width="30.2" height="46" rx="5" fill="#0b1220"  stroke="#94a3b8" stroke-dasharray="4 3"/>
+<rect x="958.4" y="676" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="971.0" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >15</text>
+<rect x="985.5" y="676" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="998.0" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >16</text>
+<rect x="1012.5" y="676" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1025.0" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >17</text>
+<rect x="1039.6" y="676" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1052.1" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >18</text>
+<rect x="1066.6" y="676" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1079.1" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >19</text>
+<rect x="1093.6" y="676" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1106.2" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >20</text>
+<rect x="1120.7" y="676" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1133.2" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >21</text>
+<rect x="1147.7" y="676" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1160.2" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >22</text>
+<rect x="1174.8" y="676" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1187.3" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >23</text>
+<rect x="1201.8" y="676" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1214.3" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >24</text>
+<rect x="1228.8" y="676" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1241.4" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >25</text>
+<rect x="1255.9" y="676" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1268.4" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >26</text>
+<rect x="1282.9" y="676" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1295.4" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >27</text>
+<rect x="1310.0" y="676" width="25.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1322.5" y="704.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >28</text>
+<line x1="917.4" y1="699" x2="953.8" y2="699" stroke="#93c5fd" stroke-width="4" marker-end="url(#b)"/>
+<text x="54" y="766.0" font-size="15" fill="#f1f5f9" font-weight="700" text-anchor="start" >RAM</text>
+<rect x="117" y="735" width="526" height="52" rx="8" fill="#0b1220" stroke="#475569" stroke-width="1.5"/>
+<rect x="121" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="133.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >9</text>
+<rect x="147.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="159.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >10</text>
+<rect x="173.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="185.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >11</text>
+<rect x="199.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="211.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >12</text>
+<rect x="225.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="237.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >13</text>
+<rect x="251.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="263.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >14</text>
+<rect x="277.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="289.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >23</text>
+<rect x="303.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="315.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >24</text>
+<rect x="329.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="341.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >25</text>
+<rect x="355.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="367.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >26</text>
+<rect x="381.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="393.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >27</text>
+<rect x="407.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="419.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >28</text>
+<rect x="433.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="445.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >29</text>
+<rect x="459.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="471.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >30</text>
+<rect x="485.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="497.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >31</text>
+<rect x="511.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="523.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >32</text>
+<rect x="537.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="549.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >33</text>
+<rect x="563.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="575.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >34</text>
+<rect x="589.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="601.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >35</text>
+<rect x="615.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="627.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >36</text>
+<text x="750" y="766.0" font-size="15" fill="#f1f5f9" font-weight="700" text-anchor="start" >RAM</text>
+<rect x="813" y="735" width="526" height="52" rx="8" fill="#0b1220" stroke="#475569" stroke-width="1.5"/>
+<rect x="817" y="738" width="24.0" height="46" rx="5" fill="#4c3d80" />
+<text x="829.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >9</text>
+<rect x="843.0" y="738" width="24.0" height="46" rx="5" fill="#4c3d80" />
+<text x="855.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >10</text>
+<rect x="869.0" y="738" width="24.0" height="46" rx="5" fill="#4c3d80" />
+<text x="881.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >11</text>
+<rect x="895.0" y="738" width="24.0" height="46" rx="5" fill="#4c3d80" />
+<text x="907.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >12</text>
+<rect x="921.0" y="738" width="24.0" height="46" rx="5" fill="#4c3d80" />
+<text x="933.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >13</text>
+<rect x="947.0" y="738" width="24.0" height="46" rx="5" fill="#4c3d80" />
+<text x="959.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >14</text>
+<rect x="973.0" y="738" width="24.0" height="46" rx="5" fill="#4c3d80" />
+<text x="985.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >23</text>
+<rect x="999.0" y="738" width="24.0" height="46" rx="5" fill="#4c3d80" />
+<text x="1011.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >24</text>
+<rect x="1025.0" y="738" width="24.0" height="46" rx="5" fill="#4c3d80" />
+<text x="1037.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >25</text>
+<rect x="1051.0" y="738" width="24.0" height="46" rx="5" fill="#4c3d80" />
+<text x="1063.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >26</text>
+<rect x="1077.0" y="738" width="24.0" height="46" rx="5" fill="#4c3d80" />
+<text x="1089.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >27</text>
+<rect x="1103.0" y="738" width="24.0" height="46" rx="5" fill="#4c3d80" />
+<text x="1115.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >28</text>
+<rect x="1129.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1141.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >29</text>
+<rect x="1155.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1167.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >30</text>
+<rect x="1181.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1193.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >31</text>
+<rect x="1207.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1219.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >32</text>
+<rect x="1233.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1245.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >33</text>
+<rect x="1259.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1271.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >34</text>
+<rect x="1285.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1297.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >35</text>
+<rect x="1311.0" y="738" width="24.0" height="46" rx="5" fill="#a78bfa" />
+<text x="1323.0" y="766.0" font-size="12.5" fill="#ffffff" font-weight="600" text-anchor="middle" >36</text>
+<text x="938.2" y="609" font-size="12" fill="#93c5fd" font-weight="600" text-anchor="middle" >KV grows with every token</text>
+<line x1="674" y1="660" x2="726" y2="660" stroke="#fbbf24" stroke-width="6" marker-end="url(#y)"/>
+<text x="36" y="844" font-size="21" fill="#fbbf24" font-weight="700" text-anchor="start" >3</text>
+<text x="59.6" y="844" font-size="21" fill="#f8fafc" font-weight="700" text-anchor="start" >Two GPUs compute halves of the same matrix</text>
+<text x="36" y="866" font-size="14" fill="#94a3b8" font-weight="400" text-anchor="start" >Each card holds one half and computes it while the other card computes the other half.</text>
+<rect x="36" y="882" width="868" height="270" rx="12" fill="#1e293b" />
+<text x="146.0" y="928" font-size="14" fill="#e2e8f0" font-weight="600" text-anchor="middle" >one weight matrix</text>
+<rect x="66" y="944" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="86" y="944" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="106" y="944" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="126" y="944" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="146" y="944" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="166" y="944" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="186" y="944" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="206" y="944" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="66" y="964" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="86" y="964" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="106" y="964" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="126" y="964" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="146" y="964" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="166" y="964" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="186" y="964" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="206" y="964" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="66" y="984" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="86" y="984" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="106" y="984" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="126" y="984" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="146" y="984" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="166" y="984" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="186" y="984" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="206" y="984" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="66" y="1004" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="86" y="1004" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="106" y="1004" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="126" y="1004" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="146" y="1004" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="166" y="1004" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="186" y="1004" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="206" y="1004" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="66" y="1024" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="86" y="1024" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="106" y="1024" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="126" y="1024" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="146" y="1024" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="166" y="1024" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="186" y="1024" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="206" y="1024" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="66" y="1044" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="86" y="1044" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="106" y="1044" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="126" y="1044" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="146" y="1044" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="166" y="1044" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="186" y="1044" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="206" y="1044" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="66" y="1064" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="86" y="1064" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="106" y="1064" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="126" y="1064" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="146" y="1064" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="166" y="1064" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="186" y="1064" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="206" y="1064" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="66" y="1084" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="86" y="1084" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="106" y="1084" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="126" y="1084" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="146" y="1084" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="166" y="1084" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="186" y="1084" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="206" y="1084" width="18" height="18" rx="3" fill="#38bdf8" />
+<line x1="58" y1="1023" x2="232" y2="1023" stroke="#f8fafc" stroke-width="2" stroke-dasharray="6 4"/>
+<rect x="316" y="906" width="330" height="100" rx="10" fill="#0b1220" stroke="#f472b6" stroke-width="2"/>
+<text x="330" y="930" font-size="15" fill="#f8fafc" font-weight="700" text-anchor="start" >GPU 1</text>
+<text x="330" y="952" font-size="13" fill="#cbd5e1" font-weight="400" text-anchor="start" >upper half</text>
+<text x="330" y="970" font-size="13" fill="#86efac" font-weight="600" text-anchor="start" >computes now</text>
+<rect x="466" y="917" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="486" y="917" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="506" y="917" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="526" y="917" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="546" y="917" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="566" y="917" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="586" y="917" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="606" y="917" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="466" y="937" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="486" y="937" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="506" y="937" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="526" y="937" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="546" y="937" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="566" y="937" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="586" y="937" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="606" y="937" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="466" y="957" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="486" y="957" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="506" y="957" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="526" y="957" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="546" y="957" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="566" y="957" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="586" y="957" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="606" y="957" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="466" y="977" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="486" y="977" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="506" y="977" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="526" y="977" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="546" y="977" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="566" y="977" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="586" y="977" width="18" height="18" rx="3" fill="#f472b6" />
+<rect x="606" y="977" width="18" height="18" rx="3" fill="#f472b6" />
+<line x1="238" y1="984" x2="308" y2="956" stroke="#f8fafc" stroke-width="3" marker-end="url(#w)"/>
+<line x1="654" y1="956" x2="706" y2="990" stroke="#f8fafc" stroke-width="3" marker-end="url(#w)"/>
+<rect x="316" y="1024" width="330" height="100" rx="10" fill="#0b1220" stroke="#38bdf8" stroke-width="2"/>
+<text x="330" y="1048" font-size="15" fill="#f8fafc" font-weight="700" text-anchor="start" >GPU 2</text>
+<text x="330" y="1070" font-size="13" fill="#cbd5e1" font-weight="400" text-anchor="start" >lower half</text>
+<text x="330" y="1088" font-size="13" fill="#86efac" font-weight="600" text-anchor="start" >computes now</text>
+<rect x="466" y="1035" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="486" y="1035" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="506" y="1035" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="526" y="1035" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="546" y="1035" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="566" y="1035" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="586" y="1035" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="606" y="1035" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="466" y="1055" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="486" y="1055" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="506" y="1055" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="526" y="1055" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="546" y="1055" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="566" y="1055" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="586" y="1055" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="606" y="1055" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="466" y="1075" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="486" y="1075" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="506" y="1075" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="526" y="1075" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="546" y="1075" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="566" y="1075" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="586" y="1075" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="606" y="1075" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="466" y="1095" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="486" y="1095" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="506" y="1095" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="526" y="1095" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="546" y="1095" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="566" y="1095" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="586" y="1095" width="18" height="18" rx="3" fill="#38bdf8" />
+<rect x="606" y="1095" width="18" height="18" rx="3" fill="#38bdf8" />
+<line x1="238" y1="1064" x2="308" y2="1074" stroke="#f8fafc" stroke-width="3" marker-end="url(#w)"/>
+<line x1="654" y1="1074" x2="706" y2="1038" stroke="#f8fafc" stroke-width="3" marker-end="url(#w)"/>
+<rect x="718" y="944" width="44" height="18" rx="3" fill="#f472b6" />
+<rect x="718" y="964" width="44" height="18" rx="3" fill="#f472b6" />
+<rect x="718" y="984" width="44" height="18" rx="3" fill="#f472b6" />
+<rect x="718" y="1004" width="44" height="18" rx="3" fill="#f472b6" />
+<rect x="718" y="1024" width="44" height="18" rx="3" fill="#38bdf8" />
+<rect x="718" y="1044" width="44" height="18" rx="3" fill="#38bdf8" />
+<rect x="718" y="1064" width="44" height="18" rx="3" fill="#38bdf8" />
+<rect x="718" y="1084" width="44" height="18" rx="3" fill="#38bdf8" />
+<text x="740" y="928" font-size="14" fill="#e2e8f0" font-weight="600" text-anchor="middle" >one result</text>
+<text x="782" y="994" font-size="38" fill="#fbbf24" font-weight="800" text-anchor="start" >2x</text>
+<text x="782" y="1014" font-size="13" fill="#e2e8f0" font-weight="600" text-anchor="start" >the VRAM</text>
+<text x="782" y="1062" font-size="30" fill="#fbbf24" font-weight="800" text-anchor="start" >1.87x</text>
+<text x="782" y="1082" font-size="13" fill="#e2e8f0" font-weight="600" text-anchor="start" >the speed *</text>
+<text x="36" y="1176" font-size="12.5" fill="#94a3b8" font-weight="400" text-anchor="start" >* Measured on a clip request of Wan 2.2 14B, two RTX 3090 against one. The rest is copying between the cards.</text>
+<g transform="translate(930 838)"><ellipse cx="300" cy="306" rx="150" ry="13" fill="#020617" opacity=".55"/>
+<g stroke="#1f2937" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round">
+<path d="M396 262c34-6 52-30 44-62c-3-11-15-8-15 2c1 20-12 32-36 34z" fill="#fdfaf3"/>
+<path d="M262 168c-22 40-30 92-24 134h134c34 0 42-30 30-60c-12-32-36-60-62-78z" fill="#fdfaf3"/>
+<path d="M352 178c30 18 48 44 52 72c-22 4-46-6-56-28c-6-14-4-32 4-44z" fill="#b9753a"/>
+<path d="M330 302c-6-34 14-56 40-54c26 2 38 28 30 54z" fill="#fdfaf3"/><path d="M322 303c0-13 12-17 26-17h42c14 0 20 17 6 17z" fill="#fdfaf3"/>
+<path d="M250 236c-4 24-4 46-2 66M284 240c0 24 0 44 2 62" fill="none"/><path d="M234 303c0-12 10-16 22-16s22 4 22 16zM276 303c0-12 10-16 22-16s22 4 22 16z" fill="#fdfaf3"/>
+<path d="M226 72c22-30 88-34 114 0c18 24 18 66-4 88c-18 18-74 22-98 6c-26-18-32-66-12-94z" fill="#fdfaf3"/>
+<path d="M288 50c26 0 48 12 58 34c8 20 6 44-4 60c-22 0-42-16-48-40c-4-18-6-36-6-54z" fill="#b9753a"/>
+<path d="M232 66c-14-22-38-26-52-12c-10 12-4 40 10 56c12-4 32-20 42-44z" fill="#b9753a"/><path d="M330 62c12-22 38-28 54-14c12 12 6 42-8 60c-16-4-38-20-46-46z" fill="#8f5526"/>
+<path d="M190 128c4-18 28-28 52-24c26 4 40 20 36 40c-4 18-30 28-54 24c-22-4-38-20-34-40z" fill="#fdfaf3"/></g>
+<ellipse cx="236" cy="92" rx="9.5" ry="11.5" fill="#111827"/><circle cx="233" cy="88" r="3.4" fill="#fff"/><ellipse cx="300" cy="96" rx="10" ry="12" fill="#111827"/><circle cx="297" cy="92" r="3.6" fill="#fff"/>
+<path d="M222 74q10-8 22-3M292 76q12-7 24 2" fill="none" stroke="#1f2937" stroke-width="3.5" stroke-linecap="round"/>
+<path d="M196 116c2-11 28-13 31-1c1 10-9 16-16 16s-15-6-15-15z" fill="#111827"/><ellipse cx="205" cy="113" rx="5" ry="2.6" fill="#94a3b8"/>
+<path d="M240 172c14 10 62 10 86-6l5 13c-26 17-76 18-94 7z" fill="#dc2626" stroke="#1f2937" stroke-width="3"/><circle cx="280" cy="193" r="12" fill="#fbbf24" stroke="#1f2937" stroke-width="3"/><path d="M283 185l-7 9h5l-3 8l8-10h-5z" fill="#7c2d12"/>
+<g transform="rotate(-7 120 210)"><path d="M18 146l196-4l4 150l-22 14l-180-4z" fill="#fffdf5" stroke="#1f2937" stroke-width="3" stroke-linejoin="round"/><path d="M218 292l-22 14l2-17z" fill="#e7e0cc" stroke="#1f2937" stroke-width="2"/>
+<g fill="none" stroke="#4b5563" stroke-width="1.8" stroke-linecap="round"><path d="M34 178q80-3 158-1M35 179q-1 14 0 27M34 206q82 2 159-1M192 176q2 14 1 30M36 176l156 3"/><path d="M34 220q80-2 159 0M35 219q1 13-1 26M33 246q90-2 122 0M193 219l1 14"/><path d="M34 262q48-2 88-1M35 262l1 22"/>
+<path d="M88 178l-1 28M118 177l1 29M80 220l1 26"/><path d="M40 200l14-18M48 204l19-24M58 204l19-24M68 205l16-20M124 203l12-22M134 204l14-24M146 204l14-24M158 204l12-20" stroke="#9ca3af" stroke-width="1.3"/><path d="M96 192h16m-5-5l6 5l-6 5M88 233h22m-5-5l6 5l-6 5"/></g>
+<g font-family="Comic Sans MS,Segoe Print,Chalkboard,cursive" font-size="12" fill="#4b5563"><text x="34" y="170">GPU 1</text><text x="96" y="170">KV</text><text x="140" y="170">experts</text><text x="42" y="238">GPU 2</text><text x="42" y="279">RAM ?</text></g></g>
+<path d="M200 148c-8 6-10 16-4 22c14 6 40 4 52-4c4-8 0-14-6-18z" fill="#fdfaf3" stroke="#1f2937" stroke-width="3.5" stroke-linejoin="round"/><path d="M211 131q-1 12-10 17M211 131q8 16 32 12" fill="none" stroke="#1f2937" stroke-width="3.5" stroke-linecap="round"/>
+<g transform="translate(84 292) rotate(14)"><path d="M0 0h66v11h-66z" fill="#fbbf24" stroke="#1f2937" stroke-width="2.5"/><path d="M66 0l17 5.500l-17 5.500z" fill="#f5deb3" stroke="#1f2937" stroke-width="2.5" stroke-linejoin="round"/><path d="M-9 0h9v11h-9z" fill="#f472b6" stroke="#1f2937" stroke-width="2.5"/></g></g>
+</svg>

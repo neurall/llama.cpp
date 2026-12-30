@@ -1,0 +1,79 @@
+run 59183 | hy41_matrix_split_and_dense_sent_ahead | tetrisc | GLM-5.4-GSQ-RCO-IQ2_XXS-00001-of-00006.gguf | decode 13.63 o/s | prompt 13.3 i/s | 939 tokens | args: -np 1 -md /m/drafters/glm54/GLM-5.4-DFlash2-Q4_K_M.gguf --spec-type draft-dflash2 | power 280+280 W | 2026-12-29 18:31:58
+
+
+---
+# Smallest HTML Tetris
+
+Here's a compact but fully functional Tetris game in a single HTML file:
+
+```html
+<!DOCTYPE html>
+<html>
+<head><title>Tetris</title></head>
+<body style="margin:0;background:#111;display:flex;justify-content:center;align-items:center;height:100vh">
+<canvas id="c" width="240" height="400" style="border:2px solid #555"></canvas>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const W=12,H=20,S=20,board=Array(H).fill().map(()=>Array(W).fill(0));
+const shapes=[[[1,1,1,1]],[[1,1],[1,1]],[[0,1,0],[1,1,1]],[[1,0,0],[1,1,1]],[[0,0,1],[1,1,1]],[[1,1,0],[0,1,1]],[[0,1,1],[1,1,0]]];
+const colors=['#000','#4af','#af4','#fa4','#f44','#4f4','#f4f','#ff4'];
+let cur=null,score=0,over=false;
+function newPiece(){
+  const id=Math.floor(Math.random()*7)+1;
+  cur={s:shapes[id-1],x:Math.floor(W/2)-1,y:0,id};
+  if(collide(cur.s,cur.x,cur.y)){over=true;}
+}
+function collide(s,x,y){
+  for(let r=0;r<s.length;r++)for(let c=0;c<s[r].length;c++)
+    if(s[r][c]&&(x+c<0||x+c>=W||y+r>=H||(y+r>=0&&board[y+r][x+c])))return true;
+  return false;
+}
+function lock(){
+  cur.s.forEach((row,r)=>row.forEach((v,c)=>{if(v)board[cur.y+r][cur.x+c]=cur.id;}));
+  for(let r=H-1;r>=0;r--)if(board[r].every(v=>v)){
+    board.splice(r,1);board.unshift(Array(W).fill(0));score+=100;r++;
+  }
+  newPiece();
+}
+function draw(){
+  ctx.fillStyle='#111';ctx.fillRect(0,0,cv.width,cv.height);
+  board.forEach((row,r)=>row.forEach((v,c)=>{if(v){ctx.fillStyle=colors[v];ctx.fillRect(c*S,r*S,S-1,S-1);}}));
+  if(cur)cur.s.forEach((row,r)=>row.forEach((v,c)=>{if(v){ctx.fillStyle=colors[cur.id];ctx.fillRect((cur.x+c)*S,(cur.y+r)*S,S-1,S-1);}}));
+  ctx.fillStyle='#fff';ctx.font='14px monospace';ctx.fillText('Score:'+score,10,15);
+  if(over){ctx.fillText('Game Over!',80,200);}
+}
+function tick(){
+  if(over)return;
+  if(!cur)newPiece();
+  if(!collide(cur.s,cur.x,cur.y+1))cur.y++;else lock();
+  draw();
+}
+document.addEventListener('keydown',e=>{
+  if(over||!cur)return;
+  const k=e.key;
+  if(k=='ArrowLeft'&&!collide(cur.s,cur.x-1,cur.y))cur.x--;
+  if(k=='ArrowRight'&&!collide(cur.s,cur.x+1,cur.y))cur.x++;
+  if(k=='ArrowDown'&&!collide(cur.s,cur.x,cur.y+1))cur.y++;
+  if(k=='ArrowUp'){
+    const s=cur.s[0].map((_,i)=>cur.s.map(r=>r[i]).reverse());
+    if(!collide(s,cur.x,cur.y))cur.s=s;
+  }
+  draw();
+});
+setInterval(tick,500);draw();
+</script>
+</body>
+</html>
+```
+
+**Features:**
+- ✅ All 7 tetromino shapes with colors
+- ✅ Move left/right/down (arrow keys)
+- ✅ Rotate (up arrow)
+- ✅ Line clearing + scoring
+- ✅ Game over detection
+- ✅ ~1.5KB of code in a single file
+
+**Controls:** ← → move, ↑ rotate, ↓ soft drop
+
+Save it as `tetris.html` and open in any browser!

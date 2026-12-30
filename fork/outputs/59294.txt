@@ -1,0 +1,10 @@
+run 59294 | balance_both_ways_after_each_pass | pf12k | MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf | decode 42.17 o/s | prompt 2562.8 i/s | 64 tokens | args: -np 1 -np 1 --moe spec-auto=0,spec-copy=0,pass-stats=1 | power 280+280 W | 2026-12-29 21:48:14
+
+    return params.spec_types.empty();
+}
+
+static bool spec_types_is_default(const common_params & params, const std::string & spec_type) {
+    return params.spec_types.empty() || params.spec_types == spec_type;
+}
+
+static bool spec_types_is_not_default(const common_params & params, const std::string & spec
