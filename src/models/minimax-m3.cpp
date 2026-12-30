@@ -13,6 +13,7 @@ size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r)
 std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_dev_t> & range_devs, const ggml_tensor * cache);   // llama-dsplit-fork.cpp
 ggml_tensor * llama_ds_k_on_card_fork(ggml_context * ctx, ggml_tensor * k, ggml_backend_dev_t dev);   // llama-graph.cpp
 #include <cmath>
+#include <map>
 #include <vector>
 #include <cstdint>
 
@@ -395,7 +396,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
     // hoisted per-graph MSA state (shared by every sparse layer)
     llm_graph_input_msa * msa = nullptr;
     ggml_tensor * msa_kqm = nullptr;
-    ggml_tensor * msa_mf  = nullptr;   // F32 copy of the FA mask for the final mask add
+    std::map<int, ggml_tensor *> msa_mf;   // F32 copy of the FA mask for the final mask add, once for all layers; a token range's card makes its own rows: sent over, they waited for the first card's attention
     int64_t n_kv = 0, n_ps = 0, nblk = 0, ns = 1, n_tps = 0;
     bool msa_decode = false;           // gather (1 token per stream) vs mask
     const int     blk = mm.msa_p.blk;
@@ -433,8 +434,6 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
         } else {
             inp->cell_blk = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, n_kv, ns);
             ggml_set_input(inp->cell_blk);
-
-            msa_mf = ggml_cast(ctx0, msa_kqm, GGML_TYPE_F32);
         }
 
         msa = (llm_graph_input_msa *) res->add_input(std::move(inp));
@@ -595,6 +594,8 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
         } else {
             // batch: per-stream loop
             std::vector<ggml_tensor *> outs(ns);
+            ggml_tensor *& mf = msa_mf[r];
+            if (!mf) { mf = ggml_cast(ctx0, ggml_view_4d(ctx0, msa_kqm, n_kv, n_q, 1, ns, msa_kqm->nb[1], msa_kqm->nb[2], msa_kqm->nb[3], t0*msa_kqm->nb[1]), GGML_TYPE_F32); }
             for (int64_t st = 0; st < ns; ++st) {
                 ggml_tensor * iq_s = ggml_view_3d(ctx0, iq, n_idx_dim, Hd, n_q,
                         iq->nb[1], iq->nb[2], st*n_tps*iq->nb[2]);
@@ -606,8 +607,8 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
                         msa->pos_mask->nb[1], msa->pos_mask->nb[1], (st*n_tps + t0)*msa->pos_mask->nb[1]);
                 ggml_tensor * cb_s = ggml_view_1d(ctx0, msa->cell_blk, n_kv,
                         st*msa->cell_blk->nb[1]);
-                ggml_tensor * mf_s = ggml_view_3d(ctx0, msa_mf, n_kv, n_q, 1,
-                        msa_mf->nb[1], msa_mf->nb[3], st*msa_mf->nb[3] + t0*msa_mf->nb[1]);
+                ggml_tensor * mf_s = ggml_view_3d(ctx0, mf, n_kv, n_q, 1,
+                        mf->nb[1], mf->nb[3], st*mf->nb[3]);
                 ggml_tensor * bias_s = ggml_view_3d(ctx0, msa->bias, nblk, 1, n_q,
                         msa->bias->nb[1], msa->bias->nb[1], (st*n_tps + t0)*msa->bias->nb[1]);
                 ggml_tensor * q_s = ggml_view_3d(ctx0, Qcur, D, n_head, n_q,
