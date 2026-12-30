@@ -963,6 +963,35 @@ static void test_separate_files_flux3(testing & t) {
     std::remove(vae.c_str());
 }
 
+static void test_separate_files_ideogram(testing & t) {
+    const std::string net = "test-mtmd-parts-ideogram.gguf", vae = "test-mtmd-parts-ideogram.safetensors";
+    std::vector<small_tensor> tensors = {
+        { "input_proj.weight", { 128, 512 }, GGML_TYPE_BF16 }, { "input_proj.bias", { 512 }, GGML_TYPE_BF16 }, { "embed_image_indicator.weight", { 512, 2 }, GGML_TYPE_BF16 }, { "llm_cond_proj.weight", { 104, 512 } },
+        { "layers.0.attention.qkv.weight", { 512, 1536 }, GGML_TYPE_Q8_0 }, { "layers.0.attention.norm_q.weight", { 256 } }, { "layers.0.feed_forward.w1.weight", { 512, 96 } },
+        { "ref_latent_proj.weight", { 512, 512 } }, { "reference_latent_indicator.weight", { 512, 2 }, GGML_TYPE_BF16 },
+    };
+    t.assert_true("files written", write_gguf(net, "", tensors, 0.0f) && write_safetensors(vae,
+        R"({"bn.running_mean":{"dtype":"F32","shape":[128],"data_offsets":[0,512]},"bn.running_var":{"dtype":"F32","shape":[128],"data_offsets":[512,1024]}})", std::vector<float>(256, 1.0f)));
+    t.assert_true("its file is a network, not a text model", mtmd_file_kind_of(net) == MTMD_FILE_NETWORK);
+    {
+        const auto parts = mtmd_parts_open(net + "," + vae);
+        auto setting = [&](const char * key) { return gguf_get_val_u32(parts.gguf.get(), gguf_find_key(parts.gguf.get(), key)); };
+        t.assert_equal("kind", std::string("ideogram4"), std::string(gguf_get_val_str(parts.gguf.get(), gguf_find_key(parts.gguf.get(), "clip.gen.image.projector_type"))));
+        t.assert_equal("heads", 2u, setting("clip.gen.image.attention.head_count"));
+        t.assert_equal("steps", 12u, setting("clip.gen.image.sampling.steps"));
+        t.assert_equal("width of the text", 104u, setting("clip.gen.image.projection_dim"));
+        const ggml_tensor * of_kind = ggml_get_tensor(parts.meta.get(), "v.gen.dit.embed_image_indicator.weight");
+        t.assert_true("what is added to the rows is exact", of_kind && of_kind->type == GGML_TYPE_F32);
+        t.assert_true("what only edits pictures is left out", !ggml_get_tensor(parts.meta.get(), "v.gen.dit.ref_latent_proj.weight"));
+        const auto & mean = parts.converted.at(parts.offsets.at("v.gen.vae.latent_mean")).values, & width = parts.converted.at(parts.offsets.at("v.gen.vae.latent_std")).values;
+        t.assert_true("its own statistics of the latent, not those of the file", mean.size() == 128 && mean[0] == 0.01984364f && width.size() == 128 && width[127] == 1.68533454f);
+    }
+    tensors.pop_back();
+    t.assert_true("Ideogram 4 is refused", write_gguf(net, "", tensors, 0.0f) && parts_refused(net + "," + vae));
+    std::remove(net.c_str());
+    std::remove(vae.c_str());
+}
+
 // the files of a model as they are published: names of the two networks, and a small Wan model written here
 // LoRAs of rank 2 for the matrices of outs x ins values: file, names with a trailing dot, sizes, alpha (0: none), up and down all of one value each
 struct small_lora { std::string name; int64_t n_in, n_out; float down, up, alpha; const char * end_down, * end_up; };
@@ -2564,6 +2593,7 @@ int main(int argc, char ** argv) {
     }
     t.test("a video network in pieces", test_video_network_in_pieces);
     t.test("the FLUX.2 network in pieces", test_flux_network_in_pieces);
+    t.test("separate files of Ideogram", test_separate_files_ideogram);
     t.test("the Ideogram network in pieces", test_ideogram_network_in_pieces);
     t.test("the noise levels of Ideogram", test_ideogram_schedule);
     t.test("the FLUX.3 network in pieces", test_flux3_network_in_pieces);

@@ -426,7 +426,7 @@ static part_kind kind_of(const std::string & entry) {
         if (split_lora(name, base, what) && what != "alpha") {
             return PART_LORA;
         }
-        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "emb_in.image.weight" || name == "txtfusion.projector.weight" || name == "patchify_proj.weight" || name == "video_patch_proj.weight" || name == SD_FIRST) {
+        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "emb_in.image.weight" || name == "txtfusion.projector.weight" || name == "embed_image_indicator.weight" || name == "patchify_proj.weight" || name == "video_patch_proj.weight" || name == SD_FIRST) {
             return PART_NETWORK;
         }
     }
