@@ -1,3 +1,5 @@
+<p align="center"><img src="fork/docs/img/sparky.png" alt="Sparky: a dog with a paintbrush in its mouth" width="420"></p>
+
 # Sparky
 
 **Run large AI models on the hardware you already have.** Sparky keeps the busy parts of a model on your graphics cards, computes the rest on the processor at the same time, and decides by itself what goes where. Text, pictures, video clips and speech, in one program.
