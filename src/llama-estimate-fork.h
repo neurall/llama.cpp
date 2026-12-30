@@ -1102,8 +1102,10 @@ static inline int pp_lm_rot_option(int & call) { static const int opts[] = { -2,
 // A path's time has a floor its own calculation gives: what it uploads or reads (phi[3], U) at the smallest ratio of measured time to that
 // calculation this path has shown so far (r, 0 = no sample yet: no floor). The learned fit over (1, n, n x cells, U) went far below it with
 // few samples: OLMoE 176 tokens, the stream 178 ms predicted, 1854 calculated, 1843 taken, so it beat k x1 (1161 taken) on every call.
-static inline void pp_lo_ratio_add(double & r, double took_us, double U_us) {
-    if (took_us <= 0.0 || U_us <= 0.0) { return; }
+// Only a pass that waited for its uploads says something about them: comp_us, its compute as known so far (0: not known, no sample). GLM 5.4: three passes of 4096
+// tokens, 44.9 s of compute beside 7.1 s of uploads, lifted a 2048-token stream from 26.1 to 44.5 s, so it was struck out and the chain took 32.3 (512 tokens: 18.6 for 12.9)
+static inline void pp_lo_ratio_add(double & r, double took_us, double U_us, double comp_us) {
+    if (took_us <= 0.0 || U_us <= 0.0 || comp_us <= 0.0 || comp_us > U_us) { return; }
     const double q = took_us / U_us;
     r = r > 0.0 ? std::min(r, q) : q;
 }

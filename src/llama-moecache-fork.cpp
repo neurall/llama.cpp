@@ -25788,7 +25788,7 @@ void llama_moe_cache_pp_pass_learn_fork(uint32_t n, double us) {
     dsf_rls & rp = pp_rls(path);
     if ((double) n >= PP_MIN_BATCH) { pp_learn_ssd_rate(path, 1.0, us, true); }
     const double nis = rls_update(rp, g_pp_phi[path], us);
-    pp_lo_ratio_add(g_pp_lo_r[path], us, g_pp_phi[path][3]);
+    pp_lo_ratio_add(g_pp_lo_r[path], us, g_pp_phi[path][3], g_pp_c_us > 0.0 ? g_pp_c_us * planned + g_pp_phi[path][2] : 0.0);
     if (nis > 1.0) { g_pp_redraw = true; }
     if (rp.storable()) { llama_dsplit_state_set_fork(("pp.rls." + std::to_string(path)).c_str(), rls_str(rp)); }
     g_pp_pass_learned++;
@@ -25939,7 +25939,7 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
                 // nor does an average that a short last pass moved off the size of the features
                 const bool teaches = learned == 0 && streamed && !lm_call && std::fabs(g_pp_phi[path][1] - n1) <= 32.0;
                 const double nis = teaches ? rls_update(rp, g_pp_phi[path], took) : rp.nis;   // learned > 0: the passes taught the arm already (llama_moe_cache_pp_pass_learn_fork)
-                if (teaches) { pp_lo_ratio_add(g_pp_lo_r[path], took, g_pp_phi[path][3]); }
+                if (teaches) { pp_lo_ratio_add(g_pp_lo_r[path], took, g_pp_phi[path][3], g_pp_c_us > 0.0 ? g_pp_c_us * g_pp_phi[path][1] + g_pp_phi[path][2] : 0.0); }
                 if (nis > 1.0) { g_pp_redraw = true; }   // the posterior moved more than it expected: the next call draws again
                 // stored only when determined and quiet (feedback_stored_values_policy): a next start begins from it as its prior
                 if (!lm_call && rp.storable()) { llama_dsplit_state_set_fork(("pp.rls." + std::to_string(path)).c_str(), rls_str(rp)); }

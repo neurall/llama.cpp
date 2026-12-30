@@ -334,11 +334,21 @@ int main() {
     {   // a path's estimate never goes below its calculated upload x its smallest measured ratio (OLMoE 176 tokens: stream fit 178 ms, U 1854 ms, took/U >= 1.27)
         double r = 0.0;
         check("floor: no sample, no floor", pp_floor_time(178e3, r, 1854e3) == 178e3);
-        pp_lo_ratio_add(r, 2354e3, 1854e3); pp_lo_ratio_add(r, 3000e3, 1500e3); pp_lo_ratio_add(r, 0.0, 1000e3);
+        pp_lo_ratio_add(r, 2354e3, 1854e3, 400e3); pp_lo_ratio_add(r, 3000e3, 1500e3, 400e3); pp_lo_ratio_add(r, 0.0, 1000e3, 400e3);
         check("floor: the smallest ratio is kept", std::fabs(r - 2354.0 / 1854.0) < 1e-9);
         check("floor: the stream's 178 ms fit is lifted to its measured bound", pp_floor_time(178e3, r, 1854e3) > 2300e3);
         check("floor: a mean above the floor stays", pp_floor_time(5000e3, r, 1854e3) == 5000e3);
         check("floor: a path with no upload has no floor", pp_floor_time(178e3, r, 0.0) == 178e3);
+        {   // GLM 5.4 on one card after three passes of 4096 tokens: the stream must stay for 2048 and 512 tokens (it was struck out: 32.3 s for 23.1, 18.6 for 12.9)
+            double q = 0.0;
+            for (double t : { 46524e3, 44920e3, 44907e3 }) { pp_lo_ratio_add(q, t, 7126e3, 10803.3 * 4096); }
+            struct { double n, raw, router; } c[2] = { { 2048, 26139e3, 29503e3 }, { 512, 11629e3, 12576e3 } };
+            for (const auto & x : c) {
+                pp_metrics m; m.n = x.n; m.comp_us_tok = 10803.3; m.U = 7126e3; m.up = 7377e3;
+                const double ran_s = pp_floor_time(x.raw, q, m.U);
+                check("floor: passes that computed all the time leave the stream in for a shorter one", ran_s < x.router && pp_switch_pick(m, 0.0, ran_s, true) == PP_SWITCH_ROUTER_OUT);
+            }
+        }
     }
     {   // the dense split takes a call only when its path is the planner's own (GLM 3.0bit, 140 tokens: the rotation's "k1" ran dense, k never measured)
         check("split may take: the planner's own path", pp_split_may_take(false, false, false, 0.0));
