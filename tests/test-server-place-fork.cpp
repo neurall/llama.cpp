@@ -56,5 +56,14 @@ int main() {
     x.share = { 11, 11 };
     q = place_for(two, { g, x }, { 4.3, 4.3, 0 }, 220);
     assert(q.unload.size() == 2 && sum(q.share) >= 4.3);
+    // measured: beside Gemma a clip model found 1.7 and 1.5 GiB, enough only when added up, and failed: Gemma goes
+    g.need = g.share = { 21.9, 22.1 };
+    q = place_for(two, { g }, { PLACE_STREAMED, 25.6, 25.6, PLACE_STREAMED }, 210);
+    assert(q.unload == std::vector<std::string> { "gemma" } && q.share.empty());
+    // with room on one card it stays, and the share of that card is large enough
+    g.need = { 23, 20 };
+    g.share = {};
+    q = place_for(two, { g }, { PLACE_STREAMED, 4, 4, PLACE_STREAMED }, 210);
+    assert(q.unload == std::vector<std::string> { "gemma" } && q.share.size() == 2 && q.share[1] >= PLACE_STREAMED);
     printf("ok\n");
 }

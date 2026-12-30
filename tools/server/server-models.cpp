@@ -1432,6 +1432,7 @@ void server_models::place_fork(const std::string & name) {
     if (mtmd_models_make(files) == MTMD_MAKES_PICTURES) {
         need.vram = std::min(size, PLACE_STREAMED);
         need.ram  = size;
+        need.card = need.vram;
     } else if (const auto it = place_took.find(name); it != place_took.end() && it->second.first > 0) {
         need = { it->second.first, it->second.first, it->second.second };
     } else {
