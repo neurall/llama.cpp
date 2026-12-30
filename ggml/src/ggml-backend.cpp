@@ -644,6 +644,12 @@ GGML_FORK_API ggml_backend_buffer_t ggml_backend_buffer_part_fork(ggml_backend_b
     return p;
 }
 
+// the part is `size` bytes long from now on, its start stays: its owner has the blocks behind it
+GGML_FORK_API void ggml_backend_buffer_part_size_fork(ggml_backend_buffer_t part, size_t size) {
+    GGML_ASSERT(part && part->iface.get_base == part_get_base);
+    part->size = size;
+}
+
 // copies the object `src` to `dst`, which has room for a pointer behind it (ggml-alloc.c, struct ext_twin): a part keeps its address there
 static_assert(sizeof(ggml_backend_buffer_part) <= sizeof(ggml_backend_buffer) + sizeof(void *), "struct ext_twin holds a part");
 extern "C" void ggml_backend_buffer_twin_fork(ggml_backend_buffer * dst, const ggml_backend_buffer * src);

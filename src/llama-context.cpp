@@ -2556,6 +2556,7 @@ size_t llama_moe_cache_media_area_fork(ggml_backend_dev_t dev, size_t need, ggml
 size_t llama_moe_cache_draft_scratch_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t f, size_t area, bool lend);
 void   llama_moe_cache_draft_scratch_done_fork(ggml_backend_dev_t dev);
 size_t llama_moe_cache_ring_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t at, size_t cap, bool say);
+LLAMA_API size_t llama_layer_pool_front_fork(ggml_backend_dev_t dev);
 LLAMA_API bool llama_media_pool_fork(ggml_backend_dev_t dev) { return dev && llama_moe_cache_draft_span_fork(dev) > 0; }
 // the same before the pool is laid out: the vision or sound file loads after the target's context and before its first pass, which starts the pool. Asked for the
 // pool alone, it always got "none": its weights and its worst-case graph went to the card beside the pool
@@ -2578,7 +2579,7 @@ LLAMA_API bool llama_media_lend_fork(ggml_backend_sched_t sched, ggml_backend_t 
     }
     const size_t f    = pool_front_fork(dev);
     const size_t need = f + poolx_draft_need(0, bytes, llama_moe_cache_graph_scratch_fork(sched, dev));
-    const size_t end  = GGML_PAD(need, (size_t) 256), ring = llama_moe_cache_ring_fork(sched, dev, end, llama_moe_cache_draft_span_fork(dev), false);   // weights that wait in RAM go ahead of their matmul
+    const size_t end  = GGML_PAD(need, (size_t) 256), ring = llama_moe_cache_ring_fork(sched, dev, end, std::max(llama_moe_cache_draft_span_fork(dev), llama_layer_pool_front_fork(dev)), false);   // weights that wait in RAM go ahead of their matmul
     ggml_backend_sched_set_prefetch_region_dev(sched, dev, nullptr, 0, 0, true);
     *was = llama_moe_cache_draft_area_fork(dev, 0, nullptr);
     ggml_backend_buffer_t buf = nullptr;

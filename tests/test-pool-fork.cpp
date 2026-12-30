@@ -3143,6 +3143,41 @@ int main(int argc, char ** argv) {
         };
         apply(3, true); apply(1, false); apply(3, true); apply(0, false);
     }
+    {   // no free run is long enough: which neighbouring blocks go (poolx_cheapest_window)
+        const std::vector<int32_t> who = { 0, 0, 0, -1, -1, 1, 1, -2, -1, 2, 2, 2, -1 };
+        GGML_ASSERT(poolx_cheapest_window(who, { 9, 1, 5 }, 2, false) == 3);    // a free run costs nothing
+        GGML_ASSERT(poolx_cheapest_window(who, { 9, 1, 5 }, 4, false) == 3);    // the cheap set beside the free blocks
+        GGML_ASSERT(poolx_cheapest_window(who, { 1, 9, 5 }, 4, false) == 0);    // the same blocks, another price: a set counts once, not by its blocks
+        GGML_ASSERT(poolx_cheapest_window(who, { 9, 9, 5 }, 5, true) == 8);
+        GGML_ASSERT(poolx_cheapest_window(who, { 9, 9, 5 }, 8, false) == -1);   // a block that stays is in every window
+        GGML_ASSERT(poolx_cheapest_window(std::vector<int32_t>(6, -1), {}, 2, true) == 4 && poolx_cheapest_window({}, {}, 1, false) == -1);
+        uint32_t x = 20261230;
+        const auto rnd = [&](uint32_t n) { x = x * 1664525u + 1013904223u; return (int32_t) ((x >> 8) % n); };
+        for (int i = 0; i < 3000; ++i) {   // against every window counted by hand
+            std::vector<int32_t> w;
+            std::vector<double> cost;
+            while (w.size() < 40) {
+                const int kind = rnd(4), len = 1 + rnd(7);
+                if (kind == 0) { cost.push_back(1 + rnd(20)); }
+                w.insert(w.end(), (size_t) len, kind == 0 ? (int32_t) cost.size() - 1 : kind == 1 && rnd(3) == 0 ? -2 : -1);
+            }
+            const int32_t n = 1 + rnd(20), N = (int32_t) w.size();
+            const auto price = [&](int32_t at) {
+                std::set<int32_t> in(w.begin() + at, w.begin() + at + n);
+                double sum = 0;
+                for (int32_t k : in) { sum += k == -2 ? INFINITY : k >= 0 ? cost[(size_t) k] : 0; }
+                return sum;
+            };
+            double least = INFINITY;
+            for (int32_t at = 0; at + n <= N; ++at) { least = std::min(least, price(at)); }
+            for (const bool stays : { false, true }) {
+                const int32_t at = poolx_cheapest_window(w, cost, n, stays);
+                GGML_ASSERT(std::isinf(least) ? at == -1 : at >= 0 && price(at) == least);
+            }
+        }
+        const std::vector<int32_t> owner = { -1, -4, -4, -1, -2, -1 };
+        GGML_ASSERT(poolx_run_longest_if(owner, [](size_t) { return false; }) == 1 && poolx_run_longest_if(owner, [](size_t b) { return b < 4; }) == 4);
+    }
     {   // the pool made before the load: where a request's run of blocks lies (poolx_run_at), marked and given back with the pool's own calls
         struct { std::vector<int32_t> owner = std::vector<int32_t>(100, -1), free; int32_t home_lo = 0, home_hi = 100; } ps;
         for (int32_t b = 99; b >= 0; --b) { ps.free.push_back(b); }

@@ -159,6 +159,34 @@ static inline int32_t poolx_run_longest(const std::vector<int32_t> & owner) {
     for (const int32_t o : owner) { run = o == -1 ? run + 1 : 0; best = std::max(best, run); }
     return best;
 }
+// Room for a request of n blocks when no free run is that long: the window of neighbouring blocks that costs least to bring back later. who[b]: -1 free, -2 stays
+// (in use, or not ours to move), else the set of blocks b belongs to; a set leaves whole, cost[set] is counted once however much of it the window covers. Equal costs: the
+// window nearest the side it is for, as poolx_run_at. -1: every window holds a block that stays
+static inline int32_t poolx_cheapest_window(const std::vector<int32_t> & who, const std::vector<double> & cost, int32_t n, bool stays) {
+    const int32_t N = (int32_t) who.size();
+    if (n <= 0 || n > N) { return -1; }
+    std::vector<int32_t> in(cost.size(), 0);   // blocks of each set inside the window
+    int32_t fixed = 0, sets = 0, best = -1;
+    double sum = 0.0, least = 0.0;
+    for (int32_t k = 0; k < N; ++k) {   // from the side it is for
+        auto at = [&](int32_t i) { return who[(size_t) (stays ? N - 1 - i : i)]; };
+        const int32_t x = at(k);
+        if (x == -2) { fixed++; } else if (x >= 0 && in[(size_t) x]++ == 0) { sum += cost[(size_t) x]; sets++; }
+        if (k >= n) {
+            const int32_t o = at(k - n);
+            if (o == -2) { fixed--; } else if (o >= 0 && --in[(size_t) o] == 0) { sum -= cost[(size_t) o]; sets--; }
+        }
+        if (sets == 0) { sum = 0.0; }   // no rounding left of the sets that went out
+        if (k >= n - 1 && fixed == 0 && (best < 0 || sum < least)) { best = stays ? N - 1 - k : k - n + 1; least = sum; }
+    }
+    return best;
+}
+// the longest run when the blocks for which `goes` is true were free too
+template <class F> static int32_t poolx_run_longest_if(const std::vector<int32_t> & owner, F goes) {
+    int32_t best = 0, run = 0;
+    for (size_t b = 0; b < owner.size(); ++b) { run = owner[b] == -1 || goes(b) ? run + 1 : 0; best = std::max(best, run); }
+    return best;
+}
 
 // staging=0 ring: where a stream entry's n experts go, given each block's rank (-1 unusable: in flight, pinned, lent; else cs_plan's tier rank, 6 = a layer still to
 // come). The best ranks first (free, empty, own computed, other class), then cached experts already computed, then a layer to come: at a pass's start every block

@@ -8,6 +8,7 @@
 #include "llama-fork.h"
 
 #include "../ggml/src/ggml-matrix-split-fork.h"
+#include "../src/llama-layerlist-fork.h"
 
 #include <cmath>
 #include <cstring>
@@ -19,6 +20,12 @@ extern "C" GGML_API void ggml_backend_sched_reserve_size_placed_fork(ggml_backen
 
 LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev); // src/llama-moecache-fork.cpp
 LLAMA_API void llama_pool_who_fork(int kind, const char * who);
+LLAMA_API bool llama_layer_pool_lay_fork(const llama_layer_list_fork & ll, size_t front);
+LLAMA_API void llama_layer_pool_lift_fork(void);
+LLAMA_API void llama_layer_pool_close_fork(void);
+GGML_API size_t ggml_backend_pool_left_fork(ggml_backend_dev_t dev);
+LLAMA_API bool llama_media_hold_fork(ggml_backend_dev_t dev, size_t bytes, ggml_backend_buffer_t * buf, size_t * at, size_t was[2]);
+LLAMA_API void llama_media_drop_fork(ggml_backend_dev_t dev, const size_t was[2]);
 
 static constexpr int d_head = 128, n_head = 4, n_embd = d_head * n_head, n_layer = 2, n_ff = 4 * n_embd, n_text_embd = 48, n_values = 16;
 
@@ -779,6 +786,70 @@ int main(int argc, char ** argv) {
             t.assert_true("the model's weights", buf != nullptr);
         }
         t.assert_true("the second card has a pool", llama_layer_pool_room_fork(second) > 0);
+    });
+    t.test("a network's weights and graphs are blocks of the one pool", [&](testing & t) { // needs a real card; the pools are open from the test before
+        if (argc <= 1 || cards.size() < 3) {
+            return;
+        }
+        const size_t M = 1 << 20;
+        ggml_backend_dev_t dev = ggml_backend_get_device(cards[1]);
+        ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 8, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+        ggml_context_ptr ctx(ggml_init(params));
+        llama_layer_list_fork list; // two stages of three weights
+        list.owner     = ctx.get();
+        list.devs      = { dev };
+        list.layer_dev = { dev, dev };
+        list.n_layer   = 2;
+        list.ram_fixed = true;
+        for (int i = 0; i < 6; i++) {
+            ggml_set_name(ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I8, (i + 1) * 9 * M), ("w" + std::to_string(i)).c_str());
+        }
+        ggml_backend_buffer_ptr ram(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), ggml_backend_dev_host_buffer_type(dev)));
+        std::vector<ggml_tensor *> w;
+        std::vector<void *> home;
+        for (ggml_tensor * x = ggml_get_first_tensor(ctx.get()); x; x = ggml_get_next_tensor(ctx.get(), x)) {
+            memset(x->data, 17 + (int) w.size(), ggml_nbytes(x));
+            home.push_back(x->data);
+            list.add(x, w.size() < 3 ? 0 : 1, -1, 0);
+            w.push_back(x);
+        }
+        auto on_card = [&]() {
+            bool ok = true;
+            for (size_t i = 0; i < w.size(); i++) {
+                std::vector<uint8_t> got(ggml_nbytes(w[i]));
+                ggml_backend_tensor_get(w[i], got.data(), 0, got.size());
+                ok = ok && !ggml_backend_buffer_is_host(w[i]->buffer) && std::all_of(got.begin(), got.end(), [&](uint8_t v) { return v == 17 + i; });
+            }
+            return ok;
+        };
+        auto at_home = [&]() {
+            bool ok = true;
+            for (size_t i = 0; i < w.size(); i++) {
+                ok = ok && w[i]->data == home[i] && w[i]->buffer == ram.get();
+            }
+            return ok;
+        };
+        const size_t room = llama_layer_pool_room_fork(dev), free = ggml_backend_pool_left_fork(dev);
+        t.assert_true("it is laid", llama_layer_pool_lay_fork(list, 64 * M) && on_card());
+        const std::vector<void *> places = { w[0]->data, w[5]->data };
+        t.assert_true("what it does not use is free", ggml_backend_pool_left_fork(dev) >= free - (64 + 54 + 135 + 8) * M);
+        t.assert_true("the room counts what it has", llama_layer_pool_room_fork(dev) == room);
+        ggml_backend_buffer_t buf = nullptr;
+        size_t at = 0, was[2] = { 0, 0 };
+        t.assert_true("the run grows for a graph", llama_media_hold_fork(dev, 200 * M, &buf, &at, was) && buf && ggml_backend_buffer_get_size(buf) >= 200 * M && on_card());
+        llama_media_drop_fork(dev, was);
+        llama_layer_pool_lift_fork();
+        t.assert_true("lifted: each weight at its own place, the blocks count as free", at_home() && ggml_backend_pool_left_fork(dev) == free);
+        t.assert_true("laid again: the sets stood there", llama_layer_pool_lay_fork(list, 64 * M) && places == std::vector<void *>({ w[0]->data, w[5]->data }) && on_card());
+        llama_layer_pool_lift_fork();
+        {
+            ggml_backend_buffer_ptr all(ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev), free)); // a text model that needs it all
+            t.assert_true("somebody needs their blocks: they go", all && ggml_backend_pool_left_fork(dev) < free && at_home());
+            t.assert_true("no room for the network then", !llama_layer_pool_lay_fork(list, 64 * M) && at_home());
+        }
+        t.assert_true("and it is laid once more", llama_layer_pool_lay_fork(list, 64 * M) && on_card());
+        llama_layer_pool_close_fork();
+        t.assert_true("closed: all of it is free", at_home() && ggml_backend_pool_left_fork(dev) == free && llama_layer_pool_room_fork(dev) == room);
     });
 
     return t.summary();

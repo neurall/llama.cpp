@@ -10654,7 +10654,10 @@ size_t llama_moe_cache_draft_most_fork(ggml_backend_dev_t dev) {
 static void dense_layers_give(moe_cache * mc, moe_cache::alias_pool & ap, size_t lend);   // below
 static bool g_area_alone = false;   // the area is asked for a picture's or sound's encode, which shares the pool with no graph (poolx_draft_area)
 size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml_backend_buffer_t * buf);
+static bool g_layer_pool = false;   // g_cache keeps the books of the runs of a picture network (llama_layer_pool_lay_fork)
+static bool net_front_grow(ggml_backend_dev_t dev, size_t need);
 size_t llama_moe_cache_media_area_fork(ggml_backend_dev_t dev, size_t need, ggml_backend_buffer_t * buf) {
+    if (g_layer_pool && need > llama_moe_cache_draft_span_fork(dev)) { (void) net_front_grow(dev, need); }
     g_area_alone = true;
     const size_t c = llama_moe_cache_draft_area_fork(dev, need, buf);
     g_area_alone = false;
@@ -15544,6 +15547,7 @@ static thread_local const char * t_pool_who = "a graph";
 LLAMA_API void llama_pool_who_fork(int kind, const char * who);   // declared where it is called, no header edit
 LLAMA_API void llama_pool_who_fork(int kind, const char * who) { t_pool_kind = kind; t_pool_who = who; }
 GGML_FORK_API ggml_backend_buffer_t ggml_backend_buffer_part_fork(ggml_backend_buffer_t parent, size_t off, size_t size);   // ggml-backend.cpp
+GGML_FORK_API void ggml_backend_buffer_part_size_fork(ggml_backend_buffer_t part, size_t size);
 GGML_FORK_API void ggml_backend_pool_calls_fork(ggml_backend_buffer_t (*take)(ggml_backend_buffer_type_t, size_t, ggml_tensor **, int), void (*give)(ggml_backend_buffer_t),
                                                 size_t (*left)(ggml_backend_dev_t));
 typedef void (*open_wait_t)(int device);   // the card has ended all work given to it
@@ -15635,6 +15639,8 @@ static ggml_backend_buffer_t open_weights_take(moe_cache * mc, moe_cache::alias_
     for (int i = 0; i < n_ts; ++i) { if (ts[i]->view_src && !ts[i]->buffer) { GGML_ASSERT(ggml_backend_view_init(ts[i]) == GGML_STATUS_SUCCESS); } }
     return part;
 }
+static bool net_yield(ggml_backend_dev_t dev, size_t bytes, bool stays);   // below: weights of a picture network that no graph reads now make room
+static size_t net_left(ggml_backend_dev_t dev);
 static ggml_backend_buffer_t open_pool_take(ggml_backend_buffer_type_t buft, size_t size, ggml_tensor ** ts, int n_ts) {
     if (ts && t_pool_kind != POOL_WEIGHTS) { return nullptr; }   // a KV's tensors lie in one run: the caller asks for their bytes next
     moe_cache * mc = g_open;
@@ -15647,12 +15653,13 @@ static ggml_backend_buffer_t open_pool_take(ggml_backend_buffer_type_t buft, siz
         for (auto & ap : mc->alias) {
             if (ggml_backend_buffer_get_type(ap.buf) != buft) { continue; }
             dev  = ap.dev;
-            part = ts ? open_weights_take(mc, ap, buft, ts, n_ts, size) : open_run_take(mc, ap, size, t_pool_kind == POOL_RUN ? -2 : -3, t_pool_who);
+            part = ts ? open_weights_take(mc, ap, buft, ts, n_ts, size) : open_run_take(mc, ap, size, t_pool_kind == POOL_RUN ? -2 : t_pool_kind == POOL_WEIGHTS ? -4 : -3, t_pool_who);
             longest = (size_t) poolx_run_longest(mc->pool[(size_t) ap.pcls].owner) * ap.B;
             map = open_pool_map(mc->pool[(size_t) ap.pcls].owner);
             break;
         }
     }
+    if (dev && !part && size > 0 && net_yield(dev, size, t_pool_kind != POOL_RUN)) { return open_pool_take(buft, ts ? 0 : size, ts, n_ts); }   // each time a set less: it ends
     if (!dev || size == 0 || (part && size < ((size_t) 64 << 20))) { return part; }   // no pool on this card, nothing to place, or a small part
     size_t free = 0, total = 0;
     ggml_backend_dev_memory(dev, &free, &total);
@@ -15689,12 +15696,7 @@ static void open_pool_give(ggml_backend_buffer_t part) {
         return;
     }
 }
-static size_t open_pool_left(ggml_backend_dev_t dev) {
-    moe_cache * mc = g_open;
-    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
-    for (const auto & ap : mc->alias) { if (ap.dev == dev) { return (size_t) poolx_run_longest(mc->pool[(size_t) ap.pcls].owner) * ap.B; } }
-    return 0;
-}
+static size_t open_pool_left(ggml_backend_dev_t dev) { return net_left(dev); }   // what net_yield would give counts as free
 void llama_pool_open_fork(const std::vector<ggml_backend_dev_t> & cards);   // declared where it is called (llama.cpp), no header edit
 void llama_pool_open_fork(const std::vector<ggml_backend_dev_t> & cards) {
     const char * o = moe_opt("pool-first");
@@ -15755,16 +15757,19 @@ void llama_pool_open_fork(const std::vector<ggml_backend_dev_t> & cards) {
 
 // the card's pool was made before the load with CUDA's room at its tail: what is made now is a run of it and keeps nothing free beside it
 static bool open_pool_tail(ggml_backend_dev_t dev) { return g_open && room_ap(g_open, dev) != nullptr; }
-// bufs: the cards' memory outlives this start (llama_layer_pool_lay_fork): a card that is in it gets no other, one that is not is added with all of its room. nullptr: the
-// cache owns the memory
-static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll, std::map<ggml_backend_dev_t, ggml_backend_buffer_t> * bufs = nullptr) {
-    const bool entries = ll.ram_fixed || dense_entries_on();
+static void rd_src_fill(moe_cache * mc, const llama_layer_list_fork & ll) {
     for (const auto & e : ll.tensors) {   // no copy in RAM: read from its file when it goes to the card (tier_up) and when a graph reads it from there (the scheduler)
         if (!ll.ram_fixed || e.fd < 0 || !e.t->data || !llama_loader_noaccess_fork(e.t->data)) { continue; }
         auto it = mc->rd_fds.find(e.fd);
         if (it == mc->rd_fds.end()) { it = mc->rd_fds.emplace(e.fd, open_direct_fd(e.fd)).first; }
         mc->rd_src[e.t] = { it->second, e.off };
     }
+}
+// bufs: the cards' memory outlives this start (llama_layer_pool_lay_fork): a card that is in it gets no other, one that is not is added with all of its room. nullptr: the
+// cache owns the memory
+static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll, std::map<ggml_backend_dev_t, ggml_backend_buffer_t> * bufs = nullptr) {
+    const bool entries = ll.ram_fixed || dense_entries_on();
+    rd_src_fill(mc, ll);
     const size_t B = (size_t) 2 << 20;   // a lend and the KV zone take whole blocks: 2 MiB is the driver's own page, less only makes the maps longer
     const std::string & section = ll.section;
     for (size_t i_dev = 0; i_dev < ll.devs.size(); ++i_dev) {
@@ -15926,25 +15931,112 @@ static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll, s
     return true;
 }
 
-// ---- The pool of a network that is no text model (pictures, video, sound: tools/mtmd), in a process without a chat model on the card ----
-// The cards' memory is taken once and stays; what lies in it is laid out anew for every stage that needs another layout: `front` bytes at the start for the stage's graph and
-// its state, behind them the weights of the list in its order, as many as fit. The others stay where they are in RAM and the scheduler sends them when a graph reads them.
-// One list is laid out at a time; its tensors point into the pool until the next one is laid out or the pool closes, then at their own place again.
-// shortcut: a pool that a chat model made is refused here, the network takes places at its front then (llama_media_hold_fork). When the server gets this, the planner decides
-// from the sizes whether both stay and compute side by side or one makes room
-static std::map<ggml_backend_dev_t, ggml_backend_buffer_t> g_layer_bufs;
-static bool g_layer_pool = false;   // g_cache is this pool
-// what the pool of such a network has on a card, or would get there. 0: a chat model has the pool, or the card is full
+// ---- The memory of a network that is no text model (pictures, video, sound: tools/mtmd), in a process whose chat model has no expert pool on the card ----
+// It reserves nothing. Its weights are sets of blocks of the card's one pool (g_open), its graph and the state of its steps lie in a run that is as long as the graph needs and
+// grows over free blocks behind it; g_cache keeps the books of that run. A set stays on the card when its stage is over: its tensors point at their own places again
+// and the blocks are whoever's who needs them (net_yield), the cheapest window first. A stage that finds its sets there sends nothing.
+// A card without an open pool (its backend cannot hand out parts): the same buffers come from the driver, the run takes what the weights leave.
+// shortcut: the network's weights keep their place in RAM while they are on the card (one pinned buffer for the whole file); a place each, as for text models, upgrade with the RAM pool
+struct net_weight { ggml_tensor * t; void * home; ggml_backend_buffer_t home_buf; size_t bytes; std::string name; size_t at; };
+struct net_set {
+    ggml_backend_buffer_t buf = nullptr;
+    std::vector<net_weight> w;
+    bool on = false;    // the tensors point here: a graph may read them
+    size_t bytes = 0;
+};
+static std::recursive_mutex g_net_mtx;   // taken before the pool's own
+static std::map<ggml_backend_dev_t, std::vector<net_set>> g_net;
+static std::map<ggml_backend_dev_t, ggml_backend_buffer_t> g_layer_bufs;   // the run of each card
+static constexpr size_t NET_SET_MAX = (size_t) 1 << 30;   // suspect: a set leaves whole and wastes up to one block, so larger ones cost more to bring back and smaller ones waste more
+
+static moe_cache::alias_pool * open_ap(ggml_backend_dev_t dev) {
+    if (g_open) { for (auto & ap : g_open->alias) { if (ap.dev == dev) { return &ap; } } }
+    return nullptr;
+}
+// the first block of a part of the pool, and one past its last
+static std::pair<int32_t, int32_t> part_blocks(const moe_cache::alias_pool & ap, ggml_backend_buffer_t part) {
+    const size_t off = (size_t) ((const uint8_t *) ggml_backend_buffer_get_base(part) - (const uint8_t *) ggml_backend_buffer_get_base(ap.buf));
+    return { (int32_t) (off / ap.B), (int32_t) ((off + ggml_backend_buffer_get_size(part) + ap.B - 1) / ap.B) };
+}
+static void net_point(net_set & g, bool on) {
+    if (g.on == on) { return; }
+    for (auto & w : g.w) {
+        w.t->buffer = on ? g.buf : w.home_buf;
+        w.t->data   = on ? (void *) ((uint8_t *) ggml_backend_buffer_get_base(g.buf) + w.at) : w.home;
+    }
+    g.on = on;
+}
+static void net_drop(net_set & g) {
+    net_point(g, false);
+    ggml_backend_buffer_free(g.buf);
+    g.buf = nullptr;
+}
+// Makes one free run of `bytes` out of sets that may go: those no graph reads, but `keep` only when there is no other way. false: it cannot
+static bool net_yield_but(ggml_backend_dev_t dev, size_t bytes, bool stays, const std::set<const net_set *> & keep) {
+    std::lock_guard<std::recursive_mutex> lk(g_net_mtx);
+    const auto it = g_net.find(dev);
+    const auto * ap = open_ap(dev);
+    if (it == g_net.end() || it->second.empty() || !ap) { return false; }
+    auto & sets = it->second;
+    std::vector<int32_t> owner;
+    { std::lock_guard<llama_checked_mutex> lk2(g_open->mtx); owner = g_open->pool[(size_t) ap->pcls].owner; }
+    for (const bool all : { false, true }) {
+        std::vector<int32_t> who(owner.size());
+        for (size_t b = 0; b < owner.size(); ++b) { who[b] = owner[b] == -1 ? -1 : -2; }
+        std::vector<double> cost;
+        for (size_t i = 0; i < sets.size(); ++i) {
+            cost.push_back((double) sets[i].bytes);   // one link: the time to bring it back goes with its bytes
+            if (sets[i].on || (!all && keep.count(&sets[i]))) { continue; }
+            const auto [lo, hi] = part_blocks(*ap, sets[i].buf);
+            std::fill(who.begin() + lo, who.begin() + hi, (int32_t) i);
+        }
+        const int32_t n = (int32_t) ((bytes + ap->B - 1) / ap->B), at = poolx_cheapest_window(who, cost, n, stays);
+        if (at < 0) { if (keep.empty()) { return false; } continue; }
+        std::set<int32_t> go;
+        for (int32_t b = at; b < at + n; ++b) { if (who[(size_t) b] >= 0) { go.insert(who[(size_t) b]); } }
+        if (go.empty()) { return false; }   // it was free already: the request failed for another reason
+        size_t left = 0;
+        for (const int32_t i : go) { left += sets[(size_t) i].bytes; net_drop(sets[(size_t) i]); }
+        sets.erase(std::remove_if(sets.begin(), sets.end(), [](const net_set & g) { return !g.buf; }), sets.end());
+        LLAMA_LOG_WARN("pool: %s: %zu sets of a network's weights (%.0f MiB) left the card for a run of %.0f MiB\n", ggml_backend_dev_name(dev), go.size(), left / 1048576.0, bytes / 1048576.0);
+        return true;
+    }
+    return false;
+}
+static bool net_yield(ggml_backend_dev_t dev, size_t bytes, bool stays) { return net_yield_but(dev, bytes, stays, {}); }
+// the longest run of the card's pool with the sets that may go counted as free; own: with everything of the network counted so, its run too
+static size_t net_run(ggml_backend_dev_t dev, bool own) {
+    std::lock_guard<std::recursive_mutex> lk(g_net_mtx);
+    const auto * ap = open_ap(dev);
+    if (!ap) { return 0; }
+    std::vector<std::pair<int32_t, int32_t>> mine;
+    if (const auto it = g_net.find(dev); it != g_net.end()) { for (const auto & g : it->second) { if (own || !g.on) { mine.push_back(part_blocks(*ap, g.buf)); } } }
+    if (const auto it = g_layer_bufs.find(dev); own && it != g_layer_bufs.end()) { mine.push_back(part_blocks(*ap, it->second)); }
+    std::lock_guard<llama_checked_mutex> lk2(g_open->mtx);
+    return ap->B * (size_t) poolx_run_longest_if(g_open->pool[(size_t) ap->pcls].owner, [&](size_t b) {
+        return std::any_of(mine.begin(), mine.end(), [&](const auto & m) { return (int32_t) b >= m.first && (int32_t) b < m.second; });
+    });
+}
+static size_t net_left(ggml_backend_dev_t dev) { return net_run(dev, false); }
+static size_t open_longest(ggml_backend_dev_t dev) {
+    const auto * ap = open_ap(dev);
+    if (!ap) { return 0; }
+    std::lock_guard<llama_checked_mutex> lk(g_open->mtx);
+    return (size_t) poolx_run_longest(g_open->pool[(size_t) ap->pcls].owner) * ap->B;
+}
+
+// what such a network can have on a card: what is free there and what it has already. 0: a chat model has the pool, or the card is full
 LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev);
 LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev) {
     if (g_cache && !g_layer_pool) { return 0; }
-    const auto it = g_layer_bufs.find(dev);
-    if (it != g_layer_bufs.end()) { return ggml_backend_buffer_get_size(it->second) & ~(((size_t) 2 << 20) - 1); }
     llama_pool_open_fork({ dev });   // the first one on the card without a text model before it; nothing without --moe pool-first=1
+    if (open_ap(dev)) { return net_run(dev, true); }
+    std::lock_guard<std::recursive_mutex> lk(g_net_mtx);
     size_t free = 0, total = 0;
     ggml_backend_dev_memory(dev, &free, &total);
-    if (open_pool_tail(dev)) { free = open_pool_left(dev); }
-    const size_t margin = (open_pool_tail(dev) ? 0 : vram_margin(dev, "", true, nullptr, nullptr)) + 4096;
+    if (const auto it = g_net.find(dev); it != g_net.end()) { for (const auto & g : it->second) { free += ggml_backend_buffer_get_size(g.buf); } }
+    if (const auto it = g_layer_bufs.find(dev); it != g_layer_bufs.end()) { free += ggml_backend_buffer_get_size(it->second); }
+    const size_t margin = vram_margin(dev, "", true, nullptr, nullptr);
     return free > margin ? (free - margin) & ~(((size_t) 2 << 20) - 1) : 0;
 }
 // the place a graph of `graph` bytes that sched has just measured takes there, with its CUDA scratch (known once the pool stands) and, when `cap` bytes hold it too and it pays, the
@@ -15954,42 +16046,198 @@ LLAMA_API size_t llama_layer_pool_need_fork(ggml_backend_sched_t sched, ggml_bac
     const size_t at = poolx_draft_need(0, graph, llama_moe_cache_graph_scratch_fork(sched, dev)), end = GGML_PAD(at, 256), ring = llama_moe_cache_ring_fork(sched, dev, end, cap, false);
     return ring > 0 ? end + ring : at;
 }
-// what the weights leave free at the front of the pool: at least what the start asked for
+// The run of a card as long as it can be now: its blocks and the free ones behind it (a set that no graph reads counts as free)
 LLAMA_API size_t llama_layer_pool_front_fork(ggml_backend_dev_t dev);
 LLAMA_API size_t llama_layer_pool_front_fork(ggml_backend_dev_t dev) {
-    if (!g_cache || !g_layer_pool) { return 0; }
-    for (const auto & ap : g_cache->alias) {
-        if (ap.dev == dev) { return (size_t) ap.n * ap.B; }
-    }
-    return 0;
+    std::lock_guard<std::recursive_mutex> lk(g_net_mtx);
+    const auto it = g_layer_bufs.find(dev);
+    if (!g_cache || !g_layer_pool || it == g_layer_bufs.end()) { return 0; }
+    const auto * ap = open_ap(dev);
+    if (!ap) { return ggml_backend_buffer_get_size(it->second); }
+    std::vector<std::pair<int32_t, int32_t>> idle;
+    for (const auto & g : g_net[dev]) { if (!g.on) { idle.push_back(part_blocks(*ap, g.buf)); } }
+    const auto [lo, hi] = part_blocks(*ap, it->second);
+    std::lock_guard<llama_checked_mutex> lk2(g_open->mtx);
+    const auto & owner = g_open->pool[(size_t) ap->pcls].owner;
+    int32_t e = hi;
+    while (e < (int32_t) owner.size() && (owner[(size_t) e] == -1 || std::any_of(idle.begin(), idle.end(), [&](const auto & m) { return e >= m.first && e < m.second; }))) { ++e; }
+    return (size_t) (e - lo) * ap->B;
 }
-// every tensor points at its own place again, the memory stays
+// The run of a card holds `need` bytes from now on: it takes blocks behind it, what lies in it stays where it is. false: they are not free
+static bool net_front_grow(ggml_backend_dev_t dev, size_t need) {
+    std::lock_guard<std::recursive_mutex> lk(g_net_mtx);
+    const auto it = g_layer_bufs.find(dev);
+    auto * ap = open_ap(dev);
+    if (!g_layer_pool || it == g_layer_bufs.end() || !ap || need > llama_layer_pool_front_fork(dev)) { return false; }
+    const auto [lo, hi] = part_blocks(*ap, it->second);
+    const int32_t to = lo + (int32_t) ((need + ap->B - 1) / ap->B);
+    if (to <= hi) { return true; }
+    auto & sets = g_net[dev];
+    for (auto & g : sets) { const auto [a, b] = part_blocks(*ap, g.buf); if (a < to && b > hi) { net_drop(g); } }
+    sets.erase(std::remove_if(sets.begin(), sets.end(), [](const net_set & g) { return !g.buf; }), sets.end());
+    {
+        std::lock_guard<llama_checked_mutex> lk2(g_open->mtx);
+        std::vector<int32_t> take(to - hi);
+        std::iota(take.begin(), take.end(), hi);
+        poolx_zone_take(g_open->pool[(size_t) ap->pcls], take, nullptr, [](int32_t, int32_t) {}, [](int32_t) {}, -2);
+    }
+    pool_hand_over(*ap, (size_t) hi * ap->B, (size_t) to * ap->B, nullptr, "a network's graphs");
+    ggml_backend_buffer_part_size_fork(it->second, (size_t) (to - lo) * ap->B);
+    for (auto & in : g_cache->alias) {   // the books: one class of blocks and nothing behind it
+        if (in.dev != dev) { continue; }
+        {
+            std::lock_guard<llama_checked_mutex> lk2(g_cache->mtx);
+            auto & ps = g_cache->pool[(size_t) in.pcls];
+            for (int32_t b = to - lo - 1; b >= in.n; --b) { ps.free.push_back(b); }
+            ps.owner.resize((size_t) (to - lo), -1);
+            ps.home_hi = in.n = in.segs[0].n = to - lo;
+            in.span = in.tail_real = in.room_lo = (size_t) in.n * in.B;
+        }
+        poolx_bounds b;
+        b.floor_end = b.tail_end = b.vol_lo = b.room_lo = b.tail_real = in.tail_real;
+        GGML_ASSERT(pool_map_set(g_cache, in, b, "the network's longer run"));
+    }
+    return true;
+}
+// every tensor points at its own place again and the runs are free; the sets stay until somebody needs their blocks
 LLAMA_API void llama_layer_pool_lift_fork(void);
 LLAMA_API void llama_layer_pool_lift_fork(void) {
+    std::lock_guard<std::recursive_mutex> lk(g_net_mtx);
     if (g_layer_pool) { dense_pf_sum("the stage's passes"); llama_moe_cache_free_fork(); }
     g_layer_pool = false;
-}
-LLAMA_API void llama_layer_pool_close_fork(void);   // declared where it is called (tools/mtmd), no header edit
-LLAMA_API void llama_layer_pool_close_fork(void) {
-    llama_layer_pool_lift_fork();
+    for (auto & [dev, sets] : g_net) { for (auto & g : sets) { net_point(g, false); } }
     for (const auto & b : g_layer_bufs) { ggml_backend_buffer_free(b.second); }
     g_layer_bufs.clear();
 }
-// false: a chat model has the pool, or a card has no room for one
+LLAMA_API void llama_layer_pool_close_fork(void);   // declared where it is called (tools/mtmd), no header edit
+LLAMA_API void llama_layer_pool_close_fork(void) {
+    std::lock_guard<std::recursive_mutex> lk(g_net_mtx);
+    llama_layer_pool_lift_fork();
+    for (auto & [dev, sets] : g_net) { for (auto & g : sets) { net_drop(g); } }
+    g_net.clear();
+}
+// the list cut into sets: a stage's weights (one layer number of the list) in the list's order, NET_SET_MAX at most
+static std::vector<net_set> net_sets_of(const llama_layer_list_fork & ll, ggml_backend_dev_t dev, std::vector<int> & il) {
+    ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
+    const size_t align = ggml_backend_buft_get_alignment(buft);
+    std::vector<net_set> res;
+    for (const auto & e : ll.tensors) {
+        if ((e.il < 0 ? ll.devs[0] : ll.dev_of(e)) != dev || !e.t->buffer || !ggml_backend_buffer_is_host(e.t->buffer)) { continue; }
+        const size_t n = GGML_PAD(ggml_backend_buft_get_alloc_size(buft, e.t), align);
+        if (res.empty() || il.back() != e.il || res.back().bytes + n > NET_SET_MAX) { res.emplace_back(); il.push_back(e.il); }
+        res.back().w.push_back({ e.t, e.t->data, e.t->buffer, n, e.t->name, res.back().bytes });
+        res.back().bytes += n;
+    }
+    return res;
+}
+static bool net_same(const net_set & a, const net_set & b) {
+    return a.w.size() == b.w.size() && std::equal(a.w.begin(), a.w.end(), b.w.begin(), [](const net_weight & x, const net_weight & y) {
+        return x.t == y.t && x.home == y.home && x.home_buf == y.home_buf && x.bytes == y.bytes && x.name == y.name;
+    });
+}
+static void net_send(moe_cache * mc, net_set & g) {
+    net_point(g, true);
+    std::vector<uint8_t> land;
+    for (const auto & w : g.w) {
+        const size_t nb = ggml_nbytes(w.t);
+        if (!llama_loader_noaccess_fork(w.home)) { ggml_backend_tensor_set(w.t, w.home, 0, nb); continue; }
+        const size_t chunk = (size_t) 8 << 20;   // no copy in RAM: from the file
+        land.resize(std::min(chunk, nb) + 3 * direct_align());
+        for (size_t o = 0; o < nb; o += chunk) {
+            const size_t n = std::min(chunk, nb - o);
+            const void * p = moe_read_fn_raw(w.t, o, n, land.data(), land.size(), mc);
+            if (!p) { GGML_ABORT("pool: %s cannot be read from its file", w.name.c_str()); }
+            ggml_backend_tensor_set(w.t, p, o, n);
+        }
+    }
+}
+// One card: a run of `front` bytes and behind it the sets of the list, as many as fit. The first stage of the list may stay in part, the others come whole or not at all
+static bool net_lay_card(moe_cache * mc, const llama_layer_list_fork & ll, ggml_backend_dev_t dev, size_t front) {
+    struct who_t { ~who_t() { llama_pool_who_fork(POOL_RUN, "a graph"); } } who;
+    ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
+    const size_t B = (size_t) 2 << 20, room = llama_layer_pool_room_fork(dev);
+    std::vector<int> il;
+    std::vector<net_set> want = net_sets_of(ll, dev, il);
+    auto & sets = g_net[dev];
+    size_t run = std::max<size_t>((front + B - 1) / B, 1) * B, all = 0;
+    for (const auto & g : want) { all += (g.bytes + B - 1) / B * B; }
+    if (run > room) { return false; }
+    if (!open_ap(dev)) { run = std::max(run, room - std::min(room, all)); }   // memory of the driver: this run cannot grow later
+    for (const bool afresh : { false, true }) {   // afresh: what stood there cut the free blocks into pieces
+        if (afresh) { for (auto & g : sets) { net_drop(g); } sets.clear(); }
+        auto keep = [&] {
+            std::set<const net_set *> k;
+            for (const auto & g : sets) { if (std::any_of(want.begin(), want.end(), [&](const net_set & w) { return net_same(g, w); })) { k.insert(&g); } }
+            return k;
+        };
+        llama_pool_who_fork(POOL_RUN, "a network's graphs");
+        while (open_ap(dev) && open_longest(dev) < run && net_yield_but(dev, run, false, keep())) {}
+        ggml_backend_buffer_t buf = ggml_backend_buft_alloc_buffer(buft, run);
+        if (!buf) { if (afresh || sets.empty()) { return false; } continue; }
+        g_layer_bufs[dev] = buf;
+        llama_pool_who_fork(POOL_WEIGHTS, "a network's weights");
+        size_t sent = 0, stood = 0;
+        bool whole = true;
+        std::vector<net_set> fresh;
+        for (size_t i = 0; i < want.size(); ++i) {
+            const auto st = std::find_if(sets.begin(), sets.end(), [&](const net_set & g) { return net_same(g, want[i]); });
+            if (st != sets.end()) { net_point(*st, true); stood += st->bytes; continue; }
+        }
+        for (size_t i = 0; i < want.size(); ++i) {
+            net_set g = want[i];
+            if (std::any_of(sets.begin(), sets.end(), [&](const net_set & x) { return x.on && net_same(x, g); })) { continue; }
+            if (open_ap(dev)) {
+                while (open_longest(dev) < g.bytes && net_yield_but(dev, g.bytes, true, {})) {}
+                const size_t left = open_longest(dev);
+                if (left < g.bytes) {
+                    whole = false;
+                    if (il[i] != il[0]) { continue; }
+                    while (!g.w.empty() && g.bytes > left) { g.bytes -= g.w.back().bytes; g.w.pop_back(); }
+                    if (g.w.empty()) { continue; }
+                }
+            }
+            g.buf = ggml_backend_buft_alloc_buffer(buft, g.bytes);
+            if (!g.buf) { whole = false; continue; }
+            ggml_backend_buffer_set_usage(g.buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+            fresh.push_back(std::move(g));
+        }
+        if (!whole && !afresh && run + all <= room && stood > 0) {   // it fits when all is laid again
+            for (auto & g : fresh) { ggml_backend_buffer_free(g.buf); }
+            ggml_backend_buffer_free(buf);
+            g_layer_bufs.erase(dev);
+            continue;
+        }
+        const int64_t t0 = ggml_time_us();
+        for (auto & g : fresh) { net_send(mc, g); sent += g.bytes; sets.push_back(std::move(g)); }
+        size_t idle = 0;
+        for (const auto & g : sets) { idle += g.on ? 0 : g.bytes; }
+        LLAMA_LOG_WARN("pool: %s: a network's stage: %.0f MiB for its graphs, %.0f MiB of weights stood there, %.0f MiB sent in %.2f s, %.0f MiB of other stages wait there too, %.0f MiB free\n",
+                ggml_backend_dev_name(dev), run / 1048576.0, stood / 1048576.0, sent / 1048576.0, (ggml_time_us() - t0) / 1e6, idle / 1048576.0, (open_ap(dev) ? open_longest(dev) : 0) / 1048576.0);
+        return true;
+    }
+    return false;
+}
+// false: a chat model has the pool, or a card has no room for `front` bytes
 LLAMA_API bool llama_layer_pool_lay_fork(const llama_layer_list_fork & ll, size_t front);
 LLAMA_API bool llama_layer_pool_lay_fork(const llama_layer_list_fork & ll, size_t front) {
     GGML_ASSERT(ll.ram_fixed && "the weights must keep their place in RAM: they leave without a copy");
     if (g_cache && !g_layer_pool) { return false; }
+    std::lock_guard<std::recursive_mutex> lk(g_net_mtx);
     llama_layer_pool_lift_fork();
-    std::lock_guard<std::mutex> init_lock(g_init_mtx);
-    if (g_init_done) { return false; }
+    auto * mc = new moe_cache();
+    rd_src_fill(mc, ll);
     g_dense_pass_fork = 1;
     g_dense_graph_b_fork.clear();
     g_dense_draft_b_fork.clear();
-    for (ggml_backend_dev_t dev : ll.devs) { g_dense_graph_b_fork[dev] = front; }
-    auto * mc = new moe_cache();
-    g_layer_pool = dense_pool_start(mc, ll, &g_layer_bufs);
-    if (!g_layer_pool) { delete mc; return false; }
+    for (ggml_backend_dev_t dev : ll.devs) {
+        if (!net_lay_card(mc, ll, dev, front)) { delete mc; llama_layer_pool_lift_fork(); return false; }
+        g_dense_graph_b_fork[dev] = ggml_backend_buffer_get_size(g_layer_bufs[dev]);   // the whole run: the books find no block for a weight in it
+    }
+    {
+        std::lock_guard<std::mutex> init_lock(g_init_mtx);
+        g_layer_pool = !g_init_done && dense_pool_start(mc, ll, &g_layer_bufs);
+    }
+    if (!g_layer_pool) { delete mc; llama_layer_pool_lift_fork(); return false; }
     if (!mc->rd_src.empty()) { ggml_backend_set_moe_read_fn_fork(moe_read_fn, mc); }
     for (const auto & [dev, buf] : g_layer_bufs) {   // with CUDA's room at the tail the backend trims by itself; else the pool leaves CUDA vram_margin: each new graph of a stage was recorded until it was used up (350 MiB in one decode)
         if (auto fn = (void (*)(ggml_backend_buffer_t)) llama_fork_proc_dev(dev, "ggml_backend_fork_graphs_trim_on_fork")) { fn(buf); }

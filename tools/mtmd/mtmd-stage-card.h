@@ -29,6 +29,7 @@ struct mtmd_stage_card : mtmd_stage_memory {
     std::set<const ggml_tensor *> ahead; // weights that wait in RAM by the planner's decision: each graph gets them while it computes
 
     explicit mtmd_stage_card(mtmd_backends & backends) : backends(backends) {}
+    ~mtmd_stage_card() { close(); } // the pool names the weights of this model
 
     // without a pool the weights lie where they were loaded
     bool pooled() const { return !on_cpu && mtmd_pool_on(device()); }

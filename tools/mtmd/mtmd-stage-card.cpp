@@ -154,8 +154,8 @@ bool mtmd_stage_card::lay(const mtmd_model & model, const std::vector<std::vecto
     llama_layer_list_fork list;
     list.owner     = &model;
     list.devs      = { device() };
-    list.layer_dev = { device() }; // one card: which layer a weight belongs to does not matter
-    list.n_layer   = 1;
+    list.layer_dev.assign(prefixes.size(), device()); // a stage is a layer of the list
+    list.n_layer   = (int) prefixes.size();
     list.ram_fixed = true;
     size_t left = room > l.front + weights ? room - l.front - weights : 0;
     for (size_t j = 0; j < prefixes.size(); j++) {
@@ -175,7 +175,7 @@ bool mtmd_stage_card::lay(const mtmd_model & model, const std::vector<std::vecto
             const bool on_drive = it != model.drive_offsets.end();
             size_t offset = on_drive ? it->second : 0;
             const int fd  = on_drive ? model.drive_fd(offset) : -1;
-            list.add(t, 0, fd, offset);
+            list.add(t, (int) j, fd, offset);
         }
     }
 

@@ -1159,7 +1159,7 @@ void mtmd_gen_image_runner::end() {
     card.on_cpu = false;
     if (!stays) {
         drop_home();
-        card.close();
+        card.lift(); // its weights stay where they are until somebody needs their blocks
         settled = false;
     }
 }

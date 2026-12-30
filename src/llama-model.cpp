@@ -1563,8 +1563,8 @@ struct llama_model::impl {
 
     // contexts where the model tensors metadata is stored as well as the corresponding buffers:
     std::vector<std::pair<ggml_context_ptr, std::vector<ggml_backend_buffer_ptr>>> ctxs_bufs;
-    struct waiting { ggml_backend_buffer_type_t buft; ggml_backend_buffer_ptr ram; bool out; };
-    std::map<const ggml_context *, waiting> waits;   // fork: weights that have a place in RAM too, because something else needed the card (llama_model_to_ram_fork)
+    struct waiting { ggml_backend_buffer_type_t buft; ggml_backend_buffer_ptr ram; };
+    std::map<const ggml_context *, waiting> waits;   // fork: weights that wait in RAM, because something else needed the card (llama_model_to_ram_fork)
     std::map<ggml_backend_buffer_t, ggml_backend_dev_t> ram_first;   // fork: a draft's weights read into host memory because their card had no room, and that card
 
     // bytes of the tensors that are read on demand from the mapped file
@@ -3358,14 +3358,14 @@ void llama_model_dev_weights_out_fork(const llama_model & model, std::vector<lla
     if (check) { LLAMA_LOG_WARN("draft weights check: before: %d of %zu weights compared with the file, %d differ\n", n_cmp, out.size(), n_bad); }
 }
 // Something else needs the card: the weights of a loaded model go to RAM and their VRAM is free. The model stays loaded, llama_model_to_card_fork() brings them back over the link.
-// No context of the model may exist meanwhile. The place in RAM is made once and kept, so only the first time copies. false: no RAM for it, all is as it was
+// No context of the model may exist meanwhile. One place per weight: the RAM is taken here and given back when they return. false: no RAM for it, all is as it was
 size_t llama_moe_mem_available_fork();   // src/llama-moecache-fork.cpp
 LLAMA_API bool llama_model_to_ram_fork(const llama_model * model);   // declared where it is called, no header edit
 LLAMA_API bool llama_model_to_ram_fork(const llama_model * model) {
     const_cast<llama_model *>(model)->wait_loaded();
     auto & im = *model->pimpl;
     const int64_t t0 = ggml_time_us();
-    size_t n_free = 0, n_copy = 0;
+    size_t n = 0;
     for (auto & [ctx, bufs] : im.ctxs_bufs) {
         if (!ctx || bufs.empty() || ggml_backend_buffer_is_host(bufs[0].get())) { continue; }
         ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(bufs[0].get());
@@ -3379,33 +3379,30 @@ LLAMA_API bool llama_model_to_ram_fork(const llama_model * model) {
             size += t->buffer ? GGML_PAD(ggml_nbytes(t), align) : 0;
         }
         if (views || size == 0) { continue; }
-        auto & w = im.waits[ctx.get()];
-        const bool first = !w.ram;
-        if (first) {
-            ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(dev);
-            if (llama_moe_mem_available_fork() > size + llama_ram_floor_bytes_fork()) {
-                w.ram.reset(ggml_backend_buft_alloc_buffer(host ? host : ggml_backend_cpu_buffer_type(), size + align));
-            }
-            if (!w.ram) {
-                LLAMA_LOG_WARN("%s: no %.1f GiB of RAM for the weights\n", __func__, size / 1073741824.0);
-                im.waits.erase(ctx.get());
-                return false;
-            }
-            w.buft = buft;
+        ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(dev);
+        ggml_backend_buffer_ptr ram;
+        if (llama_moe_mem_available_fork() > size + llama_ram_floor_bytes_fork()) {
+            ram.reset(ggml_backend_buft_alloc_buffer(host ? host : ggml_backend_cpu_buffer_type(), size + align));
         }
+        if (!ram) {
+            LLAMA_LOG_WARN("%s: no %.1f GiB of RAM for the weights\n", __func__, size / 1073741824.0);
+            return false;
+        }
+        auto & w = im.waits[ctx.get()];
+        w.ram  = std::move(ram);
+        w.buft = buft;
         char * at = (char *) GGML_PAD((uintptr_t) ggml_backend_buffer_get_base(w.ram.get()), align);
         for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t; t = ggml_get_next_tensor(ctx.get(), t)) {
             if (!t->buffer) { continue; }
-            if (first) { ggml_backend_tensor_get(t, at, 0, ggml_nbytes(t)); n_copy += ggml_nbytes(t); }
+            ggml_backend_tensor_get(t, at, 0, ggml_nbytes(t));
             t->buffer = w.ram.get();
             t->data   = at;
             at += GGML_PAD(ggml_nbytes(t), align);
         }
-        w.out = true;
-        n_free += size;
+        n += size;
         bufs.clear();
     }
-    LLAMA_LOG_INFO("%s: %.0f MiB of weights left the card, %.0f MiB copied to RAM for it, %.2f s\n", __func__, n_free / 1048576.0, n_copy / 1048576.0, (ggml_time_us() - t0) / 1e6);
+    LLAMA_LOG_INFO("%s: %.0f MiB of weights moved from the card to RAM, %.2f s\n", __func__, n / 1048576.0, (ggml_time_us() - t0) / 1e6);
     return true;
 }
 // false: the card has no room, the weights that are not back yet wait in RAM
@@ -3419,7 +3416,7 @@ LLAMA_API bool llama_model_to_card_fork(const llama_model * model) {
     size_t n = 0;
     for (auto & [ctx, bufs] : im.ctxs_bufs) {
         const auto it = im.waits.find(ctx.get());
-        if (it == im.waits.end() || !it->second.out) { continue; }
+        if (it == im.waits.end()) { continue; }
         std::vector<std::pair<ggml_tensor *, void *>> home;
         for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t; t = ggml_get_next_tensor(ctx.get(), t)) {
             if (t->buffer) { home.emplace_back(t, t->data); }
@@ -3434,7 +3431,7 @@ LLAMA_API bool llama_model_to_card_fork(const llama_model * model) {
         ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         for (const auto & [t, data] : home) { ggml_backend_tensor_set(t, data, 0, ggml_nbytes(t)); n += ggml_nbytes(t); }
         bufs.emplace_back(buf);
-        it->second.out = false;
+        im.waits.erase(it);
     }
     LLAMA_LOG_INFO("%s: %.0f MiB of weights came back from RAM, %.2f s\n", __func__, n / 1048576.0, (ggml_time_us() - t0) / 1e6);
     return true;
