@@ -1,6 +1,6 @@
 # Performance history
 
-Older measurements, newest first. The newest table is in the [README](../../README.md).
+Older measurements, newest first. The short table is in the [README](../../README.md), every row behind it in the [full tables](#full-tables).
 
 **Reading the tables.** *Stock* is the official llama.cpp binary with its own settings, *ours* is this program with its own settings, on the same computer with the same request. *Prompt* (`pp`, `i/s`) is the speed
 at which the prompt is read, *decode* (`t/s`, `o/s`) the speed at which the answer is written, both in tokens per second. `b12345` is a build number. **12k/1k** means a prompt of about 12 thousand tokens and an answer of about one thousand. `-` is not
@@ -13,6 +13,7 @@ measured. A number in the column of answers links to the stored answers of the t
 - [What each feature contributes](#what-each-feature-contributes)
 - [Build b13180 and earlier](#build-b13180-and-earlier)
 - [Small cards and CPU only](#small-cards-and-cpu-only)
+- [Full tables](#full-tables): every best gain, pictures and clips, small cards
 
 <a id="reproduce"></a>
 **Measure it yourself.** Download the release and an official [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases), start each with the same model, and send the same request twice. The requests are in

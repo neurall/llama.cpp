@@ -1,12 +1,16 @@
 # Sparky
 
-**Run big AI models on the hardware you already have, with no switches to learn.** Sparky keeps the busy parts of a model on your graphics cards, computes the rest on the processor at the same time, and decides by itself what goes where. It writes text, makes pictures and video clips, speaks and listens, all in one program.
+**Run large AI models on the hardware you already have.** Sparky keeps the busy parts of a model on your graphics cards, computes the rest on the processor at the same time, and decides by itself what goes where. Text, pictures, video clips and speech, in one program.
+
+[Download](https://github.com/neurall/llama.cpp/releases/latest) · [Start](#start) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
 
 ![Best gains against stock llama.cpp and stable-diffusion.cpp](fork/docs/img/gains.svg)
 
-## Text models: Sparky against stock llama.cpp
+## Text models against stock llama.cpp
 
-| model | hardware | reading the prompt, tokens/s: stock → Sparky | answering, tokens/s: stock → Sparky | the answers |
+Same machine for both, stock with its default settings. Speeds in tokens per second, stock → Sparky.
+
+| model | hardware | reading the prompt | answering | answers |
 |---|---|---|---|---|
 | Kimi K3.1 Pro IQ1_S † | 2x RTX 3090 | 1.49 → 67.5 (**45x**) | 0.31 → 2.88 (**9.3x**) | [ours](fork/outputs/31920.txt), [stock](fork/outputs/29437s.txt) |
 | DeepSeek 4.1 Flash IQ2_XXS | 2x RTX 3090, Ryzen 7 | not measured | 1.47 → 32.95 (**22.4x**) | [ours](fork/outputs/24094.txt), [stock](fork/outputs/19818s.txt) |
@@ -24,86 +28,153 @@
 | NemoChonk Nano 95B IQ2_M | RTX 4060 laptop, 8 GB | 122.2 → 534.8 (**4.4x**) | 17.63 → 25.00 (1.4x) | [ours](fork/outputs/58902.txt), [stock](fork/outputs/54750s.txt) |
 | Qwen3.6 35B-A3B 2-bit | RTX 4060 laptop, 8 GB | 874.6 → 2336.2 (**2.7x**) | 42.84 → 62.26 (1.5x) | [ours](fork/outputs/37331.txt), [stock](fork/outputs/37351s.txt) |
 
-Same machine for both, stock with its default settings. In the newest rows Sparky ran with drafts and copying switched off. One row per model; every machine, test and build is in the [full tables](fork/docs/perf-history.md#full-tables).
-† stock read a prompt of another length: 1,200 tokens (Kimi), 8,192 (GLM 5.4, ours 11,461), 16,000 (NemoChonk Flash). With a second copy of the model on another SSD, Sparky reads Kimi's prompt at 86.0 tokens/s. ‡ the two speeds come from two runs. § stock cannot load ERNIE yet, so this is stock with an open pull request.
+<sub>† stock read a shorter or longer prompt: 1,200 tokens (Kimi), 8,192 (GLM 5.4, ours 11,461), 16,000 (NemoChonk Flash). ‡ the two speeds come from two runs. § stock with an open pull request, because it cannot load ERNIE yet. In the newest rows Sparky ran without drafts and copying. Every machine, test and build: [full tables](fork/docs/perf-history.md#full-tables).</sub>
 
-## Download and start
+## Start
 
-**Download:** the [latest release](https://github.com/neurall/llama.cpp/releases/latest) is one zip for Linux and Windows x64 with the CPU, CUDA, Vulkan and HIP backends. NVIDIA cards also need the `cudart-` archive for their system if CUDA 13 is not installed.
+1. Download `rocketllama-b….zip` from the [latest release](https://github.com/neurall/llama.cpp/releases/latest) and unpack it. The same zip serves Linux and Windows. NVIDIA cards without CUDA 13: unpack the `cudart-` archive for your system into the same folder.
+2. Run `sparky` (`sparky.exe` on Windows). **No switches needed, everything is set automatically.**
+3. **Ctrl+click the link** it prints: `Chat page: http://localhost:9931/`. The chat page opens in your browser.
+4. Begin a message with the model you want. Sparky finds models in the folder it was started from, loads a file you name, or downloads one:
 
-```sh
-sparky -m MODEL.gguf              # a server with a chat page at http://127.0.0.1:9931, also for programs that speak the OpenAI API
-sparky -m MODEL.gguf -p "hello"   # an answer in the terminal
+```text
+.. models ..                                         what is here
+.. gemma .. Hello                                    a model by its short name
+.. -m /models/model.gguf .. Hello                    a model by its file
+.. https://huggingface.co/….gguf .. Hello            downloads it, then answers
 ```
 
-Sparky stands on the shoulders of two giants: [llama.cpp](https://github.com/ggml-org/llama.cpp) by Georgi Gerganov and contributors, and [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) by leejet and contributors. Without them it would not exist.
+<!-- chat -->
+## One chat, every kind of model
 
-## What you get
+Draw, describe, erase, replace, make a clip and search it, in one conversation. Every model gets what the others made. This chat ran on two RTX 3090 with Stable Diffusion XL, Gemma 4 31B and LTX 2.3; the answers are unchanged.
 
-- **Models larger than your graphics memory run fast.** A 580 GB model answers on a machine with 256 GB of RAM.
-- **Nothing to set.** The context grows as the chat grows, and the memory is free again after each request.
-- **The same start is read once.** A system prompt, a tool list or a document that comes again is not computed again. An earlier chat with Qwen3.8 27B goes on after 0.4 instead of 8.4 seconds.
-- **Several users at once** share the memory, each with the model's full context length as long as it fits.
-- **Pictures, clips and speech** beside the chat. Change the model in the middle of a chat with `.. name ..`.
-- **All your graphics cards work together,** on a prompt, an answer, a picture or a clip.
+| you | Sparky |
+|---|---|
+| `.. sd-xl --seed 7 .. a red fox sitting in the snow, a big blue ball beside it on the left, forest behind` | <img src="fork/docs/img/chat-1.jpg" width="240"> |
+| `.. gemma-4 .. Describe the picture in one sentence.` | A red fox sits in a snowy forest with a large blue ball beside it on the right. |
+| Where is the ball? Answer with one box only: left%,top%,right%,bottom% of the picture. | [602, 625, 902, 854] |
+| `.. sd-xl --mask 58%,58%,94%,90% .. smooth snow, forest behind` | <img src="fork/docs/img/chat-2.jpg" width="240"> |
+| `.. gemma-4 .. Is there still a ball in the picture? Yes or no.` | No |
+| `.. sd-xl --mask 58%,58%,94%,90% .. an old wooden barrel standing in the snow` | <img src="fork/docs/img/chat-3.jpg" width="240"> |
+| `.. gemma-4 .. Describe the picture in one sentence.` | A red fox stands in a snowy forest next to an old wooden barrel. |
+| `.. ltx-2.3 --video-frames 97 .. A red fox sits in the snow. Then it jumps up and runs out of the picture to the right.` | <img src="fork/docs/img/chat-4.webp" width="240"> |
+| `.. gemma-4 .. What happens in the clip? One sentence.` | A red fox sits in a snowy forest before jumping up and running out of the frame to the right. |
+| In which frame does the fox start to run? | The fox starts to run in frame 77. |
 
-## Models that fit the card, against stock llama.cpp
+More that works in a chat ([all commands](fork/docs/features.md#commands-in-a-chat)):
 
-With a draft model and copying, on RTX 3090 cards: a code review of 12,700 to 15,800 tokens, 1,024 tokens answered. Stock is b13515, on two cards the faster of its two modes.
+| message | what happens |
+|---|---|
+| `.. teach rules @qwen .. make a picture book of three pages` | a text model learns which models are here and directs them: it draws, looks and describes, step by step |
+| `.. set audio ..` | puts the last sound of the chat on its last clip; `.. append audio ..` mixes it in |
+| `.. extract 3 .. What changed?` | shows a model the first, middle and last frame of the clip |
+| `ask @olmo how much is 1+1` | one model asks another and answers with the result |
+| `.. add oai https://api.example.com/v1 TOKEN gpt ..` | adds a model of another server, then `@gpt …` talks to it |
 
-| model | cards | answer o/s: stock → ours | whole request: stock → ours |
+<!-- /chat -->
+<details>
+<summary><b>From the command line and from programs</b></summary>
+
+```sh
+sparky -m MODEL.gguf                 # chat in the terminal
+sparky -m MODEL.gguf -p "hello"      # one answer
+sparky -m MODEL.gguf --port 9931     # server for one model
+sparky -m network.gguf,text-encoder.gguf,vae.safetensors -p "a red fox in the snow" -o fox.png
+```
+
+The server speaks the OpenAI API:
+
+```sh
+curl http://127.0.0.1:9931/v1/chat/completions -H "Content-Type: application/json" \
+     -d '{"messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+</details>
+
+## Requirements
+
+| | |
+|---|---|
+| System | Linux or Windows, x64 |
+| Graphics | NVIDIA (CUDA, driver 580 or newer), AMD (HIP or Vulkan), others through Vulkan, or none |
+| Memory | graphics memory plus RAM should hold the model; larger expert models run partly from the SSD |
+
+## Features
+
+- **Models larger than the graphics memory.** A 580 GB model answers on a machine with 256 GB of RAM.
+- **No tuning.** The context grows with the chat, and its memory returns to the model after each request.
+- **Several graphics cards** share a prompt, an answer, a picture or a clip.
+- **Shared text is read once.** A system prompt, tool list or document that comes again is not computed again. An earlier chat with Qwen3.8 27B continues after 0.4 s instead of 8.4 s.
+- **Several users at once** share the memory, each with the model's full context length as long as it fits (`-np N`).
+- **Draft models** beside the model are found, measured, and unloaded when they do not pay.
+
+## Models that fit the card
+
+With a draft model and copying, on RTX 3090 cards: a code review of 12,700 to 15,800 tokens and an answer of 1,024. Stock is b13515, on two cards the faster of its two modes. Speeds in tokens per second, stock → Sparky.
+
+| model | cards | answering | whole request |
 |---|---|---|---|
 | Qwen3.8 27B | 1 | 44.3 → 89.7 (**2.0x**) | 32.4 → 20.6 s (**1.57x**) |
 | Qwen3.8 27B | 2 | 60.9 → 81.5 (**1.3x**) | 24.6 → 18.1 s (**1.36x**) |
 | Muse Glimmer 30B | 1 | 46.2 → 54.7 (**1.2x**) | 30.7 → 27.7 s (**1.11x**) |
-| Muse Glimmer 30B | 2 | 65.9 → 67.0 (**1.0x**) | 22.4 → 21.2 s (**1.06x**) |
 
 Muse Glimmer 30B on an RTX 4060 laptop with 8 GB reads a prompt of about 13,000 tokens at **447 tokens/s**, stock at 269 (**1.65x**).
 
 ## Pictures and clips against stable-diffusion.cpp
 
-Same model files, steps and seed, RTX 3090 cards, seconds from the prompt to the finished picture or clip, without the program's start. stable-diffusion.cpp is build 1352.
+Same model files, steps and seed, on RTX 3090 cards. Seconds from the prompt to the finished picture or clip, without the program's start, against stable-diffusion.cpp build 1352.
 
-| model | size, steps | stable-diffusion.cpp, one GPU | ours, one GPU | ours, two GPUs |
+| model | size, steps | stable-diffusion.cpp, one GPU | Sparky, one GPU | Sparky, two GPUs |
 |---|---|---|---|---|
 | FLUX.2 klein 4B | 1024x1024, 4 | 4.9 s | **2.4 s** (**2.0x**) | **1.7 s** (**2.9x**) |
-| Stable Diffusion 1.5 | 512x512, 20 | 3.3 s | **1.7 s** (**1.9x**) | not measured |
-| Stable Diffusion 2.1 | 768x768, 20 | 5.1 s | **3.1 s** (**1.6x**) | not measured |
-| FLUX.3 klein | 1024x1024, 16 | 13.0 s | **8.4 s** (**1.5x**) | not measured |
-| Stable Diffusion XL | 1024x1024, 20 | 10.8 s | **7.2 s** (**1.5x**) | not measured |
+| Stable Diffusion 1.5 | 512x512, 20 | 3.3 s | **1.7 s** (**1.9x**) | – |
+| Stable Diffusion 2.1 | 768x768, 20 | 5.1 s | **3.1 s** (**1.6x**) | – |
+| FLUX.3 klein | 1024x1024, 16 | 13.0 s | **8.4 s** (**1.5x**) | – |
+| Stable Diffusion XL | 1024x1024, 20 | 10.8 s | **7.2 s** (**1.5x**) | – |
 | Wan 2.2 14B, picture to clip | 832x480, 33 frames, 4 | 49.0 s | **34.7 s** (**1.4x**) | **18.6 s** (**2.6x**) |
 | Krea 2 Turbo | 1024x1024, 8 | 15.4 s | **11.3 s** (**1.4x**) | **5.9 s** (**2.6x**) |
 
-Wan 2.2 14B also runs with 2 GB of graphics memory, see the [small-card table](fork/docs/perf-history.md#wan-22-14b-on-small-cards). [Every picture, clip and speech model we tested](fork/docs/perf-history.md#every-picture-clip-and-speech-model-we-tested).
+Wan 2.2 14B also runs with [2 GB of graphics memory](fork/docs/perf-history.md#wan-22-14b-on-small-cards). [All picture, clip and speech models we tested](fork/docs/perf-history.md#every-picture-clip-and-speech-model-we-tested).
 
-## Switches, if you want them
+## Options
 
-| switch | effect |
+None are needed. Three that are useful to know:
+
+| option | effect |
 |---|---|
 | `--fork off` | behaves like stock llama.cpp |
-| `--port 8080` | another port (9931 unless set) |
-| `-md DRAFT.gguf` | a draft model you choose yourself |
+| `--host 0.0.0.0 --api-key SECRET` | other computers can reach the server, with this key |
+| `-md DRAFT.gguf` | uses this draft model |
 
-More: [fork/docs/fork-knobs.md](fork/docs/fork-knobs.md).
+[Every option and its default](fork/docs/fork-knobs.md).
 
 ## Good to know
 
-- **Tested on** RTX 3090 (one and two), RTX 5090, an RTX 4060 laptop with 8 GB and a Radeon 780M. Three or more cards, and cards of different makers together, are not tested.
-- **The first runs of a model are slower:** Sparky learns which parts are busy and remembers them.
-- **Answers can differ a little between runs,** also at temperature 0, because the cards and the processor round differently. The quality matches stock ([measured](fork/docs/perf-history.md#quality)).
+- **Tested on** one and two RTX 3090, an RTX 5090, an RTX 4060 laptop with 8 GB and a Radeon 780M. Three or more cards, and cards of different makers together, are untested.
+- **It learns.** Sparky remembers which parts of a model are busy, so the first runs of a model are slower than later ones.
+- **Answers can differ slightly between runs,** also at temperature 0, because cards and processor round differently. The quality [matches stock](fork/docs/perplexity.md).
 
-## Credits and thanks
+## Documentation
 
-- **leejet and every contributor to [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)**: its model files, its networks as reference and its speed as the mark to beat made our pictures and clips possible. Thank you.
-- **Georgi Gerganov ([ggerganov](https://github.com/ggerganov)) and every contributor to [llama.cpp](https://github.com/ggml-org/llama.cpp) and ggml**: this fork is a small layer on a fantastic project that has given so much to so many people for so many years. Thank you.
-- **[@csantiago78](https://github.com/csantiago78)** and their pull request [#27861](https://github.com/ggml-org/llama.cpp/pull/27861) ("GPU-resident LRU cache for host-offloaded MoE expert weights"), the starting point of this fork's expert cache. It has since diverged (window and admission instead of LRU, one global pool instead of fixed slots per layer), but the idea and the first working version are theirs.
-- **People who tried this fork and reported back**: [@MichaelDietzel](https://github.com/MichaelDietzel) (tested on a 2080 Ti and asked for documentation of the `--moe` keys and of multi-GPU use), [@Volunteer-1](https://github.com/Volunteer-1) (Windows build report and the same documentation questions; the flags are now documented in [fork/docs/fork-knobs.md](fork/docs/fork-knobs.md)), [@homeofe](https://github.com/homeofe) (the small-VRAM data point where the cache was slower than stock, and the AVX2 dot products for IQ3_S and IQ3_XXS in `ggml-cpu`, merged into this fork, MIT license) and [@yuffx](https://github.com/yuffx) (the PCIe-bound explanation of that result).
-- **[Strata](https://github.com/Niko1221/Strata) by [@Niko1221](https://github.com/Niko1221) and contributors:** thanks for sharing ideas.
+| page | content |
+|---|---|
+| [Features](fork/docs/features.md) | what Sparky can do, with examples and known limits |
+| [Options](fork/docs/fork-knobs.md) | every flag, setting and default |
+| [Measurements](fork/docs/perf-history.md) | every published table, with builds and answers |
+| [Build from source](docs/build.md) | Linux, Windows and macOS, as in llama.cpp |
+
+## Credits
+
+Sparky stands on the shoulders of two giants: [llama.cpp](https://github.com/ggml-org/llama.cpp) by Georgi Gerganov and contributors, and [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) by leejet and contributors. Without them it would not exist.
+
+- [@csantiago78](https://github.com/csantiago78): the first expert cache ([#27861](https://github.com/ggml-org/llama.cpp/pull/27861)), the starting point of ours. [More work of others that Sparky builds on](fork/docs/features.md#how-the-parts-work).
+- [@homeofe](https://github.com/homeofe): AVX2 code for IQ3_S and IQ3_XXS, and measurements on small cards.
+- [@MichaelDietzel](https://github.com/MichaelDietzel), [@Volunteer-1](https://github.com/Volunteer-1) and [@yuffx](https://github.com/yuffx): tests, build reports and explanations.
+- [Strata](https://github.com/Niko1221/Strata) by [@Niko1221](https://github.com/Niko1221) and contributors: thanks for sharing ideas.
 
 ## Support this work
 
-I build this fork alone, on my own hardware, and I'm looking for work. Donations pay for test hardware (AMD cards, SSDs, RAM), electricity bills and rent: [paypal.me/neuralll](https://paypal.me/neuralll). For jobs or contract work, write to me on [LinkedIn](https://www.linkedin.com/in/neuralll/).
+I build Sparky alone, on my own hardware. Donations pay for test hardware, electricity and rent: [paypal.me/neuralll](https://paypal.me/neuralll). I am looking for work in LLM inference, CUDA and C++: **Ladislav Nevery**, [LinkedIn](https://www.linkedin.com/in/neuralll/).
 
-Built by **Ladislav Nevery** ([LinkedIn](https://www.linkedin.com/in/neuralll/)). Open to work: LLM inference, CUDA, C++.
-
-*Sparky is built on llama.cpp. Its own documentation: [README of llama.cpp](https://github.com/ggml-org/llama.cpp#readme), [how to build](docs/build.md).*
+[MIT license](LICENSE), as llama.cpp.
