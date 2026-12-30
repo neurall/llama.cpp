@@ -2912,7 +2912,8 @@ static void common_auto_pin(common_params & params) {
 
 // fork (--moe dense-cache, on unless =0): where the tensors the loader converts (dense-q8, hc-q8) are kept for the next start: the model's directory, named after the
 // model file, its size and the conversion settings (llama-densecache-fork.h). Not with a side file of the user's own (--moe tensor-file).
-static void common_dense_cache_fork(const common_params & params) {
+void common_dense_cache_fork(const common_params & params);   // the picture program calls it before it asks for the size of its text model
+void common_dense_cache_fork(const common_params & params) {
     const auto off = [](const char * k) { const char * v = llama_moe_get_opt(k); return v && atoi(v) == 0; };
     const char * dt = llama_moe_get_opt("dense-type");
     const bool dense = !off("dense-q8") && !(dt && strcmp(dt, "off") == 0), hc = !off("hc-q8");

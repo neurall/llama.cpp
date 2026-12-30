@@ -31,6 +31,7 @@
 
 GGML_FORK_API size_t ggml_backend_pool_left_fork(ggml_backend_dev_t dev); // ggml-backend.cpp
 void common_fit_apply(common_params & params, llama_model_params & mparams, llama_context_params & cparams); // common.cpp
+void common_dense_cache_fork(const common_params & params); // common.cpp
 
 inline bool write_pam(const char * path, int w, int h, const unsigned char * rgba) {
     FILE * f = std::fopen(path, "wb");
@@ -317,6 +318,7 @@ struct gen_image_run {
             vp.vocab_only = true;
             vp.devices = cp.devices.empty() ? nullptr : cp.devices.data();
             if (o.pool.empty()) {
+                common_dense_cache_fork(cp); // with the converted weights of an earlier start the size below is the one on the card: 11.9 GiB, not the file's 22.2 (LTX 2.5)
                 vocab.reset(llama_model_load_from_file(text.c_str(), vp));
             }
             if (vocab && !o.use_cpu) {
