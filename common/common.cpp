@@ -8,6 +8,7 @@
 #include "draft-arch-fork.h"
 
 #include "build-info.h"
+#include "ca-certs-fork.h"
 #include "common.h"
 #include <mutex>
 #include <numeric>
@@ -549,6 +550,10 @@ void common_init() {
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);   // abort() raises SIGABRT above instead of the silent fail-fast
     SetUnhandledExceptionFilter(fork_win_seh);
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+#endif
+
+#if defined(__linux__)
+    if (const std::string ca = ca_file_fork(getenv("SSL_CERT_FILE"), getenv("SSL_CERT_DIR"), [](const char * f) { return access(f, R_OK) == 0; }); !ca.empty()) { setenv("SSL_CERT_FILE", ca.c_str(), 0); }
 #endif
 
     common_log_set_prefix(common_log_main(), true);

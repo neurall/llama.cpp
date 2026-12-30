@@ -1,4 +1,5 @@
 // the list of models of a chat (tools/server/server-models-list-fork.h): short names and what a word means, no model needed
+#include "ca-certs-fork.h"
 #include "server-models-list-fork.h"
 #undef NDEBUG
 #include <cassert>
@@ -20,6 +21,12 @@ int main() {
     const std::string t = models_table(m);
     assert(t.find("**Text**") == 0 && t.find("| 1.0 GiB | `olmoe` | /m/OLMoE") != std::string::npos && t.find("| 1 MiB | `pixel` |") != std::string::npos);
     assert(model_folders("").empty() && model_folders("/a,/b").size() == 2);
+    // a plain start names no folder: what a chat downloaded is found by its name the next time
+    assert((model_folders_looked("", "/dl") == std::vector<std::string> { ".", "/dl" }) && (model_folders_looked("/a", "/dl") == std::vector<std::string> { "/a" }));
+    // https on every Linux: the certificates of this machine, not those of the one that built the program; what the user named stays
+    assert(ca_file_fork(nullptr, nullptr, [](const std::string & f) { return f == "/etc/ssl/ca-bundle.pem"; }) == "/etc/ssl/ca-bundle.pem");
+    assert(ca_file_fork("/my.pem", nullptr, [](const std::string &) { return true; }).empty() && ca_file_fork(nullptr, "/my", [](const std::string &) { return true; }).empty() &&
+           ca_file_fork(nullptr, nullptr, [](const std::string &) { return false; }).empty());
     // a file from the web gets a name that no other has and keeps it, its entry and its place are found again
     const auto dir = std::filesystem::temp_directory_path() / "test-server-models-list-fork";
     std::filesystem::remove_all(dir);

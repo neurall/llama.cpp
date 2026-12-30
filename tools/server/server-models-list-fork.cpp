@@ -40,6 +40,11 @@ std::vector<std::string> model_folders(const std::string & list) {
     return res;
 }
 
+std::vector<std::string> model_folders_looked(const std::string & list, const std::string & downloads) {
+    const auto res = model_folders(list);
+    return res.empty() ? std::vector<std::string> { ".", downloads } : res;
+}
+
 // what one file is
 struct file_facts {
     unsigned long long size = 0;

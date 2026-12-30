@@ -15,6 +15,8 @@ struct listed_model {
 
 // folders with commas between them, also a folder that has one in its name
 std::vector<std::string> model_folders(const std::string & list);
+// where the names of a chat are looked up: those folders, without any the start folder and the one that a chat downloads into
+std::vector<std::string> model_folders_looked(const std::string & list, const std::string & downloads);
 
 // bytes of a file with all its shards
 unsigned long long models_file_size(const std::string & path);
