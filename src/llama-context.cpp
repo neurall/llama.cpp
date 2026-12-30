@@ -149,7 +149,7 @@ static void att_graph_note(const llama_model & model, ggml_cgraph * g, int64_t n
     std::string t;
     for (const auto & a : g_att_seen) {
         t += format("%s%d %s", t.empty() ? "" : " | ", a.node.n, name[a.node.type]);
-        if (a.node.type == ATT_SELECT) { t += format(", flat from %lld cells", (long long) a.node.flat); }
+        if (a.node.type == ATT_SELECT && a.node.other > 0.0) { t += " over two caches"; }
         if (a.node.type == ATT_WINDOW) { t += a.node.block < n_tokens ? std::string(", in blocks") : std::string(", whole passes"); }
     }
     int64_t llama_dsplit_att_block_layer_fork(const llama_model & model, int il);   // llama-dsplit-fork.cpp (no header edit)
@@ -7449,7 +7449,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
             LLAMA_LOG_ERROR("process_ubatch: failed to build graph: %s\n", err.what());
         }
         if (g && cparams.moe_cache) { llama_moe_cache_bell_expand_fork(g); }   // --moe bell=1: the bells' host chains go behind everything else
-        if (g && ubatch.n_tokens > 1 && cparams.ctx_other == nullptr) { att_graph_note(model, g, ubatch.n_tokens, (ubatch.pos ? (int64_t) ubatch.pos[0] : 0) + ubatch.n_tokens); }
+        if (g && ubatch.n_tokens >= 64 && cparams.ctx_other == nullptr) { att_graph_note(model, g, ubatch.n_tokens, (ubatch.pos ? (int64_t) ubatch.pos[0] : 0) + ubatch.n_tokens); }
         return g;
     };
     // fork: a pass on the matrices' parts (llama-matrix-split-fork.h). The scheduler neither places nor runs it: the graph is cut over the cards, each card runs

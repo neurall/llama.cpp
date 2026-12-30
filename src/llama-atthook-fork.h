@@ -2,7 +2,6 @@
 // The attention types of a built graph, read from its nodes: every attention and every scoring of cells is one of two operations, whichever model built it.
 #include "llama-attcost-fork.h"
 #include "ggml.h"
-#include "../ggml/src/ggml-op-slots-fork.h"
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -40,7 +39,7 @@ static inline void att_caches(const ggml_tensor * k, int64_t cells, std::vector<
 }
 // window: does a layer see only its last cells. n_tokens: the pass; context: the tokens up to its end
 static inline std::vector<att_seen> att_read_graph(ggml_cgraph * g, int64_t n_tokens, int64_t context, const std::function<bool(int)> & window) {
-    std::map<std::tuple<int, int64_t, int64_t, int64_t, int>, att_seen> m;   // type, flat, heads, block, the other cache's quarters of a cell per token
+    std::map<std::tuple<int, int64_t, int64_t, int>, att_seen> m;   // type, heads, block, the other cache's quarters of a cell per token
     for (int i = 0; i < ggml_graph_n_nodes(g); ++i) {
         const ggml_tensor * t = ggml_graph_node(g, i);
         att_node a;
@@ -53,13 +52,14 @@ static inline std::vector<att_seen> att_read_graph(ggml_cgraph * g, int64_t n_to
             T = q->ne[1]; cells = k->ne[1]; a.heads = q->ne[2]; a.block = 0;
             std::vector<std::pair<const ggml_tensor *, int64_t>> c;
             att_caches(k, cells, c);
-            const int32_t bound = t->op_params[4], gate = ggml_fork_fa_sparse_min(t);
+            const int32_t bound = t->op_params[4];
+            if (c.size() > 1) { a.other = std::round(4.0 * std::max(c[0].second, c[1].second) / std::max<int64_t>(1, context)) / 4.0; }
             for (const ggml_tensor * u = t->src[3]; u && !loose; u = u->src[0]) { loose = bound <= 0 && u->op == GGML_OP_TOP_K_MASK; }
-            if (bound > 0)                         { a.type = ATT_SELECT; a.flat = gate > 0 ? gate : 2 * (int64_t) bound; }
-            else if (c.size() > 1)                 { a.type = ATT_JOINED; a.other = std::round(4.0 * std::max(c[0].second, c[1].second) / std::max<int64_t>(1, context)) / 4.0; }
+            if (bound > 0)                         { a.type = ATT_SELECT; }
+            else if (c.size() > 1)                 { a.type = ATT_JOINED; }
             else if (window(att_layer_of(t)))      { a.type = ATT_WINDOW; a.block = T; }
         } else { continue; }
-        auto & s = m[{ (int) a.type, a.flat, a.heads, a.type == ATT_WINDOW && T < n_tokens ? 1 : 0, a.type == ATT_JOINED ? (int) (4.0 * a.other) : 0 }];
+        auto & s = m[{ (int) a.type, a.heads, a.type == ATT_WINDOW && T < n_tokens ? 1 : 0, (int) (4.0 * a.other) }];
         if (!s.node.n) { s.node = a; }
         s.node.block = std::max(s.node.block, a.block);
         s.queries += T;
@@ -83,8 +83,7 @@ static inline std::string att_deviation(const att_card & c, const att_seen & a, 
     }
     int64_t most = 0;
     switch (a.node.type) {
-        case ATT_FULL: case ATT_SELECT: case ATT_SCORE: most = att_up(c, p + T); break;
-        case ATT_JOINED: most = att_up(c, (int64_t) std::ceil(a.node.other * (p + T))) + att_up(c, T + n_swa) + c.stretch; break;
+        case ATT_FULL: case ATT_SELECT: case ATT_SCORE: case ATT_JOINED: most = a.node.other <= 0.0 ? att_up(c, p + T) : att_up(c, (int64_t) std::ceil(a.node.other * (p + T))) + att_up(c, T + n_swa) + c.stretch; break;
         case ATT_WINDOW: most = att_up(c, n_swa + a.node.block) + 2 * c.stretch; break;
     }
     if (cells <= most) { return ""; }

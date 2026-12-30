@@ -10,17 +10,16 @@
 enum att_type {
     ATT_FULL,     // reads every cell up to the query: rises with the position
     ATT_WINDOW,   // blocks of queries over the cells of their window: flat once the window is full
-    ATT_SELECT,   // reads everything until the cache holds `flat` cells, then only its picks: flat from there on
+    ATT_SELECT,   // the cheaper of reading everything and gathering its picks: rises until the picks are cheaper, then flat
     ATT_JOINED,   // reads the whole cache of an earlier visit and its own window's cells in one call: rises
     ATT_SCORE,    // scores every cell to find the picks: rises
 };
 struct att_node {
     att_type type  = ATT_FULL;
     int      n     = 0;      // calls a pass, all layers of this kind together
-    int64_t  flat  = 0;      // ATT_SELECT: cells of the cache from which on it reads its picks only
     int64_t  heads = 64;
     int64_t  block = 256;    // ATT_WINDOW: queries a block
-    double   other = 1.0;    // ATT_JOINED: cells of the other cache per cell of context (1: all of it, 0.25: rows that stand for four)
+    double   other = 0.0;    // cells of another cache read in the same call, per cell of context (ATT_JOINED, and a selection over both): 1 all of it, 0.25 rows that stand for four
     double ns_query = 0.0, ns_cell = 0.0, ns_picked = 0.0;   // measured on the card: a query, a query and cell, a query that reads its picks only
 };
 struct att_card {
@@ -46,15 +45,17 @@ static inline double att_masked(const att_card & c, int64_t before, int64_t p, i
 static inline double att_node_ns(const att_card & c, const att_node & a, int64_t p, int64_t T) {
     if (T <= 0 || a.n <= 0) { return 0.0; }
     const int64_t cells = att_up(c, p + T);
-    double q = a.ns_query, r = 0.0;
+    const auto joined = [&] { return att_masked(c, att_up(c, (int64_t) std::ceil(a.other * (p + T))), 0, T) + (p > 0 ? (double) T * c.stretch : 0.0); };
+    double r = 0.0;
     switch (a.type) {
         case ATT_FULL:   r = att_masked(c, 0, p, T) / att_fill(c, T, a.heads); break;
-        case ATT_SELECT: if (cells >= a.flat) { q = a.ns_picked; } else { r = att_masked(c, 0, p, T) / att_fill(c, T, a.heads); } break;
+        case ATT_SELECT: r = (a.other > 0.0 ? joined() : att_masked(c, 0, p, T)) / att_fill(c, T, a.heads);
+                         return a.n * std::min(T * a.ns_query + r * a.ns_cell, a.ns_picked > 0.0 ? T * a.ns_picked : 1e300);
         case ATT_WINDOW: r = (double) a.block * c.stretch * (2 * ((T + a.block - 1) / a.block) + (p > 0)); break;   // the cache is a ring: its last block meets one stretch more after the first pass
-        case ATT_JOINED: r = (att_masked(c, att_up(c, (int64_t) std::ceil(a.other * (p + T))), 0, T) + (p > 0 ? (double) T * c.stretch : 0.0)) / att_fill(c, T, a.heads); break;
+        case ATT_JOINED: r = joined() / att_fill(c, T, a.heads); break;
         case ATT_SCORE:  r = (double) T * cells; break;
     }
-    return a.n * (T * q + r * a.ns_cell);
+    return a.n * (T * a.ns_query + r * a.ns_cell);
 }
 static inline double att_pass_ns(const att_card & c, const std::vector<att_node> & nodes, int64_t p, int64_t T) {
     double s = 0.0;
@@ -70,7 +71,7 @@ struct att_pass {
     double fixed_ns = 0.0;   // compute besides attention, whatever the length
     double tok_ns   = 0.0;   // and a token
 };
-// The sizes of the passes a prompt is best cut into from position p on. A cut may fall on any step and right before the point where a type turns flat.
+// The sizes of the passes a prompt is best cut into from position p on. A cut may fall on any step.
 struct att_plan { std::vector<int64_t> size; double ns = 0.0; };
 static inline double att_total_ns(const att_card & c, const std::vector<att_node> & nodes, const att_pass & m, int64_t p, int64_t T) {
     const double L = std::max(1, m.layers), up = m.up_ns / L, own = (m.fixed_ns + m.tok_ns * T) / L;
@@ -90,14 +91,7 @@ static inline att_plan att_pass_plan(const att_card & c, const std::vector<att_n
     const int64_t step = att_up(c, std::max<int64_t>(1, left / 64));   // the search grows with the square of the steps
     std::vector<int64_t> at = { 0 };
     for (int64_t x = step; x < left; x += step) { at.push_back(x); }
-    for (const auto & a : nodes) {
-        if (a.type != ATT_SELECT) { continue; }
-        const int64_t x = (a.flat - 1) / c.stretch * c.stretch - p;   // the last length that still reads fewer cells than the switch
-        if (x > 0 && x < left) { at.push_back(x); }
-    }
     at.push_back(left);
-    std::sort(at.begin(), at.end());
-    at.erase(std::unique(at.begin(), at.end()), at.end());
     const size_t n = at.size();
     std::vector<double> best(n, 0.0);
     std::vector<size_t> next(n, 0);
