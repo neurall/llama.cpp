@@ -78,3 +78,7 @@ picture,Stable Diffusion 2.1,one GPU,"768x768, 20",s,3.82,3.08,1.24,b20502,stabl
 picture,Stable Diffusion 2.1,two GPUs,"768x768, 20",s,3.82,1.93,1.98,b20502,stable-diffusion.cpp 1352
 picture,Stable Diffusion XL,one GPU,"1024x1024, 20",s,8.8,7.38,1.19,b20502,stable-diffusion.cpp 1352
 picture,Stable Diffusion XL,two GPUs,"1024x1024, 20",s,8.8,4.42,1.99,b20502,stable-diffusion.cpp 1352
+picture,FLUX.2 klein 4B,one GPU,"1024x1024, 4",s,2.84,2.45,1.16,b20502,stable-diffusion.cpp 1352
+picture,FLUX.2 klein 4B,two GPUs,"1024x1024, 4",s,2.84,1.7,1.67,b20502,stable-diffusion.cpp 1352
+picture,FLUX.3 klein,one GPU,"1024x1024, 16",s,10.45,8.43,1.24,b20502,stable-diffusion.cpp 1352
+picture,FLUX.3 klein,two GPUs,"1024x1024, 16",s,10.45,5.63,1.86,b20502,stable-diffusion.cpp 1352

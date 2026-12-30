@@ -165,12 +165,13 @@ Server against server, the model loaded in both before the first request: second
 | Stable Diffusion XL | 1024x1024, 20 | 8.80 s | **7.38 s** (**1.2x**) | **4.42 s** (**2.0x**) | b20502 | 1352 |
 | Stable Diffusion 2.1 | 768x768, 20 | 3.82 s | **3.08 s** (**1.2x**) | **1.93 s** (**2.0x**) | b20502 | 1352 |
 | Stable Diffusion 1.5 | 512x512, 20 | 2.00 s | **1.74 s** (**1.1x**) | **1.03 s** (**1.9x**) | b20502 | 1352 |
-| FLUX.2 klein 4B | 1024x1024, 4 | measuring again | measuring again | measuring again | | |
-| FLUX.3 klein | 1024x1024, 16 | measuring again | measuring again | measuring again | | |
+| FLUX.3 klein | 1024x1024, 16 | 10.4 s | **8.43 s** (**1.2x**) | **5.63 s** (**1.9x**) | b20502 | 1352 |
+| FLUX.2 klein 4B | 1024x1024, 4 | 2.84 s | **2.45 s** (**1.2x**) | **1.70 s** (**1.7x**) | b20502 | 1352 |
 | Krea 2 Turbo | 1024x1024, 8 | measuring again | measuring again | measuring again | | |
 | LTX 2.3 * | 768x512, 33 frames, 8 | measuring again | measuring again | measuring again | | |
 | LTX 2.5 * | 768x512, 33 frames, 8 | measuring again | measuring again | measuring again | | |
-| Wan 2.2 14B, text to clip | 832x480, 33 frames, 20 | measuring again | measuring again | measuring again | | |
+| MiniMax H3, with sound | 864x480, 56 frames, 6 | measuring again | measuring again | measuring again | | |
+| Wan 2.2 14B, text to clip | 832x480, 33 frames, 4 with guidance | measuring again | measuring again | measuring again | | |
 | Wan 2.2 14B, picture to clip | 832x480, 33 frames, 4 | measuring again | measuring again | measuring again | | |
 
 Wan 2.2 14B also runs with [2 GB of graphics memory](fork/docs/perf-history.md#wan-22-14b-on-small-cards). [All picture, clip and speech models we tested](fork/docs/perf-history.md#every-picture-clip-and-speech-model-we-tested).
