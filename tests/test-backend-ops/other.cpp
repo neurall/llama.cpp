@@ -4072,6 +4072,13 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     }
 
     test_cases.emplace_back(new test_get_rows(GGML_TYPE_F32, 1, 8, 2, 1, 1, false));
+    // rows of 16 bytes to 2 KB and one more: several of them go to one block of the card
+    for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_I32}) {
+        for (int n : {4, 12, 64, 512, 516}) {
+            test_cases.emplace_back(new test_get_rows(type, n, 3000, 10981, 1, 1, false));
+            test_cases.emplace_back(new test_get_rows(type, n, 3000, 1001, 1, 1, true, true, 4));
+        }
+    }
     // many short rows: one work-group per row pushes the launch range above INT_MAX work-items;
     // keep rows minimal (2 cols for float, one block for quants) so dst stays small
     test_cases.emplace_back(new test_get_rows(GGML_TYPE_F32,  2, 64, 8500000, 1, 1, false));

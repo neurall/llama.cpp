@@ -132,6 +132,25 @@ static __global__ void k_get_rows_float_vec(
     }
 }
 
+// short rows of one matrix: a block takes several. With a block for each row, 16 of its 256 threads had work for a row of 256 bytes
+template<typename dst_t>
+static __global__ void k_get_rows_float_vec_short(
+        const dst_t * src0_ptr, const int32_t * src1_ptr, dst_t * dst_ptr,
+        const uint32_t ne00v, const uint32_t n_vec,
+        const size_t s1, const size_t nb01) {
+
+    ggml_cuda_pdl_lc();
+    ggml_cuda_pdl_sync();
+    const uint32_t at = blockIdx.x*blockDim.x + threadIdx.x;
+    if (at >= n_vec) {
+        return;
+    }
+    const uint32_t i10 = at / ne00v;
+    const uint32_t i   = at % ne00v;
+
+    ((int4 *) (dst_ptr + i10*s1))[i] = ((const int4 *) ((const char *) src0_ptr + src1_ptr[i10]*nb01))[i];
+}
+
 template<typename grad_t, typename dst_t>
 static __global__ void k_get_rows_back_float(
         const grad_t * __restrict__ grad, const int32_t * __restrict__ rows, dst_t * __restrict__ dst,
@@ -267,6 +286,16 @@ static void get_rows_cuda_float(
             (nb01 % 16 == 0) && (nb02 % 16 == 0) && (nb03 % 16 == 0) &&
             (nb1  % 16 == 0) && (nb2  % 16 == 0) && (nb3  % 16 == 0) &&
             (((uintptr_t) src0_d) % 16 == 0) && (((uintptr_t) dst_d) % 16 == 0);
+
+        if (can_vec && ne00v <= CUDA_GET_ROWS_BLOCK_SIZE/2 && ne11*ne12 == 1 && ne00v*ne10 <= INT32_MAX) {
+            const dim3 block_nums((ne00v*ne10 + CUDA_GET_ROWS_BLOCK_SIZE - 1) / CUDA_GET_ROWS_BLOCK_SIZE, 1, 1);
+            const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params{block_nums, block_dims, 0, stream};
+            ggml_cuda_kernel_launch(k_get_rows_float_vec_short<dst_t>, launch_params,
+                (const dst_t *) src0_d, src1_d, dst_d,
+                (uint32_t) ne00v, (uint32_t) (ne00v*ne10),
+                s1, nb01);
+            return;
+        }
 
         if (can_vec) {
             const int block_num_y = vec_block_num_y;
