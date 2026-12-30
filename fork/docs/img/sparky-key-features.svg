@@ -28,9 +28,9 @@
 <text x="46" y="371" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">old and laptop cards</text>
 <rect x="412" y="282" width="376" height="112" rx="16" fill="#1e293b"/>
 <rect x="412" y="302" width="5" height="72" rx="2" fill="url(#b)"/>
-<text x="434" y="320" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="20" fill="#fff" font-weight="700" text-anchor="start">Dense and MoE</text>
-<text x="434" y="348" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">Text, pictures, video and sound</text>
-<text x="434" y="371" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">from one program</text>
+<text x="434" y="320" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="20" fill="#fff" font-weight="700" text-anchor="start">Dense models on several GPUs</text>
+<text x="434" y="348" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">GPUs work on one request together:</text>
+<text x="434" y="371" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">faster than llama.cpp on the same two</text>
 <rect x="800" y="282" width="376" height="112" rx="16" fill="#1e293b"/>
 <rect x="800" y="302" width="5" height="72" rx="2" fill="url(#b)"/>
 <text x="822" y="320" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="20" fill="#fff" font-weight="700" text-anchor="start">Automatic context</text>
