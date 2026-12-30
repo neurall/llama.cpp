@@ -148,7 +148,7 @@ int llama_pictures(int argc, char ** argv) {
     const auto t_begin = std::chrono::steady_clock::now();
     options o;
     std::vector<std::string> args;
-    bool is_vae = false, is_gen = false;
+    bool is_vae = false, is_up = false, is_gen = false;
     try {
         for (int i = 1; i < argc; i++) {
             const std::string arg = argv[i];
@@ -181,8 +181,9 @@ int llama_pictures(int argc, char ** argv) {
             args.insert(args.begin() + 1, { given.media, given.text });
         }
         is_vae = args.size() == 4 && args[0] == "vae";
+        is_up  = args.size() == 4 && args[0] == "upscale";
         is_gen = (args.size() == 5 || args.size() == 9) && args[0] == "gen";
-        if (!is_vae && !is_gen) {
+        if (!is_vae && !is_up && !is_gen) {
             print_usage(argv[0]);
             return 1;
         }
@@ -209,13 +210,33 @@ int llama_pictures(int argc, char ** argv) {
     run.o     = o;
     run.media = args[1];
     run.text  = is_gen ? args[2] : "";
-    if (is_vae ? !run.load_mmproj(nullptr) : !run.start()) {
+    if (is_vae || is_up ? !run.load_mmproj(nullptr) : !run.start()) {
         return 1;
     }
     auto & ctx = run.ctx;
 
     int res = 1;
-    if (is_vae) {
+    if (is_up) {
+        mtmd::bitmap bmp(mtmd_helper_bitmap_init_from_file(ctx.get(), args[2].c_str(), false, mtmd_helper_init_opt_default()).bitmap);
+        const int k = mtmd_gen_image_upscale_factor(ctx.get());
+        if (!bmp.ptr || k == 1) {
+            std::printf("%s\n", bmp.ptr ? "this model is no upscaler" : "the picture cannot be read");
+            return 1;
+        }
+        const int w = (int) bmp.nx(), h = (int) bmp.ny(), n_frames = std::max(o.n_frames, 1);
+        const size_t n = (size_t) w * h;
+        std::vector<unsigned char> inp(n * 4 * n_frames, 255), out(inp.size() * k * k);
+        for (size_t i = 0; i < n * n_frames; i++) { // test: a clip of the picture that moves to the left
+            std::memcpy(&inp[i * 4], bmp.data() + (i % n / w * w + (i % w + i / n * 4) % w) * 3, 3);
+        }
+        for (int i = 0; i < std::max(o.n_requests, 1); i++) {
+            const auto t0 = std::chrono::steady_clock::now();
+            res = mtmd_gen_image_upscale(ctx.get(), w, h, n_frames, o.seed == UINT32_MAX ? 42 : o.seed, inp.data(), out.data());
+            std::printf("%d x %d to %d x %d, %d frames: %.2f s\n", w, h, w * k, h * k, n_frames, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+            if (res != 0) { return res; }
+        }
+        res = write_result(args[3], w * k, h * k, n_frames, o.fps, out.data()) ? 0 : 1;
+    } else if (is_vae) {
         mtmd::bitmap bmp(mtmd_helper_bitmap_init_from_file(ctx.get(), args[2].c_str(), false, mtmd_helper_init_opt_default()).bitmap);
         if (!bmp.ptr) {
             return 1;

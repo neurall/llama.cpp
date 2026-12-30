@@ -574,6 +574,11 @@ MTMD_API size_t mtmd_gen_image_encode_text(mtmd_context * ctx, const char * prom
 // width of the rows of the encoded prompt, 0 without a picture generation model
 MTMD_API int32_t mtmd_gen_image_n_embd(const mtmd_context * ctx);
 
+// how many times larger this model makes pictures and clips, 1: it is no upscaler
+MTMD_API int32_t mtmd_gen_image_upscale_factor(const mtmd_context * ctx);
+// rgba: n_frames pictures of width * height * 4 bytes, out: the same frames with both sides so many times as long. 0: done
+MTMD_API int32_t mtmd_gen_image_upscale(mtmd_context * ctx, int32_t width, int32_t height, int32_t n_frames, uint32_t seed, const unsigned char * rgba, unsigned char * out);
+
 // test function: encodes a picture or a clip to its latent and decodes it again
 MTMD_API int32_t mtmd_gen_image_roundtrip(mtmd_context * ctx, int32_t width, int32_t height, int32_t n_frames, const unsigned char * rgba, unsigned char * out);
 

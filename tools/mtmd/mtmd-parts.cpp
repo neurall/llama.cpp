@@ -1260,8 +1260,83 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     return res;
 }
 
+// RelayVSR: its network and its decoder, both safetensors
+static mtmd_parts open_upscaler(const safetensors & net, const safetensors & vae) {
+    mtmd_parts res;
+    res.gguf.reset(gguf_init_empty());
+    gguf_context * g = res.gguf.get();
+    auto shape = [](const safetensors & file, const std::string & key) {
+        if (!file.tensors.contains(key)) {
+            throw std::runtime_error(file.path + " is no part of an upscaler that this program knows: it has no " + key);
+        }
+        return file.tensors.at(key).at("shape").get<std::vector<int64_t>>();
+    };
+    int n_layer = 0;
+    while (net.tensors.contains("blocks." + std::to_string(n_layer) + ".self_attn.q.weight")) { n_layer++; }
+    const auto small = shape(net, "lq_proj_in.conv1.weight"), text = shape(net, "positive_conditioning"), ffn = shape(net, "blocks.0.ffn.0.weight");
+    const int64_t n_embd = shape(net, "patch_embedding.bias")[0], scale = std::lround(std::sqrt(small.at(1) / 3.0) / 4.0);
+    const int64_t of_vae = nlohmann::json::parse(vae.tensors.value("__metadata__", nlohmann::json::object()).value("config", "{}"), nullptr, false).value("upscale_factor", scale);
+    if ((scale != 2 && scale != 4) || shape(vae, "residual_projection.weight")[0] != 768 || shape(vae, "condition_encoder.projection.weight").at(1) != 48) {
+        throw std::runtime_error(net.path + " and " + vae.path + ": of the upscalers only RelayVSR for 2 and 4 times is supported");
+    }
+    if (of_vae != scale) {
+        throw std::runtime_error(net.path + " makes pictures " + std::to_string(scale) + " times larger, " + vae.path + " " + std::to_string(of_vae) + " times: both files have to be for the same size");
+    }
+    gguf_set_val_str (g, "general.architecture", "clip");
+    gguf_set_val_str (g, "general.type", "mmproj");
+    gguf_set_val_str (g, "general.name", ("RelayVSR " + std::to_string(scale) + "x").c_str());
+    gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", "relay_vsr");
+    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-6f);
+    gguf_set_val_u32 (g, "clip.gen.image.embedding_length",     (uint32_t) n_embd);
+    gguf_set_val_u32 (g, "clip.gen.image.feed_forward_length",  (uint32_t) ffn[0]);
+    gguf_set_val_u32 (g, "clip.gen.image.block_count",          (uint32_t) n_layer);
+    gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", (uint32_t) (n_embd / 128));
+    gguf_set_val_u32 (g, "clip.gen.image.projection_dim",       (uint32_t) text.at(1));
+
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * (net.tensors.size() + vae.tensors.size()), nullptr, true }));
+    for (const auto * file : { &net, &vae }) {
+        for (const auto & [key, info] : file->tensors.items()) {
+            auto ends = [&](const std::string & end) { return key.size() >= end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0; };
+            if (key == "__metadata__" || ends(".weight_scale") || ends(".comfy_quant") || key.rfind("condition_rgb_projection.", 0) == 0) {
+                continue; // read with its matrix, or used in training only
+            }
+            mtmd_parts::made m = file->at(key);
+            std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
+            if (key == "patch_embedding.weight") {
+                const auto s = m.shape; // [n_embd, 48, 1, 2, 2]
+                m.how   = mtmd_parts::made::PATCHES;
+                m.shape = { s.at(0), s.at(1), s.at(3), s.at(4) };
+                ne      = { s[1] * s[3] * s[4], s[0] };
+            }
+            while (ne.size() > 1 && ne.back() == 1) {
+                ne.pop_back();
+            }
+            // the matrices for a few rows and what is added keep full precision
+            m.to = m.type == GGML_TYPE_I8 ? GGML_TYPE_Q8_0 : ends(".weight") && ne.size() > 1 ? GGML_TYPE_F16 : GGML_TYPE_F32;
+            const std::string full = (file == &net ? "v.gen.dit." : "v.gen.vae.decoder.") + key, name = mtmd_tensor_name(full);
+            if (name != full) { res.full[name] = full; }
+            ggml_tensor * t = ggml_new_tensor(res.meta.get(), m.to, (int) ne.size(), ne.data());
+            ggml_set_name(t, name.c_str());
+            gguf_add_tensor(g, t);
+            res.offsets[name] = res.size;
+            res.converted[res.size] = std::move(m);
+            res.size = GGML_PAD(res.size + ggml_nbytes(t), 64);
+        }
+    }
+    return res;
+}
+
 static mtmd_parts open_model(const std::vector<std::string> & paths, const std::string & list) {
     mtmd_parts res;
+    if (paths.size() == 2 && kind_of(paths[0]) == PART_VAE && kind_of(paths[1]) == PART_VAE) {
+        const safetensors a(paths[0]), b(paths[1]);
+        for (const auto & [net, vae] : { std::make_pair(&a, &b), std::make_pair(&b, &a) }) {
+            if (net->tensors.contains("lq_proj_in.conv1.weight")) {
+                return open_upscaler(*net, *vae);
+            }
+        }
+    }
     std::vector<std::string> networks, vaes, packed, to_rows, sounds;
     if (paths.size() == 1 && kind_of(paths[0]) == PART_NETWORK) {
         const network net(paths[0]);

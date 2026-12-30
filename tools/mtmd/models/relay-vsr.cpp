@@ -40,7 +40,7 @@ void mtmd_graph_relay_vsr::set_inputs(const std::vector<upscale_plane> & planes)
         n_mask  += t.all ? 0 : t.mask.size();
     }
     inp_cells = input(GGML_TYPE_I32, "inp_cells", n);
-    inp_order = input(GGML_TYPE_I32, "inp_order", n);
+    inp_order = tiles.size() > 1 ? input(GGML_TYPE_I32, "inp_order", n) : nullptr;
     inp_reads = input(GGML_TYPE_I32, "inp_reads", n_reads);
     inp_mask  = n_mask > 0 ? ggml_cast(ctx0, input(GGML_TYPE_F32, "inp_mask", n_mask), GGML_TYPE_F16) : nullptr;
 }
@@ -104,7 +104,7 @@ ggml_cgraph * mtmd_graph_relay_vsr::build_network(int i_frame, bool keeps) {
     const int   n = w * h, d_head = 128, planes = std::min(i_frame, n_past) + 1;
     const float eps = 1e-6f;
     const std::string dit = "dit.";
-    set_inputs(std::vector<upscale_plane>(planes, { 22, 40, true }));
+    set_inputs(planes_of_network(planes));
 
     ggml_tensor * x     = linear(dit + "patch_embedding", input(GGML_TYPE_F32, "inp_latent", weight(dit + "patch_embedding.weight")->ne[0], n));
     ggml_tensor * small = input(GGML_TYPE_F32, "inp_small", 2 * w, 2 * h, weight(dit + "lq_proj_in.conv1.weight")->ne[2]);
@@ -179,12 +179,7 @@ ggml_cgraph * mtmd_graph_relay_vsr::build_decoder(int slot, int slot_start, int 
     const float eps = 1e-5f;
     const bool  keyframe = slot >= 0;
     const std::string vae = "vae.decoder.";
-    std::vector<upscale_plane> planes = { { 48, 48, false } };
-    if (!keyframe) {
-        planes.push_back({ 48, 48, false });
-        planes.resize(follows ? 4 : 3, { 24, 24, false });
-    }
-    set_inputs(planes);
+    set_inputs(planes_of_decoder(keyframe, follows));
 
     ggml_tensor * x;
     if (keyframe) {

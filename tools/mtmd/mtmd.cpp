@@ -3788,6 +3788,22 @@ const float * mtmd_gen_image_sound(const mtmd_context * ctx, int32_t i_batch, si
     return sound.data();
 }
 
+int32_t mtmd_gen_image_upscale_factor(const mtmd_context * ctx) {
+    return ctx->gen_image ? ctx->gen_image->upscale() : 1;
+}
+
+int32_t mtmd_gen_image_upscale(mtmd_context * ctx, int32_t width, int32_t height, int32_t n_frames, uint32_t seed, const unsigned char * rgba, unsigned char * out) try {
+    if (!ctx->gen_image || !ctx->gen_image->is_upscaler() || width <= 0 || height <= 0 || n_frames < 1 || std::max(width, height) > 16384 / ctx->gen_image->upscale()) {
+        return 1;
+    }
+    std::lock_guard<std::mutex> lock(ctx->compute_mutex);
+    const gen_image_end end { *ctx->gen_image };
+    return ctx->gen_image->upscale(rgba, width, height, n_frames, seed, out) ? 0 : 2;
+} catch (const std::exception & e) {
+    LOG_ERR("%s: %s\n", "mtmd_gen_image_upscale", e.what());
+    return 2;
+}
+
 int32_t mtmd_gen_image_roundtrip(mtmd_context * ctx, int32_t width, int32_t height, int32_t n_frames, const unsigned char * rgba, unsigned char * out) try {
     if (!ctx->gen_image || width <= 0 || height <= 0 || n_frames < 1 || ctx->gen_image->is_h3() || n_frames % ctx->gen_image->n_time != 1 || (n_frames > 1 && !ctx->gen_image->is_video()) ||
             width % ctx->gen_image->n_downscale != 0 || height % ctx->gen_image->n_downscale != 0) {

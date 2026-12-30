@@ -487,6 +487,12 @@ struct mtmd_graph_relay_vsr : mtmd_gen_image_graph {
     std::vector<upscale_tile> tiles;
     static std::vector<int32_t> places(int w, int h, const std::vector<int> & times, int axis);
     static std::vector<int> times_of(int i_frame); // of the planes that the network reads
+    static std::vector<upscale_plane> planes_of_network(int n) { return std::vector<upscale_plane>(n, { 22, 40, true }); }
+    static std::vector<upscale_plane> planes_of_decoder(bool keyframe, bool follows) {
+        std::vector<upscale_plane> res(keyframe ? 1 : 2, { 48, 48, false });
+        res.resize(keyframe ? 1 : follows ? 4 : 3, { 24, 24, false });
+        return res;
+    }
 
 private:
     ggml_tensor * q_pos[3], * k_pos[3], * inp_cells, * inp_order, * inp_reads, * inp_mask;
@@ -651,6 +657,10 @@ struct mtmd_gen_image_runner {
     bool is_flux()  const { return model.proj_type == PROJECTOR_TYPE_FLUX2; }
     bool is_flux3() const { return is_flux() && model.cbx_tensors.count("v.gen.dit.emb_in.image.weight") > 0; }
     bool is_krea()  const { return model.proj_type == PROJECTOR_TYPE_KREA2; }
+    bool is_upscaler() const { return model.proj_type == PROJECTOR_TYPE_RELAY_VSR; }
+    int  upscale() const { return is_upscaler() ? (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.lq_proj_in.conv1.weight")->ne[2] / 3.0) / 4.0) : 1; } // how many times larger its pictures are
+    // rgba: n_frames pictures of width * height * 4 bytes, out: the same frames, each side upscale() times as long
+    bool upscale(const uint8_t * rgba, int width, int height, int n_frames, uint64_t seed, uint8_t * out);
     bool is_sd()    const { return model.proj_type == PROJECTOR_TYPE_STABLE_DIFFUSION; }
     bool text_changes() const { return is_flux() || is_krea() || is_sd(); } // its rows see the noise level, nothing of them is alike in two steps
     // of a pass: slots and sizes as for mtmd_gen_image_layout_build

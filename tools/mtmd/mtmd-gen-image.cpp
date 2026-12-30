@@ -1,4 +1,5 @@
 #include "mtmd-gen-image.h"
+#include "upscale-frames-fork.h"
 #include "mtmd-parts.h"
 #include "mtmd-split.h"
 #include "mtmd-split-card.h"
@@ -521,6 +522,15 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
     for (ggml_backend_t b : backends.ptrs) {
         mtmd_no_recording(b);
     }
+    if (is_upscaler()) { // no picture from noise and text: only upscale() runs
+        n_channels = 48;
+        n_colors = 3;
+        n_vae_patch = n_patch = n_time = 1;
+        n_downscale = 16;
+        n_seen = 0;
+        two_networks = false;
+        return;
+    }
     const auto vae = make_vae(model.cbx_tensors, nullptr);
     n_channels   = vae->n_channels();
     n_colors     = vae->n_colors();
@@ -963,6 +973,170 @@ bool mtmd_gen_image_runner::run_part(int part, const std::string & shape, const 
         }
     }
     return false;
+}
+
+// the places and windows that a graph of the upscaler reads
+struct upscale_inputs {
+    std::vector<int32_t> cells, order, reads, q_pos[3], k_pos[3];
+    std::vector<float>   mask;
+    size_t n_tiles = 0;
+    upscale_inputs(int w, int h, const std::vector<upscale_plane> & planes, const std::vector<int> & times) {
+        for (const auto & t : upscale_tiles(w, h, planes)) {
+            n_tiles++;
+            cells.insert(cells.end(), t.cells.begin(), t.cells.end());
+            reads.insert(reads.end(), t.reads.begin(), t.reads.end());
+            if (!t.all) {
+                mask.insert(mask.end(), t.mask.begin(), t.mask.end());
+            }
+        }
+        order.resize(cells.size());
+        for (size_t i = 0; i < cells.size(); i++) {
+            order[cells[i]] = (int32_t) i;
+        }
+        for (int i = 0; i < 3; i++) {
+            q_pos[i] = mtmd_graph_relay_vsr::places(w, h, { times.back() }, i);
+            k_pos[i] = mtmd_graph_relay_vsr::places(w, h, times, i);
+        }
+    }
+    template <typename T> void add_to(T & inp) const {
+        inp.push_back({ "inp_cells", bytes_of(cells) });
+        inp.push_back({ "inp_reads", bytes_of(reads) });
+        if (n_tiles > 1)    { inp.push_back({ "inp_order", bytes_of(order) }); }
+        if (!mask.empty())  { inp.push_back({ "inp_mask",  bytes_of(mask) }); }
+        for (int i = 0; i < 3; i++) {
+            inp.push_back({ "inp_q_pos_" + std::to_string(i), bytes_of(q_pos[i]) });
+            inp.push_back({ "inp_k_pos_" + std::to_string(i), bytes_of(k_pos[i]) });
+        }
+    }
+};
+
+bool mtmd_gen_image_runner::upscale(const uint8_t * rgba, int width, int height, int n_frames, uint64_t seed, uint8_t * out) {
+    const int scale = upscale(), side = 16 / scale, n_values = 48; // side: pixels of the small picture along a cell of the latent
+    const int pw = upscale_padded(width, scale), ph = upscale_padded(height, scale), w = pw / side, h = ph / side;
+    const size_t n_cells = (size_t) w * h, n_in = (size_t) width * height * 4, n_out = n_in * scale * scale;
+    const auto runs = upscale_runs(n_frames);
+    auto input_of = [&](int i) { return upscale_input(rgba + i * n_in, width, height, scale); };
+
+    // a stage over all frames, again from the start when a smaller way is needed
+    auto run = [&](int part, const char * what, const std::vector<std::function<ggml_cgraph * ()>> & graphs, bool keeps, const std::function<bool(bool & no_room)> & frames) {
+        for (bool cpu : { false, true }) {
+            running next;
+            next.part   = part;
+            next.shape  = std::to_string(width) + " x " + std::to_string(height) + what;
+            next.graphs = graphs;
+            if (keeps) {
+                next.choices   = { { true, true }, { false, true }, { true, true, 1, false, false, /* kept_ram */ true } };
+                next.make_kept = [&](ggml_context * ctx) {
+                    history.ctx = { ctx };
+                    for (const auto & g : graphs) { g(); }
+                    history.ctx.clear();
+                };
+            } else {
+                next.choices = { { true, false }, { false, false } };
+            }
+            if (cpu) {
+                next.choices = { { false, keeps, 1, true } };
+            }
+            for (bool there = enter(std::move(next)); there; there = enter_smaller()) {
+                bool no_room = false;
+                const bool ok = frames(no_room);
+                if (!no_room) {
+                    leave();
+                    return ok;
+                }
+            }
+        }
+        return false;
+    };
+
+    // the network: the keyframes of each run, its first and its last frame
+    const bool clip = n_frames > 1;
+    auto network = [&](int i_frame) {
+        return [this, w, h, clip, i_frame]() {
+            auto g = std::make_unique<mtmd_graph_relay_vsr>(model, weights, &history, w / 2, h / 2, 0);
+            g->n_layers = n_layers;
+            ggml_cgraph * gf = g->build_network(i_frame, clip);
+            graph = std::move(g);
+            return gf;
+        };
+    };
+    std::vector<std::vector<float>> latents; // of all keyframes, [values, cells]
+    std::vector<std::function<ggml_cgraph * ()>> graphs = { network(clip ? 1 : 0) };
+    if (!run(NETWORK, ", network", graphs, clip, [&](bool & no_room) {
+        latents.clear();
+        for (size_t r = 0; r < runs.size(); r++) {
+            const auto [first, n] = runs[r];
+            const int n_keys = n > 1 ? 2 : 1;
+            const auto noise = mtmd_gen_image_philox(seed, n_cells * n_keys * n_values, (uint32_t) r);
+            for (int k = 0; k < n_keys; k++) {
+                std::vector<float> cells(n_cells * n_values), result;
+                for (int v = 0; v < n_values; v++) {
+                    std::copy_n(noise.begin() + ((size_t) v * n_keys + k) * n_cells, n_cells, cells.begin() + v * n_cells);
+                }
+                const auto x = upscale_tokens(cells, w, h, n_values, false), small = upscale_squares(input_of(first + (k == 0 ? 0 : n - 1)), pw, ph, scale);
+                const auto times = mtmd_graph_relay_vsr::times_of(k);
+                const upscale_inputs at(w / 2, h / 2, mtmd_graph_relay_vsr::planes_of_network((int) times.size()), times);
+                const float time = 1000.0f;
+                inputs inp = { { "inp_latent", bytes_of(x) }, { "inp_small", bytes_of(small) }, { "inp_time", { &time, sizeof(time) } } };
+                at.add_to(inp);
+                if (!compute(network(k), inp, result, no_room)) {
+                    return false;
+                }
+                for (size_t i = 0; i < result.size(); i++) {
+                    result[i] = x[i] - result[i];
+                }
+                cells = upscale_tokens(result, w, h, n_values, true);
+                auto & latent = latents.emplace_back(cells.size());
+                for (size_t i = 0; i < cells.size(); i++) {
+                    latent[i % n_cells * n_values + i / n_cells] = cells[i];
+                }
+            }
+        }
+        return true;
+    })) {
+        return false;
+    }
+
+    // the decoder: every frame of a run between its keyframes
+    auto decoder = [&](int slot, int end, bool follows) {
+        return [this, w, h, side, slot, end, follows]() {
+            auto g = std::make_unique<mtmd_graph_relay_vsr>(model, weights, &history, w, h, side);
+            ggml_cgraph * gf = g->build_decoder(slot, 0, end, follows);
+            graph = std::move(g);
+            return gf;
+        };
+    };
+    graphs = { decoder(-1, clip ? 1 : 0, clip), decoder(0, 0, false) };
+    if (clip) {
+        graphs.push_back(decoder(1, 0, false));
+    }
+    return run(DECODER, ", decoder", graphs, true, [&](bool & no_room) {
+        size_t i_key = 0;
+        for (const auto & [first, n] : runs) {
+            std::vector<float> more;
+            for (int slot = 0; slot < (n > 1 ? 2 : 1); slot++) {
+                const upscale_inputs at(w, h, mtmd_graph_relay_vsr::planes_of_decoder(true, false), { 0 });
+                inputs inp = { { "inp_latent", bytes_of(latents[i_key++]) } };
+                at.add_to(inp);
+                if (!compute(decoder(slot, 0, false), inp, more, no_room)) {
+                    return false;
+                }
+            }
+            for (int i = 0; i < n; i++) {
+                const auto pixels = input_of(first + i);
+                const upscale_inputs at(w, h, mtmd_graph_relay_vsr::planes_of_decoder(false, i > 0), i > 0 ? std::vector<int>{ 0, 0, -1, 0 } : std::vector<int>{ 0, 0, 0 });
+                inputs inp = { { "inp_pixels", bytes_of(pixels) } };
+                at.add_to(inp);
+                if (!compute(decoder(-1, n > 1 ? 1 : 0, i > 0), inp, more, no_room)) {
+                    return false;
+                }
+                if (i > 0 || first == 0) { // the run before made this frame
+                    upscale_output(pixels, more, width, height, scale, out + (first + i) * n_out);
+                }
+            }
+        }
+        return true;
+    });
 }
 
 bool mtmd_gen_image_runner::encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent, int n_grey) {
