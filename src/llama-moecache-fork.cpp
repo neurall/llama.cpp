@@ -1810,6 +1810,7 @@ static std::atomic<int>    g_pp_path_call{0};    // this prompt call's one-card 
 static std::atomic<double> g_pp_save_us{0.0};    // what that path is calculated to save over the stream (us): the dense split planner's one-card time less this
 static bool              g_pp_mix_call_built = true;   // the same when the last graph was finished
 static std::atomic<bool> g_pp_home_all{false};   // the last prompt call's layers are on two or more cards, each holding every expert of its own layers (pp_home_holds_all)
+static bool g_ds_home_built = false;             // llama_dsplit_experts_home_fork when the last graph was built
 static std::atomic<bool> g_pp_lp_call{false};    // this prompt call's stream runs layer parallel: each card computes its own layers' experts (llama_moe_cache_pp_decide_fork, PP_LP)
 static bool              g_pp_lp_built = false;  // the same when the last graph was finished
 static bool              g_pp_k_built = false;   // the last graph carries the rankings of predicted staging
@@ -18681,9 +18682,11 @@ static int moe_split_mode() {
 }
 int llama_moe_cache_split_mode_fork() { return moe_split_mode(); }
 bool llama_moe_cache_home_holds_all_fork() { return g_pp_home_all.load(std::memory_order_relaxed); }
+bool llama_dsplit_experts_home_fork();   // llama-dsplit-fork.cpp: the dense split alone computes each layer's experts on the card that holds them
 ggml_backend_dev_t llama_moe_cache_cs_expert_dev_fork(const llama_moe_cache_layer_fork * pub, ggml_backend_dev_t expert) {
     moe_cache * mc = g_cache;
-    if (!mc || !pub || !pp_no_staging() || moe_split_mode() == 1 || g_pp_lp_call.load(std::memory_order_relaxed) || pub->jit_n > 0) { return nullptr; }
+    if (!mc || !pub || !pp_no_staging() || moe_split_mode() == 1 || pub->jit_n > 0) { return nullptr; }
+    if (expert ? llama_dsplit_experts_home_fork() : g_pp_lp_call.load(std::memory_order_relaxed)) { return nullptr; }   // a dense split pass: the split planner's choice
     if (!expert) { expert = mc->link_dev[0]; }
     for (const auto & l : mc->layers) {
         if (&l.pub == pub) { return expert && mc->link_dev[l.link] != expert ? expert : nullptr; }
@@ -21759,6 +21762,16 @@ float llama_moe_cache_prefill_alpha_fork() {
 
 // The share of layer il's experts that card `dev` holds ready in its pool: 0 when the layer's cache lives on another card (the prompt split's planner:
 // a card that holds a layer's experts computes them without uploading them).
+// the card whose blocks hold the experts of layer il, null: none
+ggml_backend_dev_t llama_moe_cache_home_dev_fork(int il) {
+    moe_cache * mc = g_cache;
+    if (!mc) { return nullptr; }
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
+    for (const auto & l : mc->layers) {
+        if (l.pub.il == il && l.pub.c[0] && l.pub.c[0]->buffer) { return ggml_backend_buft_get_device(ggml_backend_buffer_get_type(l.pub.c[0]->buffer)); }
+    }
+    return nullptr;
+}
 double llama_moe_cache_resident_frac_fork(int il, ggml_backend_dev_t dev) {
     moe_cache * mc = g_cache;
     if (!mc || !dev) {
@@ -27300,6 +27313,7 @@ bool llama_moe_cache_graph_reusable_fork(const void * ctx, bool other) {
            g_kv_epoch.load() == g_kv_epoch_built &&   // a moved KV zone: the old graph's views point at the old place
            g_lend_epoch.load() == g_lend_epoch_built &&   // a graph placed elsewhere in the pool since: the old graph's tensors sit at the old place
            (!g_pp_built || pp_chain_allowed()) && g_pp_dec_built == g_pp_dec.load(std::memory_order_relaxed) && (!g_pp_mix_built || pp_mix_allowed()) && g_pp_k_built == (ggml_backend_pred_get_fork() > 0.0) && g_pp_mix_call_built == g_pp_mix_call.load(std::memory_order_relaxed) &&
+           g_ds_home_built == llama_dsplit_experts_home_fork() &&
            g_pp_lp_built == g_pp_lp_call.load(std::memory_order_relaxed) &&   // layer parallel places the experts elsewhere
            g_pp_cstream_built == (g_pp_cstream_call.load(std::memory_order_relaxed) && g_prompt_call.load(std::memory_order_relaxed)) &&       // a graph of the prompt chain has no CPU chain: only a prompt call may run it
            (!g_pp_cstream_built || g_cs_n_built == cs_chunks());
@@ -29165,7 +29179,7 @@ bool llama_moe_cache_tgt_park_fork() {
 struct tgt_graph_state {
     std::vector<bell_chain> chains; std::unordered_set<const ggml_tensor *> nodes; ggml_context * gctx = nullptr; ggml_gallocr_t ga = nullptr;
     bool starved = false, pred_train = false; uint64_t pred_epoch = 0, split_epoch = 0, res_epoch = 0; int kv_epoch = -1, lend_epoch = -1, cs_n = 0;
-    bool pp = false, pp_dec = false, pp_k = false, pp_mix_call = true, pp_lp = false, pp_mix = false, cs_pred = false, pp_cstream = false; double pp_k_m = 0.0;
+    bool pp = false, pp_dec = false, pp_k = false, pp_mix_call = true, pp_lp = false, ds_home = false, pp_mix = false, cs_pred = false, pp_cstream = false; double pp_k_m = 0.0;
     std::vector<size_t> cs_order; std::vector<std::pair<int32_t, int32_t>> cs_rng; std::vector<uint8_t> cs_mix;
 };
 void * llama_moe_cache_tgt_state_new_fork() { return new tgt_graph_state(); }
@@ -29176,7 +29190,7 @@ void llama_moe_cache_tgt_state_swap_fork(void * st) {
     std::swap(t.starved, g_starved_built); std::swap(t.pred_train, g_pred_train_built); std::swap(t.pred_epoch, g_pred_epoch_built);
     std::swap(t.split_epoch, g_split_epoch_built); std::swap(t.res_epoch, g_res_epoch_built); std::swap(t.kv_epoch, g_kv_epoch_built);
     std::swap(t.lend_epoch, g_lend_epoch_built); std::swap(t.cs_n, g_cs_n_built); std::swap(t.pp, g_pp_built); std::swap(t.pp_dec, g_pp_dec_built);
-    std::swap(t.pp_k, g_pp_k_built); std::swap(t.pp_mix_call, g_pp_mix_call_built); std::swap(t.pp_lp, g_pp_lp_built); std::swap(t.pp_mix, g_pp_mix_built);
+    std::swap(t.pp_k, g_pp_k_built); std::swap(t.pp_mix_call, g_pp_mix_call_built); std::swap(t.pp_lp, g_pp_lp_built); std::swap(t.ds_home, g_ds_home_built); std::swap(t.pp_mix, g_pp_mix_built);
     std::swap(t.cs_pred, g_cs_pred_built); std::swap(t.pp_cstream, g_pp_cstream_built); std::swap(t.pp_k_m, g_pp_k_m);
     std::swap(t.cs_order, g_cs_order_built); std::swap(t.cs_rng, g_cs_rng_built); std::swap(t.cs_mix, g_cs_mix_built);
 }
@@ -29213,6 +29227,7 @@ void llama_moe_cache_graph_built_fork(const void * ctx, bool other) {
     g_pp_k_m = ggml_backend_pred_get_fork();
     g_pp_k_built = g_pp_k_m > 0.0;
     g_pp_mix_call_built = g_pp_mix_call.load(std::memory_order_relaxed);
+    g_ds_home_built = llama_dsplit_experts_home_fork();
     g_pp_lp_built = g_pp_lp_call.load(std::memory_order_relaxed);
     g_pp_graph = false;
     g_pp_mix_built = g_pp_mix_graph;

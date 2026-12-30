@@ -358,6 +358,20 @@ static void test_nc_plan() {
         }
         report("n equal cards, dense work only: 1/n of one card's time", ok, why);
     }
+    {   // the dense split alone in its two forms, half of the layers homed on a card of 0.43 the speed (DeepSeek V4, 280 + 100 W): a short pass is bound by the uploads and runs at home, where
+        // a part of the experts lies already; a long one by the compute and runs on the faster card. The price is the chosen form's
+        auto in = model_n(441, 2);
+        in.rel = { 0.43, 1.0 };
+        std::vector<int> home(in.L, 1);
+        for (int il = 0; il < in.L; ++il) { if (il % 2 == 0) { home[il] = 0; } in.held[home[il]][il] = 0.3; }
+        const auto t_of = [&](const std::vector<int> & h) { auto q = in; q.home = h; const auto f = dsxn_att_pos(q, { 0.3, 0.7 }); double t = 0.0; for (int il = 0; il < q.L; ++il) { t += dsxn_layer_us(q, il, { 0.3, 0.7 }, f); } return t; };
+        double t = 0.0;
+        bool ok = dsxn_split_home(in, home, { 0.3, 0.7 }, t) && std::fabs(t - t_of(home)) < 1e-6 && t < 0.9 * t_of({});
+        in.T = 200000;
+        ok &= !dsxn_split_home(in, home, { 0.3, 0.7 }, t) && std::fabs(t - t_of({})) < 1e-3 && t < t_of(home);
+        ok &= !dsxn_split_home(in, std::vector<int>(in.L, 1), { 0.3, 0.7 }, t);   // every layer at home on the expert card: one form
+        report("the dense split alone: experts at home in short passes, on the expert card in long ones", ok);
+    }
     {   // an unsplit pass runs each layer on the card that holds it: half of them on a card of a third of the speed (NemoChonk Flash 12.7k at 280 + 100 W:
         // planned at 5.1 s against the split's 6.2, measured 23.3 against 12.0). Timed, its compute per token holds the slow card's layers already
         auto in = model_n(12707, 2);

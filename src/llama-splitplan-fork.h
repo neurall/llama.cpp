@@ -352,6 +352,7 @@ struct dsxn_in {
     std::vector<double> rel, B;                  // per card: compute against the expert card's, upload rate (GB/s)
     std::vector<std::vector<double>> held;       // per card, per layer: the share of the layer's experts in that card's pool
     int    x = 0;                                // the expert card
+    std::vector<int> home;                       // per layer: the card that computes its experts in the dense split alone (empty or -1: x)
     double min_share = 0.05;
     // a hand-off that blocks the host: us per crossing and per byte (the start's copy probe; 0, 0: the pair copies in stream order). ggml's fallback copy drains
     // both cards first, so nothing overlaps it (Vulkan copies async only within one device: MiMo 11k on two cards, split 13.5-16.5 s against one card 11.0)
@@ -396,6 +397,7 @@ static inline double dsxn_layer_us(const dsxn_in & in, int il, const std::vector
     const double cb = in.c_base * T * in.w[il] / in.w_sum;
     const double Dm = cb * (1.0 - in.xf[il]), Da = in.att_tok * in.att_w[il] * T, X = cb * in.xf[il];   // the dense part: matmuls, attention (by position, f)
     const bool   moe = in.E[il] > 0.0, blk = in.xb_a > 0.0 || in.xb_b > 0.0;
+    const int    xc = il < (int) in.home.size() && in.home[il] >= 0 ? in.home[il] : in.x;   // the card that computes this layer's experts
     double front = 0.0;   // when the expert card holds every range's hidden state (a layer without experts: when the last card is done)
     double serial = 0.0;  // blocking crossings (xb_a, xb_b): both cards drained, nothing overlaps them
     for (int i = 0; i < (int) s.size(); ++i) {
@@ -404,17 +406,17 @@ static inline double dsxn_layer_us(const dsxn_in & in, int il, const std::vector
         if (in.kv_b[il] > 0.0 && in.lcard[il] != i) {
             if (blk) { serial += in.xb_a + in.kv_b[il] * in.xb_b; } else { t += in.kv_b[il] / (std::min(in.B[i], in.lB[il]) * 1e3); }
         }
-        if (moe && i != in.x) {   // the range's hidden state to the expert card and the experts' sum back: two crossings
+        if (moe && i != xc) {   // the range's hidden state to the expert card and the experts' sum back: two crossings
             const double by = s[i] * T * (in.b_in + in.b_out);
-            if (blk) { serial += 2.0 * in.xb_a + by * in.xb_b; } else { t += by / (std::min(in.B[i], in.B[in.x]) * 1e3); }
+            if (blk) { serial += 2.0 * in.xb_a + by * in.xb_b; } else { t += by / (std::min(in.B[i], in.B[xc]) * 1e3); }
         }
         front = std::max(front, t);
     }
     if (!moe) { return front + serial; }
-    const double up = in.E[il] * (1.0 - in.held[in.x][il]) / (in.B[in.x] * 1e3);
+    const double up = in.E[il] * (1.0 - in.held[xc][il]) / (in.B[xc] * 1e3), Xc = X / std::max(1e-9, in.rel[xc]);
     // a blocking crossing drains the expert card, the uploads queued for the layers ahead with it (they share its backend): they stop running ahead and add
     // (two Vulkan cards: split minus one card 4.2 s on MiMo 11k against its 4.0 s upload, GLM 12k 4-5 / 4.0, qni4 2.3 / 1.7, qni3 2.2 / 1.3)
-    return blk ? front + X + up + serial : std::max(front + X, up);
+    return blk ? front + Xc + up + serial : std::max(front + Xc, up);
 }
 
 // The compute per token a timed unsplit pass took holds the slower cards' own layers at their speed: back to the expert card's speed, which the plan divides by
@@ -491,6 +493,17 @@ static inline double dsxn_layer_x_us(const dsxn_in & in, int il, const std::vect
         end = std::max(end, std::max(front + chain, up));
     }
     return blk ? front + chain_max + up_all + serial : end;
+}
+// The dense split alone has two forms: every layer's experts on the expert card, or each layer's on the card whose blocks hold them (home): no upload of what is held there, at that card's
+// speed. true: home is the shorter; t: the time of the chosen one. DeepSeek V4 at 280 + 100 W: at home 2500 ms against 3040 for 441 tokens; from about 8000 the slow card's compute costs more
+static inline bool dsxn_split_home(const dsxn_in & in, const std::vector<int> & home, const std::vector<double> & s, double & t) {
+    dsxn_in h = in, x = in;
+    h.home = home; x.home.clear();
+    const std::vector<double> f = dsxn_att_pos(in, s);
+    double th = 0.0, tx = 0.0;
+    for (int il = 0; il < in.L; ++il) { th += dsxn_layer_us(h, il, s, f); tx += dsxn_layer_us(x, il, s, f); }
+    t = std::min(th, tx);
+    return th < tx;
 }
 // The experts' shares of the cards for "dense split + experts": every card's expert chain ends together, a card's time for all the experts being the larger of
 // its compute (X / rel) and its uploads (the bytes it does not hold over its link), summed over the expert layers. Out: fx per card, summing to 1.

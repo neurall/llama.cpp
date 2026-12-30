@@ -909,6 +909,7 @@ int    llama_lm_phase_fork();                                   // llama-graph.c
 bool   llama_moe_cache_pp_chain_pass_fork();   // llama-moecache-fork.cpp: the graph that ran has layers on the prompt chain
 bool   llama_moe_cache_pp_chain_takes_fork(int64_t n_tokens);   // llama-moecache-fork.cpp: a pass of this size of this call goes on the prompt chain
 bool   llama_moe_cache_pp_dec_pass_fork();                      // llama-moecache-fork.cpp: the graph that ran was the decode chain
+ggml_backend_dev_t llama_moe_cache_home_dev_fork(int il);     // llama-moecache-fork.cpp: the card whose blocks hold the layer's experts
 double llama_moe_cache_pp_comp_us_fork(int64_t n_tokens);      // llama-moecache-fork.cpp: the calculated compute of a pass on one card (us)
 double llama_moe_cache_pp_path_us_fork(int64_t n_tokens);      // llama-moecache-fork.cpp: the call's one-card path measured at this pass size (us), 0 = not yet
 double llama_moe_cache_pp_saving_us_fork();                     // llama-moecache-fork.cpp: what the call's path is calculated to save over the stream (us)
@@ -926,6 +927,8 @@ static bool dsplit_split_model_on() { static const bool on = [] { const char * o
 static dsf_rls  g_rls_split, g_rls_fill;   // phi = (1, T, T x a x cells, the pass's calculated expert upload us); phi = (the planner's fill estimate us)
 static dsf_rls  g_rls_splitx;              // the split as "dense split + experts" (experts on the helpers): its own model, the same features as g_rls_split
 static dsf_rls  g_rls_splitl;              // the split as "dense split + experts by whole layers": its own model
+static std::atomic<bool> g_dsf_home{false};   // the dense split alone, decided last: each layer's experts on the card that holds them
+bool llama_dsplit_experts_home_fork() { return g_dsf_home.load(std::memory_order_relaxed); }
 static std::atomic<int> g_dsf_xl_K{0};     // the whole-layer mode's K for the pass decided last (0: not that mode), applied by llama_dsplit_card_f_fork
 static std::atomic<bool> g_xl_on{false};   // the pass running now gives the helpers whole layers (the whole-layer mode or --moe split-experts-layers=1)
 static std::vector<double> g_dsf_fx;       // the experts mode's shares for the pass decided last (empty: the dense split alone), set by dsf_plan, applied by its caller
@@ -1344,7 +1347,16 @@ static void dsplit_plan_compute(const llama_model & model, int64_t T, double c_u
         g_layer_rank.assign(L, -1);
         for (size_t r = 0; r < g_layer_order.size(); ++r) { g_layer_rank[g_layer_order[r]] = (int) r; }
     }
-    const dsxn_out so = dsxn_plan(in);
+    dsxn_out so = dsxn_plan(in);
+    if (moe_no_staging()) {   // the experts stream into the cache's blocks: a layer no split shares out runs on the expert card or on the card that holds it
+        std::vector<int> home(L, -1);
+        for (int il = 0; il < L; ++il) {
+            const ggml_backend_dev_t d = llama_moe_cache_home_dev_fork(il);
+            for (int i = 0; i < n && d; ++i) { if (cards[i] == d) { home[il] = i; } }
+        }
+        out.home = dsxn_split_home(in, home, so.s, so.t_split);
+        if (out.home) { in.home = home; }
+    }
     g_sched_in = in; g_sched_cells = cells; g_sched_swa.assign(L, 0.0);   // the shared pass planner prices other lengths of this call with them (llama_dsplit_pass_cost_fork)
     for (int il = 0; il < L; ++il) { if (model.hparams.is_swa(il)) { g_sched_swa[il] = (double) model.hparams.n_swa; } }
     // both estimates scaled by what passes of this size (or the nearest measured size) measured against the model (g_calib_split_b, g_calib_one_b)
@@ -3899,10 +3911,12 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
     { auto it = g_sets.find(&model); ranges = it != g_sets.end() && !it->second.copies.empty(); }   // the caller holds g_mu (std::mutex: a second lock here deadlocks)
     double rx = -1.0, rl = -1.0; // "dense split + experts" (a fraction of every layer / whole layers) against the dense split alone: the plan's ratios (-1: not modelled)
     int    xl_K = 0;             // the whole-layer mode's K
+    bool   home = false;         // the dense split alone: which card computes a layer's experts
     double calc_us = 0.0;        // the dense split alone, calculated and calibrated, a token (us)
     std::vector<double> fx;      // the fraction mode's expert shares per card
     {
         const llama_dsplit_plan_fork plan = llama_dsplit_plan_get_fork(model, n_tokens);
+        home = plan.valid && plan.home;
         calc_us = plan.valid ? std::max(0.0, plan.t_split_ms - plan.t_add_ms) * 1e3 / (double) n_tokens : 0.0;
         if (plan.valid && plan.t_raw_ms > 0.0 && plan.t_rawx_ms > 0.0) { rx = plan.t_rawx_ms / plan.t_raw_ms; fx = plan.fx; }
         if (plan.valid && plan.t_raw_ms > 0.0 && plan.t_rawl_ms > 0.0) { rl = plan.t_rawl_ms / plan.t_raw_ms; xl_K = plan.xl_K; }
@@ -4065,6 +4079,7 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
     // the split mode stands whatever the arm (a forced dense split runs it too); it is applied only to a split pass
     g_dsf_fx = xmode == 1 ? fx : std::vector<double>();
     g_dsf_xl_K.store(xmode == 2 ? xl_K : 0);
+    g_dsf_home.store(home);
     const int choice = pk.choice, np = pk.np;
     const bool trial = pk.trial, upload_bound = pk.upload_bound;
     const double * am = pk.am, * av = pk.av;

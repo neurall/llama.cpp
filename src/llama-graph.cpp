@@ -4255,7 +4255,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     }
     // staging=0 computes a pass that is no split and no mix where staged did (staging removal changes where the copies land, nothing else): every layer's
     // experts on the expert card (a dense split pass: the split's expert card), from a shadow there for a layer of another card; --moe moe-split=home: on the layer's own card
-    const ggml_backend_dev_t exp_dev = cs_home && parts.empty() && !llama_moe_cache_cs_mix_call_fork() ?
+    const ggml_backend_dev_t exp_dev = cs_home && parts.empty() && (!moe_ranges.empty() || !llama_moe_cache_cs_mix_call_fork()) ?
             llama_moe_cache_cs_expert_dev_fork(mcache, moe_ranges.empty() ? nullptr : ggml_backend_get_device(ds_r[llama_ds_xr_fork(ds_r)].b)) : nullptr;
     for (int attempt = 0; mc_cstream && attempt < 2; ++attempt) {
         if (parts.empty() && cs_home && attempt == 0 && exp_dev) {
