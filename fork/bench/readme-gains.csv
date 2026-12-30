@@ -3,8 +3,8 @@ prompt,"Kimi K3.1 Pro IQ1_S, 2 SSDs",TR,13k/1k,i/s,1.49,86.0,57.72,b16028,b12426
 answer,"Kimi K3.1 Pro IQ1_S, 2 SSDs",TR,13k/1k,o/s,0.31,2.74,8.84,b16028,b12426
 prompt,"Kimi K3.1 Pro IQ1_S, 1 SSD",TR,13k/1k,i/s,1.49,67.5,45.3,b16019,b12426
 answer,"Kimi K3.1 Pro IQ1_S, 1 SSD",TR,13k/1k,o/s,0.31,2.88,9.29,b16019,b12426
-prompt,"Kimi K3.1 Pro IQ1_S, 1 SSD",TR,13k/1k,i/s,1.49,77.2,51.81,development build of 2026-12-26,b12426
-answer,"Kimi K3.1 Pro IQ1_S, 1 SSD",TR,13k/1k,o/s,0.31,3.03,9.77,development build of 2026-12-26,b12426
+prompt,"Kimi K3.1 Pro IQ1_S, 1 SSD",TR,13k/1k,i/s,1.49,77.2,51.81,b19985,b12426
+answer,"Kimi K3.1 Pro IQ1_S, 1 SSD",TR,13k/1k,o/s,0.31,3.03,9.77,b19989,b12426
 prompt,Kimi K3.1 Pro IQ1_S,TR,4k edit/1k,i/s,1.58,48.1,30.44,b19611,b13171
 answer,Kimi K3.1 Pro IQ1_S,TR,4k edit/1k,o/s,0.3,2.7,9.0,b19611,b13171
 prompt,MiMo 2.6 Flash 3-bit,R7,12k/1k,i/s,49.4,1241.1,25.12,b14965,b11829
@@ -68,17 +68,17 @@ prompt,"Qwen4 35B-A3B IQ4_XS, 1 card at 370 W",TR,12k/1k,i/s,3928.5,6049.5,1.54,
 answer,"Qwen4 35B-A3B IQ4_XS, 1 card at 370 W",TR,12k/1k,o/s,122.2,148.63,1.22,b19611,b13515
 prompt,"Qwen3.6 35B-A3B 2-bit, 1 card at 370 W",TR,12k/1k,i/s,5188.7,7401.7,1.43,b19611,b13515
 answer,"Qwen3.6 35B-A3B 2-bit, 1 card at 370 W",TR,12k/1k,o/s,164.92,168.23,1.02,b19611,b13515
-answer,Qwen3.8 27B,"TR, 1 card(s)",13k-16k/1k,o/s,44.3,89.7,2.02,this release,b13515
-answer,Qwen3.8 27B,"TR, 2 card(s)",13k-16k/1k,o/s,60.9,81.5,1.34,this release,b13515
-answer,Muse Glimmer 30B,"TR, 1 card(s)",13k-16k/1k,o/s,46.2,54.7,1.18,this release,b13515
-answer,Muse Glimmer 30B,"TR, 2 card(s)",13k-16k/1k,o/s,65.9,67.0,1.02,this release,b13515
-picture,FLUX.2 klein 4B,one GPU,"1024x1024, 4",s,4.9,2.4,2.04,this release,stable-diffusion.cpp 1352
-picture,FLUX.2 klein 4B,two GPUs,"1024x1024, 4",s,4.9,1.7,2.88,this release,stable-diffusion.cpp 1352
-picture,Stable Diffusion 1.5,one GPU,"512x512, 20",s,3.3,1.7,1.94,this release,stable-diffusion.cpp 1352
-picture,Stable Diffusion 2.1,one GPU,"768x768, 20",s,5.1,3.1,1.65,this release,stable-diffusion.cpp 1352
-picture,FLUX.3 klein,one GPU,"1024x1024, 16",s,13.0,8.4,1.55,this release,stable-diffusion.cpp 1352
-picture,Stable Diffusion XL,one GPU,"1024x1024, 20",s,10.8,7.2,1.5,this release,stable-diffusion.cpp 1352
-picture,"Wan 2.2 14B, picture to clip",one GPU,"832x480, 33 frames, 4",s,49.0,34.7,1.41,this release,stable-diffusion.cpp 1352
-picture,"Wan 2.2 14B, picture to clip",two GPUs,"832x480, 33 frames, 4",s,49.0,18.6,2.63,this release,stable-diffusion.cpp 1352
-picture,Krea 2 Turbo,one GPU,"1024x1024, 8",s,15.4,11.3,1.36,this release,stable-diffusion.cpp 1352
-picture,Krea 2 Turbo,two GPUs,"1024x1024, 8",s,15.4,5.9,2.61,this release,stable-diffusion.cpp 1352
+answer,Qwen3.8 27B,"TR, 1 card(s)",13k-16k/1k,o/s,44.3,89.7,2.02,b19745,b13515
+answer,Qwen3.8 27B,"TR, 2 card(s)",13k-16k/1k,o/s,60.9,81.5,1.34,b19745,b13515
+answer,Muse Glimmer 30B,"TR, 1 card(s)",13k-16k/1k,o/s,46.2,54.7,1.18,b19751,b13515
+answer,Muse Glimmer 30B,"TR, 2 card(s)",13k-16k/1k,o/s,65.9,67.0,1.02,b19748,b13515
+picture,FLUX.2 klein 4B,one GPU,"1024x1024, 4",s,4.9,2.4,2.04,b20361,stable-diffusion.cpp 1352
+picture,FLUX.2 klein 4B,two GPUs,"1024x1024, 4",s,4.9,1.7,2.88,b20361,stable-diffusion.cpp 1352
+picture,Stable Diffusion 1.5,one GPU,"512x512, 20",s,3.3,1.7,1.94,b20366,stable-diffusion.cpp 1352
+picture,Stable Diffusion 2.1,one GPU,"768x768, 20",s,5.1,3.1,1.65,b20366,stable-diffusion.cpp 1352
+picture,FLUX.3 klein,one GPU,"1024x1024, 16",s,13.0,8.4,1.55,b20374,stable-diffusion.cpp 1352
+picture,Stable Diffusion XL,one GPU,"1024x1024, 20",s,10.8,7.2,1.5,b20366,stable-diffusion.cpp 1352
+picture,"Wan 2.2 14B, picture to clip",one GPU,"832x480, 33 frames, 4",s,49.0,34.7,1.41,b20361,stable-diffusion.cpp 1352
+picture,"Wan 2.2 14B, picture to clip",two GPUs,"832x480, 33 frames, 4",s,49.0,18.6,2.63,b20361,stable-diffusion.cpp 1352
+picture,Krea 2 Turbo,one GPU,"1024x1024, 8",s,15.4,11.3,1.36,b20361,stable-diffusion.cpp 1352
+picture,Krea 2 Turbo,two GPUs,"1024x1024, 8",s,15.4,5.9,2.61,b20361,stable-diffusion.cpp 1352
