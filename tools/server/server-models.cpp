@@ -1918,9 +1918,17 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                     };
                 }
             }
-            media_feed(body, json_value(meta->architecture, "input_modalities", std::vector<std::string>()), [&](const std::string & file, bool made_here) {
+            const auto read = [&](const std::string & file, bool made_here) {
                 return made_here ? media_read(params.media_path + file) : chat_media_allowed(file, local, readable) ? media_read(file) : "";
-            }, frames);
+            };
+            media_feed(body, json_value(meta->architecture, "input_modalities", std::vector<std::string>()), read, frames);
+            const std::string voice = json_value(body, "voice_file", std::string());
+            body.erase("voice_file");
+            if (!voice.empty() && json_value(meta->architecture, "output_modalities", std::vector<std::string>()) == std::vector<std::string> { "audio" }) {
+                const std::string data = read(voice, media_kind(voice) != nullptr);
+                if (data.empty()) { throw std::invalid_argument("there is no file " + voice); }
+                body["speaker_ref_b64"] = base64::encode(data);
+            }
         }
         if (!c.only) { return nullptr; }
         char took[32];
@@ -2260,7 +2268,7 @@ static server_http_res_ptr chat_speak(const common_params & params, server_http_
     const std::string url = media_url_fork(params, asked);
     asked.path = "/v1/audio/speech";
     json request = { {"model", body.at("model")}, {"response_format", "wav"} };
-    if (const std::string voice = voice_of(body); !voice.empty()) { request["speaker_ref_b64"] = voice; }
+    if (const std::string voice = json_value(body, "speaker_ref_b64", voice_of(body)); !voice.empty()) { request["speaker_ref_b64"] = voice; }
     for (const char * key : { "lang", "seed" }) { if (body.contains(key)) { request[key] = body.at(key); } }
     json words = body;
     if (json & content = words["messages"].back()["content"]; content.is_array()) {

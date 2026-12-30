@@ -25,6 +25,11 @@ int main() {
         chat_state state;
         chat_apply(state, { "--tts-lang", "german" });
         assert(state.fields.at("lang") == "german");
+        chat_apply(state, { "--audio", "/x/anna.wav" }); // stays for the next messages, until another model is named
+        chat_apply(state, { "--seed", "3" });
+        assert(state.fields.at("voice_file") == "/x/anna.wav");
+        chat_apply(state, { "-m", "/x/other.gguf" });
+        assert(!state.fields.contains("voice_file"));
     }
     // the picture library names its own log macros the same: a server file that sees them prints nothing at the normal level
     for (const char * line : { EXPANDED(LOG_TRC("a")), EXPANDED(LOG_DBG("a")), EXPANDED(LOG_INF("a")), EXPANDED(LOG_WRN("a")), EXPANDED(LOG_ERR("a")), EXPANDED(LOG_CNT("a")) }) {

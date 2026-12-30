@@ -105,6 +105,7 @@ inline void chat_apply(chat_state & state, std::vector<std::string> words) {
                 now.media.push_back(json::array({ "extract", argv[i + 1] }));
                 continue;
             }
+            if (arg == "--audio") { now.fields["voice_file"] = argv[i + 1]; } // a model that speaks keeps this voice for the messages that follow
             if (arg == "--mask") { now.media.push_back(json::array({ "mask", argv[i + 1] })); continue; } // a box has commas
             for (const auto & file : string_split<std::string>(argv[i + 1], ',')) { now.media.push_back(json::array({ arg.substr(2), file })); }
             continue;
