@@ -148,7 +148,7 @@ curl http://127.0.0.1:9931/v1/chat/completions -H "Content-Type: application/jso
 
 ## Models that fit the card
 
-With a draft model and copying, on RTX 3090 cards: a code review of 12,700 to 15,800 tokens and an answer of 1,024. Stock is b13515, on two cards the faster of its two modes. Speeds in tokens per second, stock → Sparky.
+Sparky with its draft model and copying, which it turns on by itself, against llama.cpp b13515 without a draft model (its default), on two cards the faster of its two modes. RTX 3090 cards, a code review of 12,700 to 15,800 tokens and an answer of 1,024. llama.cpp can also be given a draft model by hand: [those speeds](fork/docs/perf-history.md#dense-models-llamacpp-with-a-draft-model). Speeds in tokens per second, stock → Sparky.
 
 | model | cards | answering | whole request | perplexity (ppl), stock / Sparky | Sparky build | stock build |
 |---|---|---|---|---|---|---|
