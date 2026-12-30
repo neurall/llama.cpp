@@ -1,6 +1,6 @@
 <p align="center"><img src="fork/docs/img/sparky.png" alt="Sparky: a dog with a paintbrush in its mouth" width="420"></p>
 
-<p align="center"><img src="fork/docs/img/sparky-at-a-glance.svg" alt="Sparky scales dense and MoE models with your GPUs, from 2 GB of VRAM: one GPU against two, where the weights lie, automatic context, paged KV cache, prompt caching, one memory pool" width="100%"></p>
+<p align="center"><img src="fork/docs/img/sparky-key-features.svg" alt="Sparky scales dense and MoE models with your GPUs, from 2 GB of VRAM: Wan 2.2 14B clips on cards of 24 GB down to 2 GB, automatic context, paged KV cache, prompt caching, one memory pool" width="100%"></p>
 
 # Sparky
 
