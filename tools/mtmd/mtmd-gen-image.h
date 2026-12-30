@@ -672,6 +672,7 @@ struct mtmd_gen_image_runner {
     // once, before the first request, `warm` runs one step and the decoder: the weights of all stages take their places on the cards beside what is there (the text
     // encoder) and keep them, no request moves one. false: they have no room together, each request brings them stage by stage
     bool settle(const std::function<bool()> & warm);
+    bool turns = false; // after it: no room for all weights at once, but every stage ran in its usual way
 
     // latent: the input pictures, then the noisy picture; time in [0, 1]; texts: rows for each layout of begin_steps(); out: a velocity for each
     bool velocity(const std::vector<float> & latent, const std::vector<const float *> & texts, float time, std::vector<std::vector<float>> & out);
@@ -758,6 +759,7 @@ private:
 
     bool stays   = false; // the weights keep their places between two requests
     bool settled = false; // they have them, and where the network runs is decided
+    bool smaller = false; // a stage found no room for its usual way
     std::unique_ptr<mtmd_lane_cards> home; // `lanes` with the weights of all stages, while no graph runs on them
     bool from_home = false;                // `lanes` goes back there
     void drop_home(); // the weights are in RAM again

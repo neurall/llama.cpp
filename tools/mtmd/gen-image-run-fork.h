@@ -32,6 +32,8 @@
 GGML_FORK_API size_t ggml_backend_pool_left_fork(ggml_backend_dev_t dev); // ggml-backend.cpp
 void common_fit_apply(common_params & params, llama_model_params & mparams, llama_context_params & cparams); // common.cpp
 void common_dense_cache_fork(const common_params & params); // common.cpp
+LLAMA_API bool llama_model_to_ram_fork(const llama_model * model); // src/llama-model.cpp
+LLAMA_API bool llama_model_to_card_fork(const llama_model * model);
 
 inline bool write_pam(const char * path, int w, int h, const unsigned char * rgba) {
     FILE * f = std::fopen(path, "wb");
@@ -166,12 +168,47 @@ struct gen_image_run {
     struct drop_t { ~drop_t() { mtmd_ahead_drop(); } } drop; // a start that failed before the model took the weights read ahead
     common_init_result_ptr chat;
     common_params cp;
-    bool settled = false; // everything keeps its place on the cards over the requests
+    bool beside = false; // the text model keeps its place on the card over the requests
+    bool away   = false; // its weights wait in RAM
+    llama_context_ptr own; // of the text model without a chat
     llama_model_ptr vocab; // of the text encoder, the mmproj reads it
     mtmd::context_ptr ctx;
     bool shared = false; // the text model is that of chat
     llama_model   * model = nullptr;
     llama_context * lctx  = nullptr;
+
+    // the text model is on the card with a context, wherever it was
+    bool text_on_card() {
+        if (!o.pool.empty() || (chat && !away && own)) { return true; }
+        own.reset();
+        if (!chat) {
+            chat = common_init_from_params(cp, /* model_only */ true);
+            if (!chat || !chat->model()) { return false; }
+        } else if (away && !llama_model_to_card_fork(chat->model())) {
+            LOG_ERR("%s: the card has no room for the text encoder any more\n", __func__);
+            return false;
+        }
+        away = false;
+        llama_context_params p = common_context_params_to_llama(cp);
+        for (own.reset(llama_init_from_model(chat->model(), p)); !own && p.n_ubatch > 128; own.reset(llama_init_from_model(chat->model(), p))) {
+            p.n_ubatch = p.n_ubatch / 2 / 32 * 32; // a small card: the same prompt in more passes
+            if (p.embeddings) { p.n_batch = p.n_ubatch; }
+        }
+        model = chat->model();
+        lctx  = own.get();
+        return own != nullptr;
+    }
+
+    // the picture model needs the card: the text model stays loaded, in RAM. Only when RAM is short too it goes
+    void text_to_ram() {
+        own.reset();
+        lctx = nullptr;
+        away = llama_model_to_ram_fork(chat->model());
+        if (!away) {
+            chat.reset();
+            model = nullptr;
+        }
+    }
 
     gen_image_run() = default;
     gen_image_run(const gen_image_run &) = delete;
@@ -286,7 +323,7 @@ struct gen_image_run {
             if (!o.use_cpu) {
                 const mtmd_gen_image_params gp = make_params();
                 mtmd_gen_image_prepare(ctx.get(), &gp);
-                settled = mtmd_helper_gen_image_settle(ctx.get(), nullptr, 0, &gp);
+                mtmd_helper_gen_image_settle(ctx.get(), nullptr, 0, &gp);
             }
         } else {
             std::vector<std::string> cargs = { "llama", "-m", o.pool.empty() ? text : o.pool, "-c", std::to_string(2048 + 4096 * (o.ref_images.size() + o.images.size())), "-np", "1" };
@@ -370,19 +407,27 @@ struct gen_image_run {
             if (vocab && !o.use_cpu && !llama_moe_get_opt("dense-pool") && room > llama_model_size(vocab.get()) + mtmd_gen_image_bytes(ctx.get())) {
                 llama_moe_set_opt("dense-pool", "0"); // its context takes a fixed part of the card's pool and leaves the rest to the picture model: both stay
             }
-            chat = common_init_from_params(cp);
-            if (!chat || !chat->context()) {
-                return false;
+            if (o.pool.empty()) {
+                if (!text_on_card()) { return false; }
+            } else {
+                chat = common_init_from_params(cp);
+                if (!chat || !chat->context()) { return false; }
             }
-            if (vocab && !o.use_cpu) {
+            const char * way = llama_moe_get_opt("media-text"); // ram: it leaves in each request, turns: never when the stages can run beside it. Else the same as turns
+            if (vocab && !o.use_cpu && !(way && !strcmp(way, "ram"))) {
                 const mtmd_gen_image_params gp = make_params();
-                settled = mtmd_helper_gen_image_settle(ctx.get(), chat->context(), 0, &gp);
+                beside = mtmd_helper_gen_image_settle(ctx.get(), lctx, 0, &gp) || mtmd_gen_image_takes_turns(ctx.get());
+            }
+            if (vocab) {
+                LOG_INF("%s: DECISION media_text: the text encoder %s\n", __func__, beside ? "stays on the card" : "waits in RAM while the picture model computes");
             }
         }
         shared = chat && (o.pool.empty() || o.pool == text); // one model for both
 
-        model = shared ? chat->model()   : nullptr;
-        lctx  = shared ? chat->context() : nullptr;
+        if (!own) {
+            model = shared ? chat->model()   : nullptr;
+            lctx  = shared ? chat->context() : nullptr;
+        }
         if (!shared && !own_text) {
             llama_model_params mp = llama_model_default_params();
             ggml_backend_dev_t no_devices[] = { nullptr };
@@ -448,17 +493,11 @@ struct gen_image_run {
             if (!original.ptr) { return false; }
             if (!changed && std::none_of(mask.begin(), mask.end(), [](uint8_t v) { return v != 0; })) { throw std::invalid_argument("the mask is black: white is what is drawn anew"); }
         }
-        void (*leave)(void *) = [](void * data) { ((common_init_result_ptr *) data)->reset(); };
+        void (*leave)(void *) = [](void * data) { ((gen_image_run *) data)->text_to_ram(); };
+        if (shared && !text_on_card()) { return false; }
         const mtmd_helper_gen_image_input inp = {
-            prompt.c_str(), o.negative_given ? o.negative_prompt.c_str() : nullptr, init, refs.data(), refs.size(), o.pool.empty() && !settled ? leave : nullptr, &chat, mask.empty() ? nullptr : mask.data(),
+            prompt.c_str(), o.negative_given ? o.negative_prompt.c_str() : nullptr, init, refs.data(), refs.size(), own && !beside ? leave : nullptr, this, mask.empty() ? nullptr : mask.data(),
         };
-        if (shared && !chat) { // it left the card to the picture model
-            chat = common_init_from_params(cp);
-            if (!chat || !chat->context()) {
-                return false;
-            }
-            lctx = chat->context();
-        }
         out.assign((size_t) gp.width * gp.height * 4 * gp.n_frames * gp.n_batch, 0);
         if (mtmd_helper_gen_image(ctx.get(), lctx, 0, &inp, &gp, out.data()) != 0) { return false; }
         for (int b = 0; original.ptr && b < gp.n_batch; b++) {

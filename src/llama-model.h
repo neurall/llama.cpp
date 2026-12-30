@@ -1173,6 +1173,8 @@ protected:
     // fork: a draft model's GPU weights move into the target's expert pool (src/llama-draftw-fork.h)
     friend void llama_model_dev_weights_out_fork(const llama_model & model, std::vector<struct llama_dev_weight_fork> & out);
     friend void llama_model_own_buffer_fork(const llama_model & model, ggml_backend_buffer_t buf);
+    friend bool llama_model_to_ram_fork (const llama_model * model);   // the weights wait in RAM while something else needs the card
+    friend bool llama_model_to_card_fork(const llama_model * model);
 };
 
 llama_model * llama_model_create(llm_arch arch, const llama_model_params & params);

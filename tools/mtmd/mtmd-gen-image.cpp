@@ -1105,6 +1105,7 @@ void mtmd_gen_image_runner::compare_claim() {
 
 bool mtmd_gen_image_runner::enter_smaller() {
     claim = 0.0; // it was for another way
+    smaller = true;
     if (split || lanes) {
         LOG_WRN("%s: SLOW: the cards have no room for %s, one card goes on alone\n", __func__, by_cells() ? "their parts of the frames" : lanes ? "their token rows" : "the parts of the matrices");
     }
@@ -1279,7 +1280,7 @@ bool mtmd_gen_image_runner::settle(const std::function<bool()> & warm) {
     if (model.reading.valid()) {
         model.reading.get(); // the weights are in RAM
     }
-    stays = settled = false;
+    stays = settled = turns = smaller = false;
     end();
     const double bytes = bytes_to_place();
     if (bytes_in_ram(NETWORK) == 0.0 || !card.layered() || bytes > (double) llama_layer_pool_room_fork(ggml_backend_get_device(backends.backend))) {
@@ -1314,8 +1315,10 @@ bool mtmd_gen_image_runner::settle(const std::function<bool()> & warm) {
     all_steps = false;
     leave();
     settled = ok && (home ? home->stands() : card.stands(model, all_prefixes(), {}));
+    turns   = ok && !settled && !smaller && !card.on_cpu;
     LOG_INF("%s: DECISION media_places: %s (%.2f s)\n", __func__, settled ? "the weights of all stages stay on the cards, no request moves them" :
-            "the weights of all stages have no room on the card together with the text encoder, each request brings them stage by stage", (ggml_time_us() - t0) / 1e6);
+            turns ? "the stages take turns beside the text encoder, their weights come from RAM" :
+            "the stages have no room beside the text encoder, its weights wait in RAM meanwhile", (ggml_time_us() - t0) / 1e6);
     stays = settled;
     end();
     return settled;
