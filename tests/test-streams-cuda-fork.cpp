@@ -103,7 +103,7 @@ static void moved_ahead(ggml_backend_t gpu, ggml_backend_t cpu) {
 }
 
 // a product whose first input the graph computes itself, in memory marked as weights (the expert pool lends a graph such memory): the plan left the first input of every product in
-// such a buffer out of its reads, so the product ran beside the kernel that writes it. MiniMax M3.1 scores its attention blocks this way: NaN in the pass that recorded the graph.
+// such a buffer out of its reads, so the product ran beside the kernel that writes it. MiniMax M3.1 scores its attention blocks this way.
 // The input's memory is filled with NaN before every call
 static void computed_first_input(ggml_backend_t gpu, ggml_backend_t cpu, int calls) {
     const int64_t n = 1000, rows = 64;
@@ -152,6 +152,69 @@ static void computed_first_input(ggml_backend_t gpu, ggml_backend_t cpu, int cal
     ggml_free(ctx);
 }
 
+// a routed product whose experts are a copy the scheduler made for the split: the copy lies in the graph's memory and is free once the product has run, so a later node's output
+// is put on it. The plan left the experts of every routed product out of its reads and ran that node beside the product. MiniMax M3.1: the shared expert's
+// products wrote into the experts of the layer, NaN in the pass that recorded the graph. The first call runs on one stream and is the reference
+static void experts_in_graph_memory(ggml_backend_t gpu, ggml_backend_t cpu, int calls) {
+    const int64_t n = 2048, rows = 64, n_expert = 4;
+    const int n_layer = 3, n_tail = 34;   // a split under 32 nodes gets no plan
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<float> uni(-1.0f, 1.0f);
+    std::vector<float> fv(n * n * n_expert), bv(n * n), x(n * rows), ref(n * rows), out(n * rows);
+    for (float & v : fv) { v = uni(rng) / std::sqrt((float) n); }
+    for (float & v : bv) { v = uni(rng) / std::sqrt((float) n); }
+    for (float & v : x)  { v = uni(rng); }
+    ggml_context * wctx = ggml_init({ 8 * ggml_tensor_overhead(), nullptr, true });
+    ggml_tensor * experts[n_layer];
+    for (ggml_tensor *& e : experts) { e = ggml_new_tensor_3d(wctx, GGML_TYPE_Q8_0, n, n, n_expert); }
+    ggml_backend_buffer_t wbuf = ggml_backend_alloc_ctx_tensors(wctx, cpu);
+    ggml_backend_buffer_set_usage(wbuf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    std::vector<uint8_t> qv(ggml_nbytes(experts[0]));
+    ggml_quantize_chunk(GGML_TYPE_Q8_0, fv.data(), qv.data(), 0, n * n_expert, n, nullptr);
+    for (ggml_tensor * e : experts) { ggml_backend_tensor_set(e, qv.data(), 0, qv.size()); }
+
+    ggml_context * ctx = ggml_init({ 512 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true });
+    ggml_cgraph * gf = ggml_new_graph(ctx);
+    ggml_tensor * big = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, n), * in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, rows), * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 1, rows);
+    for (ggml_tensor * t : { big, in, ids }) { ggml_set_input(t); }
+    ggml_tensor * route[n_layer], * side[n_layer], * cur = in;
+    for (int il = 0; il < n_layer; ++il) {
+        route[il] = ggml_mul_mat_id(ctx, experts[il], ggml_reshape_3d(ctx, cur, n, 1, rows), ids);
+        ggml_build_forward_expand(gf, route[il]);
+        side[il] = ggml_mul_mat(ctx, big, cur);
+        ggml_build_forward_expand(gf, side[il]);
+        cur = ggml_rms_norm(ctx, ggml_add(ctx, ggml_reshape_2d(ctx, route[il], n, rows), side[il]), 1e-6f);
+        for (int k = 0; k < n_tail; ++k) { cur = ggml_scale(ctx, cur, k % 2 ? 2.0f : 0.5f); }
+        ggml_build_forward_expand(gf, cur);
+    }
+    ggml_set_output(cur);
+    ggml_backend_t backends[2] = { gpu, cpu };
+    ggml_backend_sched_t sched = ggml_backend_sched_new(backends, nullptr, 2, 2048, false, true);
+    for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) { ggml_backend_sched_set_tensor_backend(sched, ggml_graph_node(gf, i), gpu); }
+    CHECK(ggml_backend_sched_alloc_graph(sched, gf));
+    int under = 0, bad = 0;   // layers whose side product was put on the experts' copy: none, and the test shows nothing
+    for (int il = 0; il < n_layer; ++il) { under += route[il]->src[0] != experts[il] && overlap(side[il], route[il]->src[0]); }
+    std::vector<int32_t> iv(rows);
+    for (int64_t i = 0; i < rows; ++i) { iv[i] = (int32_t) (i % n_expert); }
+    for (int c = 0; c < calls; ++c) {
+        ggml_backend_tensor_set(big, bv.data(), 0, ggml_nbytes(big));
+        ggml_backend_tensor_set(in, x.data(), 0, ggml_nbytes(in));
+        ggml_backend_tensor_set(ids, iv.data(), 0, ggml_nbytes(ids));
+        CHECK(ggml_backend_sched_graph_compute(sched, gf) == GGML_STATUS_SUCCESS);
+        ggml_backend_tensor_get(cur, c ? out.data() : ref.data(), 0, ggml_nbytes(cur));
+        double err = 0, nrm = 0;
+        for (size_t i = 0; i < out.size(); ++i) { const double d = c ? out[i] - ref[i] : 0.0; err += d * d; nrm += ref[i] * (double) ref[i]; }
+        if (!(nrm > 0 && err / nrm < 1e-6)) { bad++; }
+    }
+    printf("experts in the graph's memory: %d of %d calls wrong, %d of %d layers write on their experts' copy, %d splits\n", bad, calls, under, n_layer, ggml_backend_sched_get_n_splits(sched));
+    CHECK(under > 0);
+    CHECK(bad == 0);
+    ggml_backend_sched_free(sched);
+    ggml_free(ctx);
+    ggml_backend_buffer_free(wbuf);
+    ggml_free(wctx);
+}
+
 int main(int argc, char ** argv) {
     const int calls = argc > 1 ? atoi(argv[1]) : 200;
 #ifdef _WIN32
@@ -166,6 +229,7 @@ int main(int argc, char ** argv) {
 
     moved_ahead(gpu, cpu);
     computed_first_input(gpu, cpu, 20);
+    experts_in_graph_memory(gpu, cpu, 20);
 
     const int64_t n_embd = 4096, n_ff = 8192, rows = 2;
     const int n_layer = 4;   // 4 x 12 nodes: a graph under 32 nodes gets no plan

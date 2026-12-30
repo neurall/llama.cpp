@@ -5362,16 +5362,17 @@ static ggml_stream_unit ggml_cuda_stream_unit_fork(const ggml_cgraph * cgraph, i
             if (s == nullptr || s->data == nullptr) {
                 continue;
             }
-            // the experts of a routed product are read and never written by a graph: not a range of the plan (the expert cache's block tensor spans memory the graph
-            // itself is lent, every unit would wait for the experts)
+            // the expert cache's tensor spans the whole pool, with it the memory the graph itself is lent (whose blocks hold no expert then): not a range of the
+            // plan, or every unit would wait for the experts. Its steps are apart, a block holds all of an expert's tensors. Experts without gaps are a tensor of
+            // their own: a copy the scheduler made for this split lies in the graph's memory, and later nodes write there once the product has run
+            // (MiniMax M3.1's shared expert: NaN). A plain product's first input is always a range: this graph may compute it
             if (j == 0 && (t->op == GGML_OP_MUL_MAT_ID ||
                            (t->op == GGML_OP_MUL_MAT && s->buffer && ggml_backend_buffer_get_usage(s->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS))) {
                 // an expert's own rows, not nb[2]: the expert cache's views step by a block that holds all three of an expert's tensors (OLMoE: 3x the bytes,
                 // the decode plan put the shared work on 2 side streams with 32 waits a chunk where the stock graph keeps 1 stream and 18)
                 bytes += t->op == GGML_OP_MUL_MAT_ID && t->src[2] ? (double) ggml_row_size(s->type, s->ne[0]) * (double) s->ne[1] * (double) ggml_nelements(t->src[2])
                                                                   : (double) ggml_nbytes(s);
-                if (t->op == GGML_OP_MUL_MAT_ID) { continue; }   // a plain product's first input may be computed by this graph: the pool that lends a graph its memory is
-                                                                 // marked as weights too (MiniMax M3.1's block scores ran before their keys were gathered: NaN)
+                if (t->op == GGML_OP_MUL_MAT_ID && !ggml_is_contiguous(s)) { continue; }
             }
             u.reads.push_back({ (uintptr_t) s->data, (uintptr_t) s->data + ggml_nbytes(s) });
         }
