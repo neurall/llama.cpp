@@ -162,6 +162,7 @@ Server against server, the model loaded in both before the first request: second
 
 | model | size, steps | stable-diffusion.cpp server, one GPU | Sparky server, one GPU | Sparky server, two GPUs | Sparky build | stable-diffusion.cpp build |
 |---|---|---|---|---|---|---|
+| Wan 2.2 14B, text to clip | 832x480, 33 frames, 4 with guidance | 72.8 s | **59.8 s** (**1.2x**) | **30.4 s** (**2.4x**) | next | 1352 |
 | LTX 2.5 * | 768x512, 33 frames, 8 | 13.4 s | **8.38 s** (**1.6x**) | **6.19 s** (**2.2x**) | next | 1352 |
 | Krea 2 Turbo | 1024x1024, 8 | 12.6 s | **11.9 s** (**1.1x**) | **6.27 s** (**2.0x**) | b20502 | 1352 |
 | LTX 2.3 * | 768x512, 33 frames, 8 | 12.5 s | **8.42 s** (**1.5x**) | **6.25 s** (**2.0x**) | next | 1352 |
@@ -171,7 +172,6 @@ Server against server, the model loaded in both before the first request: second
 | FLUX.3 klein | 1024x1024, 16 | 10.4 s | **8.43 s** (**1.2x**) | **5.63 s** (**1.9x**) | b20502 | 1352 |
 | FLUX.2 klein 4B | 1024x1024, 4 | 2.84 s | **2.45 s** (**1.2x**) | **1.70 s** (**1.7x**) | b20502 | 1352 |
 | MiniMax H3, with sound | 864x480, 56 frames, 6 | measuring again | measuring again | measuring again | | |
-| Wan 2.2 14B, text to clip | 832x480, 33 frames, 4 with guidance | measuring again | measuring again | measuring again | | |
 | Wan 2.2 14B, picture to clip | 832x480, 33 frames, 4 | measuring again | measuring again | measuring again | | |
 
 \* stable-diffusion.cpp's time includes the sound of the clip, Sparky's does not: no sound in this build yet.

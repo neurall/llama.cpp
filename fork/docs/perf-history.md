@@ -447,6 +447,7 @@ Server against server, the model loaded in both before the first request: second
 
 | model | size, steps | stable-diffusion.cpp server, one GPU | Sparky server, one GPU | Sparky server, two GPUs | Sparky build | stable-diffusion.cpp build |
 |---|---|---|---|---|---|---|
+| Wan 2.2 14B, text to clip | 832x480, 33 frames, 4 with guidance | 72.8 s | **59.8 s** (**1.2x**) | **30.4 s** (**2.4x**) | next | 1352 |
 | LTX 2.5 * | 768x512, 33 frames, 8 | 13.4 s | **8.38 s** (**1.6x**) | **6.19 s** (**2.2x**) | next | 1352 |
 | Krea 2 Turbo | 1024x1024, 8 | 12.6 s | **11.9 s** (**1.1x**) | **6.27 s** (**2.0x**) | b20502 | 1352 |
 | LTX 2.3 * | 768x512, 33 frames, 8 | 12.5 s | **8.42 s** (**1.5x**) | **6.25 s** (**2.0x**) | next | 1352 |
