@@ -1533,6 +1533,20 @@ static void test_regress_ring_costly() {
            poolx_ring_tier(20, 9, 12, false, false, false) == 4 && poolx_ring_tier(10, 9, 12, true, false, false) == -1 && poolx_ring_tier(12, 9, 12, false, false, false) == -1);
     report("the entry's own layer, an expert of another chunk: taken last by the entry needed now, never ahead, never a mix home's",
            poolx_ring_tier(12, 9, 12, false, false, false, true) == 4 && poolx_ring_tier(12, 9, 12, false, false, true, true) == -1 && poolx_ring_tier(12, 9, 12, false, true, false, true) == -1);
+    {   // the prompt mix, GLM 5.4 on two 24 GB cards, 12k prompt: a looped layer's second run (position 80) wants 256 of its class's 817 blocks on card 1; 42 are held outside
+        // the pass, the homes still to come hold the rest but 220. Their shadows on card 0 are planned up to position 84
+        auto found = [](bool old_rule) {
+            int n = 220;
+            for (int i = 0; i < 555; ++i) {
+                const int32_t home = 82 + 2 * (i % 24), shadow = home + 1;
+                n += poolx_ring_tier((size_t) home, 80, 80, false, old_rule || poolx_home_keeps(shadow, 84), false) >= 0;
+            }
+            return n;
+        };
+        report("mix: homes still to come give blocks to the entry needed now, or the pass aborts", found(false) >= 256 && found(true) < 256);
+        report("mix: a home whose shadow is planned (it left the home's experts out) or that has none keeps its experts",
+               poolx_home_keeps(83, 84) && poolx_home_keeps(-1, 0) && !poolx_home_keeps(84, 84) && !poolx_home_keeps(85, 84));
+    }
     {   // GLM 5.3 on 8 GB: 155 blocks for the first entry, experts 0 to 143 of 288; the layer holds 21 cached ones (how many of them were the entry's was not logged: 9 here)
         int take = 0;
         for (int b = 0; b < 155; ++b) { take += b >= 21 ? 1 : poolx_ring_tier(0, 0, 0, false, false, false, b >= 9) >= 0; }

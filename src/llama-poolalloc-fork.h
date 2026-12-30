@@ -275,6 +275,10 @@ static inline int poolx_ring_tier(size_t q, size_t done, size_t p, bool up_now, 
     if ((q > p || spare) && !mix_home) { return cheap ? -1 : 4; }
     return -1;   // uploaded for in this pass and not queued yet, or the entry's own
 }
+// The prompt mix: does a home that is still to come keep its cached experts from an entry that needs blocks? Its shadow, on another card, uploads what the home does
+// not hold when the shadow is planned: before that an expert may go (the shadow then uploads it too), after it neither card would compute the expert.
+// shadow: the shadow's pass position (-1 none), next: the first position its card has not planned. Kept always, a pass aborted: GLM 5.4, 256 blocks wanted of 817
+static inline bool poolx_home_keeps(int32_t shadow, size_t next) { return shadow < 0 || (size_t) shadow < next; }
 // The parts a cached expert's victim rank is built from, shared by the decode cache's prompt misses (prompt_victim_rank) and the staging=0 ring (cs_plan), each
 // weighing them by its own load. A prompt's passes walk the layers in order: a layer's experts are used again at its turn, later in this pass or in the next one.
 // layer steps until layer (or pass position) o is used again, the pass being at jli of n

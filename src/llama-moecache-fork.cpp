@@ -688,6 +688,7 @@ struct moe_cache {
     // the pass start (the last pass read every block), whether the upload stream waits for it already, and up to which position it waits for done events
     std::vector<size_t>      cs_order;
     std::vector<int32_t>     cs_pos, cs_li;
+    std::vector<int32_t>     cs_home_sh;   // the prompt mix: layer -> the pass position of its first shadow, -1 none
     std::vector<int32_t>     cs_cov;   // pass position -> the position whose done event (recorded this pass) covers it, -1 not queued yet
     size_t                   cs_done[MAX_LINKS] = {};
     size_t                   cs_next[MAX_LINKS] = {};
@@ -18901,6 +18902,14 @@ static int64_t chain_grid_blocks(moe_cache * mc, const layer_state & l, int64_t 
     return n;
 }
 static bool ring_hot(const moe_cache * mc, size_t lx, int32_t e);
+// the prompt mix: may no other entry take the cached experts of layer lx, a home still to come? (poolx_home_keeps)
+static bool cs_home_keeps(const moe_cache * mc, size_t lx, size_t q) {
+    if (q >= mc->cs_mix.size() || mc->cs_mix[q] != 1) { return false; }
+    const bool always = llama_live_opt([]() -> bool { const char * e = moe_opt("mix-home-keeps"); return e && atoi(e) != 0; });   // --moe mix-home-keeps=1: the rule before (it aborted)
+    if (always) { return true; }
+    const int32_t sh = lx < mc->cs_home_sh.size() ? mc->cs_home_sh[lx] : -1;
+    return poolx_home_keeps(sh, sh < 0 ? 0 : mc->cs_next[csl(const_cast<moe_cache *>(mc), mc->cs_order[(size_t) sh]).link]);
+}
 static bool cls_claimable(moe_cache * mc, int32_t pc, int32_t b, size_t p, int32_t & done_q, int32_t & fut_q, bool force, bool * hot = nullptr, double * heat = nullptr, bool late = false) {   // cache lock held; late: a prediction in flight of an entry after p gives way (the k arm's late fix); force: pins yield; done_q: the newest computed entry whose expert lies there (its copy waits for its compute), fut_q: the nearest layer to come's; -1 none
     int32_t dq = -1;
     fut_q = -1;
@@ -18932,7 +18941,7 @@ static bool cls_claimable(moe_cache * mc, int32_t pc, int32_t b, size_t p, int32
             }
             return true;
         }
-        if ((size_t) q > p) { fut_q = fut_q < 0 ? q : std::min(fut_q, q); return true; }
+        if ((size_t) q > p && !cs_home_keeps(mc, (size_t) lx, (size_t) q)) { fut_q = fut_q < 0 ? q : std::min(fut_q, q); return true; }
         return false;
     });
     done_q = ok ? dq : -1;
@@ -19046,7 +19055,7 @@ static std::string cs_why(moe_cache * mc, size_t p) {
         const int32_t q = (size_t) lx < mc->cs_pos.size() ? mc->cs_pos[(size_t) lx] : -1;
         if (q < 0 || pinned(mc, lo, e)) { return 4; }
         if ((size_t) q == p && p < mc->cs_rng.size() && (e < mc->cs_rng[p].first || e >= mc->cs_rng[p].second)) { return 6; }   // another chunk's (poolx_ring_tier: spare)
-        return ((size_t) q < mc->cs_done[lo.link] || (size_t) q > p) ? 6 : 5;
+        return ((size_t) q < mc->cs_done[lo.link] || ((size_t) q > p && !cs_home_keeps(mc, (size_t) lx, (size_t) q))) ? 6 : 5;
     };
     int claim_bl[8] = {};
     std::set<int> outl;   // the layers outside the pass (or pinned) that hold blocks of the class
@@ -19868,6 +19877,7 @@ static bool cs_plan_v2(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_
     return true;
 }
 
+static std::string g_cs_scan;   // why the last cs_plan found too few blocks (cache lock held)
 static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t & wait_at, const std::vector<uint8_t> * sel = nullptr, bool late = false, bool cheap = false,
                     std::vector<cs_mv> * mvs = nullptr) {   // cache lock held; mvs: --moe cs-tail's moves (none without)
     if (mc->v2.on) {   // pool-v2: no k arm, no late fix, no mix, no cs-tail (pp_decide keeps them off)
@@ -19955,7 +19965,7 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
         // computed (queued) in this pass: its done event is on its card's compute stream, the card's last queued one may still compute; to come: its expert comes back
         // at its turn (the last pass's or decode's), never a mix home's (its shadow left those out); by next use (poolx_ring_victim), the decode score within a layer
         const size_t done = mc->cs_done[lo.link];
-        int t = poolx_ring_tier((size_t) q, done, p, ps.cs_up[b] == mc->cs_pass, (size_t) q < mc->cs_mix.size() && mc->cs_mix[(size_t) q] == 1, cheap, (size_t) lx == li && (x < e0 || x >= e1));
+        int t = poolx_ring_tier((size_t) q, done, p, ps.cs_up[b] == mc->cs_pass, (size_t) q < mc->cs_mix.size() && mc->cs_mix[(size_t) q] == 1 && (!force || cs_home_keeps(mc, (size_t) lx, (size_t) q)), cheap, (size_t) lx == li && (x < e0 || x >= e1));
         if (t < 0) { n_sk[5] += !(cheap && (size_t) q > p); continue; }
         if (g_lm_held.load(std::memory_order_relaxed) && lo.pub.il == ls.pub.il) {   // a held layer's own computed block (POOLX_TIER_LM_HELD): last, never ahead
             if (cheap) { n_sk[5]++; continue; }
@@ -20043,7 +20053,12 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
             c.push_back({ 7, fl[i].second, ps.owner[fl[i].second] == -4 ? -1 : cs_li_of(mc, ps.owner[fl[i].second]), 0, dq });
         }
     }
-    if (c.size() < want.size()) { return false; }
+    if (c.size() < want.size()) {   // the scan's own counts: cs_why counts by other rules and called 597 blocks takeable where the scan found fewer than 256 (GLM 5.4, 12k)
+        g_cs_scan = tr_fmt("; the scan of blocks %d to %d of class %d: %zu wanted, %zu found; ", r0, nb, ls.pcls, want.size(), c.size()) +
+                     tr_fmt("left out %d other class not claimable, %d lent, %d in flight, %d outside the pass, %d pinned, %d held for the pass, %d decode-hot; mix %d, cheap %d",
+                            n_sk[0], n_sk[1], n_sk[2], n_sk[3], n_sk[4], n_sk[5], n_sk[6], (int) mix, (int) cheap);
+        return false;
+    }
     if (n_ring > 0) {
         int32_t furthest = 0;   // past the furthest block taken from the cursor: the next entry starts behind it
         for (size_t i = 0; i < n_ring; ++i) { furthest = std::max(furthest, c[i].at); }
@@ -20710,10 +20725,12 @@ static void cs_begin(moe_cache * mc) {
         for (auto & l : mc->layers)  { l.cs_snap_off = off; off += l.pub.dev_table ? (size_t) ggml_nelements(l.pub.dev_table) : 0; }
         for (auto & l : mc->shadows) { l.cs_snap_off = off; off += (size_t) ggml_nelements(l.pub.dev_table); }
     }
+    mc->cs_home_sh.assign(mc->layers.size(), -1);
     mc->cs_cov.assign(mc->cs_order.size(), -1);
     for (size_t p = 0; p < mc->cs_order.size(); ++p) {
         layer_state & ls = csl(mc, mc->cs_order[p]);
         mc->cs_pos[mc->cs_order[p]] = (int32_t) p;
+        if (mc->cs_mix[p] == 2 && ls.home_li >= 0 && (size_t) ls.home_li < mc->layers.size() && mc->cs_home_sh[(size_t) ls.home_li] < 0) { mc->cs_home_sh[(size_t) ls.home_li] = (int32_t) p; }
         if (mc->cs_rng[p].first > 0 || mc->cs_rng[p].second < (int32_t) ls.expert_slot.size()) { mc->cs_masked = true; }
         if (!ls.ring_ev)    { ls.ring_ev    = ggml_backend_event_new(mc->link_dev[ls.link]); }
         if (!ls.cs_done_ev) { ls.cs_done_ev = ggml_backend_event_new(mc->link_dev[ls.link]); }
@@ -20826,7 +20843,7 @@ static void cs_ahead(moe_cache * mc, int k, size_t must, std::vector<cs_job> & j
                     mc->cs_why[c] = 1;
                     if (c == k && must != SIZE_MAX && nx <= must) {
                         GGML_ABORT("moe-cache: cstream: layer %d finds too few blocks for its experts (the class must hold a layer's worth besides the lend and the KV rows): %s",
-                                csl(mc, mc->cs_order[nx]).pub.il, cs_why(mc, nx).c_str());
+                                csl(mc, mc->cs_order[nx]).pub.il, (cs_why(mc, nx) + g_cs_scan).c_str());
                     }
                     break;   // the next split frees the blocks of this layer
                 }
@@ -26266,6 +26283,13 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     // never: the prompt mix's first try came on the last call of the second request, and a bug on it looked like a bug of the second request. fork/runs/paths.csv forces each one.
     static const char * const force_opt = moe_opt("pp-path");
     const char * force = force_opt && llama_force_window_now_fork() ? force_opt : nullptr;   // outside --moe force-from/force-len the planner decides
+    if (force && strchr(force_opt, '/')) {   // --moe pp-path=lp/mix: the options in turn, one a prompt call (a bug that needs one path's blocks under the next)
+        static std::vector<std::string> opts;
+        static size_t at = 0;
+        if (opts.empty()) { std::stringstream ss(force_opt); for (std::string o; std::getline(ss, o, '/'); ) { opts.push_back(o); } }
+        if (pp_rot_takes_call(n_tokens) && g_rot_new.exchange(false)) { at++; }
+        force = opts[(at + opts.size() - 1) % opts.size()].c_str();
+    }
     if (g_chk_level() == 2 && !force_opt) {   // --moe pp-check=2: this call's option in turn (a decision again within the call keeps it)
         static const char * rot_now = nullptr;
         if (g_rot_new.exchange(false)) {   // one option a prompt call (a request's call of many passes keeps it in every pass)
