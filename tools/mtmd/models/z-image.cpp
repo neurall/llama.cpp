@@ -66,11 +66,12 @@ ggml_cgraph * mtmd_graph_z_image::build_velocity(int n_text, int n_image, int n_
                 lane_t & l = ls[j];
                 auto & m = ms[j].m;
                 m = {};
+                const bool any_read = !alone || std::any_of(l.pieces.begin(), l.pieces.end(), [](const piece_t & c) { return c.image; });
                 l.k = l.v = nullptr;
                 for (auto & c : l.pieces) {
                     if (with_time(c) && !m[0]) {
                         ggml_tensor * mod = linear(name(c) + ".adaLN_modulation.0", ms[j].time);
-                        for (int i = 0; i < 4; i++) {
+                        for (int i = 0; i < (any_read ? 4 : 1); i++) {
                             m[i] = ggml_view_1d(ctx0, mod, n_embd, i * n_embd * sizeof(float));
                             m[i] = i % 2 ? ggml_tanh(ctx0, m[i]) : ggml_scale_bias(ctx0, m[i], 1.0f, 1.0f);
                             ggml_build_forward_expand(gf, m[i]);

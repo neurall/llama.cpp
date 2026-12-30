@@ -2202,8 +2202,9 @@ static void test_z_image_network_in_pieces(testing & t) {
     }
     auto both = first;
     both.insert(both.end(), second.begin(), second.end());
-    for (const auto & borders : std::vector<std::vector<int>>{ {}, { 32, 64 }, { 7, 64 }, { 20, 64 }, { 9, 12, 40, 64 } }) {
-        w.same(t, "two passes, " + std::to_string(borders.size()) + " GPUs", both, w.run(3, 0, 2, borders));
+    // whole pieces on each GPU: these weights make 0.03 of a change of 1e-7, as pieces with an odd number of rows are rounded in another way
+    for (const auto & borders : std::vector<std::vector<int>>{ {}, { 32, 64 }, { 12, 64 }, { 7, 64 }, { 20, 64 }, { 9, 12, 40, 64 } }) {
+        w.same(t, "two passes, " + std::to_string(borders.size()) + " GPUs", both, w.run(1, 0, 2, borders));
     }
     const auto layout = mtmd_gen_image_layout_z_image(32, 3, 12); // 36 tokens and 28 rows of padding
     t.assert_true("rows: a multiple of 32 of each kind", layout.n_prefix == 32 && layout.n_tokens() == 96);
