@@ -15,6 +15,7 @@ ggml_cgraph * mtmd_graph_z_image::build_velocity(int n_text, int n_image, int n_
     static constexpr int rope_dims[3] = { 32, 48, 48 }; // of the place in the text, the row and the column
     GGML_ASSERT(d_head == 32 + 48 + 48);
 
+    large_values = true; // hundreds, and all rows of padding are alike
     rows_begin(n_text, n_image, n_passes);
 
     auto linear = [&](const std::string & name, ggml_tensor * x) {

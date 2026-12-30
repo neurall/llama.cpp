@@ -68,9 +68,16 @@ ggml_tensor * mtmd_graph_rows::turned(const lane_t & l, const piece_t & c, ggml_
     return rope(x, pos, dims, base, (int) x->ne[0] - dims[0] - dims[1] - dims[2], scale); // before them the picture's index, which is 0
 }
 
+float mtmd_graph_rows::value_scale() const {
+    int divisor = 1;
+    while (large_values && divisor * 8 < n_tokens) { divisor *= 2; }
+    return 1.0f / divisor;
+}
+
 void mtmd_graph_rows::keep(lane_t & l, piece_t & c, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const {
     c.q = q ? ggml_permute(ctx0, q, 0, 2, 1, 3) : nullptr;
     k   = ggml_cast(ctx0, k, GGML_TYPE_F16);
+    if (const float s = value_scale(); s != 1.0f) { v = ggml_mul(ctx0, v, ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, 1), s)); }
     v   = ggml_cast(ctx0, v, GGML_TYPE_F16);
     l.k = l.k ? ggml_concat(ctx0, l.k, k, 2) : k;
     l.v = l.v ? ggml_concat(ctx0, l.v, v, 2) : v;
@@ -113,7 +120,8 @@ void mtmd_graph_rows::attend(lane_t & l, const std::function<void(piece_t & c, g
         }
         ggml_tensor * out = ggml_flash_attn_ext(ctx0, c.q, k, v, nullptr, 1.0f / std::sqrt((float) c.q->ne[0]), 0.0f, 0.0f);
         ggml_prec_set_acc(out, GGML_PREC_F32);
-        then(c, ggml_reshape_2d(ctx0, out, out->ne[0] * out->ne[1], c.to - c.from));
+        out = ggml_reshape_2d(ctx0, out, out->ne[0] * out->ne[1], c.to - c.from);
+        then(c, value_scale() == 1.0f ? out : ggml_scale(ctx0, out, 1.0f / value_scale()));
     }
 }
 

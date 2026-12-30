@@ -2206,6 +2206,16 @@ static void test_z_image_network_in_pieces(testing & t) {
     for (const auto & borders : std::vector<std::vector<int>>{ {}, { 32, 64 }, { 12, 64 }, { 7, 64 }, { 20, 64 }, { 9, 12, 40, 64 } }) {
         w.same(t, "two passes, " + std::to_string(borders.size()) + " GPUs", both, w.run(1, 0, 2, borders));
     }
+    // rows that all ask alike add up all values: 64 of several thousands pass the largest number of half precision
+    small_z_image flat(256, 96, 1, 32, 32);
+    for (const char * part : { "context_refiner.0", "context_refiner.1", "noise_refiner.0", "noise_refiner.1", "layers.0" }) {
+        const std::string name = std::string("v.gen.dit.") + part + ".attention.";
+        ggml_tensor * q = flat.weights.at(name + "q_norm.weight"), * qkv = flat.weights.at(name + "qkv.weight");
+        for (int64_t i = 0; i < ggml_nelements(q); i++) { ((float *) q->data)[i] = 0.0f; }
+        for (int64_t i = 0; i < ggml_nelements(qkv); i++) { ((float *) qkv->data)[i] *= 500.0f; }
+    }
+    const auto sums = flat.run(1);
+    t.assert_true("large values of rows that are alike", std::all_of(sums.begin(), sums.end(), [](float v) { return std::isfinite(v); }));
     const auto layout = mtmd_gen_image_layout_z_image(32, 3, 12); // 36 tokens and 28 rows of padding
     t.assert_true("rows: a multiple of 32 of each kind", layout.n_prefix == 32 && layout.n_tokens() == 96);
     t.assert_true("places of the text", layout.pos[0][0] == 1 && layout.pos[0][31] == 32 && layout.pos[1][31] == 0 && layout.pos[2][31] == 0);
