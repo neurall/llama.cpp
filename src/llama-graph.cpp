@@ -481,6 +481,10 @@ std::vector<int64_t> split_ctl_counts(int il, int64_t n_tokens, const std::vecto
 
 }  // namespace
 
+// layers of split passes whose experts the plan shares over the cards: computed on several, and on one all the same (tests/test-llama-archs.cpp --token-ranges)
+static std::atomic<int64_t> g_ds_x_shared { 0 }, g_ds_x_lost { 0 };
+void llama_ds_experts_fork(int64_t out[2]) { out[0] = g_ds_x_shared.load(); out[1] = g_ds_x_lost.load(); }
+
 // fork: asked before a prompt pass reuses the graph of the pass before (llama_context::process_ubatch): reads a finished measurement of the expert chains and
 // moves the cards' expert counts (see "apply" at the top of this file). true: a count changed, the graph has to be rebuilt.
 bool llama_split_ctl_poll_fork(int64_t n_expert, int64_t n_embd) {
@@ -4104,7 +4108,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 // hand; otherwise from the upload rates as before.
                 static const bool ctl_on = split_opt("split-chunks", 1) <= 1;   // --moe split-auto=0 stops the tuning (llama_split_ctl_poll_fork), not the table
                 std::vector<int64_t> n_of;
-                if (ctl_on && slow_share < 0.0 && router_w && router_w->buffer) {
+                if (ctl_on && slow_share < 0.0 && (!moe_ranges.empty() || (router_w && router_w->buffer))) {
+                    // the ranges name the reference card themselves: a model that hands in its router logits has no router matrix here, and a card's copy of it has
+                    // no buffer while its blocks are lent out. Both fell to the upload shares below, alpha 0: every expert on one card whatever the plan said
                     // range mode (dense split): every card hands its partial results on, the router runs on the expert card's range: that card is the reference
                     const ggml_backend_dev_t od = !moe_ranges.empty() ? ggml_backend_get_device(ds_r[llama_ds_xr_fork(ds_r)].b)
                                                                       : ggml_backend_buft_get_device(ggml_backend_buffer_get_type(router_w->buffer));
@@ -4289,6 +4295,22 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             if (n_said++ < 4) { LLAMA_LOG_WARN("%s: expert split dropped for layer %d (%lld tokens, attempt %d): a card has no shadow blocks for its part (%zu parts)\n", __func__, il, (long long) n_tokens, attempt, parts.size()); }
         }
         parts.clear();   // a part without its blocks: once more with the layer on its home card alone, then the layer's own chain over every expert (mc_pp below)
+    }
+    // The plan's word against what is built, whatever path the layer took above: a split pass whose plan shares this layer's experts over the cards must compute them on
+    // more than one. The shares were lost here without a word (no router matrix, no blocks for a part) and one card stood still while the log showed its share
+    if (!moe_ranges.empty() && n_tokens >= 32) {
+        const size_t xr = llama_ds_xr_fork(ds_r);
+        double fh = 0.0;
+        for (size_t r = 0; r < ds_r.size(); ++r) { if (r != xr) { fh += std::max(0.0, llama_dsplit_card_f_fork(il, n_tokens, ggml_backend_get_device(ds_r[r].b))); } }
+        const int64_t nh = llround(fh * (double) n_expert);
+        if (nh > 0 && nh < n_expert) {   // all on one card is a plan too (whole layers)
+            const bool shared = std::any_of(parts.begin(), parts.end(), [&](const split_part & pt) { return pt.b != parts[0].b; });
+            (shared ? g_ds_x_shared : g_ds_x_lost)++;
+            static std::atomic<int> n_said { 0 };
+            if (!shared && n_said++ < 8) {
+                LLAMA_LOG_WARN("%s: expert shares lost, layer %d, %lld tokens: planned %lld of %lld experts on the other cards, built on one\n", __func__, il, (long long) n_tokens, (long long) nh, (long long) n_expert);
+            }
+        }
     }
     if (loop_run && parts.empty()) {   // a later run with no shadow entry: the plain path (the layer's own chain would read its first run's entry)
         static int n_said = 0;
