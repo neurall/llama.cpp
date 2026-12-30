@@ -1155,7 +1155,7 @@ struct mtmd_context {
             }
         }
         // a vocabulary-only model has no width: mtmd_helper_gen_image compares the encoder's
-        if (gen_image && text_model && llama_model_n_embd(text_model) > 0 && llama_model_n_embd(text_model) != models.gen_i->n_mmproj_embd()) {
+        if (gen_image && text_model && llama_model_n_embd(text_model) > 0 && models.gen_i->n_mmproj_embd() % llama_model_n_embd(text_model) != 0) { // it may read several layers
             throw std::runtime_error(mtmd_format(
                 "mismatch between text model (n_embd = %d) and the picture generation mmproj (n_embd = %d)\n"
                 "hint: you may be using wrong mmproj\n",
