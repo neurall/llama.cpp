@@ -1742,6 +1742,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             if (!wrong.empty()) { throw std::invalid_argument("the sound did not get on the clip: " + wrong); }
             const auto gif = [](const std::string & name) { return name.substr(0, name.size() - 4) + ".gif"; };
             std::error_code ec;
+            if (clip_here) { media_wait(params.media_path + gif(clip), 60.0); }
             const bool preview = clip_here && fs::copy_file(fs::u8path(params.media_path + gif(clip)), fs::u8path(params.media_path + gif(made)), ec);
             auto res = std::make_unique<server_http_res>(); // without CHAT_OWN: it is the last clip of the chat now
             chat_answer(*res, body, shown, media_answer(media_url_fork(params, req), made, preview));

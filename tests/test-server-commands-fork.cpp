@@ -279,6 +279,18 @@ int main() {
         const std::string page = chat_page_told({ "unix:///tmp/a", "http://localhost:9931" }, "", true);
         assert(page.find("Chat page:     http://localhost:9931/ ") != std::string::npos && page.find("http://localhost:9931/v1 ") != std::string::npos && page.find("--host 0.0.0.0") != std::string::npos);
         assert(chat_page_told({ "http://0.0.0.0:80" }, "/a", false).find("Chat page:     http://localhost:80/a/ ") == 1 && chat_page_told({ "unix:///tmp/a" }, "", true).empty());
+        { // the preview of a clip comes after the answer: who asks for it early gets it, not an error, and a file that nobody makes is not waited for
+            const std::string gif = "test-clip-1.gif";
+            std::ofstream(gif + MEDIA_PART).close();
+            std::thread maker([&] { std::this_thread::sleep_for(std::chrono::milliseconds(60)); std::ofstream(gif + MEDIA_PART) << "moves"; std::filesystem::rename(gif + MEDIA_PART, gif); });
+            media_wait(gif, 10.0);
+            maker.join();
+            assert(media_read(gif) == "moves");
+            std::filesystem::remove(gif);
+            const auto t0 = std::chrono::steady_clock::now();
+            media_wait(gif, 10.0);
+            assert(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));
+        }
         const std::string file = media_read(TEACH_RULES_FILE), all = chat_rules(file, "..", "Text: olmo");
         assert(all.find(".. NAME .. TEXT\n") != std::string::npos && all.rfind("\n\nText: olmo") == all.size() - 12 && all.find("{models}") == std::string::npos);
         assert(chat_rules("a .. b", "##", "Text: olmo") == "a ## b\nText: olmo");

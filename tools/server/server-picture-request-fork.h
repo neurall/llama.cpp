@@ -27,11 +27,13 @@
 #include <cmath>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <map>
+#include <thread>
 
 // the text of the last message of the user
 inline std::string picture_prompt_of(const json & body) {
@@ -161,6 +163,14 @@ inline const char * media_kind(const std::string & name) {
 inline std::string media_answer(const std::string & url, const std::string & name, bool preview = false) {
     const std::string kind = media_kind(name), link = "[" + name + "](" + url + name + ")";
     return kind == "image" ? "![picture](" + url + name + ")\n\n" + link : preview ? "![clip](" + url + name.substr(0, name.size() - 4) + ".gif)\n\n" + link : link;
+}
+
+// a file that is still being made has a FILE.part beside it: waits until it is there, at most so long
+static constexpr const char * MEDIA_PART = ".part";
+inline void media_wait(const std::string & path, double seconds) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+    std::error_code ec;
+    while (std::filesystem::exists(std::filesystem::u8path(path + MEDIA_PART), ec) && std::chrono::steady_clock::now() < until) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); }
 }
 
 inline std::string media_read(const std::string & path) {

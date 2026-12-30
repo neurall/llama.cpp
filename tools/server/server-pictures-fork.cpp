@@ -13,6 +13,7 @@
 #include <ctime>
 #include <deque>
 #include <filesystem>
+#include <future>
 #include <mutex>
 #include <thread>
 
@@ -63,6 +64,7 @@ std::string media_url_fork(const common_params & params, const server_http_req &
 server_http_res_ptr media_page_fork(const common_params & params, const server_http_req & req) {
     auto res = std::make_unique<server_http_res>();
     const std::string name = req.get_param("file");
+    if (media_kind(name)) { media_wait(params.media_path + name, 60.0); }
     res->data = media_kind(name) ? media_read(params.media_path + name) : "";
     if (res->data.empty()) {
         res->status = 404;
@@ -179,13 +181,22 @@ std::vector<clip_frame> media_frames(const std::string & clip, const std::string
     return res;
 }
 
-// the clip as a small moving picture beside it, for the page of a chat
-static bool write_preview(const std::string & clip) {
-    const std::string gif = clip.substr(0, clip.size() - 4) + ".gif";
-    std::string said;
-    const bool ok = run_ffmpeg({ "ffmpeg", "-y", "-loglevel", "error", "-i", clip, "-vf", "scale='min(480,iw)':-2,split[a][b];[a]palettegen[p];[b][p]paletteuse", "-loop", "0", gif }, said);
-    if (!ok) { SRV_WRN("ffmpeg: %s\n", said.c_str()); }
-    return ok;
+// The clip as a small moving picture beside it, for the page of a chat. It takes longer than the clip itself, so the answer does not wait for it: until it is there FILE.part tells
+// everyone who asks for it, a router in another process too, that it comes
+static std::future<void> write_preview(const std::string & clip) {
+    namespace fs = std::filesystem;
+    const std::string gif = clip.substr(0, clip.size() - 4) + ".gif", part = gif + MEDIA_PART;
+    std::ofstream(fs::u8path(part)).close();
+    return std::async(std::launch::async, [=]() {
+        std::string said;
+        std::error_code ec;
+        if (run_ffmpeg({ "ffmpeg", "-y", "-loglevel", "error", "-i", clip, "-vf", "scale='min(480,iw)':-2,split[a][b];[a]palettegen[p];[b][p]paletteuse", "-loop", "0", "-f", "gif", part }, said)) {
+            fs::rename(fs::u8path(part), fs::u8path(gif), ec);
+        } else {
+            SRV_WRN("ffmpeg: %s\n", said.c_str());
+            fs::remove(fs::u8path(part), ec);
+        }
+    });
 }
 
 // "step 3 of 20, 12 s left": the first step is slower than the others and does not count for the time
@@ -325,6 +336,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         run.media = given.media;
         run.text  = given.text;
         run.o.ref_room = 1;
+        std::future<void> preview_made; // of the last clip
         bool started = false;
         try {
             started = run.start();
@@ -402,7 +414,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                             const std::string name = media_new_name("mask-", ".png");
                             if (write_png(params.media_path + name, gp.width, gp.height, grey.data())) { mask = "\n\nmask: " + media_answer(job->url, name); }
                         }
-                        preview = gp.n_frames > 1 && write_preview(params.media_path + file);
+                        if (gp.n_frames > 1) { preview_made = write_preview(params.media_path + file); preview = true; } // waits here for the one of the last clip
                         if (gp.n_frames > 1) { keep_frames(params.media_path + file, gp.n_frames); }
                     }
                 }
