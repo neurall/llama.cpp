@@ -6,7 +6,7 @@
 
 [Download](https://github.com/neurall/sparky/releases/latest) · [Start](#start) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
 
-![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp](fork/docs/img/sparky-times-faster-server.svg)
+![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp](fork/docs/img/sparky-times-faster-with-sound.svg)
 
 ## Text models against stock llama.cpp
 

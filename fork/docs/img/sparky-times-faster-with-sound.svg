@@ -189,7 +189,7 @@
 <text x="1001.6" y="640" font-size="14" fill="#f8fafc" font-weight="700">1.7x</text>
 <text x="772" y="659" font-size="11" fill="#94a3b8">2.84 s → 2.45 s with 1 GPU, 1.7 s with 2 GPUs</text>
 <text x="772" y="687" font-size="13.5" fill="#e2e8f0">LTX 2.5, with sound</text>
-<text x="1162" y="687" font-size="11.5" fill="#fbbf24" text-anchor="end">sound: next release</text>
+
 <rect x="772" y="696" width="219.6" height="20" rx="4" fill="#0f766e"/>
 <rect x="772" y="696" width="167.4" height="20" rx="4" fill="url(#c)"/>
 <text x="931.4" y="711" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.3x</text>
@@ -202,7 +202,7 @@
 <text x="986.9" y="782" font-size="14" fill="#f8fafc" font-weight="700">1.6x</text>
 <text x="772" y="801" font-size="11" fill="#94a3b8">29.93 s → 27.88 s with 1 GPU, 19.17 s with 2 GPUs</text>
 <text x="772" y="829" font-size="13.5" fill="#e2e8f0">LTX 2.3, with sound</text>
-<text x="1162" y="829" font-size="11.5" fill="#fbbf24" text-anchor="end">sound: next release</text>
+
 <rect x="772" y="838" width="195.5" height="20" rx="4" fill="#0f766e"/>
 <rect x="772" y="838" width="154.0" height="20" rx="4" fill="url(#c)"/>
 <text x="918" y="853" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.1x</text>
@@ -211,5 +211,5 @@
 <text x="772" y="908" font-size="13.5" fill="#f1f5f9" font-weight="700">Also supported, speed being measured again</text>
 <text x="772" y="932" font-size="13.5" fill="#e2e8f0">Wan 2.2 14B, picture to clip</text>
 <text x="36" y="1028" font-size="14" fill="#f1f5f9" font-weight="700">Uses one or several GPUs, NVIDIA or AMD, on Linux and Windows. Planned: NVIDIA and AMD cards mixed in one computer.</text>
-<text x="36" y="1051" font-size="12.5" fill="#94a3b8">LTX: the sound comes with the next release. Rows with 2 GPUs: stable-diffusion.cpp ran on one. Tests, builds, answers: fork/docs/perf-history.md; all rows: fork/bench/readme-gains.csv.</text>
+<text x="36" y="1051" font-size="12.5" fill="#94a3b8">Rows with 2 GPUs: stable-diffusion.cpp ran on one. Tests, builds, answers: fork/docs/perf-history.md; all rows: fork/bench/readme-gains.csv.</text>
 </svg>
