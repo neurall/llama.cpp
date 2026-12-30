@@ -51,7 +51,7 @@ Same machine for both, stock with its default settings. Speeds in tokens per sec
 <!-- chat -->
 ## One chat, every kind of model
 
-Draw, describe, erase, replace, make a clip and search it, in one conversation. Every model gets what the others made. This chat ran on two RTX 3090 with Stable Diffusion XL, Gemma 4 31B and LTX 2.3; the answers are unchanged.
+Draw, describe, erase, replace, make a clip and search it, in one conversation. Every model gets what the others made.
 
 | you | Sparky |
 |---|---|
