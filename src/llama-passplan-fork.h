@@ -134,14 +134,39 @@ static inline uint32_t ppx_cap_with_entries(uint32_t c, double b, int extra, dou
     const uint32_t r = (uint32_t) ((double) c * b / (b + (double) extra * embd * (double) sizeof(float))) / 32 * 32;
     return r >= least ? r : 0;
 }
+// The compute of a prompt token (us): a stream pass's measurement, else the calculation, at most what the prompt chain left past its uploads. That rest is a bound, not a
+// measurement: a first pass of 128 tokens spreads its fixed time over them (ERNIE 5.5: 9395 us a token against 241 calculated; every stream looked 4 to 9 times too long for the
+// whole start, and a 33k prompt ran on the decode chain, 317 tokens/s against 714).
 static inline double ppx_compute_known(double stream_us, double chain_us, double calc_us) {
-    return stream_us > 0.0 ? stream_us : chain_us > 0.0 ? chain_us : calc_us > 0.0 ? calc_us : -1.0;
+    return stream_us > 0.0 ? stream_us : chain_us > 0.0 && calc_us > 0.0 ? std::min(chain_us, calc_us) : chain_us > 0.0 ? chain_us : calc_us > 0.0 ? calc_us : -1.0;
 }
 // The decode chain's fixed part of a pass (hardening item 4: a missing input never reads as 0): learned (>= 0) once a decode-chain call measured it; before
 // that the host time of a prompt graph's build and launch (measured on every prompt pass, llama_lm_graph_us_fork), which every pass pays and so bounds the
 // fixed part from below. Read as 0 before, the decode chain's first calls were priced without it. Neither known: 0 (nothing to price with).
 static inline double ppx_dec_fixed_known(double learned_us, double graph_us) {
     return learned_us >= 0.0 ? learned_us : std::max(0.0, graph_us);
+}
+// The three learned parts of a decode-chain pass: its misses (calculated d0) x ratio, its 4-token chunks (calculated ch) x kc, the fixed part f (< 0: not known; ratio 0: none learned, read as 1).
+// Each learns from the passes it dominates: a 15k-token call teaches the chunks, a 4-token call the misses. Before the fixed part is known a pass of one chunk teaches that and nothing
+// else: given to the misses or the chunks, whichever was a hair longer, the graph's launch made MiMo's second pass (2 tokens, 68 ms, calculated 8 + 7) "misses x8" in one start and
+// "chunks x4.7" in the next. At x8 the chain was priced out for the whole start: 4 tokens on the prompt chain 330 ms against 108.
+struct ppx_dec_parts { double ratio, kc, f; };
+static inline void ppx_dec_learn(ppx_dec_parts & p, double n, double took, double d0, double ch) {
+    const double r = p.ratio > 0.0 ? p.ratio : 1.0, f = std::max(0.0, p.f);
+    if (p.f < 0.0 && n <= 4.0) {
+        p.f = std::max(0.0, took - d0 * r - ch * p.kc);
+        return;
+    }
+    if (ch > 0.0 && ch * p.kc >= d0 * r) {   // the chunks dominate: only they learn (a fixed part from such a call would lock small calls out)
+        // (no floor of 1: the card's weight read rate is a load-time matmul timing, 95 to 20762 GB/s in the logs; OLMoE 118 tokens: 702 ms calculated, the whole call took 132)
+        const double q = std::max(0.05, (took - f - d0 * r) / ch);
+        p.kc = std::min(64.0, 0.7 * p.kc + 0.3 * q);
+    } else {   // the misses dominate: they learn, and the fixed part is the least such a call left over
+        const double q = std::max(0.25, std::min(8.0, (took - f - ch * p.kc) / d0));
+        p.ratio = p.ratio > 0.0 ? 0.7 * p.ratio + 0.3 * q : q;
+        const double rest = std::max(0.0, took - d0 * p.ratio - ch * p.kc);
+        p.f = p.f < 0.0 ? rest : std::min(p.f, rest);
+    }
 }
 // A floor that can rise (bughotspots.md): the lower envelope of samples that are the true value plus a one-sided excess (contention, an
 // upload running past its estimate). The least sample is the estimate while the machine stays the same; when it gets slower every new sample is above the

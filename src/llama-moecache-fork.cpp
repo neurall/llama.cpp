@@ -24458,7 +24458,7 @@ static ppx_floor g_pp_c_chain_f;                   // its estimator: a floor tha
 static double g_pp_c_chain = 0.0;                 // compute per token bounded by the prompt chain before a stream pass measured it: a chain pass's time past its upload, the least seen (us)
 static double g_pp_rls_c[PP_PATHS] = {};          // the compute per token an arm's prior was built from
 // compute per token, the best known: the stream's measured, else the chain's bound, else the card's weight read rate over a token's expert bytes
-static double pp_c_guess() { return g_pp_c_us > 0.0 ? g_pp_c_us : g_pp_c_chain > 0.0 ? g_pp_c_chain : g_pp_ctok_prior; }
+static double pp_c_guess() { return std::max(0.0, ppx_compute_known(g_pp_c_us, g_pp_c_chain, g_pp_ctok_prior)); }
 static dsf_rls & pp_rls(int p) {
     dsf_rls & r = g_pp_rls[p];
     const double c = pp_c_guess();
@@ -25240,8 +25240,9 @@ bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uin
     double c_us = 0.0, c_meas = 0.0;
     { std::lock_guard<llama_checked_mutex> lk(g_pp_mu); c_meas = g_pp_c_us > 0.0 ? g_pp_c_us : g_pp_c_chain; c_us = pp_c_guess(); }
     const double c_calc = llama_dsplit_compute_calc_us_fork(mc->link_dev[0]);
+    if (c_calc > 0.0) { c_meas = std::min(c_meas, std::max(c_calc, g_pp_c_us)); }   // the chain's rest is a bound (ppx_compute_known)
     const char * c_from = c_meas > 0.0 ? "measured" : c_calc > 0.0 ? "matmul rate at load" : "byte-read prior";
-    if (c_meas <= 0.0 && c_calc > 0.0) { c_us = c_calc; }
+    if (c_calc > 0.0) { c_us = c_meas > 0.0 ? c_meas : c_calc; }
     LLAMA_LOG_WARN("moe-cache: layer-major inputs: compute %.1f us a token (%s; measured %.1f, matmul rate %.1f, byte-read prior %.1f)\n", c_us, c_from, c_meas, c_calc, g_pp_ctok_prior);
     in.tok_us = std::max(0.0, c_us);
     in.entry_us_tok = CS_ENTRY_COST * in.tok_us;
@@ -25943,7 +25944,8 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
                     const int bk = pp_bucket(n1);
                     ppx_floor_add(g_pp_wait_f[bk], std::max(1.0, rest - (g_pp_c_us + g_pp_a_us * x_mid) * n1));
                     g_pp_wait_us[bk] = g_pp_wait_f[bk].m;
-                } else {   // no stream measured the compute yet: the rest bounds it (as a wait it would be counted twice once a stream measures the compute)
+                } else if (took > g_pp_up_call) {   // no stream measured the compute yet: the rest bounds it (as a wait it would be counted twice once a stream measures the
+                    // compute). A pass shorter than its upload estimate says that the estimate is long, not that the compute is nothing (ERNIE: 0.03 us a token)
                     ppx_floor_add(g_pp_c_chain_f, rest / n1);
                     g_pp_c_chain = g_pp_c_chain_f.m;
                 }
@@ -25996,17 +25998,9 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
             if (path == PP_DEC && g_pp_de0 > 0.0) {   // the first call of the path is not counted above (it pays the preload's uploads): neither here
                 // each part learns from the calls it dominates (see g_pp_dec_kc): a 15k-token call teaches the chunks, a 4-token call the misses
                 const double took = (double) us / P, d0 = g_pp_de0, ch = g_pp_dec_chunk;
-                const double r = g_pp_dec_ratio > 0.0 ? g_pp_dec_ratio : 1.0, f = std::max(0.0, g_pp_dec_f);
-                if (ch > 0.0 && ch * g_pp_dec_kc >= d0 * r) {   // the chunks dominate: only they learn (a fixed part from such a call would lock small calls out)
-                    // (no floor of 1: the card's weight read rate is a load-time matmul timing, 95 to 20762 GB/s in the logs; OLMoE 118 tokens: 702 ms calculated, the whole call took 132)
-                    const double q = std::max(0.05, (took - f - d0 * r) / ch);
-                    g_pp_dec_kc = std::min(64.0, 0.7 * g_pp_dec_kc + 0.3 * q);
-                } else {   // the misses dominate: they learn, and the fixed part is the least such a call left over
-                    const double q = std::max(0.25, std::min(8.0, (took - f - ch * g_pp_dec_kc) / d0));
-                    g_pp_dec_ratio = g_pp_dec_ratio > 0.0 ? 0.7 * g_pp_dec_ratio + 0.3 * q : q;
-                    const double rest = std::max(0.0, took - d0 * g_pp_dec_ratio - ch * g_pp_dec_kc);
-                    g_pp_dec_f = g_pp_dec_f < 0.0 ? rest : std::min(g_pp_dec_f, rest);
-                }
+                ppx_dec_parts dp = { g_pp_dec_ratio, g_pp_dec_kc, g_pp_dec_f };
+                ppx_dec_learn(dp, (double) n_tokens / P, took, d0, ch);
+                g_pp_dec_ratio = dp.ratio; g_pp_dec_kc = dp.kc; g_pp_dec_f = dp.f;
                 // kept between starts: a server otherwise began every time at the calculated chunks (OLMoE 58 tokens: 418 ms calculated, 97 taken, on every start)
                 llama_dsplit_state_set_fork("pp.dec", format("%.4f %.4f %.1f", g_pp_dec_ratio, g_pp_dec_kc, g_pp_dec_f));
             }

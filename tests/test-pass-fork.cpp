@@ -878,8 +878,23 @@ static void test_rising_floor() {
 
 static void test_compute_known() {
     printf("the compute a call is priced with: the first known figure, never a silent 0\n");
+    {   // MiMo V2.6, one build, two starts: the 2-token pass after the first (ms), then 4 and 31 tokens as the good start took them
+        bool ok = true;
+        for (const auto & a : { std::pair<double, double>{ 8.45, 7.02 }, std::pair<double, double>{ 7.4, 7.46 } }) {
+            ppx_dec_parts d = { 0.0, 1.0, -1.0 };
+            ppx_dec_learn(d, 2.0, 68.5, a.first, a.second);
+            const auto t = [&](double d0, double ch) { return std::max(0.0, d.f) + d0 * (d.ratio > 0.0 ? d.ratio : 1.0) + ch * d.kc; };
+            ok &= std::fabs(t(96.0, 14.9) / 154.9 - 1.0) < 0.15 && t(469.0, 115.7) < 1.5 * 474.5;
+        }
+        report("a first small decode-chain pass teaches its fixed part, not a factor", ok);
+        ppx_dec_parts d = { 0.0, 1.0, -1.0 };
+        ppx_dec_learn(d, 15000.0, 2000.0, 100.0, 1000.0);
+        report("a long first pass teaches the chunks, no fixed part", d.f < 0.0 && d.kc > 1.0);
+    }
     report("stream measured wins", ppx_compute_known(5.0, 7.0, 9.0) == 5.0);
     report("chain when no stream", ppx_compute_known(0.0, 7.0, 9.0) == 7.0);
+    report("the chain's rest only lowers the calculation (ERNIE's first pass, 128 tokens)", ppx_compute_known(0.0, 9395.2, 241.4) == 241.4);
+    report("the chain's rest alone", ppx_compute_known(0.0, 7.0, 0.0) == 7.0);
     report("the calculated one on a first call (it was 0 with staging on)", ppx_compute_known(0.0, 0.0, 9.0) == 9.0);
     report("none known: -1, not 0", ppx_compute_known(0.0, 0.0, 0.0) == -1.0);
 }
