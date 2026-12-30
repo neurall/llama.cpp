@@ -370,6 +370,9 @@ struct mtmd_graph_qwen_image : mtmd_gen_image_graph {
     ggml_cgraph * build_velocity(const std::vector<mtmd_gen_image_pass> & passes);
 };
 
+// what keeps a sum of n_rows values in half precision, each with a weight of 1/8 at most, below the largest one of them: a power of two, which rounds nothing
+float mtmd_half_sum_scale(int n_rows);
+
 // A network over passes of a prompt and a picture whose rows attend to each other. Each GPU has a range of the rows and computes it in pieces, which add their results where the rows lie
 struct mtmd_graph_rows : mtmd_gen_image_graph {
     const mtmd_model & model;
@@ -392,9 +395,9 @@ protected:
     int n_text = 0, n_tokens = 0; // of a pass
     std::vector<lane_t> ls;
     // The attention adds up its values in half precision, each with a weight of 1/8 at most (FATTN_KQ_MAX_OFFSET): many rows that are alike can pass its largest number, 65504. true: the values
-    // go in divided by rows / 8 at least, which no sum can pass. For models with large values
+    // go in times mtmd_half_sum_scale. For models with large values
     bool large_values = false;
-    float value_scale() const;
+    float value_scale() const { return large_values ? mtmd_half_sum_scale(n_tokens) : 1.0f; }
 
     void rows_begin(int n_text, int n_image, int n_passes);
     ggml_tensor * rows(ggml_tensor * x, int64_t from, int64_t to) const;

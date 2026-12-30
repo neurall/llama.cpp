@@ -68,9 +68,9 @@ ggml_tensor * mtmd_graph_rows::turned(const lane_t & l, const piece_t & c, ggml_
     return rope(x, pos, dims, base, (int) x->ne[0] - dims[0] - dims[1] - dims[2], scale); // before them the picture's index, which is 0
 }
 
-float mtmd_graph_rows::value_scale() const {
+float mtmd_half_sum_scale(int n_rows) {
     int divisor = 1;
-    while (large_values && divisor * 8 < n_tokens) { divisor *= 2; }
+    while (divisor * 8 < n_rows) { divisor *= 2; }
     return 1.0f / divisor;
 }
 
