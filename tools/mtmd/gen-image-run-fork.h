@@ -316,6 +316,9 @@ struct gen_image_run {
             if (!load_mmproj(nullptr)) {
                 return false;
             }
+            if (mtmd_gen_image_upscale_factor(ctx.get()) > 1) {
+                return true;
+            }
             if (!mtmd_gen_image_has_text_encoder(ctx.get())) {
                 std::printf("%s needs a text encoder: -m text.gguf,%s\n", media.c_str(), media.c_str());
                 return false;

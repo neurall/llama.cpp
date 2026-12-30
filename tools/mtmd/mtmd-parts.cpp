@@ -334,7 +334,7 @@ struct safetensors {
 
 static const char * const SD_FIRST = "input_blocks.0.0.weight"; // a file of Stable Diffusion has it
 
-enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED, PART_TO_ROWS, PART_TEXT_TO_ROWS, PART_SOUND, PART_LORA };
+enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED, PART_TO_ROWS, PART_TEXT_TO_ROWS, PART_SOUND, PART_LORA, PART_UPSCALER };
 
 static void open_gguf(const std::string & path, gguf_context_ptr & gguf, ggml_context_ptr & meta) {
     ggml_context * ctx = nullptr;
@@ -383,6 +383,16 @@ static bool split_lora(const std::string & key, std::string & base, std::string 
     return true;
 }
 
+static constexpr const char * UPSCALER_FIRST = "lq_proj_in.conv1.weight";
+
+static int scale_of(const safetensors & file) {
+    if (file.tensors.contains(UPSCALER_FIRST)) {
+        return (int) std::lround(std::sqrt(file.tensors.at(UPSCALER_FIRST).at("shape").at(1).get<double>() / 3.0) / 4.0);
+    }
+    return file.tensors.contains("condition_encoder.projection.weight")
+        ? nlohmann::json::parse(file.tensors.value("__metadata__", nlohmann::json::object()).value("config", "{}"), nullptr, false).value("upscale_factor", 0) : 0;
+}
+
 static part_kind kind_of(const std::string & entry) {
     const std::string path = with_strength(entry).first;
     std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
@@ -398,6 +408,9 @@ static part_kind kind_of(const std::string & entry) {
             if (split_lora(key, base, what) && what != "alpha") {
                 return PART_LORA;
             }
+        }
+        if (file.tensors.contains(UPSCALER_FIRST)) {
+            return PART_UPSCALER;
         }
         return file.tensors.contains(LTX_TO_ROWS) ? file.tensors.contains("model.embed_tokens.weight") ? PART_TEXT_TO_ROWS : PART_TO_ROWS : file.tensors.contains("decoder.conv_pre.weight") || file.tensors.contains("vocoder.vocoder.conv_pre.weight") ? PART_SOUND : PART_VAE;
     }
@@ -421,9 +434,11 @@ static part_kind kind_of(const std::string & entry) {
 }
 
 mtmd_file_kind mtmd_file_kind_of(const std::string & path) {
-    static_assert((int) PART_TEXT == MTMD_FILE_TEXT && (int) PART_LORA == MTMD_FILE_LORA, "the same order");
+    static_assert((int) PART_TEXT == MTMD_FILE_TEXT && (int) PART_LORA == MTMD_FILE_LORA && (int) PART_UPSCALER == MTMD_FILE_UPSCALER, "the same order");
     return (mtmd_file_kind) kind_of(path);
 }
+
+int mtmd_upscaler_scale(const std::string & path) { return scale_of(safetensors(path)); }
 
 static std::vector<std::string> split_list(const std::string & list) {
     std::error_code ec;
@@ -458,6 +473,13 @@ mtmd_models_given mtmd_models_sort(const std::string & list) {
         }
     }
     return res;
+}
+
+bool mtmd_models_upscale(const std::string & list) {
+    const auto paths = split_list(list);
+    return std::any_of(paths.begin(), paths.end(), [](const std::string & path) {
+        try { return kind_of(path) == PART_UPSCALER; } catch (const std::exception &) { return false; } // the load says what is wrong
+    });
 }
 
 mtmd_makes mtmd_models_make(const std::string & list) {
@@ -1273,9 +1295,9 @@ static mtmd_parts open_upscaler(const safetensors & net, const safetensors & vae
     };
     int n_layer = 0;
     while (net.tensors.contains("blocks." + std::to_string(n_layer) + ".self_attn.q.weight")) { n_layer++; }
-    const auto small = shape(net, "lq_proj_in.conv1.weight"), text = shape(net, "positive_conditioning"), ffn = shape(net, "blocks.0.ffn.0.weight");
-    const int64_t n_embd = shape(net, "patch_embedding.bias")[0], scale = std::lround(std::sqrt(small.at(1) / 3.0) / 4.0);
-    const int64_t of_vae = nlohmann::json::parse(vae.tensors.value("__metadata__", nlohmann::json::object()).value("config", "{}"), nullptr, false).value("upscale_factor", scale);
+    const auto text = shape(net, "positive_conditioning"), ffn = shape(net, "blocks.0.ffn.0.weight");
+    const int64_t n_embd = shape(net, "patch_embedding.bias")[0], scale = scale_of(net);
+    const int64_t of_vae = scale_of(vae) == 0 ? scale : scale_of(vae); // not told
     if ((scale != 2 && scale != 4) || shape(vae, "residual_projection.weight")[0] != 768 || shape(vae, "condition_encoder.projection.weight").at(1) != 48) {
         throw std::runtime_error(net.path + " and " + vae.path + ": of the upscalers only RelayVSR for 2 and 4 times is supported");
     }
@@ -1331,13 +1353,12 @@ static mtmd_parts open_upscaler(const safetensors & net, const safetensors & vae
 
 static mtmd_parts open_model(const std::vector<std::string> & paths, const std::string & list) {
     mtmd_parts res;
-    if (paths.size() == 2 && kind_of(paths[0]) == PART_VAE && kind_of(paths[1]) == PART_VAE) {
-        const safetensors a(paths[0]), b(paths[1]);
-        for (const auto & [net, vae] : { std::make_pair(&a, &b), std::make_pair(&b, &a) }) {
-            if (net->tensors.contains("lq_proj_in.conv1.weight")) {
-                return open_upscaler(*net, *vae);
-            }
+    if (mtmd_models_upscale(list)) {
+        if (paths.size() != 2) {
+            throw std::runtime_error("an upscaler has two files, its network and its decoder: -m network.safetensors,decoder.safetensors");
         }
+        const bool turned = kind_of(paths[0]) != PART_UPSCALER;
+        return open_upscaler(safetensors(paths[turned]), safetensors(paths[!turned]));
     }
     std::vector<std::string> networks, vaes, packed, to_rows, sounds;
     if (paths.size() == 1 && kind_of(paths[0]) == PART_NETWORK) {

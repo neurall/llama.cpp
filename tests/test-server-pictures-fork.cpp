@@ -176,6 +176,20 @@ int main() {
         media_feed(with, { "text", "image" }, read);
         assert(picture_prompt_of(with) == "remove the ball" && picture_inputs_of(with, true) == std::vector<std::string> { uri("/x/hat.png") } && picture_inputs_of(with, false).size() == 1);
     }
+    {   // an upscaler takes the last picture or clip of the chat, whoever brought it; a sound is none
+        const auto said = [](const char * role, const json & content) { return json { {"role", role}, {"content", content} }; };
+        json b = { {"messages", json::array({ said("user", "a fox") })} };
+        assert(media_to_enlarge(b).first.empty());
+        b["messages"].push_back(said("assistant", "![x](http://h/media?file=picture-1-a.png)"));
+        assert(media_to_enlarge(b) == std::make_pair(std::string("picture-1-a.png"), true));
+        b["messages"].push_back(said("assistant", media_answer("http://h/media?file=", "clip-2-b.mp4", true) + "\n" + media_answer("http://h/media?file=", "sound-3-c.wav")));
+        assert(media_to_enlarge(b) == std::make_pair(std::string("clip-2-b.mp4"), true));
+        b["messages"].push_back(said("user", json::array({ { {"type", "image_url"}, {"image_url", { {"url", "data:image/png;base64,AA"} }} } })));
+        assert(media_to_enlarge(b) == std::make_pair(std::string("data:image/png;base64,AA"), false));
+        b["messages"].push_back(said("user", ""));
+        b["messages"].back()["media_fork"] = json::array({ json::array({ "video", "/x/clip.mkv" }), json::array({ "extract", "1" }) });
+        assert(media_to_enlarge(b) == std::make_pair(std::string("/x/clip.mkv"), false));
+    }
     std::printf("ok\n");
     return 0;
 }

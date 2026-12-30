@@ -224,7 +224,13 @@ int llama_pictures(int argc, char ** argv) {
     int res = 1;
     if (is_up) {
         const auto t0 = std::chrono::steady_clock::now();
-        const std::string error = upscale_file(ctx.get(), args[2], args[3], o.seed == UINT32_MAX ? 42 : o.seed, [&](int n, int all) {
+        const std::string error = upscale_file(ctx.get(), args[2], [&](bool clip) {
+            if (args[3].empty()) {
+                const std::string name = args[2].substr(args[2].find_last_of("/\\") + 1), end = upscale_ending(name);
+                args[3] = name.substr(0, name.size() - end.size()) + "-" + std::to_string(mtmd_gen_image_upscale_factor(ctx.get())) + "x" + (clip ? ".mp4" : ".png");
+            }
+            return args[3];
+        }, o.seed == UINT32_MAX ? 42 : o.seed, [&](int n, int all) {
             if (all != 1) { std::printf("%d of %s frames, %.1f s\n", n, all > 0 ? std::to_string(all).c_str() : "?", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()); std::fflush(stdout); }
             return true;
         });

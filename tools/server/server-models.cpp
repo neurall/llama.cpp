@@ -1545,7 +1545,7 @@ static std::string chat_rules_here(const std::vector<listed_model> & there) {
     std::string res;
     for (const auto & [type, all] : names) {
         const std::string does = type == "Clips" ? "Make clips, from words alone or from the last picture, cannot answer a question" : type == "Pictures and clips" ? "Draw or change pictures, cannot answer a question" : type == "Text, reads pictures or sound" ? "See pictures and answer questions about them, answer text too" :
-            type == "Text" ? "Answer text only, see no picture" : type == "Speech" ? "Speak TEXT" : type;
+            type == "Text" ? "Answer text only, see no picture" : type == "Speech" ? "Speak TEXT" : type == "Larger pictures and clips" ? "Make the last picture or clip larger, need no TEXT" : type;
         res += does + ": " + all + "\n";
     }
     const std::string file = media_read(beside_program("rules.ini"));
@@ -1884,6 +1884,20 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             meta->preset.get_option("LLAMA_ARG_MODEL", files);
             if (mtmd_models_make(files) == MTMD_MAKES_PICTURES) {
                 body["media_url"] = media_url_fork(params, req);
+                if (mtmd_models_upscale(files)) { // .. up2 .. alone is a request: it takes the last picture or clip
+                    auto [file, made_here] = media_to_enlarge(body);
+                    if (!file.empty() && !made_here && file.compare(0, 5, "data:") != 0) {
+                        // shortcut: the whole file goes to the model in the request, a clip of some GB would need its path there
+                        const std::string data = chat_media_allowed(file, local, readable) ? media_read(file) : "";
+                        if (data.empty()) { throw std::invalid_argument("there is no file " + file); }
+                        file = "data:image/any;base64," + base64::encode(data);
+                    }
+                    if (!file.empty()) {
+                        body["larger"] = file;
+                        return nullptr;
+                    }
+                    if (!c.only) { throw std::invalid_argument("there is no picture or clip in this chat to make larger"); }
+                }
             } else {
                 // a question about frames: those that the answer names are shown below it
                 if (const std::string clip = chat_frames_asked(body); !clip.empty()) {

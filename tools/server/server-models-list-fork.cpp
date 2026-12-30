@@ -17,7 +17,7 @@
 
 namespace fs = std::filesystem;
 
-static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or sound", "Speech", "Pictures and clips", "LoRA" };
+static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or sound", "Speech", "Pictures and clips", "LoRA", "Larger pictures and clips" };
 
 static std::vector<named_model> g_known; // set once, before the first chat
 
@@ -61,6 +61,7 @@ struct file_facts {
     mtmd_file_kind kind = MTMD_FILE_UNKNOWN;
     bool chats = false, sees = false, hears = false, speaks = false, makes_pictures = false, makes_clips = false;
     bool whole = false; // a network that has its text encoder and VAE in the same file
+    int scale = 0;      // of an upscaler's network or decoder: so many times larger
     long long width = 0; // of a text model's rows, of what a projector gives
     std::string of; // the model a projector says it belongs to
 };
@@ -68,6 +69,7 @@ struct file_facts {
 static file_facts read_facts(const std::string & path) {
     file_facts res;
     res.kind = mtmd_file_kind_of(path);
+    if (res.kind == MTMD_FILE_UPSCALER || res.kind == MTMD_FILE_VAE) { res.scale = mtmd_upscaler_scale(path); }
     if (res.kind != MTMD_FILE_TEXT && res.kind != MTMD_FILE_PACKED && res.kind != MTMD_FILE_NETWORK) {
         return res;
     }
@@ -271,7 +273,18 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         res.push_back(std::move(m));
     }
     for (const auto & f : files) {
-        if (f.facts.kind == MTMD_FILE_LORA) {
+        if (f.facts.kind == MTMD_FILE_UPSCALER) {
+            listed_model m { TYPES[5], f.name, "", f.path, "its decoder", f.size };
+            for (const auto & x : files) {
+                if (x.folder == f.folder && x.facts.kind == MTMD_FILE_VAE && x.facts.scale == f.facts.scale) {
+                    m.path += "," + x.path;
+                    m.size += x.size;
+                    m.missing.clear();
+                    break;
+                }
+            }
+            res.push_back(std::move(m));
+        } else if (f.facts.kind == MTMD_FILE_LORA) {
             res.push_back({ TYPES[4], f.name, "", f.path, "", f.size });
         } else if (f.facts.kind == MTMD_FILE_TEXT && !parts.count(f.path)) {
             const found_file * eyes = eyes_of(f, files);
@@ -491,7 +504,7 @@ models_given models_group(const std::vector<std::string> & items) {
         const auto facts = facts_now(item);
         if (facts.kind == MTMD_FILE_LORA) { res.loras.push_back(item); continue; }
         if (facts.whole)                  { res.models.push_back(item); continue; }
-        network = network || facts.kind == MTMD_FILE_NETWORK || facts.makes_pictures;
+        network = network || facts.kind == MTMD_FILE_NETWORK || facts.kind == MTMD_FILE_UPSCALER || facts.makes_pictures;
         loose.push_back(item);
     }
     for (const auto & item : loose) {
@@ -506,7 +519,7 @@ std::string models_blind(const std::string & files) {
     bool dropped = false;
     for (const auto & file : string_split<std::string>(files, ',')) {
         const auto facts = facts_now(file);
-        if (facts.kind == MTMD_FILE_NETWORK || facts.makes_pictures || facts.whole) { return ""; }
+        if (facts.kind == MTMD_FILE_NETWORK || facts.kind == MTMD_FILE_UPSCALER || facts.makes_pictures || facts.whole) { return ""; }
         if (!res.empty() && facts.sees && !facts.chats) { dropped = true; } else { res += (res.empty() ? "" : ",") + file; }
     }
     return dropped ? res : "";

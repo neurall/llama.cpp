@@ -47,7 +47,7 @@ int main() {
     {   // names for models that are not here: the shipped list, and what is not whole in one
         const auto known = models_known(KNOWN_MODELS_FILE);
         const auto has = [&](const char * name, size_t n, const char * type) { return std::any_of(known.begin(), known.end(), [&](const named_model & e) { return e.acronym == name && e.urls.size() == n && e.type.rfind(type, 0) == 0; }); };
-        assert(has("35b", 2, "Text") && has("sd", 1, "Pictures") && has("ltx23", 5, "Clips"));
+        assert(has("35b", 2, "Text") && has("sd", 1, "Pictures") && has("ltx23", 5, "Clips") && has("up2", 2, "Larger") && has("up4", 2, "Larger"));
         std::set<std::string> names; // each name means one model
         for (const auto & e : known) { assert(names.insert(e.acronym).second); for (const auto & n : e.also) { assert(names.insert(n).second); } }
         for (const auto & e : known) { for (const auto & url : e.urls) { assert(url.rfind("https://", 0) == 0 && (url.find(".gguf") == url.size() - 5 || url.find(".safetensors") == url.size() - 12)); } }

@@ -263,6 +263,30 @@ inline std::pair<std::string, bool> media_last(const json & body, const char * k
     return res;
 }
 
+// what an upscaler makes larger: the last picture or clip of a chat, { its name, a path or data:, whether it was made here }. Before media_feed
+inline std::pair<std::string, bool> media_to_enlarge(const json & body) {
+    std::pair<std::string, bool> res;
+    const auto look = [&](const std::string & text) {
+        for (const auto & name : media_names(text)) { if (std::strcmp(media_kind(name), "audio") != 0) { res = { name, true }; } }
+    };
+    for (const auto & m : json_value(body, "messages", json::array())) {
+        for (const auto & given : json_value(m, "media_fork", json::array())) {
+            const std::string kind = given.at(0).get<std::string>(), file = given.at(1).get<std::string>();
+            if (kind == "image" || kind == "video") { res = { file, media_kind(file) != nullptr }; }
+        }
+        const json content = json_value(m, "content", json());
+        if (content.is_string()) { look(content.get<std::string>()); }
+        if (!content.is_array()) { continue; }
+        for (const auto & part : content) {
+            look(json_value(part, "text", std::string()));
+            for (const auto & [key, at] : { std::make_pair("image_url", "url"), std::make_pair("input_video", "data") }) {
+                const std::string data = json_value(json_value(part, key, json::object()), at, std::string());
+                if (!data.empty()) { res = { data, false }; }
+            }
+        }
+    }
+    return res;
+}
 inline std::pair<std::string, bool> media_last_clip(const json & body) { return media_last(body, "video"); }
 
 // what is made from clip-X.mp4 or from clip-X-2.mp4: the next number that is not there

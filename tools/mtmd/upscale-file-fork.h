@@ -24,8 +24,8 @@ inline int upscale_portion(size_t bytes_of_frame) {
     return n < 31 ? 16 : (int) std::min<size_t>((n - 1) / 15, 16) * 15 + 1;
 }
 
-// out: empty takes a name of its own, then it holds that. said(frames, all, -1 = unknown): after each portion; false stops. "": done, else what went wrong
-inline std::string upscale_file(mtmd_context * ctx, const std::string & in, std::string & out, uint32_t seed, const std::function<bool(int, int)> & said, bool pictures_only = false) {
+// name(clip) gives the file to write. said(frames, all, -1 = unknown): after each portion; false stops. "": done, else what went wrong
+inline std::string upscale_file(mtmd_context * ctx, const std::string & in, const std::function<std::string(bool)> & name, uint32_t seed, const std::function<bool(int, int)> & said) {
     const int k = mtmd_gen_image_upscale_factor(ctx);
     if (k == 1) {
         return "this model makes no picture larger";
@@ -47,10 +47,7 @@ inline std::string upscale_file(mtmd_context * ctx, const std::string & in, std:
             to[i * 4 + 3] = 255;
         }
     };
-    if (out.empty()) {
-        const std::string name = in.substr(in.find_last_of("/\\") + 1), end = upscale_ending(name);
-        out = name.substr(0, name.size() - end.size()) + "-" + std::to_string(k) + "x" + (video ? ".mp4" : ".png");
-    }
+    const std::string out = name(video != nullptr);
     if (!video) {
         const int w = (int) bmp.nx(), h = (int) bmp.ny();
         std::vector<unsigned char> small((size_t) w * h * 4), large(small.size() * k * k);
@@ -60,9 +57,6 @@ inline std::string upscale_file(mtmd_context * ctx, const std::string & in, std:
         }
         said(1, 1);
         return write_result(out, w * k, h * k, 1, 0, large.data()) ? "" : "failed to write " + out;
-    }
-    if (pictures_only) {
-        return in + " is a clip";
     }
 
     const auto info = mtmd_helper_video_get_info(video.get());

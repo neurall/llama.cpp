@@ -5,6 +5,7 @@
 
 #include "server-common.h"
 #include "server-picture-request-fork.h"
+#include "upscale-file-fork.h"
 
 #include <random>
 #include <atomic>
@@ -117,6 +118,7 @@ static void keep_frames(const std::string & clip, int n_frames) {
     namespace fs = std::filesystem;
     std::error_code ec;
     std::string said;
+    if (!fs::exists(fs::u8path(clip + ".0001.pam"), ec)) { return; } // an upscaled clip went into its file right away: its frames come from there
     const fs::path dir = fs::u8path(frames_folder(clip));
     fs::create_directory(dir, ec);
     if (!run_ffmpeg({ "ffmpeg", "-y", "-loglevel", "error", "-i", clip + ".%04d.pam", "-q:v", "2", (dir / "%06d.jpg").u8string() }, said)) {
@@ -228,6 +230,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
     struct work {
         std::string prompt, id, url;
         std::vector<std::string> pictures; // it changes or starts from
+        std::string larger;                // the picture or clip for an upscaler, a name made here or data:
         std::string mask, mask_file;       // --mask, and its file when one came with the request
         gen_image_options o;
         std::string file, error;
@@ -238,7 +241,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
     std::mutex mutex;
     std::condition_variable changed;
     std::deque<std::shared_ptr<work>> queue;
-    std::atomic<bool> stopping { false }, changes { false };
+    std::atomic<bool> stopping { false }, changes { false }, upscales { false };
 
     shutdown_handler = [&](int) {
         stopping.store(true);
@@ -257,7 +260,12 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
     auto chat = wrap([&, ok](const server_http_req & req) -> server_http_res_ptr {
         const json body = json::parse(req.body);
         auto job = std::make_shared<work>();
-        job->prompt = picture_prompt_of(body);
+        if (upscales.load()) {
+            job->larger = body.contains("larger") ? body.at("larger").get<std::string>() : media_to_enlarge(body).first;
+            if (job->larger.compare(0, 5, "data:") != 0 && !media_kind(job->larger)) { throw std::invalid_argument("an upscaler needs a picture or a clip, as data: or by the name it got here"); }
+        } else {
+            job->prompt = picture_prompt_of(body);
+        }
         job->o      = picture_options_of(body, g_defaults);
         job->mask   = json_value(body, "mask", std::string());
         const auto keep = [&](const std::string & url) {
@@ -269,7 +277,14 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             if (!out) { throw std::runtime_error("failed to write " + file); }
             return file;
         };
-        for (const auto & url : picture_inputs_of(body, changes.load() || !job->mask.empty())) { job->pictures.push_back(keep(url)); }
+        if (job->larger.compare(0, 5, "data:") == 0) {
+            job->pictures.push_back(keep(job->larger));
+            job->larger = job->pictures[0];
+        } else if (!job->larger.empty()) {
+            job->larger = params.media_path + job->larger;
+        } else {
+            for (const auto & url : picture_inputs_of(body, changes.load() || !job->mask.empty())) { job->pictures.push_back(keep(url)); }
+        }
         if (job->mask.compare(0, 5, "data:") == 0) { job->mask = job->mask_file = keep(job->mask); }
         else if (job->mask.find_first_not_of("0123456789.,%") != std::string::npos && job->mask != "auto") { throw std::invalid_argument("--mask takes a picture, a box left,top,right,bottom or auto"); }
         job->id     = gen_chatcmplid();
@@ -346,7 +361,8 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             SRV_ERR("%s\n", e.what());
         }
         if (started) {
-            changes = run.edits();
+            changes  = run.edits();
+            upscales = mtmd_gen_image_upscale_factor(run.ctx.get()) > 1;
             http.is_ready.store(true);
             install_signals();
             for (const auto & address : http.listening_addresses) {
@@ -381,6 +397,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 run.o = job->o;
                 if (job->stop) { throw std::runtime_error("stopped"); }
                 if (run.o.seed == UINT32_MAX) { run.o.seed = std::random_device{}(); } // told below the picture: the same one can be made again
+                const auto draw = [&]() {
                 run.o.images = job->pictures;
                 run.o.mask   = job->mask;
                 run.place_images();
@@ -419,6 +436,24 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                         if (gp.n_frames > 1) { beside = write_beside(params.media_path + file, gp.n_frames); preview = true; } // waits here for those of the last clip
                     }
                 }
+                };
+                const auto enlarge = [&]() {
+                    int n_frames = 1;
+                    error = upscale_file(run.ctx.get(), job->larger, [&](bool clip) {
+                        file = clip ? media_new_name("clip-", ".mp4") : media_new_name("picture-", ".png");
+                        preview = clip;
+                        return params.media_path + file;
+                    }, run.o.seed, [&](int n, int all) {
+                        n_frames = n;
+                        std::lock_guard<std::mutex> lock(mutex);
+                        if (preview) { job->told += std::to_string(n) + (all > 0 ? " of " + std::to_string(all) : "") + " frames\n"; }
+                        changed.notify_all();
+                        return !job->stop && !stopping.load();
+                    });
+                    about = std::to_string(mtmd_gen_image_upscale_factor(run.ctx.get())) + " times larger";
+                    if (error.empty() && preview) { beside = write_beside(params.media_path + file, n_frames); }
+                };
+                if (job->larger.empty()) { draw(); } else { enlarge(); }
             } catch (const std::exception & e) {
                 error = e.what();
             }
