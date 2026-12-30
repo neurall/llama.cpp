@@ -201,7 +201,7 @@ None are needed. Three that are useful to know:
 
 Sparky stands on the shoulders of two giants: [llama.cpp](https://github.com/ggml-org/llama.cpp) by Georgi Gerganov and contributors, and [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) by leejet and contributors. Without them it would not exist.
 
-- [@csantiago78](https://github.com/csantiago78): the first expert cache ([#27861](https://github.com/ggml-org/llama.cpp/pull/27861)), the starting point of ours. [More work of others that Sparky builds on](fork/docs/features.md#how-the-parts-work).
+- [@csantiago78](https://github.com/csantiago78): the first expert cache ([#27861](https://github.com/ggml-org/llama.cpp/pull/27861)), the starting point of ours. [Features](fork/docs/features.md).
 - [@homeofe](https://github.com/homeofe): AVX2 code for IQ3_S and IQ3_XXS, and measurements on small cards.
 - [@MichaelDietzel](https://github.com/MichaelDietzel), [@Volunteer-1](https://github.com/Volunteer-1) and [@yuffx](https://github.com/yuffx): tests, build reports and explanations.
 - [Strata](https://github.com/Niko1221/Strata) by [@Niko1221](https://github.com/Niko1221) and contributors: thanks for sharing ideas.
