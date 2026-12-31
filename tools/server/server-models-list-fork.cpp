@@ -254,7 +254,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
             std::error_code e;
             const fs::path & p = it->path();
             const std::string end = lower(p.extension().u8string());
-            if ((end != ".gguf" && end != ".safetensors") || !it->is_regular_file(e)) { continue; }
+            if ((end != ".gguf" && end != ".safetensors" && end != ".pth") || !it->is_regular_file(e)) { continue; }
             const std::string real = fs::weakly_canonical(p, e).u8string();
             if (!seen.insert(real).second) { continue; }
             found_file f;

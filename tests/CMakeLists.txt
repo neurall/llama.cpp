@@ -653,6 +653,7 @@ llama_build_and_test(test-convrot-fork.cpp  LABEL main)
 llama_build_and_test(test-upscale-window-fork.cpp  LABEL main)
 llama_build_and_test(test-upscale-frames-fork.cpp  LABEL main)
 llama_build_and_test(test-voxel-mesh-fork.cpp  LABEL main)
+llama_build_and_test(test-torch-file-fork.cpp  LABEL main)
 llama_build_and_test(test-mtmd-stage.cpp  LABEL behavior  LINK mtmd)
 llama_build_and_test(test-mtmd-split.cpp  LABEL behavior  LINK mtmd)
 

@@ -1,4 +1,5 @@
 #include "mtmd-parts.h"
+#include "torch-file-fork.h"
 #include "convrot-fork.h"
 #include "nvfp4-fork.h"
 #include "mtmd-gen-image.h"
@@ -261,6 +262,14 @@ struct safetensors {
 
     explicit safetensors(const std::string & path) : path(path), size(std::filesystem::file_size(std::filesystem::u8path(path))) {
         std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+        char magic[4] = {};
+        if (f.read(magic, 4) && std::memcmp(magic, "PK\3\4", 4) == 0) { // a file of torch
+            try { tensors = torch_file::tensors(f, size); } catch (const std::exception & e) { throw std::runtime_error(path + ": " + e.what()); }
+            about = nlohmann::json::object();
+            return;
+        }
+        f.clear();
+        f.seekg(0);
         uint64_t n_header = 0;
         if (size < 8 || !f.read((char *) &n_header, 8) || n_header > size - 8) {
             throw std::runtime_error(path + " is not a safetensors file");
@@ -390,7 +399,7 @@ static constexpr const char * ACE_FIRST = "decoder.proj_in.1.weight", * ACE_SOUN
 static constexpr const char * MING_TEXT_FIRST = "proj_directvlm.1.weight";
 static constexpr const char * SA_FIRST = "dit.memory_tokens", * SA_TEXT_FIRST = "te.embed.weight", * SA_SOUND_FIRST = "ae.running_std", * SA_REST_FIRST = "te.padding_embedding", * SA_WORDS = "sa3-tokenizer"; // of Stable Audio 3
 static constexpr const char * MAGI_FIRST = "pre_adapter.video_embedder.weight";
-static constexpr const char * UPSCALER_FIRST = "lq_proj_in.conv1.weight", * KANDINSKY_SR_FIRST = "visual_transformer_blocks.0.xattn_bias_table";
+static constexpr const char * UPSCALER_FIRST = "lq_proj_in.conv1.weight", * KANDINSKY_SR_FIRST = "visual_transformer_blocks.0.xattn_bias_table", * HAT_FIRST = "layers.0.residual_group.overlap_attn.relative_position_bias_table";
 
 static int scale_of(const safetensors & file) {
     if (file.tensors.contains(UPSCALER_FIRST)) {
@@ -435,7 +444,7 @@ static part_kind kind_of(const std::string & entry) {
                 return PART_LORA;
             }
         }
-        if (file.tensors.contains(UPSCALER_FIRST) || file.tensors.contains(KANDINSKY_SR_FIRST)) {
+        if (file.tensors.contains(UPSCALER_FIRST) || file.tensors.contains(KANDINSKY_SR_FIRST) || file.tensors.contains(HAT_FIRST)) {
             return PART_UPSCALER;
         }
         if (!object_part(file).empty()) {
@@ -1609,6 +1618,52 @@ static mtmd_parts open_kandinsky_sr(const safetensors & net, const safetensors &
     return res;
 }
 
+// HAT: one file, of torch or safetensors
+static mtmd_parts open_hat(const safetensors & net) {
+    auto shape = [&](const std::string & key) { return net.tensors.contains(key) ? net.tensors.at(key).at("shape").get<std::vector<int64_t>>() : std::vector<int64_t>(); };
+    const auto first = shape("conv_first.weight"), table = shape("layers.0.residual_group.blocks.0.attn.relative_position_bias_table"), up = shape("upsample.0.weight");
+    static constexpr int64_t across = 2 * mtmd_graph_hat::window - 1;
+    if (first.size() != 4 || first[1] != 3 || table.size() != 2 || table[0] != across * across || up.size() != 4 || up[0] != 4 * up[1]) {
+        throw std::runtime_error(net.path + ": of HAT only the models for 2 and 4 times with windows of 16 pixels are supported");
+    }
+    mtmd_parts res;
+    res.gguf.reset(gguf_init_empty());
+    gguf_context * g = res.gguf.get();
+    gguf_set_val_str (g, "general.architecture", "clip");
+    gguf_set_val_str (g, "general.type", "mmproj");
+    gguf_set_val_str (g, "general.name", "HAT");
+    gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", "hat");
+    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-5f);
+    gguf_set_val_u32 (g, "clip.gen.image.embedding_length",     (uint32_t) first[0]);
+    gguf_set_val_u32 (g, "clip.gen.image.feed_forward_length",  (uint32_t) (2 * first[0]));
+    gguf_set_val_u32 (g, "clip.gen.image.block_count",          6);
+    gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", (uint32_t) table[1]);
+    gguf_set_val_u32 (g, "clip.gen.image.projection_dim",       (uint32_t) first[0]);
+    res.files = { { net.path, 0, file_size(net.path) } }; // the loader opens the first file, though every tensor is converted
+    res.size  = GGML_PAD(res.files[0].size, GRID);
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * (net.tensors.size() + 1), nullptr, true }));
+    auto convert = [&](const std::string & name, const std::vector<int64_t> & ne, mtmd_parts::made m) {
+        ggml_tensor * t = ggml_new_tensor(res.meta.get(), m.to, (int) ne.size(), ne.data());
+        ggml_set_name(t, name.c_str());
+        gguf_add_tensor(g, t);
+        res.offsets[name] = res.size;
+        res.converted[res.size] = std::move(m);
+        res.size = GGML_PAD(res.size + ggml_nbytes(t), 64);
+    };
+    for (const auto & [key, info] : net.tensors.items()) {
+        if (info.at("dtype") == "I64") { continue; } // places that are computed
+        mtmd_parts::made m = net.at(key);
+        m.to = GGML_TYPE_F32; // the whole network has 21 million values
+        const std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
+        convert(mtmd_tensor_name("v.gen.dit." + key), ne, std::move(m));
+    }
+    mtmd_parts::made mean;
+    mean.values = { 0.4488f, 0.4371f, 0.4040f };
+    convert("v.gen.dit.mean", { 3 }, std::move(mean));
+    return res;
+}
+
 // ACE-Step 1.5: its network and its sound decoder, both GGUF
 static mtmd_parts open_music(const network & net, const network & sound) {
     const int64_t turbo = gguf_find_key(net.gguf.get(), "acestep.is_turbo"), window = gguf_find_key(net.gguf.get(), "acestep.sliding_window");
@@ -1994,6 +2049,10 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     mtmd_parts res;
     if (mtmd_models_object(list)) { return open_object(paths); }
     if (mtmd_models_upscale(list)) {
+        if (paths.size() == 1) {
+            const safetensors net(paths[0]);
+            if (net.tensors.contains(HAT_FIRST)) { return open_hat(net); }
+        }
         if (paths.size() != 2) {
             throw std::runtime_error("an upscaler has two files, its network and its decoder: -m network.safetensors,decoder.safetensors");
         }

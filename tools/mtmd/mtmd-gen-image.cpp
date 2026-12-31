@@ -614,7 +614,7 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
         n_channels = is_kandinsky_sr() ? 16 : 48;
         n_colors = 3;
         n_vae_patch = n_patch = n_time = 1;
-        n_downscale = is_kandinsky_sr() ? 8 : 16;
+        n_downscale = is_kandinsky_sr() ? 8 : is_hat() ? 1 : 16;
         n_seen = 0;
         two_networks = false;
         return;
@@ -1245,6 +1245,9 @@ bool mtmd_gen_image_runner::upscale(const uint8_t * rgba, int width, int height,
     if (is_kandinsky_sr()) {
         return upscale_tiles(rgba, width, height, n_frames, out);
     }
+    if (is_hat()) {
+        return upscale_plainly(rgba, width, height, n_frames, out);
+    }
     const int scale = upscale(), side = 16 / scale, n_values = 48; // side: pixels of the small picture along a cell of the latent
     const int pw = upscale_padded(width, scale), ph = upscale_padded(height, scale), w = pw / side, h = ph / side;
     const size_t n_cells = (size_t) w * h, n_in = (size_t) width * height * 4, n_out = n_in * scale * scale;
@@ -1455,6 +1458,113 @@ bool mtmd_gen_image_runner::upscale_how(int factor, float change) {
     return true;
 }
 
+bool mtmd_gen_image_runner::run_tiles(const std::string & shape, const tile_network & network, size_t n, const std::function<inputs(size_t i, int slot)> & give,
+        const std::function<void(size_t i, const std::vector<float> & made)> & take, bool may_cpu) {
+    const auto one = network(1), two = network(2);
+    for (bool cpu : { false, true }) {
+        if (cpu && !may_cpu) { break; }
+        running way;
+        way.part       = NETWORK;
+        way.shape      = shape;
+        way.graphs     = { one };
+        way.choices    = { { true, false }, { false, false } };
+        way.pair       = !cpu && n > 1 ? two : std::function<ggml_cgraph * ()>();
+        way.pair_rows  = 1;
+        way.pair_apart = true;
+        if (cpu) {
+            way.choices = { { false, false, 1, true } };
+        }
+        for (bool there = enter(std::move(way)); there; there = enter_smaller()) {
+            bool no_room = false, ok = true;
+            const size_t n_at_once = lanes ? 2 : 1;
+            for (size_t i = 0; ok && i < n; i += n_at_once) { // they are alike: one graph for them
+                inputs inp;
+                for (size_t j = 0; j < n_at_once; j++) { // without a partner the last one is computed twice
+                    for (const auto & [name, data] : give(std::min(i + j, n - 1), (int) j)) { inp.push_back({ name + (j == 0 ? "" : "_1"), data }); }
+                }
+                std::vector<float> made;
+                std::vector<std::pair<std::string, std::vector<float>>> second;
+                if (lanes) { second.push_back({ "out_1", {} }); }
+                ok = compute(lanes ? two : one, inp, made, no_room, lanes ? "two tiles" : "a tile", &second);
+                if (ok) { take(i, made); }
+                if (ok && lanes && i + 1 < n) { take(i + 1, second[0].second); }
+            }
+            if (!no_room) {
+                leave();
+                return ok;
+            }
+        }
+    }
+    leave();
+    return false;
+}
+
+bool mtmd_gen_image_runner::upscale_plainly(const uint8_t * rgba, int width, int height, int n_frames, uint8_t * out) {
+    static constexpr int unit = mtmd_graph_hat::window;
+    const int scale = upscale(), pw = GGML_PAD(width, unit), ph = GGML_PAD(height, unit);
+    const size_t W = (size_t) width * scale, H = (size_t) height * scale;
+    const auto begun = std::chrono::steady_clock::now();
+    // its authors cut the picture into tiles of 512 pixels: smaller ones, for cards without room for them, change it a little
+    for (int side = 512; side >= 64; side /= 2) {
+        const int w = std::min(pw, side), h = std::min(ph, side);
+        const auto xs = upscale_tile_places(pw, w), ys = upscale_tile_places(ph, h);
+        const auto share_x = upscale_tile_shares(xs, w, scale), share_y = upscale_tile_shares(ys, h, scale);
+        const size_t n_tiles = xs.size() * ys.size();
+        const auto at = mtmd_graph_hat::places_of(w, h);
+        const tile_network network = [&](int n) {
+            return [this, w, h, n]() {
+                auto g = std::make_unique<mtmd_graph_hat>(weights);
+                set_lanes(*g);
+                ggml_cgraph * gf = g->build(w, h, n);
+                graph = std::move(g);
+                return gf;
+            };
+        };
+        std::vector<float> image[2];
+        std::vector<std::vector<float>> made(n_tiles * n_frames);
+        std::vector<float> large;
+        size_t n_done = 0; // frames that are written
+        bool sound = true;
+        auto write = [&](size_t i_frame) {
+            large.assign(W * H * 3, 0.0f);
+            for (size_t i = 0; i < n_tiles; i++) {
+                auto & tile = made[i_frame * n_tiles + i];
+                for (float & v : tile) { v = 2.0f * v - 1.0f; }
+                const size_t ix = i % xs.size(), iy = i / xs.size();
+                sound = sound && upscale_tile_add(large, W, H, tile.data(), (size_t) xs[ix] * scale, (size_t) ys[iy] * scale, share_x[ix], share_y[iy]);
+                tile = {};
+            }
+            uint8_t * to = out + i_frame * W * H * 4;
+            for (size_t k = 0; k < W * H; k++) {
+                for (int c = 0; c < 3; c++) { to[k * 4 + c] = (uint8_t) std::lround(std::clamp(large[c * W * H + k], 0.0f, 1.0f) * 255.0f); }
+                to[k * 4 + 3] = 255;
+            }
+        };
+        const bool ok = run_tiles("tiles of " + std::to_string(w) + " x " + std::to_string(h), network, n_tiles * n_frames, [&](size_t i, int slot) {
+            const size_t t = i % n_tiles;
+            image[slot] = upscale_tile_plain(rgba + i / n_tiles * width * height * 4, width, height, xs[t % xs.size()], ys[t / xs.size()], w, h);
+            return inputs{ { "inp_image", bytes_of(image[slot]) }, { "inp_reads_0", bytes_of(at.reads[0]) }, { "inp_reads_1", bytes_of(at.reads[1]) }, { "inp_back_0", bytes_of(at.back[0]) },
+                { "inp_back_1", bytes_of(at.back[1]) }, { "inp_reads_wide", bytes_of(at.reads_wide) }, { "inp_beside", bytes_of(at.beside) }, { "inp_beside_wide", bytes_of(at.beside_wide) },
+                { "inp_mask", bytes_of(at.mask) } };
+        }, [&](size_t i, const std::vector<float> & tile) {
+            made[i] = tile;
+            if (i == 0) { n_done = 0; }
+            if (i + 1 == (n_done + 1) * n_tiles) { write(n_done++); }
+        }, side == 64);
+        if (!sound) {
+            LOG_ERR("%s: the picture holds a value that is not a number\n", __func__);
+            return false;
+        }
+        if (ok) {
+            LOG_INF("%s: %d frames of %d x %d, %d times larger in %zu tiles of %d x %d: %.2f s\n", __func__, n_frames, width, height, scale, made.size(), w, h,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count());
+            return true;
+        }
+        if (w < side && h < side) { side = GGML_PAD(std::max(w, h), 64); } // the next one has to be smaller than the picture
+    }
+    return false;
+}
+
 bool mtmd_gen_image_runner::upscale_tiles(const uint8_t * rgba, int width, int height, int n_frames, uint8_t * out) {
     static constexpr int tile = 1024, cells = tile / 8, w = cells / 2, n_values = 16, n_tokens = w * w; // the model knows this size alone
     static constexpr int n_together = 32; // tiles that go through a stage before the next one: their pixels take 384 MiB
@@ -1468,7 +1578,7 @@ bool mtmd_gen_image_runner::upscale_tiles(const uint8_t * rgba, int width, int h
         return false;
     }
     const int i_time = (int) (known - levels.begin());
-    auto network_of = [&](int n_tiles) {
+    const tile_network network = [&](int n_tiles) {
         return [this, i_time, n_tiles]() {
             auto g = std::make_unique<mtmd_graph_kandinsky_sr>(model, weights);
             set_lanes(*g);
@@ -1478,7 +1588,6 @@ bool mtmd_gen_image_runner::upscale_tiles(const uint8_t * rgba, int width, int h
             return gf;
         };
     };
-    const auto network = network_of(1), two = network_of(2);
     std::vector<int32_t> pos[2];
     for (int i = 0; i < n_tokens; i++) {
         pos[0].push_back(i / w);
@@ -1526,53 +1635,21 @@ bool mtmd_gen_image_runner::upscale_tiles(const uint8_t * rgba, int width, int h
         }
         pixels.clear();
         next(0);
-        bool done = false, ok = false;
-        for (bool cpu : { false, true }) {
-            running way;
-            way.part    = NETWORK;
-            way.shape   = "tiles of " + std::to_string(tile) + " x " + std::to_string(tile);
-            way.graphs  = { network };
-            way.pair    = !cpu && n > 1 ? two : std::function<ggml_cgraph * ()>();
-            way.pair_rows  = n_tokens;
-            way.pair_apart = true;
-            way.choices = { { true, false }, { false, false } };
-            if (cpu) {
-                way.choices = { { false, false, 1, true } };
+        std::vector<float> after = latent, x[2];
+        if (!run_tiles("tiles of " + std::to_string(tile) + " x " + std::to_string(tile), network, n, [&](size_t i, int slot) {
+            const size_t at = i * cells * cells * n_values;
+            x[slot].resize((size_t) n_tokens * 4 * n_values);
+            for (size_t k = 0; k < x[slot].size(); k++) { x[slot][k] = latent[at + place((int) (k / 64), (int) (k % 64), false)]; }
+            return inputs{ { "inp_latent", bytes_of(x[slot]) }, { "inp_pos_0", bytes_of(pos[0]) }, { "inp_pos_1", bytes_of(pos[1]) } };
+        }, [&](size_t i, const std::vector<float> & v) {
+            for (size_t k = 0; k < v.size(); k++) {
+                const size_t at = i * cells * cells * n_values + place((int) (k / 64), (int) (k % 64), true);
+                after[at] = latent[at] - level * v[k];
             }
-            for (bool there = !done && enter(std::move(way)); there && !done; there = !done && enter_smaller()) {
-                bool no_room = false;
-                std::vector<float> after = latent, x[2], v;
-                const size_t n_at_once = lanes ? 2 : 1;
-                ok = true;
-                for (size_t i = 0; ok && i < n; i += n_at_once) { // they are alike: one graph for them
-                    auto at = [&](size_t j) { return std::min(i + j, n - 1) * cells * cells * n_values; }; // without a partner the last one is computed twice
-                    inputs inp;
-                    for (size_t j = 0; j < n_at_once; j++) {
-                        const std::string of = j == 0 ? "" : "_1";
-                        x[j].resize((size_t) n_tokens * 4 * n_values);
-                        for (size_t k = 0; k < x[j].size(); k++) { x[j][k] = latent[at(j) + place((int) (k / 64), (int) (k % 64), false)]; }
-                        inp.push_back({ "inp_latent" + of, bytes_of(x[j]) });
-                        inp.push_back({ "inp_pos_0" + of, bytes_of(pos[0]) });
-                        inp.push_back({ "inp_pos_1" + of, bytes_of(pos[1]) });
-                    }
-                    std::vector<std::pair<std::string, std::vector<float>>> second;
-                    if (lanes) { second.push_back({ "out_1", std::vector<float>(x[1].size()) }); }
-                    ok = compute(lanes ? two : network, inp, v, no_room, lanes ? "two tiles" : "a tile", &second);
-                    for (size_t j = 0; ok && j < std::min(n_at_once, n - i); j++) {
-                        const auto & given = j == 0 ? v : second[0].second;
-                        for (size_t k = 0; k < given.size(); k++) { after[at(j) + place((int) (k / 64), (int) (k % 64), true)] -= level * given[k]; }
-                    }
-                }
-                if (!no_room) {
-                    leave();
-                    latent = std::move(after);
-                    done   = true;
-                }
-            }
-        }
-        if (!done || !ok) {
+        }, true)) {
             return false;
         }
+        latent = std::move(after);
         next(1);
         if (!stage_of_vae(false, latent, pixels)) {
             return false;

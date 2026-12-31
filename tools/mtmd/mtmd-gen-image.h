@@ -605,6 +605,26 @@ struct mtmd_graph_kandinsky_sr : mtmd_gen_image_graph {
     ggml_cgraph * build_velocity(int w, int h, int i_time, int n_tiles = 1);
 };
 
+struct mtmd_graph_hat : mtmd_gen_image_graph {
+    static constexpr int window = 16; // the sides of a tile are whole windows
+
+    using mtmd_gen_image_graph::mtmd_gen_image_graph;
+
+    struct places_t {
+        std::vector<int32_t> reads[2], back[2], reads_wide, beside, beside_wide; // [1]: of the windows that are moved
+        std::vector<float>   mask;
+    };
+    static places_t places_of(int w, int h);
+
+    // "inp_image" [w, h, 3] from 0 to 1 and the places to a tile 2 or 4 times as large. n_tiles: 2 for two at once, each on its lane. The inputs and the output of the second end in _1
+    ggml_cgraph * build(int w, int h, int n_tiles = 1);
+
+private:
+    ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * normed(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * folded(const std::string & name, ggml_tensor * x) const;
+};
+
 struct mtmd_graph_wan : mtmd_gen_image_graph {
     static constexpr int n_text = 512; // rows of text the model reads, zero behind the prompt
 
@@ -993,8 +1013,9 @@ struct mtmd_gen_image_runner {
     bool has_text_encoder() const { return is_sd() || is_ming() || is_stable_audio(); }
     bool is_moss_image() const { return model.proj_type == PROJECTOR_TYPE_MOSS_IMAGE; }
     bool is_kandinsky_sr() const { return model.proj_type == PROJECTOR_TYPE_KANDINSKY_SR; }
-    bool is_upscaler() const { return model.proj_type == PROJECTOR_TYPE_RELAY_VSR || is_kandinsky_sr(); }
-    int  upscale() const { return is_kandinsky_sr() ? upscale_to : is_upscaler() ? (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.lq_proj_in.conv1.weight")->ne[2] / 3.0) / 4.0) : 1; } // how many times larger its pictures are
+    bool is_hat() const { return model.proj_type == PROJECTOR_TYPE_HAT; }
+    bool is_upscaler() const { return model.proj_type == PROJECTOR_TYPE_RELAY_VSR || is_kandinsky_sr() || is_hat(); }
+    int  upscale() const { return is_kandinsky_sr() ? upscale_to : is_hat() ? (model.cbx_tensors.count("v.gen.dit.upsample.2.weight") ? 4 : 2) : is_upscaler() ? (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.lq_proj_in.conv1.weight")->ne[2] / 3.0) / 4.0) : 1; } // how many times larger its pictures are
     // rgba: n_frames pictures of width * height * 4 bytes, out: the same frames, each side upscale() times as long
     bool upscale(const uint8_t * rgba, int width, int height, int n_frames, uint64_t seed, uint8_t * out);
     // how the next pictures are made larger. factor 0: as the model does by itself, change: how much is drawn anew, 0 to 1, below 0: as published. false: it does not do that factor
@@ -1007,6 +1028,7 @@ struct mtmd_gen_image_runner {
     bool make_object(const std::vector<float> patches[2], uint64_t seed, const std::function<bool(const char *)> & said, struct voxel_mesh & mesh, std::vector<float> & looks);
     float upscale_change = 0.5f;
     bool upscale_tiles(const uint8_t * rgba, int width, int height, int n_frames, uint8_t * out);
+    bool upscale_plainly(const uint8_t * rgba, int width, int height, int n_frames, uint8_t * out); // HAT
     bool is_sd()    const { return model.proj_type == PROJECTOR_TYPE_STABLE_DIFFUSION; }
     bool text_changes() const { return is_flux() || is_krea() || is_ideogram() || is_z_image() || is_moss_image() || is_sd(); } // its rows see the noise level, nothing of them is alike in two steps
     // of a pass: slots and sizes as for mtmd_gen_image_layout_build
@@ -1313,6 +1335,10 @@ private:
     bool object_flow(int part, const voxels & at, const std::vector<float> & seen, const std::vector<float> & beside, const object_steps & how, std::vector<float> & x);
     bool object_places(const std::vector<float> & latent, voxels & at);
     bool object_decode(int part, voxels & at, std::vector<float> x, std::vector<std::vector<float>> & splits, std::vector<float> * out);
+    // a network over n tiles that know nothing of each other, on two GPUs two at once. network: of 1 or 2 tiles. give: the inputs of tile i, whose values stay until the next call for this
+    // slot, 0 or 1. take: what it made of tile i, again when it began anew in a smaller way
+    using tile_network = std::function<std::function<ggml_cgraph * ()>(int n_tiles)>;
+    bool run_tiles(const std::string & shape, const tile_network & network, size_t n, const std::function<inputs(size_t i, int slot)> & give, const std::function<void(size_t i, const std::vector<float> & made)> & take, bool may_cpu);
     bool run_part(int part, const std::string & shape, const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool may_cpu = true); // may_cpu: where no card has room
     // no_room: set when the pool holds something for the stage but has no room for the graph, which did not run then
     // more: other results of the graph, by name and with their size

@@ -167,13 +167,24 @@ inline std::vector<float> upscale_tile_of(const uint8_t * rgba, int width, int h
     return res;
 }
 
-// adds a tile [n, n, 3] of values from -1 to 1 to the large picture [W, H, 3] of values from 0 to 1. false: one is no number
+// a tile [w, h, 3] of a picture as it is, values from 0 to 1. Beyond its edges the picture is mirrored
+inline std::vector<float> upscale_tile_plain(const uint8_t * rgba, int width, int height, int x0, int y0, int w, int h) {
+    auto mirrored = [](int i, int n) { const int k = n > 1 ? i % (2 * n - 2) : 0; return k < n ? k : 2 * n - 2 - k; };
+    std::vector<float> res((size_t) w * h * 3);
+    for (size_t i = 0; i < res.size(); i++) {
+        const int x = x0 + (int) (i % w), y = y0 + (int) (i / w % h), c = (int) (i / w / h);
+        res[i] = rgba[((size_t) mirrored(y, height) * width + mirrored(x, width)) * 4 + c] / 255.0f;
+    }
+    return res;
+}
+
+// adds a tile [n, m, 3] of values from -1 to 1 to the large picture [W, H, 3] of values from 0 to 1. false: one is no number
 inline bool upscale_tile_add(std::vector<float> & large, size_t W, size_t H, const float * tile, size_t x0, size_t y0, const std::vector<float> & share_x, const std::vector<float> & share_y) {
-    const size_t n = share_x.size();
+    const size_t n = share_x.size(), m = share_y.size();
     for (size_t c = 0; c < 3; c++) {
-        for (size_t y = 0; y < n && y0 + y < H; y++) {
+        for (size_t y = 0; y < m && y0 + y < H; y++) {
             for (size_t x = 0; x < n && x0 + x < W; x++) {
-                const float v = tile[(c * n + y) * n + x];
+                const float v = tile[(c * m + y) * n + x];
                 if (!std::isfinite(v)) { return false; }
                 large[(c * H + y0 + y) * W + x0 + x] += std::clamp(v * 0.5f + 0.5f, 0.0f, 1.0f) * share_x[x] * share_y[y];
             }

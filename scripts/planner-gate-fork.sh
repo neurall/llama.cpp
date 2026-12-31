@@ -44,7 +44,7 @@ trap 'rm -rf "$out"' EXIT
 fail=0
 for t in $tests; do
     [ -f tests/$t.cpp ] || continue
-    if ! nice -n 19 g++ -std=c++17 -O1 -Iinclude -Iggml/include -Isrc tests/$t.cpp -o "$out/$t" 2> "$out/$t.err"; then
+    if ! nice -n 19 g++ -std=c++17 -O1 -Iinclude -Iggml/include -Isrc -Ivendor tests/$t.cpp -o "$out/$t" 2> "$out/$t.err"; then
         echo "planner gate: $t does not compile:"; head -20 "$out/$t.err"; fail=1; continue
     fi
     if "$out/$t" > "$out/$t.log" 2>&1; then
