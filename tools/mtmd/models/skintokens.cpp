@@ -86,7 +86,8 @@ ggml_cgraph * mtmd_graph_skintokens::build_text(mtmd_gen_image_history & history
             auto keep = [&](const char * what, ggml_tensor * t) { // all rows so far, with these
                 ggml_tensor *& all = history.frames[{ lane_now, name + what }];
                 if (!all) { all = ggml_new_tensor_2d(history.ctx.at(lane_now), GGML_TYPE_F16, BONES_TEXT_HEAD * n_heads, n_cells); }
-                t = ggml_set_rows(ctx0, all, ggml_reshape_2d(ctx0, t, BONES_TEXT_HEAD * n_heads, n), cells);
+                // with the rows in front a text begins. What was never written may hold what is no number, and that goes through any mask
+                t = ggml_set_rows(ctx0, n_rows_front > 0 ? ggml_fill_inplace(ctx0, all, 0.0f) : all, ggml_reshape_2d(ctx0, t, BONES_TEXT_HEAD * n_heads, n), cells);
                 return ggml_permute(ctx0, ggml_reshape_3d(ctx0, t, BONES_TEXT_HEAD, n_heads, n_cells), 0, 2, 1, 3);
             };
             k = keep("k", k);
