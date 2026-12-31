@@ -18,7 +18,8 @@ inline std::vector<float> object_resize(const std::vector<float> & in, int w, in
     auto along = [&](const std::vector<float> & x, int n, int to, int n_rows, bool rows) { // the side n becomes to
         std::vector<float> res((size_t) to * n_rows * n_values, 0.0f);
         const double scale = (double) n / to, wide = std::max(scale, 1.0), reach = 3.0 * wide;
-        auto sinc = [](double x) { return x == 0.0 ? 1.0 : std::sin(M_PI * x) / (M_PI * x); };
+        static constexpr double pi = 3.14159265358979323846; // Windows has M_PI on request only
+        auto sinc = [](double x) { return x == 0.0 ? 1.0 : std::sin(pi * x) / (pi * x); };
         for (int i = 0; i < to; i++) {
             const double middle = (i + 0.5) * scale;
             const int from = std::max(0, (int) (middle - reach + 0.5)), end = std::min(n, (int) (middle + reach + 0.5));
