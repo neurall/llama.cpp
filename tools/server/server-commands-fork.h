@@ -816,6 +816,41 @@ inline std::string chat_event(const std::string & model, const json & delta) {
         {"choices", json::array({ { {"index", 0}, {"finish_reason", nullptr}, {"delta", delta} } })} }) + "\n\n";
 }
 
+// The answer of a model that another model's command asked goes on while it is made: its text, and beside it (no part of the text) its thoughts, steps and how far it has read.
+// "Not done" waits for the end: the help behind the reason is for the user of that model
+struct chat_live {
+    std::string rest, text; // a line that is not complete, all of the text
+    size_t sent = 0;
+    std::string take(const std::string & piece, bool end, const std::string & shown) {
+        std::string out;
+        rest += piece;
+        for (size_t eol; (eol = rest.find('\n')) != std::string::npos || (end && !rest.empty());) {
+            std::string line = rest.substr(0, eol);
+            rest.erase(0, eol == std::string::npos ? eol : eol + 1);
+            const size_t open = line.find('{');
+            if (open == std::string::npos || (open > 0 && line.compare(0, 6, "data: ") != 0)) { continue; }
+            const json one = json::parse_no_throw(line.substr(open));
+            if (!one.is_object()) { continue; }
+            if (one.contains("error")) { text = CHAT_NOT_DONE + json_value(one["error"], "message", std::string("the model gave up")) + "."; sent = 0; continue; }
+            if (one.contains("prompt_progress")) { out += chat_event(shown, { {"progress", one["prompt_progress"]} }); }
+            if (!one.contains("choices") || !one["choices"].is_array() || one["choices"].empty()) { continue; }
+            const json & choice = one["choices"][0];
+            const json delta = json_value(choice, choice.contains("delta") ? "delta" : "message", json::object());
+            for (const char * key : { "reasoning_content", "progress" }) { if (delta.contains(key) && !delta[key].is_null()) { out += chat_event(shown, { {key, delta[key]} }); } }
+            std::string more = json_value(delta, "content", std::string());
+            string_replace_all(more, CHAT_OWN, "");
+            text += more;
+        }
+        const std::string wrong = CHAT_NOT_DONE;
+        const bool hold = text.compare(0, std::min(text.size(), wrong.size()), wrong, 0, std::min(text.size(), wrong.size())) == 0;
+        if (hold && !end) { return out; }
+        if (hold && text.size() >= wrong.size()) { text = text.substr(0, text.find("\n\n")); }
+        if (sent < text.size()) { out += chat_event(shown, { {"content", text.substr(sent)} }); }
+        sent = text.size();
+        return out;
+    }
+};
+
 inline void chat_answer(server_http_res & res, const json & body, const std::string & model, const std::string & text) {
     const bool stream = json_value(body, "stream", false);
     json choice = { {"index", 0}, {"finish_reason", "stop"} };
