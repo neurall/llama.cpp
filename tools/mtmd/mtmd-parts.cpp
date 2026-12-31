@@ -1781,7 +1781,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         return net.tensors.contains(KANDINSKY_SR_FIRST) ? open_kandinsky_sr(net, vae) : open_upscaler(net, vae);
     }
     for (size_t i = 0; paths.size() > 1 && i < paths.size(); i++) {
-        if (kind_of(paths[i]) != PART_NETWORK) { continue; }
+        if (kind_of(paths[i]) != PART_NETWORK || !is_gguf(paths[i])) { continue; }
         network net(paths[i]);
         if (net.tensors.count(SA_FIRST) > 0) { return open_stable_audio(paths, list); }
         if (net.tensors.count(ACE_FIRST) == 0) { continue; }
