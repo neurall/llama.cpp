@@ -43,6 +43,13 @@ button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--mark); outline-offset: 1px; }
 img, video { display: block; max-width: 100%; max-height: 70dvh; border-radius: .5rem; margin: .3rem 0; }
 audio { display: block; width: 100%; margin: .3rem 0; }
+#loads { max-width: 50rem; width: 100%; margin: 0 auto; padding: 0 1rem; font-size: .8rem; }
+#loads div { display: flex; gap: .5rem; align-items: center; margin-top: .3rem; }
+#loads progress { flex: 1; min-width: 3rem; height: .35rem; accent-color: var(--mark); }
+#loads button { padding: 0 .5rem; }
+#mic svg { display: block; height: 1.5em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+#mic[aria-pressed=true] { border-color: var(--mark); color: var(--mark); }
+#mic.talk { background: var(--mark); color: var(--back); }
 #doing progress { width: 100%; height: .35rem; accent-color: var(--mark); }
 #doing { max-width: 50rem; width: 100%; margin: 0 auto; padding: .4rem 1.2rem 0; font-size: .8rem; opacity: .75; white-space: pre-wrap; max-height: 6rem; overflow: auto; }
 .page { width: calc(100vw - 3rem); margin: .4rem 0 .4rem calc(50% - 50vw + 1.5rem); white-space: normal; }
@@ -67,6 +74,7 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 <main id="chat" aria-live="polite"></main>
 <section id="paint" aria-label="Drawing" hidden><div id="tools"></div><div id="board"><canvas id="sheet" tabindex="0" aria-label="Drawing"></canvas></div></section>
 <div id="given"></div>
+<div id="loads" aria-label="Downloads"></div>
 <div id="doing" role="status" hidden></div>
 <form id="form">
 <button type="button" id="more" title="Add pictures" aria-label="Add pictures">+</button>
@@ -74,12 +82,13 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 <textarea id="text" rows="1" placeholder="Message" aria-label="Message" autofocus></textarea>
 <select id="name" aria-label="Model" hidden></select>
 <button id="send">Enter</button>
+<button type="button" id="mic" title="Speak" aria-label="Speak" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
 </form>
 <script>
 const $ = id => document.getElementById(id), chat = $('chat'), text = $('text'), pick = $('name'), send = $('send');
 const load = (key, or) => { try { return JSON.parse(localStorage.getItem(key)) ?? or; } catch { return or; } };
 const keep = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; } };
-let id = '', said = [], told = '', names = [], loras = [], stop = null, given = [];
+let id = '', said = [], told = '', names = [], models = [], loras = [], stop = null, given = [];
 
 function add(to, tag, words) { const e = document.createElement(tag); if (words !== undefined) e.textContent = words; to.append(e); return e; }
 
@@ -323,6 +332,40 @@ function steps_of(line) {
     const m = /(?:^|\s)(\d+) of (\d+)(?: (frames))?(?:, (\d+) s left)?$/.exec(line), share = /(\d+) ?%/.exec(line);
     return m ? { what: +m[1] === +m[2] && !m[3] ? 'finishing' : m[3] ? 'frame ' + m[1] + ' of ' + m[2] : 'step ' + m[1] + ' of ' + m[2], share: m[1] / m[2], left: m[4] ? +m[4] : null } : share ? { what: 'loading', share: share[1] / 100 } : null;
 }
+// a row for each download: "NAME ███░░ 40 % of 1.0 GiB, 67 MB/s, 0:08 left". of: the request it belongs to, an AbortController. false: the line tells of none
+function load_row(of, line) {
+    const m = /^(.*?) *[█░]+ (\d+) % of ([\d.]+ \wiB)(?:, (\d+) MB\/s, (\d+):(\d+) left)?$/u.exec(line);
+    if (!m) return false;
+    if (!of.row) {
+        of.row = add($('loads'), 'div');
+        for (const tag of ['span', 'progress', 'span', 'button']) add(of.row, tag);
+        const x = of.row.lastChild;
+        x.textContent = '×';
+        x.type = 'button';
+        x.title = x.ariaLabel = 'Stop this download. What is there stays, the next one goes on from it';
+        x.onclick = () => { of.abort(); load_end(of); };
+    }
+    const [name, bar, rest] = of.row.children;
+    name.textContent = m[1] + ' · ' + m[3];
+    bar.value = m[2] / 100;
+    rest.textContent = m[5] ? m[4] + ' MB/s · ' + time(m[5] * 60 + +m[6]) + ' left' : m[2] + ' %';
+    return true;
+}
+function load_end(of) { of.row?.remove(); of.row = null; }
+// what an answer sends, piece by piece
+async function* events(got) {
+    if (!got.ok) throw new Error((await got.json().catch(() => ({}))).error?.message || 'HTTP ' + got.status);
+    const read = got.body.pipeThrough(new TextDecoderStream()).getReader();
+    for (let rest = '';;) {
+        const { done, value } = await read.read();
+        if (done) return;
+        const lines = (rest + value).split('\n');
+        rest = lines.pop();
+        const all = lines.filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
+        for (const data of all) if (data.error) throw new Error(data.error.message);
+        yield all;
+    }
+}
 function tell(now) {
     if (now !== undefined) doing = now && { ...doing, share: null, left: null, ...now, since: Date.now() };
     $('doing').hidden = !doing;
@@ -341,7 +384,7 @@ async function run(words, added = []) {
     bubble(mine);
     const place = add(chat, 'div', '…');
     down();
-    stop = new AbortController();
+    const now_runs = stop = new AbortController();
     send.textContent = 'Stop';
     let answer = '', thought = '', wrong = '', phase = '';
     const fix = fixing ? 'Fix ' + fixing.size + ' · ' + [...fixing].at(-1).slice(0, 80) + ' · ' : '', bad = [];
@@ -355,20 +398,15 @@ async function run(words, added = []) {
     };
     try {
         const got = await ask('v1/chat/completions', JSON.stringify({ stream: true, teach: true, return_progress: true, messages: all.map(({ role, content }) => ({ role, content })) }), stop.signal);
-        if (!got.ok) throw new Error((await got.json().catch(() => ({}))).error?.message || 'HTTP ' + got.status);
-        const read = got.body.pipeThrough(new TextDecoderStream()).getReader();
-        for (let rest = '';;) {
-            const { done, value } = await read.read();
-            if (done) break;
-            const lines = (rest + value).split('\n');
-            rest = lines.pop();
-            for (const line of lines) {
-                if (!line.startsWith('data: {')) continue;
-                const data = JSON.parse(line.slice(6)), delta = data.choices?.[0]?.delta;
-                if (data.error) throw new Error(data.error.message);
+        for await (const all of events(got)) {
+            for (const data of all) {
+                const delta = data.choices?.[0]?.delta;
                 answer += delta?.content || '';
-                const steps = (delta?.reasoning_content || '').split('\n').filter(Boolean).map(steps_of), read_so = data.prompt_progress ?? delta?.progress;
-                if (!steps.length || steps.includes(null)) thought += delta?.reasoning_content || '';
+                const lines = (delta?.reasoning_content || '').split('\n').filter(Boolean), other = lines.filter(line => !load_row(now_runs, line));
+                if (lines.length && !other.length) { if (id === as) tell({ what: 'downloading' }); continue; }
+                load_end(now_runs);
+                const steps = other.map(steps_of), read_so = data.prompt_progress ?? delta?.progress;
+                if (!steps.length || steps.includes(null)) thought += other.length === lines.length ? delta?.reasoning_content || '' : other.join('\n') + '\n';
                 if (id !== as) continue;
                 const first = doing?.all ? fix + 'command ' + (doing.at + 1) + ' of ' + doing.all.length + ' · ' : fix;
                 if (steps.length && !steps.includes(null)) { tell({ ...steps.at(-1), what: first + steps.at(-1).what }); continue; }
@@ -384,6 +422,7 @@ async function run(words, added = []) {
             draw();
         }
     } catch (e) { if (e.name !== 'AbortError') wrong = e.message; }
+    load_end(now_runs);
     draw(true);
     if (answer) all.push({ role: 'assistant', content: answer });
     else { all.pop(); if (!wrong) place.textContent = 'Stopped.'; } // nothing came: the message is not part of the chat
@@ -570,6 +609,131 @@ function paint(open) {
 }
 new ResizeObserver(() => { if (!$('paint').hidden) redraw(); }).observe($('board'));
 
+// The microphone: what is said goes phrase by phrase to a model that writes speech down, the phrase so far twice a second. "Sparky, SD" loads a model and says so,
+// "go" as a sentence of its own sends the message
+const EAR = 'q3asr', RATE = 16000, letters = s => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+// the model that the first words name, by its short name or its title, and what follows
+function called(words, list) {
+    const all = words.split(/\s+/).filter(Boolean);
+    for (let n = Math.min(all.length, 8); n > 0; n--) {
+        const said = letters(all.slice(0, n).join('')), title = m => letters(m.title || '');
+        const m = said && (list.find(m => letters(m.name) === said) || list.find(m => title(m) === said) || (said.length > 3 && (list.find(m => m.here && title(m).startsWith(said)) || list.find(m => title(m).startsWith(said)))));
+        if (m) return { model: m, words: all.slice(n).join(' ') };
+    }
+    return null;
+}
+// a phrase: { call: what stands behind "Sparky", words: the rest, go: it ends with the word that sends }
+function phrase(said) {
+    const go = /(^|[.,!?;:]\s*)go[.!]*\s*$/i.exec(said), rest = (go ? said.slice(0, go.index + (go[1] ? 1 : 0)) : said).trim(), call = /\bspark(?:y|ie|i|ey|e)\b[\s,.:;!?-]*([^]*)$/i.exec(rest);
+    return { call: call ? call[1].trim() : null, words: call ? rest.slice(0, call.index).trim() : rest, go: !!go };
+}
+function wav(samples) {
+    const b = new DataView(new ArrayBuffer(44 + samples.length * 2)), word = (at, s) => [...s].forEach((c, i) => b.setUint8(at + i, c.charCodeAt()));
+    word(0, 'RIFF'); b.setUint32(4, 36 + samples.length * 2, true); word(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true);
+    b.setUint32(24, RATE, true); b.setUint32(28, RATE * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); word(36, 'data'); b.setUint32(40, samples.length * 2, true);
+    samples.forEach((v, i) => b.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 32767, true));
+    return b.buffer;
+}
+const say = words => new Promise(done => { // by the voice of the browser: no model has to wait for it
+    if (!window.speechSynthesis) return done();
+    const u = new SpeechSynthesisUtterance(words);
+    u.lang = 'en-US';
+    u.onend = u.onerror = done;
+    speechSynthesis.speak(u);
+    setTimeout(done, 5000);
+});
+let ear = null;
+// what a model writes down of the samples; without samples it is loaded, from the web when it is not here
+async function hear(of, samples) {
+    let words = '';
+    const content = samples ? [{ type: 'text', text: EAR + '.' }, { type: 'input_audio', input_audio: { format: 'wav', data: (await as_data(new Blob([wav(samples)]))).split(',')[1] } }] : EAR;
+    try {
+        const got = await ask('v1/chat/completions', JSON.stringify({ stream: true, return_progress: true, temperature: 0, messages: [{ role: 'user', content }] }), of.signal);
+        for await (const all of events(got)) for (const data of all) {
+            const delta = data.choices?.[0]?.delta;
+            for (const line of (delta?.reasoning_content || '').split('\n')) load_row(of, line);
+            words += delta?.content || '';
+        }
+    } finally { load_end(of); }
+    if (/^\u2063?Not done/.test(words)) throw new Error(words.split('\n')[0]);
+    return words.replace(/^[^]*<asr_text>/, '').trim();
+}
+async function listen() {
+    if (ear) { ear.end(); return; }
+    if (!navigator.mediaDevices?.getUserMedia) return alert('The browser gives the microphone only to a page at https:// or at localhost.');
+    const of = new AbortController(), mic = $('mic');
+    let sound, box, last = Promise.resolve(), busy = false;
+    const end = why => {
+        if (ear !== me) return;
+        ear = null;
+        of.abort();
+        sound?.getTracks().forEach(t => t.stop());
+        box?.close();
+        mic.ariaPressed = 'false';
+        mic.className = '';
+        text.placeholder = 'Message';
+        if (why) alert(why);
+    }, me = ear = { end };
+    of.signal.addEventListener('abort', () => end());
+    mic.ariaPressed = 'true';
+    text.placeholder = 'The model that listens is loaded';
+    try {
+        sound = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+        await hear(of);
+        box = new AudioContext({ sampleRate: RATE });
+        await box.audioWorklet.addModule(URL.createObjectURL(new Blob(["registerProcessor('tap', class extends AudioWorkletProcessor { process([[c]]) { if (c) this.port.postMessage(c.slice()); return true; } })"], { type: 'text/javascript' })));
+    } catch (e) { return end(e.name === 'AbortError' ? '' : 'The microphone does not work: ' + e.message); }
+    if (ear !== me) return;
+    text.placeholder = 'Speak. "Sparky" and a model loads it, "go" sends';
+    let before = '', shown = '', sending = false; // the message without the phrase that is spoken now
+    const write = words => { if (text.value !== shown) before = text.value; text.value = shown = [before.trimEnd(), words].filter(Boolean).join(' '); };
+    const send_it = () => { if (stop) sending = true; else { sending = false; $('form').requestSubmit(); before = shown = text.value; } };
+    async function done(said) {
+        const it = phrase(said);
+        write(it.words);
+        before = shown;
+        if (it.call !== null) {
+            const c = called(it.call, models);
+            if (!c) await say('I know no model ' + it.call);
+            else if (stop) await say('Please wait');
+            else {
+                say(c.model.title || c.model.name);
+                run(c.model.name).then(() => { say(/^\u2063?Not done/.test(said_last()) ? 'It was not loaded' : 'Ready'); if (sending) send_it(); });
+                write(c.words);
+                before = shown;
+            }
+        }
+        if (it.go) send_it();
+    }
+    const said_last = () => said.at(-1)?.content ?? '';
+    const part = n => { const all = new Float32Array(n.reduce((a, c) => a + c.length, 0)); n.reduce((at, c) => (all.set(c, at), at + c.length), 0); return all; };
+    let kept = [], voiced = 0, quiet = 0, floor = .01, told = 0; // blocks of the phrase, how many of them are speech, how many are silent at its end
+    const tap = new AudioWorkletNode(box, 'tap'), BLOCK = 128 / RATE;
+    tap.port.onmessage = ({ data }) => {
+        if (ear !== me) return;
+        if (window.speechSynthesis?.speaking) { kept = []; voiced = quiet = 0; return; } // it does not hear itself
+        const loud = Math.sqrt(data.reduce((a, v) => a + v * v, 0) / data.length), talks = loud > Math.max(.006, floor * 3);
+        floor += (loud < floor ? .05 : .0005) * (loud - floor);
+        kept.push(data);
+        voiced += talks;
+        quiet = talks ? 0 : quiet + 1;
+        if (!voiced) { if (kept.length * BLOCK > .4) kept.shift(); return; }
+        mic.className = quiet * BLOCK < .3 ? 'talk' : '';
+        if (quiet * BLOCK > .8 || kept.length * BLOCK > 28) { // the phrase is over
+            const all = voiced * BLOCK > .12 ? part(kept) : null;
+            kept = []; voiced = quiet = told = 0;
+            if (all) last = last.then(() => hear(of, all)).then(done).catch(e => end(e.name === 'AbortError' ? '' : e.message));
+        } else if (!busy && (kept.length - told) * BLOCK > .5 && voiced * BLOCK > .3) {
+            const mine = kept;
+            busy = true;
+            told = kept.length;
+            last = last.then(() => hear(of, part(mine))).then(words => { if (mine === kept) write(phrase(words).call === null ? words : ''); }).catch(e => end(e.name === 'AbortError' ? '' : e.message)).finally(() => { busy = false; });
+        }
+    };
+    box.createMediaStreamSource(sound).connect(tap);
+}
+$('mic').onclick = listen;
+
 const light = on => { document.documentElement.toggleAttribute('data-light', on); keep('sparky-light', on); document.querySelectorAll('.page iframe').forEach(f => f.wear?.()); };
 light(load('sparky-light', false));
 $('light').onclick = () => light(!document.documentElement.hasAttribute('data-light'));
@@ -579,6 +743,7 @@ ask('moe/names').then(got => got.ok ? got.json() : []).then(list => {
     loras = list.filter(m => m.type === 'LoRA').map(m => m.name);
     list = list.filter(m => m.type !== 'LoRA');
     names = list.map(m => m.name);
+    models = list;
     if (!list.length) return;
     for (const [title, here] of [['Here', true], ['Downloads first', false]]) {
         const some = list.filter(m => m.here === here), group = document.createElement('optgroup');

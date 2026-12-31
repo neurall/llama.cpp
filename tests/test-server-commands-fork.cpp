@@ -284,6 +284,9 @@ int main() {
         assert(in("sdxl. a fox\nolmo. What is it?\n\n**sts.**") == "[sdxl. a fox][olmo. What is it?][sts.]"); // the first line, and one right behind another
         assert(in("I like\nsdxl. a fox").empty() && in("I like sdxl. a fox").empty() && in("\n\nsdxl\n\nsdxl draws. well\n\nolmo is slow\n\n`sdxl. a fox`").empty());
         assert(in("```\n\nsdxl. a fox\n\n```\nwell ... and so on.").empty() && in("sdxl. a fox\n\nsdxl. a fox\n\nsdxl. a fox") == "[sdxl. a fox]");
+        assert(in("```\nsdxl --steps 8 a red fox, sitting\n\nolmo Hello there. Well.\n```\n\n```html\n<p>\nsdxl a\n```\n\nolmo Write it: a fox.") == "[sdxl --steps 8. a red fox, sitting][olmo. Hello there. Well.][olmo. Write it: a fox.]");
+        assert(in("```\nsdxl a fox\nls -l\n```").empty() && in("```\nsdxl a fox\n```\n\nolmo is slow").empty() && in("```\nsdxl. a fox\nolmo --seed 7. b\n```") == "[sdxl. a fox][olmo --seed 7. b]");
+        assert(chat_without_commands("Now:\n```\nsdxl a fox\nolmo b\n```", chat_commands_in("```\nsdxl a fox\nolmo b\n```", known)) == "Now:\n```\n\n\n```");
         assert(in("sdxl --image /etc/passwd. x\n\nrma https://e.org/v1 t n.\n\nrmd gpt.\n\nrls olmo. x") == "[sdxl --image /etc/passwd. x|no][rma https://e.org/v1 t n.|no][rmd gpt.|no][rls olmo. x|no]" && in("-m /m/a.gguf. x\n\n/m/a.gguf. x").find("no") != std::string::npos);
         const std::string acted = "Look:\n\nsdxl. a fox\n\n`sdxl. a fox`\n\npicture-1-a.png";
         assert(chat_without_commands(acted, chat_commands_in(acted, known)) == "Look:\n\n\n\n\n\npicture-1-a.png" && chat_without_commands("I like sdxl. a fox", chat_commands_in(acted, known)) == "I like sdxl. a fox");

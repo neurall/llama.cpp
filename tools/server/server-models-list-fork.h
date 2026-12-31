@@ -52,6 +52,7 @@ struct named_model {
     std::string type;                     // what it is, as in listed_model: only in the list of known models
     std::vector<std::string> also;        // more names for it: fl3 for flux3
     std::string oai, token, model;        // or a model of another server that speaks as OpenAI's: its address up to /v1, what it lets in, its name there
+    std::string title;                    // for people: the comment above it up to its first comma
 };
 std::vector<named_model> models_ini_read(const std::string & folder);
 std::vector<named_model> models_known(const std::string & file); // models.ini beside the program: names with addresses

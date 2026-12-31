@@ -1961,7 +1961,8 @@ static server_http_res_ptr chat_download(const chat_downloads & wanted, const js
         std::chrono::steady_clock::time_point t0;
         double said = 0; // seconds
 
-        bool loud = false; // a model wrote the command: its answer has no place for this, the terminal has
+        bool loud = false; // a model wrote the command and its answer comes in one piece: that has no place for this, the terminal has
+        bool often = false; // a page draws a bar of it
         void tell(const std::string & line) {
             if (loud) { fprintf(stderr, "%s\n", line.c_str()); return; }
             std::lock_guard<std::mutex> lock(mutex);
@@ -1985,7 +1986,7 @@ static server_http_res_ptr chat_download(const chat_downloads & wanted, const js
             }
             const int step = (int) (p.downloaded * 20 / p.total); // a line every 5 % or 10 s, one a second at most
             const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            if (told < 0 || p.downloaded == p.total || (now > said + 1 && (step > told || now > said + 10))) {
+            if (told < 0 || p.downloaded == p.total || (now > said + 1 && (often || step > told || now > said + 10))) {
                 told = step;
                 said = now;
                 tell(name + " " + chat_download_line(p.downloaded, p.total, p.downloaded - first, now));
@@ -2005,7 +2006,8 @@ static server_http_res_ptr chat_download(const chat_downloads & wanted, const js
         }
     };
     auto res = std::make_unique<answer>();
-    res->s->loud = json_value(body, "of_model", false);
+    res->s->loud  = json_value(body, "of_model", false) && !json_value(body, "stream", false);
+    res->s->often = json_value(body, "return_progress", false);
     res->thread = std::thread([s = res->s, wanted] {
         for (const auto & [name, url, path] : wanted.files) {
             s->name = name;
@@ -3748,7 +3750,8 @@ void server_models_routes::init_routes() {
     this->get_names_fork = [this](const server_http_req &) {
         json list = json::array();
         std::set<std::string> here;
-        const auto put = [&](const std::string & name, const std::string & type, bool there) { if (here.insert(name).second) { list.push_back({ {"name", name}, {"type", type}, {"here", there} }); } };
+        const auto title = [](const std::string & name) { for (const auto & e : chat_known_models()) { if (e.acronym == name) { return e.title; } } return std::string(); }; // for a page that speaks and listens
+        const auto put = [&](const std::string & name, const std::string & type, bool there) { if (here.insert(name).second) { list.push_back({ {"name", name}, {"type", type}, {"here", there}, {"title", title(name)} }); } };
         if (common_chat_commands_fork()) {
             for (const auto & m : models_find(model_folders_looked(params.models_dir, chat_download_folder()))) { if (m.missing.empty()) { put(m.acronym, m.clips ? "Clips" : m.type, true); } }
             for (const auto & e : chat_remotes(params)) { put("@" + e.acronym, "Text", true); }

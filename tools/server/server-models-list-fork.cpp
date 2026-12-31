@@ -360,10 +360,14 @@ static std::string trimmed(const std::string & s) {
 static std::vector<named_model> read_ini(const fs::path & file) {
     std::vector<named_model> res;
     std::ifstream in(file);
+    std::string above;
     for (std::string line; std::getline(in, line);) {
         line = trimmed(line);
+        if (line.empty()) { above.clear(); }
+        if (line[0] == ';' && line.find('=') == std::string::npos) { above = trimmed(line.substr(1, line.find(',') - 1)); }
         if (line.size() > 2 && line[0] == '[' && line.back() == ']') {
             res.push_back({ line.substr(1, line.size() - 2) });
+            res.back().title = above;
             continue;
         }
         const size_t is = line.find('=');

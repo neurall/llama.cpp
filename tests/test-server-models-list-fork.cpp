@@ -50,6 +50,7 @@ int main() {
         const auto known = models_known(KNOWN_MODELS_FILE);
         const auto has = [&](const char * name, size_t n, const char * type) { return std::any_of(known.begin(), known.end(), [&](const named_model & e) { return e.acronym == name && e.urls.size() == n && e.type.rfind(type, 0) == 0; }); };
         assert(has("35b", 2, "Text") && has("sd", 1, "Pictures") && has("ltx23", 5, "Clips") && has("up2", 2, "Larger") && has("up4", 2, "Larger"));
+        for (const auto & e : known) { assert(!e.title.empty() && (e.acronym != "sd" || e.title == "Stable Diffusion 1.5")); } // it is said aloud
         std::set<std::string> names; // each name means one model
         for (const auto & e : known) { assert(names.insert(e.acronym).second); for (const auto & n : e.also) { assert(!n.empty() && n.find(' ') == std::string::npos && names.insert(n).second); } }
         for (const char * second : { "stableaudio", "acestep", "zit", "qtts", "ideo46" }) { assert(names.count(second) == 1); }
