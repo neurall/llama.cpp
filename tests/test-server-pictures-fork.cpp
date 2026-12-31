@@ -50,6 +50,15 @@ int main() {
         for (const auto & m : blind["messages"]) { if (m["content"].is_array()) { for (const auto & part : m["content"]) { assert(part["type"] == "text"); } } }
         media_feed(gone, { "image" }, [](const std::string &, bool) { return std::string(); });
         assert(gone["messages"][2]["content"][0]["text"] == "picture-1-a.png (the file is gone)\n");
+        // a picture that came with an earlier message: a model without eyes is told of it, one with eyes gets it, and in the last message it stays
+        const json seen = json::array({ { {"type", "text"}, {"text", "what is it"} }, { {"type", "image_url"}, {"image_url", { {"url", "data:image/png;base64,QQ=="} }} } });
+        const json was = { {"messages", json::array({ { {"role", "user"}, {"content", seen} }, { {"role", "assistant"}, {"content", "a fox"} }, { {"role", "user"}, {"content", "and now"} } })} }, is = { {"messages", json::array({ was["messages"][0] })} };
+        json was_blind = was, was_eyes = was, is_blind = is;
+        media_feed(was_blind, { "text" }, read);
+        media_feed(was_eyes, { "text", "image" }, read);
+        media_feed(is_blind, { "text" }, read);
+        assert(was_blind["messages"][0]["content"][0] == seen[0] && was_blind["messages"][0]["content"][1]["text"] == "(image, this model cannot read it)\n");
+        assert(was_eyes == was && is_blind == is);
         // a file of --audio: in an earlier message it may be gone, in the last one that is told
         json given = { {"messages", json::array({ { {"role", "user"}, {"content", "listen"}, {"media_fork", json::array({ json::array({ "audio", "/a/b.wav" }) })} } })} }, missing = given, deaf = given;
         media_feed(given, { "audio" }, read);

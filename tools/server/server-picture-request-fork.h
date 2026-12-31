@@ -421,6 +421,12 @@ inline void media_feed(json & body, const std::vector<std::string> & takes, cons
         } else if (m["content"].is_array()) {
             for (auto & part : m["content"]) {
                 if (json_value(part, "type", std::string()) == "text" && part.contains("text") && part["text"].is_string()) { text_of(part["text"]); }
+                // what an earlier message gave to another model is no fault of this one; in the last message it stays an error
+                for (const auto & [type, kind] : { std::make_pair("image_url", "image"), std::make_pair("input_audio", "audio"), std::make_pair("input_video", "video") }) {
+                    if (last || takes.empty() || json_value(part, "type", std::string()) != type || std::find(takes.begin(), takes.end(), kind) != takes.end()) { continue; }
+                    part = { {"type", "text"}, {"text", std::string("(") + kind + ", this model cannot read it)\n"}, {"of_chat", true} };
+                    break;
+                }
             }
         }
         for (const auto & given : own) {
