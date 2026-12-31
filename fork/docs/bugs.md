@@ -20,6 +20,5 @@ What is known to be wrong and not fixed yet. A fixed bug leaves this list with t
 
 ## Slow
 
-- MAGI 2 with each layer split over two GPUs: the GPUs wait for each other. A step takes 25.0 s, one GPU alone needs 29.2 s. A fix is in test.
 - Picture and clip commands need 6 to 31 s before their first step.
 - Speech is slower than llama.cpp: Qwen3-TTS, Chatterbox and Kokoro.
