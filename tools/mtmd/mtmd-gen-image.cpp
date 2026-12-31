@@ -1417,13 +1417,17 @@ bool mtmd_gen_image_runner::upscale_tiles(const uint8_t * rgba, int width, int h
         return false;
     }
     const int i_time = (int) (known - levels.begin());
-    auto network = [&]() {
-        auto g = std::make_unique<mtmd_graph_kandinsky_sr>(model, weights);
-        g->n_layers = n_layers;
-        ggml_cgraph * gf = g->build_velocity(w, w, i_time);
-        graph = std::move(g);
-        return gf;
+    auto network_of = [&](int n_tiles) {
+        return [this, i_time, n_tiles]() {
+            auto g = std::make_unique<mtmd_graph_kandinsky_sr>(model, weights);
+            set_lanes(*g);
+            g->n_layers = n_layers;
+            ggml_cgraph * gf = g->build_velocity(w, w, i_time, n_tiles);
+            graph = std::move(g);
+            return gf;
+        };
     };
+    const auto network = network_of(1), two = network_of(2);
     std::vector<int32_t> pos[2];
     for (int i = 0; i < n_tokens; i++) {
         pos[0].push_back(i / w);
@@ -1477,19 +1481,36 @@ bool mtmd_gen_image_runner::upscale_tiles(const uint8_t * rgba, int width, int h
             way.part    = NETWORK;
             way.shape   = "tiles of " + std::to_string(tile) + " x " + std::to_string(tile);
             way.graphs  = { network };
+            way.pair    = !cpu && n > 1 ? two : std::function<ggml_cgraph * ()>();
+            way.pair_rows  = n_tokens;
+            way.pair_apart = true;
             way.choices = { { true, false }, { false, false } };
             if (cpu) {
                 way.choices = { { false, false, 1, true } };
             }
             for (bool there = !done && enter(std::move(way)); there && !done; there = !done && enter_smaller()) {
                 bool no_room = false;
-                std::vector<float> after = latent, x((size_t) n_tokens * 4 * n_values), v;
+                std::vector<float> after = latent, x[2], v;
+                const size_t n_at_once = lanes ? 2 : 1;
                 ok = true;
-                for (size_t i = 0; ok && i < n; i++) {
-                    const size_t at = i * cells * cells * n_values;
-                    for (size_t k = 0; k < x.size(); k++) { x[k] = latent[at + place((int) (k / 64), (int) (k % 64), false)]; }
-                    ok = compute(network, { { "inp_latent", bytes_of(x) }, { "inp_pos_0", bytes_of(pos[0]) }, { "inp_pos_1", bytes_of(pos[1]) } }, v, no_room, "a tile"); // they are alike: one graph
-                    for (size_t k = 0; ok && k < x.size(); k++) { after[at + place((int) (k / 64), (int) (k % 64), true)] -= level * v[k]; }
+                for (size_t i = 0; ok && i < n; i += n_at_once) { // they are alike: one graph for them
+                    auto at = [&](size_t j) { return std::min(i + j, n - 1) * cells * cells * n_values; }; // without a partner the last one is computed twice
+                    inputs inp;
+                    for (size_t j = 0; j < n_at_once; j++) {
+                        const std::string of = j == 0 ? "" : "_1";
+                        x[j].resize((size_t) n_tokens * 4 * n_values);
+                        for (size_t k = 0; k < x[j].size(); k++) { x[j][k] = latent[at(j) + place((int) (k / 64), (int) (k % 64), false)]; }
+                        inp.push_back({ "inp_latent" + of, bytes_of(x[j]) });
+                        inp.push_back({ "inp_pos_0" + of, bytes_of(pos[0]) });
+                        inp.push_back({ "inp_pos_1" + of, bytes_of(pos[1]) });
+                    }
+                    std::vector<std::pair<std::string, std::vector<float>>> second;
+                    if (lanes) { second.push_back({ "out_1", std::vector<float>(x[1].size()) }); }
+                    ok = compute(lanes ? two : network, inp, v, no_room, lanes ? "two tiles" : "a tile", &second);
+                    for (size_t j = 0; ok && j < std::min(n_at_once, n - i); j++) {
+                        const auto & given = j == 0 ? v : second[0].second;
+                        for (size_t k = 0; k < given.size(); k++) { after[at(j) + place((int) (k / 64), (int) (k % 64), true)] -= level * given[k]; }
+                    }
                 }
                 if (!no_room) {
                     leave();
@@ -2603,7 +2624,7 @@ bool mtmd_gen_image_runner::enter_pair() {
     lanes->borders = stage.pair_apart ? std::vector<int>{ stage.pair_rows, 2 * stage.pair_rows } : std::vector<int>{ stage.pair_rows / 2, stage.pair_rows };
     lanes->set_weights(weights, mtmd_gen_image_parts()[stage.part].prefixes, card.ahead);
     if (lanes->measure(build, /* whole */ true) && lanes->lay(build)) {
-        LOG_INF("%s: DECISION media_split: %s: each of two GPUs computes %s of a step\n", __func__, mtmd_gen_image_parts()[stage.part].name, stage.pair_apart ? "a pass" : "half of the rows");
+        LOG_INF("%s: DECISION media_split: %s: each of two GPUs computes %s of a step\n", __func__, mtmd_gen_image_parts()[stage.part].name, stage.part == NETWORK ? "a tile" : stage.pair_apart ? "a pass" : "half of the rows");
         return true;
     }
     leave();

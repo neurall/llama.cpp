@@ -5,7 +5,7 @@
 // Kandinsky ImageSR 2.0 makes a picture 2 or 4 times larger: tiles of 1024 x 1024 pixels of the enlarged picture go through the VAE of FLUX.1, one step of this transformer and back.
 // It reads no prompt: what an empty one adds to each layer is in its file, a row for each noise level that it knows. Ported from the published pipeline.
 
-ggml_cgraph * mtmd_graph_kandinsky_sr::build_velocity(int w, int h, int i_time) {
+ggml_cgraph * mtmd_graph_kandinsky_sr::build_velocity(int w, int h, int i_time, int n_tiles) {
     static constexpr int rope_dims[3] = { 48, 48, 0 }, n_still = 32; // of the row and the column; the first values are of a time that is 0
     const int     n = w * h;
     const int64_t n_embd = model.hparams.n_embd, d_head = n_still + rope_dims[0] + rope_dims[1];
@@ -23,8 +23,13 @@ ggml_cgraph * mtmd_graph_kandinsky_sr::build_velocity(int w, int h, int i_time) 
     auto modulate = [&](ggml_tensor * x, ggml_tensor * shift, ggml_tensor * scale) {
         return ggml_add(ctx0, ggml_mul(ctx0, ggml_norm(ctx0, x, eps), ggml_scale_bias(ctx0, scale, 1.0f, 1.0f)), shift);
     };
-    ggml_tensor * inp_x = input(GGML_TYPE_F32, "inp_latent", weight("dit.visual_embeddings.in_layer.weight")->ne[0], n);
-    ggml_tensor * pos[3] = { input(GGML_TYPE_I32, "inp_pos_0", n), input(GGML_TYPE_I32, "inp_pos_1", n), nullptr };
+    ggml_tensor * outs[2] = {};
+    make_room(n_tiles);
+    lane_rows = n;
+    for (int i_tile = 0; i_tile < n_tiles; i_tile++) { on_lane(i_tile, [&](int, int) { // each tile on a card of its own
+    const std::string of = i_tile == 0 ? "" : "_1";
+    ggml_tensor * inp_x = input(GGML_TYPE_F32, ("inp_latent" + of).c_str(), weight("dit.visual_embeddings.in_layer.weight")->ne[0], n);
+    ggml_tensor * pos[3] = { input(GGML_TYPE_I32, ("inp_pos_0" + of).c_str(), n), input(GGML_TYPE_I32, ("inp_pos_1" + of).c_str(), n), nullptr };
     const float value_scale = mtmd_half_sum_scale(n);
 
     ggml_tensor * x = linear("visual_embeddings.in_layer", inp_x);
@@ -55,5 +60,12 @@ ggml_cgraph * mtmd_graph_kandinsky_sr::build_velocity(int w, int h, int i_time) 
     time = ggml_silu(ctx0, ggml_cont(ctx0, ggml_view_1d(ctx0, time, time->ne[0], i_time * time->nb[1])));
     time = linear("out_layer.modulation.out_layer", time);
     auto part = [&](int i) { return ggml_view_1d(ctx0, time, n_embd, i * n_embd * time->nb[0]); };
-    return finish(linear("out_layer.out_layer", modulate(x, part(0), part(1))));
+    outs[i_tile] = linear("out_layer.out_layer", modulate(x, part(0), part(1)));
+    }); }
+    if (outs[1]) {
+        ggml_set_name(outs[1], "out_1");
+        ggml_set_output(outs[1]);
+        ggml_build_forward_expand(gf, outs[1]);
+    }
+    return finish(outs[0]);
 }

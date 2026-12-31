@@ -595,7 +595,8 @@ struct mtmd_graph_kandinsky_sr : mtmd_gen_image_graph {
 
     // w x h tokens of 2 x 2 latent cells: "inp_latent" [64, tokens], row and column of the square before its channels, "inp_pos_0" and "inp_pos_1" the row and column of each token.
     // Gives [64, tokens], the channel before row and column. i_time: of the noise levels in its file
-    ggml_cgraph * build_velocity(int w, int h, int i_time);
+    // n_tiles: 2 for two tiles at once, each on its lane. The inputs and the output of the second end in _1
+    ggml_cgraph * build_velocity(int w, int h, int i_time, int n_tiles = 1);
 };
 
 struct mtmd_graph_wan : mtmd_gen_image_graph {
