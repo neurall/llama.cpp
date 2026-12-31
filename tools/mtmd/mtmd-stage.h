@@ -4,7 +4,7 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <set>
+#include <iterator>
 #include <string>
 #include <memory>
 #include <vector>
@@ -160,17 +160,28 @@ static inline std::vector<int> mtmd_layers_rolling(const std::vector<int> & laye
     return res;
 }
 
-// Of these layers that take turns, those that move to another card for good: as many as have room beside `work` bytes of a graph, but one keeps the place in RAM. The ones left are as far
-// from each other as they can be. room: free bytes of that card
-static inline std::vector<int> mtmd_layers_moving(const std::vector<int> & turns, size_t each, size_t room, size_t work) {
-    const size_t fit = each == 0 || room <= work ? 0 : (room - work) / each;
-    const size_t n   = turns.size() < 2 ? 0 : std::min(fit, turns.size() - 1), left = turns.size() - n;
-    std::set<size_t> stay;
-    for (size_t i = 0; i < left; i++) { stay.insert((2 * i + 1) * turns.size() / (2 * left)); }
+// n of these, as far from each other as they can be
+static inline std::vector<int> mtmd_spread(const std::vector<int> & of, size_t n) {
     std::vector<int> res;
-    for (size_t i = 0; i < turns.size(); i++) {
-        if (!stay.count(i)) { res.push_back(turns[i]); }
-    }
+    n = std::min(n, of.size());
+    for (size_t i = 0; i < n; i++) { res.push_back(of[(2 * i + 1) * of.size() / (2 * n)]); }
+    return res;
+}
+
+// Of the large layers of a network the n that stay on the cards, when all others land there one after the other in every step. First those that take turns in RAM (mtmd_layers_rolling), but
+// for one, which then has that place alone: nothing is read from the drive in the steps when n is large enough
+static inline std::vector<int> mtmd_layers_fixed(const std::vector<int> & large, const std::vector<int> & turns, size_t n) {
+    auto without = [](const std::vector<int> & of, const std::vector<int> & some) {
+        std::vector<int> res;
+        std::copy_if(of.begin(), of.end(), std::back_inserter(res), [&](int il) { return std::find(some.begin(), some.end(), il) == some.end(); });
+        return res;
+    };
+    if (n >= large.size()) { return large; }
+    const size_t k = turns.empty() ? 0 : std::min(n, turns.size() - 1);
+    std::vector<int> res = without(turns, mtmd_spread(turns, turns.size() - k));
+    const auto more = mtmd_spread(without(large, turns), n - k);
+    res.insert(res.end(), more.begin(), more.end());
+    std::sort(res.begin(), res.end());
     return res;
 }
 

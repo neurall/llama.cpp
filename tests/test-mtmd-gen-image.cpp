@@ -2467,12 +2467,16 @@ static void test_layers_rolling(testing & t) {
     t.assert_true("as far from each other as they can be", apart && some[0] >= 2 && some.back() <= 37 && some[0] + 38 - some.back() >= 7);
     t.assert_equal("a little is missing: two take turns", 2, (int) mtmd_layers_rolling(layers, 7, 254, 253).size());
     t.assert_equal("hardly any RAM: every one", 36, (int) mtmd_layers_rolling(layers, 7, 254, 3).size());
-    // 4 layers without a place, another card of 24 with 2 of work: three move there, the last one keeps the place in RAM and nothing is read in the steps
-    t.assert_equal("three fit beside the graph", 3, (int) mtmd_layers_moving({ 9, 16, 24, 31 }, 7, 24, 2).size());
-    t.assert_true("a larger graph: two, and the two left are apart", mtmd_layers_moving({ 9, 16, 24, 31 }, 7, 24, 4) == std::vector<int>({ 9, 24 }));
-    t.assert_equal("one always stays", 1, (int) mtmd_layers_moving({ 9, 16 }, 7, 100, 2).size());
-    t.assert_true("nothing to move", mtmd_layers_moving({ 9 }, 7, 100, 2).empty() && mtmd_layers_moving({}, 7, 100, 2).empty());
-    t.assert_true("no room for the graph", mtmd_layers_moving({ 9, 16, 24 }, 7, 3, 4).empty());
+    // two cards with 6 places, 2 of them to land: 4 stay, those that RAM has no room for, and the fifth has the place in RAM alone
+    auto left = [&](const std::vector<int> & fixed) { return std::count_if(some.begin(), some.end(), [&](int il) { return std::find(fixed.begin(), fixed.end(), il) == fixed.end(); }); };
+    auto apart_by = [](const std::vector<int> & v) { int res = 99; for (size_t i = 1; i < v.size(); i++) { res = std::min(res, v[i] - v[i - 1]); } return res; };
+    const auto four = mtmd_layers_fixed(layers, some, 4), two = mtmd_layers_fixed(layers, some, 2), ten = mtmd_layers_fixed(layers, some, 10);
+    t.assert_true("4 stay: nothing is read in the steps", four.size() == 4 && left(four) == 1);
+    t.assert_true("2 stay: 3 take turns", two.size() == 2 && left(two) == 3);
+    t.assert_true("10 stay: 4 of those and 6 others, each once", ten.size() == 10 && left(ten) == 1 && apart_by(ten) > 0);
+    t.assert_true("all fit in RAM: any", mtmd_layers_fixed(layers, {}, 3).size() == 3 && apart_by(mtmd_layers_fixed(layers, {}, 3)) >= 10);
+    t.assert_true("room for every layer", mtmd_layers_fixed(layers, some, 40) == layers);
+    t.assert_true("none stays", mtmd_layers_fixed(layers, some, 0).empty());
 }
 
 // The published formulas of MAGI 2, one row and one value after the other. All matrices lie as [outputs][inputs]

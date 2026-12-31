@@ -966,6 +966,7 @@ private:
         bool cpu = false; // no way on the card
         bool together = false; // one graph for all passes of a step
         bool kept_ram = false; // what is kept lies in RAM
+        int  units = 0; // of MAGI 2: places for a layer, instead of what is kept
     };
     static std::vector<choice> network_choices(bool with_kept, bool with_together);
     // the stage that runs
@@ -975,7 +976,8 @@ private:
         std::function<void(ggml_context *)> make_kept;
         std::vector<std::function<ggml_cgraph * ()>> graphs; // the largest ones, to measure them
         std::vector<std::function<ggml_cgraph * ()>> together; // one graph instead of them
-        const std::vector<std::function<ggml_cgraph * ()>> & graphs_of(const choice & c) const { return c.together ? together : graphs; }
+        std::vector<std::function<ggml_cgraph * ()>> with_units;
+        const std::vector<std::function<ggml_cgraph * ()>> & graphs_of(const choice & c) const { return c.units > 0 ? with_units : c.together ? together : graphs; }
         std::function<ggml_cgraph * (int n)> copies; // the first pass n times in one graph: one for each GPU, to time them at once
         std::vector<std::pair<int, int>> tokens; // of each graph of the network: all, and those of them that a step need not compute again when they are kept
         int least = 1;     // pieces of the network's rows: the pool refused fewer
@@ -1113,25 +1115,39 @@ private:
     bool run_passes(size_t from, size_t to, const std::vector<float> & latent, const std::vector<const float *> & texts, float time, std::vector<std::vector<float>> & out, bool & no_room);
     using inputs = std::vector<std::pair<std::string, std::pair<const void *, size_t>>>;
     // MAGI 2: more weights than RAM. Some layers (model.rolling) take turns in one place in RAM: the network runs in parts, and while the layers between them compute the next one is read
-    std::vector<std::pair<int, int>> magi_parts() const; // layers [from, to) of each graph; a layer that takes turns is one of its own
+    std::vector<std::pair<int, int>> magi_parts(const std::vector<int> & alone) const; // layers [from, to) of each graph; these have one of their own
     ggml_cgraph * build_magi(int n_clip, int from, int to);
     bool velocity_magi(const std::vector<float> & x, const std::vector<std::pair<const float *, int>> & texts, float time, std::vector<std::vector<float>> & out);
-    // Some of those layers need no turn: one lies on the first card (the stage's kept part), others on another card, which computes them. What is left takes turns; a single one keeps the place
-    struct magi_guest {
-        std::unique_ptr<mtmd_backends> backends;
+    // The large layers of MAGI 2, all alike, are sent whole and ahead. Places on the cards hold one each: two are landing places, on two cards when there are two, and while the layer in one
+    // computes the next one lands in the other. The layers in the places left over stay there. A few matrices ahead hid little: an expert takes longer to come than to compute, attention does not
+    struct magi_unit { size_t card; std::vector<ggml_tensor *> tensors; int layer = -1; };
+    struct magi_card {
+        std::unique_ptr<mtmd_backends> own; // nullptr: the first card, its places are the stage's kept part
+        mtmd_backends *         backends = nullptr;
         ggml_context_ptr        ctx;
-        ggml_backend_buffer_ptr buf; // behind the backend: it goes first
-        mtmd_gen_image_weights  weights;
-        std::set<int>           layers;
+        ggml_backend_buffer_ptr buf;
     };
-    std::vector<std::unique_ptr<magi_guest>> guests;
-    bool guests_asked = false; // for this stage
-    bool guests_fail  = false; // a card had no room after all
-    void take_guests(int n_clip);
-    bool lies_here(int layer) const; // on the first card
-    std::vector<int> in_turn() const;
-    ggml_cgraph * build_guest(magi_guest & g, int n_clip, int layer);
-    bool compute_guest(magi_guest & g, int n_clip, int layer, const inputs & inp, std::vector<float> & out);
+    struct magi_units {
+        std::vector<magi_card> cards;
+        std::vector<magi_unit> all;
+        std::vector<size_t>    land;  // one or two of them
+        std::vector<int>       order; // the layers that land
+        size_t next = 0;              // of `land`
+        int    coming = -1;           // the layer on its way to land[next]
+        ggml_backend_buffer_ptr rows; // between two layers, a card reads and writes it over the whole link
+        std::future<void> load;       // the last member: it ends before its places go
+    };
+    std::unique_ptr<magi_units> units;
+    std::vector<std::vector<ggml_tensor *>> units_here; // of the first card
+    std::vector<int> magi_large() const;
+    std::vector<std::string> magi_names(int layer) const;
+    size_t magi_bytes(ggml_backend_dev_t dev) const; // of such a place
+    std::vector<ggml_tensor *> magi_place(ggml_context * ctx) const;
+    ggml_cgraph * build_unit(const magi_unit & u, ggml_backend_sched_t sched, ggml_backend_t on, int n_clip, int layer);
+    void open_units(int n_clip);
+    void send_layer(magi_unit & u, int layer); // the caller waits for `load`
+    magi_unit & unit_with(int layer);
+    bool compute_unit(magi_unit & u, int n_clip, int layer, const inputs & inp);
     void roll_begin(int layer);
     void roll_wait(int layer);
     int               rolled = -1; // the layer that lies in that place, or is on its way there

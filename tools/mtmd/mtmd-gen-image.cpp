@@ -1646,6 +1646,8 @@ bool mtmd_gen_image_runner::enter_smaller() {
 
 void mtmd_gen_image_runner::leave() {
     unplace();
+    units.reset(); // a layer may be on its way to a place that goes now
+    units_here.clear();
     if (lanes) {
         lanes->done();
     }
@@ -1665,8 +1667,6 @@ void mtmd_gen_image_runner::leave() {
     }
     stages.leave();
     graph.reset();
-    guests.clear();
-    guests_asked = false;
     prefixes.clear();
     history = {};
     weights.clear();
@@ -2835,17 +2835,28 @@ mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of_video(int n_token
     next.part    = high ? NETWORK_HIGH : NETWORK;
     if (is_magi()) {
         next.choices = network_choices(false, false);
-        if (model.rolling.size() > 1) { // the first of the layers that take turns lies on the card, when it has room for that
-            next.choices.insert(next.choices.begin(), { { true, true }, { false, true } });
-            next.make_kept = [this](ggml_context * ctx) {
-                for (const auto & [t, offset] : model.rolling.begin()->second) {
-                    ggml_tensor * here = ggml_dup_tensor(ctx, t);
-                    ggml_set_name(here, t->name);
-                    weights[t->name] = here;
-                }
-            };
+        ggml_backend_dev_t dev = ggml_backend_get_device(backends.backend);
+        const auto   large = magi_large();
+        const size_t most  = large.size() < 2 || !card.layered() ? 0 : std::min(large.size(), llama_layer_pool_room_fork(dev) / magi_bytes(dev));
+        const size_t least = mtmd_cards(backends.backend).all.size() > 1 ? 1 : 2;
+        std::vector<choice> with;
+        for (size_t n = most; n >= least; n--) {
+            choice c = { true, true };
+            c.units = (int) n;
+            with.push_back(c);
         }
-        for (const auto & [from, to] : magi_parts()) { next.graphs.push_back([=, from = from, to = to]() { return build_magi(n_tokens, from, to); }); }
+        next.choices.insert(next.choices.begin(), with.begin(), with.end());
+        next.make_kept = [this, large](ggml_context * ctx) {
+            for (int i = 0; i < stage.choices[stage.i_choice].units; i++) { units_here.push_back(magi_place(ctx)); }
+            const auto names = magi_names(large[0]); // for the graph that is measured
+            for (size_t i = 0; i < names.size(); i++) { weights[names[i]] = units_here[0][i]; }
+        };
+        for (const auto & [from, to] : magi_parts(large)) {
+            if (from == large[0] || std::find(large.begin(), large.end(), from) == large.end()) { next.with_units.push_back([=, from = from, to = to]() { return build_magi(n_tokens, from, to); }); }
+        }
+        std::vector<int> alone;
+        for (const auto & [layer, tensors] : model.rolling) { alone.push_back(layer); }
+        for (const auto & [from, to] : magi_parts(alone)) { next.graphs.push_back([=, from = from, to = to]() { return build_magi(n_tokens, from, to); }); }
         next.tokens.emplace_back(n_tokens + sound_rows() + h3.n_text, 0);
         next.copies = [=](int) { return build_magi(n_tokens, 0, 1); };
         return next;
@@ -3115,11 +3126,11 @@ bool mtmd_gen_image_runner::velocity(const std::vector<float> & latent, const st
     return step(layouts.size(), [&](size_t from, size_t to, bool & no_room) { return run_passes(from, to, latent, texts, time, out, no_room); });
 }
 
-std::vector<std::pair<int, int>> mtmd_gen_image_runner::magi_parts() const {
+std::vector<std::pair<int, int>> mtmd_gen_image_runner::magi_parts(const std::vector<int> & alone) const {
     const int all = n_layers > 0 ? std::min(n_layers, model.hparams.n_layer) : model.hparams.n_layer;
     std::vector<std::pair<int, int>> res;
     int from = 0;
-    for (const auto & [layer, tensors] : model.rolling) {
+    for (int layer : alone) {
         if (layer >= all) { break; }
         if (layer > from) { res.emplace_back(from, layer); }
         res.emplace_back(layer, layer + 1);
@@ -3141,114 +3152,205 @@ ggml_cgraph * mtmd_gen_image_runner::build_magi(int n_clip, int from, int to) {
     return gf;
 }
 
-bool mtmd_gen_image_runner::lies_here(int layer) const {
-    const ggml_tensor * t = model.rolling.at(layer)[0].first;
-    const auto it = weights.find(t->name);
-    return it != weights.end() && it->second != t;
+static const std::string magi_layers = "v.gen.dit.block.layers.";
+
+std::vector<std::string> mtmd_gen_image_runner::magi_names(int layer) const {
+    const std::string prefix = magi_layers + std::to_string(layer) + ".";
+    std::vector<std::string> res;
+    for (auto it = model.cbx_tensors.lower_bound(prefix); it != model.cbx_tensors.end() && it->first.rfind(prefix, 0) == 0; ++it) { res.push_back(it->first); }
+    return res;
 }
 
-std::vector<int> mtmd_gen_image_runner::in_turn() const {
+std::vector<int> mtmd_gen_image_runner::magi_large() const {
     std::vector<int> res;
-    for (const auto & [layer, tensors] : model.rolling) {
-        if (!lies_here(layer) && std::none_of(guests.begin(), guests.end(), [&, layer = layer](const auto & g) { return g->layers.count(layer) > 0; })) { res.push_back(layer); }
+    size_t most = 0;
+    for (int il = 0; il < model.hparams.n_layer; il++) {
+        size_t bytes = 0;
+        for (const auto & name : magi_names(il)) { bytes += ggml_nbytes(model.cbx_tensors.at(name)); }
+        if (bytes > most) {
+            most = bytes;
+            res.clear();
+        }
+        if (bytes == most) { res.push_back(il); }
     }
     return res;
 }
 
-ggml_cgraph * mtmd_gen_image_runner::build_guest(magi_guest & g, int n_clip, int layer) {
-    auto next = std::make_unique<mtmd_graph_magi>(model, g.weights);
-    next->n_layers = n_layers;
-    next->from = layer;
-    next->to   = layer + 1;
-    ggml_cgraph * gf = next->build_velocity(n_clip, h3.n_sound_steps, h3.n_text);
-    graph = std::move(next);
+std::vector<ggml_tensor *> mtmd_gen_image_runner::magi_place(ggml_context * ctx) const {
+    std::vector<ggml_tensor *> res;
+    for (const auto & name : magi_names(magi_large()[0])) {
+        res.push_back(ggml_dup_tensor(ctx, model.cbx_tensors.at(name)));
+        ggml_set_name(res.back(), name.c_str());
+    }
+    return res;
+}
+
+static ggml_context_ptr magi_context(size_t n_tensors) { return ggml_context_ptr(ggml_init({ ggml_tensor_overhead() * (n_tensors + 1), nullptr, true })); }
+
+size_t mtmd_gen_image_runner::magi_bytes(ggml_backend_dev_t dev) const {
+    const auto ctx = magi_context(model.cbx_tensors.size());
+    magi_place(ctx.get());
+    return mtmd_pool_hold::bytes(dev, ctx.get());
+}
+
+ggml_cgraph * mtmd_gen_image_runner::build_unit(const magi_unit & u, ggml_backend_sched_t sched, ggml_backend_t on, int n_clip, int layer) {
+    mtmd_gen_image_weights here;
+    const auto names = magi_names(layer);
+    for (size_t i = 0; i < names.size(); i++) { here[names[i]] = u.tensors[i]; }
+    auto g = std::make_unique<mtmd_graph_magi>(model, here);
+    g->n_layers = n_layers;
+    g->from = layer;
+    g->to   = layer + 1;
+    ggml_cgraph * gf = g->build_velocity(n_clip, h3.n_sound_steps, h3.n_text);
+    for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
+        for (ggml_tensor * t : ggml_graph_node(gf, i)->src) {
+            t = t && t->view_src ? t->view_src : t;
+            if (t && (t->flags & GGML_TENSOR_FLAG_INPUT)) { ggml_backend_sched_set_tensor_backend(sched, t, on); }
+        }
+    }
+    graph = std::move(g); // the operations live in its context
     return gf;
 }
 
-void mtmd_gen_image_runner::take_guests(int n_clip) {
-    guests_asked = true;
-    unplace();
-    for (const auto & [layer, tensors] : model.rolling) {
-        if (!lies_here(layer)) { continue; }
-        std::vector<std::pair<ggml_tensor *, size_t>> here;
-        for (const auto & [t, offset] : tensors) { here.emplace_back(weights.at(t->name), offset); }
-        model.parts->read(here, ggml_backend_get_device(backends.backend));
-        LOG_INF("%s: layer %d stays on %s\n", __func__, layer, ggml_backend_dev_name(ggml_backend_get_device(backends.backend)));
+void mtmd_gen_image_runner::send_layer(magi_unit & u, int layer) {
+    const auto names = magi_names(layer);
+    const auto it    = model.rolling.find(layer);
+    if (it != model.rolling.end()) { roll_wait(layer); }
+    for (size_t i = 0; i < names.size(); i++) {
+        const ggml_tensor * t = model.cbx_tensors.at(names[i]);
+        GGML_ASSERT(ggml_nbytes(t) == ggml_nbytes(u.tensors[i]) && ggml_backend_buffer_is_host(t->buffer));
+        ggml_backend_tensor_set(u.tensors[i], t->data, 0, ggml_nbytes(t));
     }
-    if (guests_fail || in_turn().size() < 2) { return; }
-    std::vector<ggml_backend_dev_t> others;
-    {
-        const mtmd_cards all(backends.backend);
-        for (size_t j = 1; j < all.all.size(); j++) { others.push_back(ggml_backend_get_device(all.all[j])); }
-    }
-    for (ggml_backend_dev_t dev : others) {
-        const std::vector<int> now = in_turn();
-        if (now.size() < 2) { break; }
-        auto g = std::make_unique<magi_guest>();
-        g->backends = std::make_unique<mtmd_backends>(dev, n_threads, model.max_nodes, nullptr, nullptr);
-        ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * (model.cbx_tensors.size() + 1), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
-        auto copies = [&](const std::vector<int> & layers) {
-            g->ctx.reset(ggml_init(params));
-            g->weights = model.cbx_tensors;
-            std::vector<std::pair<ggml_tensor *, size_t>> res;
-            for (int layer : layers) {
-                for (const auto & [t, offset] : model.rolling.at(layer)) {
-                    ggml_tensor * there = ggml_dup_tensor(g->ctx.get(), t);
-                    ggml_set_name(there, t->name);
-                    g->weights[t->name] = there;
-                    res.emplace_back(there, offset);
-                }
-            }
-            return res;
-        };
-        ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
-        copies({ now[0] });
-        const size_t each = mtmd_pool_hold::bytes(dev, g->ctx.get());
-        size_t work = 0;
-        {
-            const mtmd_no_place nowhere(buft, g->ctx.get());
-            ggml_backend_sched_t sched = g->backends->sched.get();
-            std::vector<size_t> sizes(ggml_backend_sched_get_n_backends(sched), 0);
-            ggml_backend_sched_reserve_size_placed_fork(sched, build_guest(*g, n_clip, now[0]), sizes.data());
-            work = llama_layer_pool_need_fork(sched, dev, sizes[0], 0);
-            ggml_backend_sched_reset(sched);
-        }
-        size_t room = 0, all = 0;
-        ggml_backend_dev_memory(dev, &room, &all);
-        const std::vector<int> moving = mtmd_layers_moving(now, each, room, work);
-        LOG_INF("%s: %s has %.1f MiB free, a graph takes %.1f, a layer %.1f: %zu of %zu layers move there\n", __func__, ggml_backend_dev_name(dev), room / 1048576.0, work / 1048576.0,
-                each / 1048576.0, moving.size(), now.size());
-        if (moving.empty()) { continue; }
-        const auto tensors = copies(moving);
-        g->buf.reset(ggml_backend_alloc_ctx_tensors(g->ctx.get(), g->backends->backend));
-        if (!g->buf) { continue; }
-        ggml_backend_buffer_set_usage(g->buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-        model.parts->read(tensors, dev);
-        g->layers.insert(moving.begin(), moving.end());
-        guests.push_back(std::move(g));
-    }
-    if (const size_t n = in_turn().size(); n > 1) {
-        LOG_WRN("%s: SLOW: %zu layers have no room in RAM or on a card, they are read from the drive in every step\n", __func__, n);
+    if (it == model.rolling.end()) { return; }
+    std::vector<int> turns; // the place in RAM is free: the next one that needs it
+    std::copy_if(units->order.begin(), units->order.end(), std::back_inserter(turns), [&](int il) { return model.rolling.count(il) > 0; });
+    if (turns.size() > 1) {
+        const auto next = std::next(std::find(turns.begin(), turns.end(), layer));
+        roll_begin(next == turns.end() ? turns[0] : *next);
     }
 }
 
-bool mtmd_gen_image_runner::compute_guest(magi_guest & g, int n_clip, int layer, const inputs & inp, std::vector<float> & out) {
-    ggml_backend_sched_t sched = g.backends->sched.get();
+void mtmd_gen_image_runner::open_units(int n_clip) {
+    unplace();
+    auto u = std::make_unique<magi_units>();
+    const auto large = magi_large();
+    u->cards.emplace_back();
+    u->cards[0].backends = &backends;
+    for (const auto & tensors : units_here) { u->all.push_back({ 0, tensors }); }
+    std::vector<ggml_backend_dev_t> others;
+    {
+        const mtmd_cards every(backends.backend);
+        for (size_t j = 1; j < every.all.size(); j++) { others.push_back(ggml_backend_get_device(every.all[j])); }
+    }
+    for (ggml_backend_dev_t dev : others) {
+        magi_card next;
+        next.own      = std::make_unique<mtmd_backends>(dev, n_threads, model.max_nodes, nullptr, nullptr);
+        next.backends = next.own.get();
+        const size_t each = magi_bytes(dev);
+        size_t work = 0, room = 0, all = 0;
+        {
+            const auto ctx = magi_context(model.cbx_tensors.size());
+            const magi_unit one = { u->cards.size(), magi_place(ctx.get()) };
+            const mtmd_no_place nowhere(ggml_backend_dev_buffer_type(dev), ctx.get());
+            ggml_backend_sched_t sched = next.backends->sched.get();
+            std::vector<size_t> sizes(ggml_backend_sched_get_n_backends(sched), 0);
+            ggml_backend_sched_reserve_size_placed_fork(sched, build_unit(one, sched, next.backends->backend, n_clip, large[0]), sizes.data());
+            work = llama_layer_pool_need_fork(sched, dev, sizes[0], 0);
+            ggml_backend_sched_reset(sched);
+        }
+        ggml_backend_dev_memory(dev, &room, &all);
+        const size_t n = std::min(room > work ? (room - work) / each : 0, large.size() - std::min(large.size(), u->all.size()));
+        LOG_INF("%s: %s has %.1f MiB free, a graph takes %.1f, a layer %.1f: places for %zu layers\n", __func__, ggml_backend_dev_name(dev), room / 1048576.0, work / 1048576.0, each / 1048576.0, n);
+        if (n == 0) { continue; }
+        next.ctx = magi_context(n * model.cbx_tensors.size());
+        std::vector<magi_unit> places;
+        for (size_t i = 0; i < n; i++) { places.push_back({ u->cards.size(), magi_place(next.ctx.get()) }); }
+        next.buf.reset(ggml_backend_alloc_ctx_tensors(next.ctx.get(), next.backends->backend));
+        if (!next.buf) { continue; }
+        ggml_backend_buffer_set_usage(next.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        u->all.insert(u->all.end(), places.begin(), places.end());
+        u->cards.push_back(std::move(next));
+    }
+    // shortcut: with a single place in all nothing lands ahead, on a computer whose second card is too small for a layer
+    const size_t second = u->cards.size() > 1 ? units_here.size() : 1;
+    u->land = u->all.size() > second ? std::vector<size_t>{ 0, second } : std::vector<size_t>{ 0 };
+    std::vector<int> turns;
+    for (const auto & [layer, tensors] : model.rolling) { turns.push_back(layer); }
+    const auto fixed = mtmd_layers_fixed(large, turns, u->all.size() >= large.size() ? large.size() : u->all.size() - u->land.size());
+    if (fixed.size() == large.size()) { u->land.clear(); }
+    std::copy_if(large.begin(), large.end(), std::back_inserter(u->order), [&](int il) { return std::find(fixed.begin(), fixed.end(), il) == fixed.end(); });
+    units = std::move(u);
+    size_t at = 0;
+    for (int layer : fixed) {
+        while (std::find(units->land.begin(), units->land.end(), at) != units->land.end()) { at++; }
+        magi_unit & place = units->all[at++];
+        place.layer = layer;
+        const auto it = model.rolling.find(layer);
+        if (it == model.rolling.end()) {
+            send_layer(place, layer);
+            continue;
+        }
+        const auto names = magi_names(layer);
+        std::vector<std::pair<ggml_tensor *, size_t>> from_drive;
+        for (const auto & [t, offset] : it->second) {
+            from_drive.emplace_back(place.tensors[std::find(names.begin(), names.end(), t->name) - names.begin()], offset);
+        }
+        model.parts->read(from_drive, ggml_backend_get_device(units->cards[place.card].backends->backend));
+    }
+    const size_t n_read = std::count_if(units->order.begin(), units->order.end(), [&](int il) { return model.rolling.count(il) > 0; });
+    LOG_INF("%s: %zu of %zu large layers stay on %zu cards, the others land in %zu places, one ahead\n", __func__, fixed.size(), large.size(), units->cards.size(), units->land.size());
+    if (n_read > 1) { LOG_WRN("%s: SLOW: %zu layers have no room in RAM or on a card, they are read from the drive in every step\n", __func__, n_read); }
+}
+
+mtmd_gen_image_runner::magi_unit & mtmd_gen_image_runner::unit_with(int layer) {
+    for (auto & u : units->all) {
+        if (u.layer == layer && units->coming != layer) { return u; }
+    }
+    if (units->load.valid()) { units->load.get(); }
+    magi_unit & u = units->all[units->land[units->next]];
+    if (units->coming != layer) { // the first one, or a step that ended early
+        u.layer = -1;
+        send_layer(u, layer);
+        u.layer = layer;
+    }
+    units->coming = -1;
+    if (units->land.size() > 1) {
+        units->next = 1 - units->next;
+        const auto it = std::next(std::find(units->order.begin(), units->order.end(), layer));
+        const int next = it == units->order.end() ? units->order[0] : *it; // after the last one the first one of the next step
+        magi_unit & to = units->all[units->land[units->next]];
+        if (next != layer && to.layer != next) {
+            to.layer = units->coming = next;
+            units->load = std::async(std::launch::async, [this, &to, next] { send_layer(to, next); });
+        }
+    }
+    return u;
+}
+
+bool mtmd_gen_image_runner::compute_unit(magi_unit & u, int n_clip, int layer, const inputs & inp) {
+    mtmd_backends & on = *units->cards[u.card].backends;
+    ggml_backend_sched_t sched = on.sched.get();
+    if (u.card == 0) { unplace(); }
     mtmd_pool_lease lease;
     ggml_backend_sched_reset(sched);
-    ggml_cgraph * gf = g.backends->alloc_graph([&]() { return build_guest(g, n_clip, layer); }, lease);
-    if (!gf) { return false; }
+    ggml_cgraph * gf = on.alloc_graph([&]() { return build_unit(u, sched, on.backend, n_clip, layer); }, lease);
+    if (!gf || (u.card == 0 && !lease.dev)) {
+        ggml_backend_sched_reset(sched);
+        return false;
+    }
     for (const auto & [name, data] : inp) {
         ggml_tensor * t = ggml_graph_get_tensor(gf, name.c_str());
         GGML_ASSERT(t != nullptr && ggml_nbytes(t) == data.second);
         ggml_backend_tensor_set(t, data.first, 0, data.second);
     }
-    if (ggml_backend_sched_graph_compute(sched, gf) != GGML_STATUS_SUCCESS) { return false; }
-    ggml_tensor * t = ggml_graph_get_tensor(gf, "out");
-    std::vector<float> res(ggml_nelements(t)); // `inp` may read `out`
-    ggml_backend_tensor_get(t, res.data(), 0, ggml_nbytes(t));
-    out = std::move(res);
-    return true;
+    const bool ok = ggml_backend_sched_graph_compute(sched, gf) == GGML_STATUS_SUCCESS;
+    if (ok) {
+        ggml_tensor * t = ggml_graph_get_tensor(gf, "out");
+        GGML_ASSERT(ggml_nbytes(t) == ggml_backend_buffer_get_size(units->rows.get()) || ggml_nbytes(t) < ggml_backend_buffer_get_size(units->rows.get()));
+        ggml_backend_tensor_get(t, ggml_backend_buffer_get_base(units->rows.get()), 0, ggml_nbytes(t));
+    }
+    ggml_backend_sched_reset(sched);
+    return ok;
 }
 
 void mtmd_gen_image_runner::roll_begin(int layer) {
@@ -3281,9 +3383,17 @@ bool mtmd_gen_image_runner::velocity_magi(const std::vector<float> & x, const st
     out.resize(texts.size());
     GGML_ASSERT(texts.size() == 1 && texts[0].second == h3.n_text);
     return step(1, [&](size_t, size_t, bool & no_room) {
-        if (!guests_asked && !model.rolling.empty()) { take_guests(n_clip); }
-        const auto parts = magi_parts();
-        auto rest = in_turn();
+        const bool with_units = !units_here.empty();
+        if (with_units && !units) { open_units(n_clip); }
+        std::vector<int> alone = with_units ? magi_large() : std::vector<int>();
+        for (auto it = model.rolling.begin(); !with_units && it != model.rolling.end(); ++it) { alone.push_back(it->first); }
+        const auto parts = magi_parts(alone);
+        const size_t n_rows = (size_t) mtmd_graph_magi::n_streams * model.hparams.n_embd * (n_clip + h3.n_sound_steps + h3.n_text) * sizeof(float);
+        if (with_units && (!units->rows || ggml_backend_buffer_get_size(units->rows.get()) < n_rows)) {
+            units->rows.reset(ggml_backend_buft_alloc_buffer(ggml_backend_dev_host_buffer_type(ggml_backend_get_device(backends.backend)), n_rows));
+            if (!units->rows) { throw std::runtime_error("no memory for the rows of the network"); }
+        }
+        bool in_buffer = false; // where the rows are
         for (size_t i = 0; i < parts.size(); i++) {
             const auto [first, last] = parts[i];
             inputs inp = { { "inp_cos", bytes_of(places.cos) }, { "inp_sin", bytes_of(places.sin) } };
@@ -3293,25 +3403,31 @@ bool mtmd_gen_image_runner::velocity_magi(const std::vector<float> & x, const st
                 inp.push_back({ "inp_text",   { texts[0].first, (size_t) text_width() * h3.n_text * sizeof(float) } });
                 inp.push_back({ "inp_time",   bytes_of(waves) });
             } else {
-                inp.push_back({ "inp_rows", bytes_of(magi_rows) });
+                inp.push_back({ "inp_rows", in_buffer ? std::make_pair((const void *) ggml_backend_buffer_get_base(units->rows.get()), n_rows) : bytes_of(magi_rows) });
             }
+            if (with_units && i > 0 && i + 1 < parts.size() && std::find(alone.begin(), alone.end(), first) != alone.end()) {
+                if (!compute_unit(unit_with(first), n_clip, first, inp)) {
+                    LOG_WRN("%s: SLOW: a card has no room for the graph beside its layers, they are sent in small pieces\n", __func__);
+                    auto & all = stage.choices;
+                    all.erase(std::remove_if(all.begin(), all.end(), [](const choice & c) { return c.units > 0; }), all.end());
+                    stage.i_choice = 0;
+                    no_room = true;
+                    return false;
+                }
+                in_buffer = true;
+                continue;
+            }
+            in_buffer = false;
+            const bool turn = !with_units && model.rolling.count(first) > 0;
+            if (turn) { roll_wait(first); }
             std::vector<float> & to_rows = i + 1 < parts.size() ? magi_rows : out[0];
-            const auto guest = std::find_if(guests.begin(), guests.end(), [&, first = first](const auto & g) { return g->layers.count(first) > 0; });
-            if (guest != guests.end()) {
-                if (compute_guest(**guest, n_clip, first, inp, to_rows)) { continue; }
-                LOG_WRN("%s: SLOW: the other card has no room for the graph, its layers are read from the drive in every step\n", __func__);
-                guests.clear();
-                guests_fail = true;
-                rest = in_turn();
-            }
-            const auto turn = std::find(rest.begin(), rest.end(), first);
-            if (turn != rest.end()) { roll_wait(first); }
             if (!compute([&, first = first, last = last]() { return build_magi(n_clip, first, last); }, inp, to_rows, no_room,
                     std::to_string(n_clip) + " cells, layers " + std::to_string(first) + " to " + std::to_string(last) + " of " + std::to_string(n_layers))) {
                 return false;
             }
-            if (rest.size() > 1 && turn != rest.end()) { // in the last one: the first one for the next step
-                roll_begin(std::next(turn) == rest.end() ? rest[0] : *std::next(turn));
+            if (turn && model.rolling.size() > 1) { // in the last one: the first one for the next step
+                const auto next = std::next(model.rolling.find(first));
+                roll_begin(next == model.rolling.end() ? model.rolling.begin()->first : next->first);
             }
         }
         const float faster = time > h3.next ? (level[0] - level[1]) / (time - h3.next) : 1.0f; // the sound has noise levels of its own: its way in this step, for the sampler that knows those of the clip
