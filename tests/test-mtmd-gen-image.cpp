@@ -2488,7 +2488,9 @@ static void test_layers_rolling(testing & t) {
     for (int i = 0; i < 18; i++) { uneven.push_back({ 0.2, 0.0, 0.35 }); uneven.push_back({ 0.2, 0.0, 0.1 }); }
     t.assert_true("uneven layers: more ahead helps", mtmd_step_seconds(uneven, 2) > 1.1 * 18 * 0.45 && near(mtmd_step_seconds(uneven, 3), 18 * 0.45));
     t.assert_equal("even layers: two places, the others keep layers", 2, (int) mtmd_land_places(layers, some, 4, { 0.15, 2.2, 0.25 }));
-    t.assert_equal("the link is slower: a layer that stays is worth more than one ahead", 2, (int) mtmd_land_places(layers, {}, 6, { 0.3, 0.0, 0.25 }));
+    // 6 places, the link is slower: while a layer that stays computes, sending goes on only with two ahead. 33 layers are sent in 9.9 s then and nothing waits; one ahead takes 10.2 s, three ahead send
+    // a layer more, 10.2 s too
+    t.assert_equal("the link is slower: two ahead", 3, (int) mtmd_land_places(layers, {}, 6, { 0.3, 0.0, 0.25 }));
     t.assert_equal("one place in all", 1, (int) mtmd_land_places(layers, {}, 1, { 0.3, 0.0, 0.25 }));
 }
 
