@@ -804,10 +804,10 @@ bool mtmd_gen_image_runner::run_vae(bool encode, int width, int height, const st
 }
 
 bool mtmd_gen_image_runner::run_vae(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<const std::vector<float> *> & inps, std::vector<std::vector<float>> & outs) {
-    bool no_room = false;
-    bool ok = run_clips(encode, width, height, groups, inps, outs, /* cpu */ false, no_room);
-    if (!no_room) {
-        return ok;
+    bool no_room = true, ok = false;
+    const bool by_two = is_seedvr2(); // its graphs can hold two clips, or two tiles of one, each on a GPU of its own
+    if (inps.size() > 1) {
+        ok = run_clips(encode, width, height, groups, inps, outs, /* cpu */ false, no_room, nullptr, /* only_pair */ true);
     }
 
     // cells of the latent and of the pixels; a pixel cell holds n_vae_patch x n_vae_patch pixels
@@ -832,10 +832,7 @@ bool mtmd_gen_image_runner::run_vae(bool encode, int width, int height, const st
     const size_t n_cell_in  = encode ? (size_t) k * k * n_pixel * n_pixel_frames : (size_t) n_channels * n_latent_frames; // values of all frames per latent cell
     const size_t n_cell_out = encode ? (size_t) n_channels * n_latent_frames : (size_t) k * k * n_pixel * n_pixel_frames;
     const int so = encode ? 1 : k;
-    for (const auto & [tw, th] : mtmd_gen_image_tile_ways(lw, lh)) {
-        if (!no_room) {
-            break;
-        }
+    auto in_tiles = [&](int tw, int th, bool only_pair) {
         const int ox = tw / 4, oy = th / 4;
         struct piece { size_t clip; int x, y; };
         std::vector<piece> pieces; // all tiles of all clips are alike: two at once where there are two GPUs
@@ -843,7 +840,7 @@ bool mtmd_gen_image_runner::run_vae(bool encode, int width, int height, const st
             for (int y0 : mtmd_gen_image_tiles(lh, th, oy)) { for (int x0 : mtmd_gen_image_tiles(lw, tw, ox)) { pieces.push_back({ i, x0, y0 }); } }
         }
         std::vector<std::vector<float>> sums(inps.size()), shares(inps.size());
-        const size_t n_at_once = inps.size() > 1 ? 2 : 1;
+        const size_t n_at_once = by_two ? 2 : 1;
         ok      = true;
         no_room = false;
         for (size_t p = 0; ok && p < pieces.size(); p += n_at_once) {
@@ -855,7 +852,7 @@ bool mtmd_gen_image_runner::run_vae(bool encode, int width, int height, const st
                 each(encode, tw, th, at.x, at.y, [&](size_t big, size_t tile_at, int, int) { parts_in[j][tile_at] = (*inps[at.clip])[big]; });
                 given.push_back(&parts_in[j]);
             }
-            ok = run_clips(encode, tw * n_downscale, th * n_downscale, groups, given, parts_out, /* cpu */ false, no_room);
+            ok = run_clips(encode, tw * n_downscale, th * n_downscale, groups, given, parts_out, /* cpu */ false, no_room, nullptr, only_pair && n_now > 1);
             for (size_t j = 0; ok && j < n_now; j++) {
                 const auto & at = pieces[p + j];
                 auto & sum = sums[at.clip], & share = shares[at.clip];
@@ -876,7 +873,17 @@ bool mtmd_gen_image_runner::run_vae(bool encode, int width, int height, const st
             LOG_WRN("%s: SLOW: the card has no room for the %s in one piece, it ran in tiles of %d x %d pixels\n", __func__,
                     mtmd_gen_image_parts()[encode ? ENCODER : DECODER].name, tw * n_downscale, th * n_downscale);
         }
+    };
+    const auto ways = mtmd_gen_image_tile_ways(lw, lh);
+    for (size_t i = 0; by_two && no_room && i < ways.size(); i++) { // tiles that two GPUs take at once, as long as their borders cost less than the second GPU gives
+        const auto [tw, th] = ways[i];
+        if (mtmd_gen_image_tiles(lw, tw, tw / 4).size() * tw * mtmd_gen_image_tiles(lh, th, th / 4).size() * th >= (size_t) 2 * lw * lh) { break; } // the ways are sorted by it
+        in_tiles(tw, th, true);
     }
+    if (no_room) {
+        ok = run_clips(encode, width, height, groups, inps, outs, /* cpu */ false, no_room);
+    }
+    for (size_t i = 0; no_room && i < ways.size(); i++) { in_tiles(ways[i].w, ways[i].h, false); }
     return no_room ? run_clips(encode, width, height, groups, inps, outs, /* cpu */ true, no_room) : ok;
 }
 
@@ -889,7 +896,7 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
 }
 
 bool mtmd_gen_image_runner::run_clips(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<const std::vector<float> *> & inps, std::vector<std::vector<float>> & outs, bool cpu, bool & no_room,
-        const std::function<void(size_t i_group, const std::vector<float> & part)> & each) {
+        const std::function<void(size_t i_group, const std::vector<float> & part)> & each, bool only_pair) {
     int n_frames = 0;
     for (int n : groups) {
         n_frames += n;
@@ -940,6 +947,7 @@ bool mtmd_gen_image_runner::run_clips(bool encode, int width, int height, const 
         next.pair_apart = true;
         next.pair_keeps = (bool) next.make_kept;
     }
+    if (only_pair) { next.choices.clear(); }
 
     for (bool there = enter(std::move(next)); there; there = enter_smaller()) {
         outs.assign(inps.size(), {});
@@ -3099,6 +3107,9 @@ bool mtmd_gen_image_runner::enter_pair() {
 bool mtmd_gen_image_runner::enter_choice() {
     if (enter_pair()) {
         return true;
+    }
+    if (stage.choices.empty()) {
+        return false; // two GPUs or not at all
     }
     if (enter_plan()) {
         return true;

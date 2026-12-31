@@ -1375,7 +1375,8 @@ private:
     // each: takes the result of a group instead of `out`; the first group may come again
     // several clips: two at once where each of two GPUs has room for one
     bool run_clips(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<const std::vector<float> *> & inps, std::vector<std::vector<float>> & outs, bool cpu, bool & no_room,
-        const std::function<void(size_t i_group, const std::vector<float> & part)> & each = nullptr);
+        const std::function<void(size_t i_group, const std::vector<float> & part)> & each = nullptr,
+        bool only_pair = false); // no room where two GPUs cannot take one each
     bool run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out, bool cpu, bool & no_room, const std::function<void(size_t i_group, const std::vector<float> & part)> & each = nullptr);
 
     using voxels = std::vector<std::array<int32_t, 3>>;
