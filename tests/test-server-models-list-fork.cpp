@@ -87,6 +87,36 @@ int main() {
         }
         std::filesystem::remove_all(d + "/up");
     }
+    {   // a 3D model: eight files in folders of their own, two of them told apart by their name alone, and one of a kind that it does not need
+        const auto one = [&](const std::string & name, const std::vector<std::pair<std::string, std::string>> & tensors) {
+            std::string header;
+            for (const auto & [key, shape] : tensors) { header += (header.empty() ? "{" : ",") + ("\"" + key) + R"(":{"dtype":"F32","shape":[)" + shape + R"(],"data_offsets":[0,0]})"; }
+            header += "}";
+            std::filesystem::create_directories(std::filesystem::path(d + "/3d/" + name).parent_path());
+            std::ofstream f(d + "/3d/" + name, std::ios::binary);
+            const uint64_t n = header.size();
+            f.write((const char *) &n, 8);
+            f << header;
+        };
+        const auto net = [&](const std::string & name, const std::string & n_in) { one("ckpts/" + name, { { "blocks.0.self_attn.to_qkv.weight", "4,4" }, { "blocks.0.modulation", "4" }, { "input_layer.weight", "4," + n_in } }); };
+        one("eye/model.safetensors", { { "embeddings.register_tokens", "1,4,4" }, { "layer.0.layer_scale1.lambda1", "4" } });
+        net("ss_flow.safetensors", "8");
+        net("shape_512.safetensors", "32");
+        net("shape_1024.safetensors", "32");
+        net("tex_512.safetensors", "64");
+        const auto lacks = models_find({ d + "/3d" });
+        assert(lacks.size() == 1 && lacks[0].type == "3D objects" && !lacks[0].missing.empty());
+        net("tex_1024.safetensors", "64");
+        one("ss_dec/dec.safetensors", { { "middle_block.0.conv1.weight", "4,4,3,3,3" }, { "input_layer.weight", "4,8,3,3,3" }, { "out_layer.2.weight", "1,4,3,3,3" } });
+        for (const auto & [name, n_out] : { std::make_pair("ckpts/shape_dec.safetensors", "7"), std::make_pair("ckpts/tex_dec.safetensors", "6") }) {
+            one(name, { { "from_latent.weight", "4,32" }, { "blocks.0.0.conv.weight", "4,3,3,3,4" }, { "output_layer.weight", std::string(n_out) + ",4" } });
+        }
+        const auto here = models_find({ d + "/3d" });
+        const std::string c = "," + d + "/3d/ckpts/";
+        assert(here.size() == 1 && here[0].missing.empty() && here[0].path == d + "/3d/eye/model.safetensors" + c + "ss_flow.safetensors" + c + "shape_512.safetensors" + c + "shape_1024.safetensors" + c + "tex_1024.safetensors," +
+            d + "/3d/ss_dec/dec.safetensors" + c + "shape_dec.safetensors" + c + "tex_dec.safetensors");
+        std::filesystem::remove_all(d + "/3d");
+    }
     {   // music: its network with its sound decoder and its own text model, not the larger language model beside them
         const auto write = [&](const std::string & name, const char * arch, uint32_t width, const char * tensor) {
             gguf_context * g = gguf_init_empty();

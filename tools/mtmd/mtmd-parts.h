@@ -79,6 +79,7 @@ mtmd_file_kind mtmd_file_kind_of(const std::string & path);
 // how many times larger the network or the decoder of an upscaler makes a picture, 0 = the file is of none
 int mtmd_upscaler_scale(const std::string & path);
 bool mtmd_models_upscale(const std::string & list); // the files of -m are an upscaler
+std::string mtmd_object_part(const std::string & path); // which of the parts of a 3D model a file is, "" = none
 bool mtmd_models_object(const std::string & list);  // they make a 3D object from a picture
 
 // the steps that a model or LoRA was made for, when its name says that they are few: 4 for ..._4step..., turbo, lightning and lcm alone, 0 = the name says nothing

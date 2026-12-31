@@ -1171,6 +1171,60 @@ static void test_separate_files_kandinsky_sr(testing & t) {
 
 // the files of a model as they are published: names of the two networks, and a small Wan model written here
 // LoRAs of rank 2 for the matrices of outs x ins values: file, names with a trailing dot, sizes, alpha (0: none), up and down all of one value each
+// TRELLIS.2: eight files, the parts told apart by their tensors. The kernels of the dense decoder are turned so that one matrix reads the 27 neighbours, each with all of its values
+static void test_separate_files_object(testing & t) {
+    std::vector<std::string> files;
+    auto one = [&](const std::string & name, const std::vector<std::pair<std::string, std::vector<int64_t>>> & tensors) {
+        std::string header = "{";
+        std::vector<float> data;
+        for (const auto & [key, shape] : tensors) {
+            size_t n = 1;
+            std::string dims;
+            for (int64_t d : shape) { n *= d; dims += (dims.empty() ? "" : ",") + std::to_string(d); }
+            header += (header.size() > 1 ? ",\"" : "\"") + key + "\":{\"dtype\":\"F32\",\"shape\":[" + dims + "],\"data_offsets\":[" + std::to_string(4 * data.size()) + "," + std::to_string(4 * (data.size() + n)) + "]}";
+            for (size_t i = 0; i < n; i++) { data.push_back((float) i); }
+        }
+        files.push_back("test-mtmd-parts-object-" + name + ".safetensors");
+        t.assert_true("small file " + name, write_safetensors(files.back(), header + "}", data));
+    };
+    auto net = [&](const std::string & name, int64_t n_in) { one(name, { { "blocks.0.self_attn.to_qkv.weight", { 384, 128 } }, { "blocks.0.modulation", { 768 } }, { "blocks.0.mlp.mlp.0.weight", { 8, 128 } }, { "input_layer.weight", { 128, n_in } } }); };
+    one("eye", { { "embeddings.register_tokens", { 1, 4, 4 } }, { "layer.0.layer_scale1.lambda1", { 4 } }, { "embeddings.patch_embeddings.weight", { 2, 3, 2, 2 } }, { "norm.weight", { 4 } } });
+    net("ss-flow", 8); net("shape-512", 32); net("shape-1024", 32); net("tex-512", 64); net("tex-1024", 64);
+    one("ss-dec", { { "middle_block.0.conv1.weight", { 2, 3, 3, 3, 3 } }, { "input_layer.weight", { 2, 8, 3, 3, 3 } }, { "out_layer.2.weight", { 1, 2, 3, 3, 3 } } });
+    one("shape-dec", { { "from_latent.weight", { 4, 32 } }, { "blocks.0.0.conv.weight", { 2, 3, 3, 3, 2 } }, { "output_layer.weight", { 7, 4 } } });
+    one("tex-dec", { { "from_latent.weight", { 4, 32 } }, { "blocks.0.0.conv.weight", { 2, 3, 3, 3, 2 } }, { "output_layer.weight", { 6, 4 } } });
+    std::string list, short_list;
+    for (const auto & f : files) {
+        list += (list.empty() ? "" : ",") + f;
+        if (f.find("shape-dec") == std::string::npos) { short_list += (short_list.empty() ? "" : ",") + f; }
+    }
+    t.assert_true("a missing part is told", parts_refused(short_list));
+    t.assert_true("it makes objects", mtmd_models_object(list) && !mtmd_models_upscale(list) && mtmd_models_make(list) == MTMD_MAKES_PICTURES);
+    const mtmd_parts parts = mtmd_parts_open(list);
+    auto has = [&](const std::string & name) { return ggml_get_tensor(parts.meta.get(), name.c_str()) != nullptr; };
+    t.assert_true("each part has its name", has("v.gen.flow_places.input_layer.weight") && has("v.gen.flow_shape_low.input_layer.weight") && has("v.gen.flow_shape.input_layer.weight") && has("v.gen.flow_looks.input_layer.weight"));
+    t.assert_true("what no graph reads stays out", !has("v.gen.eye.norm.weight") && !has("v.gen.flow_looks_low.input_layer.weight"));
+    const ggml_tensor * w = ggml_get_tensor(parts.meta.get(), "v.gen.voxels_structure.middle_block.0.conv1.weight");
+    t.assert_true("a kernel is a matrix", w && w->ne[0] == 81 && w->ne[1] == 2 && w->type == GGML_TYPE_F16);
+    const auto v = values_of(parts, "v.gen.voxels_structure.middle_block.0.conv1.weight");
+    bool right = v.size() == 162;
+    for (int out = 0; right && out < 2; out++) { for (int k = 0; k < 27; k++) { for (int in = 0; in < 3; in++) { right = right && v[(out * 27 + k) * 3 + in] == (float) ((out * 3 + in) * 27 + k); } } }
+    t.assert_true("its values lie neighbour by neighbour", right);
+    for (const auto & f : files) { std::remove(f.c_str()); }
+
+    const auto levels = mtmd_graph_trellis::levels(4, 3.0f);
+    t.assert_true("noise levels", levels.size() == 5 && levels[0] == 1.0f && std::fabs(levels[2] - 0.75f) < 1e-6f && levels[4] == 0.0f);
+    const std::vector<float> x = { 1.0f, -1.0f, 2.0f, 0.5f }, with = { 0.5f, 0.25f, -1.0f, 1.0f }, without = { 0.0f, 0.5f, -0.5f, 0.0f };
+    t.assert_true("guidance of 1 is the picture alone", max_diff(mtmd_graph_trellis::guided(x, 0.8f, with, without, 1.0f, 0.5f), with, 4) < 1e-6f);
+    const auto v5 = mtmd_graph_trellis::guided(x, 0.8f, with, without, 5.0f, 1.0f); // the result has the spread of that with the picture alone
+    auto spread = [&](const std::vector<float> & v) {
+        double sum = 0.0, squares = 0.0;
+        for (int i = 0; i < 4; i++) { const double y = x[i] - 0.8 * v[i]; sum += y; squares += y * y; }
+        return std::sqrt(squares / 4 - sum / 4 * sum / 4);
+    };
+    t.assert_true("rescaled guidance", std::fabs(spread(v5) - spread(with)) < 1e-5);
+}
+
 struct small_lora { std::string name; int64_t n_in, n_out; float down, up, alpha; const char * end_down, * end_up; };
 static bool write_lora(const std::string & path, const std::vector<small_lora> & weights) {
     std::string header;
@@ -3793,6 +3847,7 @@ int main(int argc, char ** argv) {
     t.test("separate files of Ming-Image", test_separate_files_ming);
     t.test("separate files of MOSS-Image", test_separate_files_moss_image);
     t.test("separate files of Kandinsky ImageSR", test_separate_files_kandinsky_sr);
+    t.test("separate files of TRELLIS.2", test_separate_files_object);
     t.test("separate files of MAGI 2", test_separate_files_magi);
     t.test("the Z-Image network in pieces", test_z_image_network_in_pieces);
     t.test("the Ming-Image network in pieces", test_ming_network_in_pieces);

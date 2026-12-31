@@ -1264,6 +1264,7 @@ void server_models::load_startup_models() {
 
 // files a chat named by their address
 struct chat_downloads {
+    std::string token; // for huggingface.co
     struct file { std::string name, url, path; }; // the short name it will have
     std::vector<file> files;         // that are not here yet
     std::string folder;
@@ -1544,7 +1545,7 @@ static std::string chat_rules_here(const std::vector<listed_model> & there) {
     std::string res;
     for (const auto & [type, all] : names) {
         const std::string does = type == "Clips" ? "Make clips, from words alone or from the last picture, cannot answer a question" : type == "Pictures and clips" ? "Draw or change pictures, cannot answer a question" : type == "Text, reads pictures or sound" ? "See pictures and answer questions about them, answer text too" :
-            type == "Text" ? "Answer text only, see no picture" : type == "Speech" ? "Speak TEXT" : type == "Music" ? "Make music and songs, cannot answer a question" : type == "Larger pictures and clips" ? "Make the last picture or clip larger, need no TEXT" : type;
+            type == "Text" ? "Answer text only, see no picture" : type == "Speech" ? "Speak TEXT" : type == "Music" ? "Make music and songs, cannot answer a question" : type == "Larger pictures and clips" ? "Make the last picture or clip larger, need no TEXT" : type == "3D objects" ? "Make a 3D object (.glb) of the last picture, which shows one thing on a plain background, need no TEXT" : type;
         res += does + ": " + all + "\n";
     }
     const std::string file = media_read(beside_program("rules.ini"));
@@ -2102,6 +2103,8 @@ static server_http_res_ptr chat_download(const chat_downloads & wanted, const js
             s->tell(name + ": downloading " + url + " to " + path);
             common_download_opts opts;
             opts.callback = s.get();
+            const bool hf = url.rfind("https://huggingface.co/", 0) == 0;
+            if (hf) { opts.bearer_token = wanted.token; } // nobody else sees it
             int status = -1;
             try {
                 std::filesystem::create_directories(std::filesystem::u8path(path).parent_path());
@@ -2115,7 +2118,8 @@ static server_http_res_ptr chat_download(const chat_downloads & wanted, const js
             } catch (const std::exception & e) { s->error = e.what(); }
             if (!s->error.empty() || status < 200 || status >= 400) {
                 std::lock_guard<std::mutex> lock(s->mutex);
-                s->error = url + " was not loaded: " + (!s->error.empty() ? s->error : status > 0 ? "the server there answers " + std::to_string(status) : "no connection, or it was cut");
+                s->error = url + " was not loaded: " + (!s->error.empty() ? s->error : hf && (status == 401 || status == 403) ? "its owner wants you to accept a licence first, on " + url.substr(0, url.find("/resolve/")) + " . Then start sparky with your access token, HF_TOKEN=hf_..." :
+                    status > 0 ? "the server there answers " + std::to_string(status) : "no connection, or it was cut");
                 break;
             }
         }
@@ -3893,6 +3897,7 @@ void server_models_routes::init_routes() {
         }
         std::function<std::string(const std::string & said)> more;
         chat_downloads wanted;
+        wanted.token = params.hf_token;
         const auto ask = [this, &req](const json & asks) {
             server_http_req one = req;
             one.body = safe_json_to_str(asks);

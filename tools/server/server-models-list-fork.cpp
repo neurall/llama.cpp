@@ -18,7 +18,7 @@
 
 namespace fs = std::filesystem;
 
-static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or sound", "Speech", "Pictures and clips", "LoRA", "Larger pictures and clips", "Music", "Text, no chat" }; // the last: no template for a chat, a base model or one for embeddings
+static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or sound", "Speech", "Pictures and clips", "LoRA", "Larger pictures and clips", "Music", "Text, no chat", "3D objects" }; // Text, no chat: no template for a chat, a base model or one for embeddings
 
 static std::vector<named_model> g_known; // set once, before the first chat
 
@@ -295,6 +295,22 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         }
         res.push_back(std::move(m));
     }
+    // a 3D model is many files, in folders of their own as they are published: the first of each part
+    static const std::vector<std::string> object_parts = { "eye", "flow_places", "flow_shape_low", "flow_shape", "flow_looks", "voxels_structure", "voxels_shape", "voxels_looks" };
+    std::map<std::string, const found_file *> object;
+    for (const auto & f : files) {
+        if (f.facts.kind == MTMD_FILE_OBJECT) { object.insert({ mtmd_object_part(f.path), &f }); }
+    }
+    if (object.count("flow_shape")) {
+        listed_model m { TYPES[8], object["flow_shape"]->name };
+        for (const auto & part : object_parts) {
+            const auto it = object.find(part);
+            if (it == object.end()) { m.missing = "its other parts"; continue; }
+            m.path += (m.path.empty() ? "" : ",") + it->second->path;
+            m.size += it->second->size;
+        }
+        res.push_back(std::move(m));
+    }
     for (const auto & f : files) {
         if (f.facts.kind == MTMD_FILE_UPSCALER) {
             listed_model m { TYPES[5], f.name, "", f.path, "its decoder", f.size };
@@ -342,7 +358,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         if (std::any_of(res.begin(), res.end(), [&](const listed_model & m) { return m.acronym == k.acronym; })) { continue; }
         for (auto & m : res) {
             const std::string first = file_of(m.path.substr(0, m.path.find(',')));
-            if (m.acronym.empty() && m.missing.empty() && pictures(m.type) == pictures(k.type) && m.type != TYPES[4] && std::any_of(k.urls.begin(), k.urls.end(), [&](const std::string & u) { return file_of(u) == first; })) {
+            if (m.acronym.empty() && m.missing.empty() && pictures(m.type) == pictures(k.type) && (m.type == TYPES[8]) == (k.type == TYPES[8]) && m.type != TYPES[4] && std::any_of(k.urls.begin(), k.urls.end(), [&](const std::string & u) { return file_of(u) == first; })) {
                 m.acronym = k.acronym;
                 break;
             }

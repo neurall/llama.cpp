@@ -527,6 +527,10 @@ bool mtmd_models_upscale(const std::string & list) {
     });
 }
 
+std::string mtmd_object_part(const std::string & path) {
+    try { return object_part(safetensors(path)); } catch (const std::exception &) { return ""; }
+}
+
 bool mtmd_models_object(const std::string & list) {
     const auto paths = split_list(list);
     return std::any_of(paths.begin(), paths.end(), [](const std::string & path) {
