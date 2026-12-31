@@ -1420,9 +1420,11 @@ static void test_direct3d(testing & t) {
     const std::array<float, 3> point = { 0.1f, -0.2f, 0.3f };
     const auto p = mtmd_graph_vecshape::point_waves(&point, 1);
     t.assert_true("waves of a point", p.size() == 51 && p[1] == -0.2f && std::fabs(p[3 + 8 + 2] - std::sin(-0.8f)) < 1e-6f && std::fabs(p[27 + 16 + 7] - std::cos(38.4f)) < 1e-4f);
-    const unsigned char dot[2 * 3 * 4] = { 0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 255 };
-    const auto cut = object_cut_tight(dot, 2, 3, 0.5f, 1.0f); // two points of a picture of 2 x 3
-    t.assert_true("cut", cut.side == 2 && cut.rgb.size() == 12 && cut.rgb[3] == 1.0f && cut.rgb[4] == 0.0f && cut.rgb[0] == 0.5f);
+    const unsigned char dot[2 * 3 * 4] = { 0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 51 };
+    const auto cut = object_cut_tight(dot, 2, 3, 0.5f, 1.0f); // a red point and below it a black one of a fifth, in a picture of 2 x 3
+    t.assert_true("cut", cut.side == 2 && cut.rgb.size() == 12);
+    t.assert_true("the points, one over grey", cut.rgb[0] == 1.0f && cut.rgb[1] == 0.0f && std::fabs(cut.rgb[6] - 0.4f) < 1e-6f);
+    t.assert_true("beside them", cut.rgb[3] == 1.0f && cut.rgb[4] == 1.0f && cut.rgb[9] == 1.0f);
 }
 
 static void test_flito(testing & t) {
