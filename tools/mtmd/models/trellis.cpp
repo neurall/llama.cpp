@@ -164,6 +164,7 @@ ggml_cgraph * mtmd_graph_trellis::build_velocity(const std::string & top, int n_
         const int dims[3] = { T3_AXIS, T3_AXIS, T3_AXIS };
         for (int i = 0; i < 3; i++) { pos[i] = input(GGML_TYPE_I32, ("inp_pos_" + std::to_string(i)).c_str(), n_rows); }
         x = linear(top + "input_layer", x);
+        ggml_set_name(x->src[0], (top + "begin").c_str()); // tells the graphs apart in a trace
         const int64_t n_embd = x->ne[0];
         ggml_tensor * mod = linear(top + "t_embedder.mlp.2", ggml_silu(ctx0, linear(top + "t_embedder.mlp.0", time)));
         mod = linear(top + "adaLN_modulation.1", ggml_silu(ctx0, mod));
