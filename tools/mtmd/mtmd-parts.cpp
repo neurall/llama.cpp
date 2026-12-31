@@ -1945,7 +1945,9 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     if (is_moss_image && (net.tensors.count("layers.0.proj.qkv.weight") == 0 || net.tensors.count("video_embedder.weight") == 0)) {
         throw std::runtime_error(net.path + ": of the MOSS-Image files only those with one matrix for queries, keys and values are supported");
     }
-    if (is_h3 && (net.tensors.count("hyperflow_sigmas") == 0 || net.tensors.count("token_refiner.final_norm.weight") == 0)) {
+    // MiniMax H3 image: the blocks of H3 without sound, a table for the time and six matrices in one at the end
+    const bool is_h3_image = is_h3 && net.tensors.count("adaln_t_table") > 0 && net.tensors.count("audio_patch_proj.weight") == 0;
+    if (is_h3 && ((net.tensors.count("hyperflow_sigmas") == 0 && !is_h3_image) || net.tensors.count("token_refiner.final_norm.weight") == 0)) {
         throw std::runtime_error(net.path + ": of the MiniMax H3 models only the distilled HyperFlow Flash is supported");
     }
 
@@ -2011,7 +2013,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         set("clip.gen.image.attention.head_count", net.size_of("transformer_blocks.0.attn1.to_gate_logits.weight", 1));
         set("clip.gen.image.projection_dim",       safetensors(to_rows[0]).at(LTX_TO_ROWS).shape.at(1));
     } else if (is_h3) { // the distilled model has its noise levels in its file, with the 0 at the end
-        const auto levels = net.values_of("hyperflow_sigmas");
+        const auto levels = is_h3_image ? std::vector<float>(std::begin(mtmd_gen_image_h3_levels), std::end(mtmd_gen_image_h3_levels)) : net.values_of("hyperflow_sigmas");
         gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 1.0f);
         gguf_set_arr_data(g, KEY_GEN_IMAGE_SIGMAS, GGUF_TYPE_FLOAT32, levels.data(), levels.size() - 1);
         set("clip.gen.image.sampling.steps",       levels.size() - 1);
@@ -2228,7 +2230,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         }
         if (is_h3 && s.size() > 1) { // its decoder has matrices, the one of the cells as a kernel of one cell
             m.to = name == "decoder.register_tokens" ? GGML_TYPE_F32 : GGML_TYPE_F16;
-            const std::vector<int64_t> ne = s.size() == 5 ? std::vector<int64_t>{ s[1], s[0] } : std::vector<int64_t>{ s[s.size() - 1], s[s.size() - 2] };
+            const std::vector<int64_t> ne = s.size() >= 4 ? std::vector<int64_t>{ s[1], s[0] } : std::vector<int64_t>{ s[s.size() - 1], s[s.size() - 2] };
             convert("v.gen.vae." + name, ne, std::move(m));
             continue;
         }
