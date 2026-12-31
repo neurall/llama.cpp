@@ -269,7 +269,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
             std::string list = f.path;
             for (const auto & x : files) { // beside it or below
                 if (x.path == f.path || (x.folder != f.folder && x.folder.rfind(f.folder + "/", 0) != 0 && x.folder.rfind(f.folder + "\\", 0) != 0)) { continue; }
-                const bool writes = x.facts.kind == MTMD_FILE_TEXT || x.facts.kind == MTMD_FILE_TEXT_TO_ROWS;
+                const bool writes = x.facts.kind == MTMD_FILE_TEXT || x.facts.kind == MTMD_FILE_TEXT_TO_ROWS || x.facts.kind == MTMD_FILE_OWN_TEXT;
                 if ((writes && text) || (!writes && packed)) { continue; }
                 if (f.facts.makes_music && (writes ? x.facts.width != 1024 : x.facts.kind != MTMD_FILE_SOUND)) { continue; } // the language model that plans songs lies there too
                 if (!writes && x.facts.kind != MTMD_FILE_VAE && x.facts.kind != MTMD_FILE_TO_ROWS && x.facts.kind != MTMD_FILE_SOUND) { continue; }

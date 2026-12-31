@@ -15,6 +15,7 @@ ggml_cgraph * mtmd_graph_z_image::build_velocity(int n_text, int n_image, int n_
     static constexpr int rope_dims[3] = { 32, 48, 48 }; // of the place in the text, the row and the column
     GGML_ASSERT(d_head == 32 + 48 + 48);
 
+    const bool ming = !has("dit.cap_pad_token"); // Ming-Image: no padding, and rows of text that are ready
     large_values = true; // hundreds, and all rows of padding are alike
     rows_begin(n_text, n_image, n_passes);
 
@@ -50,7 +51,24 @@ ggml_cgraph * mtmd_graph_z_image::build_velocity(int n_text, int n_image, int n_
             for (auto & c : l.pieces) {
                 const int at = row_of(l, c), n = c.to - c.from;
                 ggml_tensor * given = rows(c.image ? inp_x : inp_text, at, at + n);
-                ggml_tensor * x = c.image ? linear("x_embedder", given) : linear("cap_embedder.1", normed(given, "cap_embedder.0", eps));
+                auto of_text = [&](ggml_tensor * x) { return linear("cap_embedder.1", normed(x, "cap_embedder.0", eps)); };
+                if (ming && !c.image) {
+                    const int in_pass = at % n_text, n_first = std::clamp(n_asked - in_pass, 0, n); // of the piece, the rows that asked
+                    c.x = nullptr;
+                    if (n_first > 0) {
+                        c.x = of_text(ggml_cont(ctx0, ggml_view_2d(ctx0, given, weight("dit.cap_embedder.0.weight")->ne[0], n_first, given->nb[1], 0)));
+                    }
+                    if (n_first < n) {
+                        ggml_tensor * ready = rows(given, n_first, n);
+                        c.x = c.x ? ggml_concat(ctx0, c.x, ready, 1) : ready;
+                    }
+                    continue;
+                }
+                ggml_tensor * x = c.image ? linear("x_embedder", given) : of_text(given);
+                if (ming) {
+                    c.x = x;
+                    continue;
+                }
                 ggml_tensor * is_given = ggml_step(ctx0, ggml_sum_rows(ctx0, ggml_sqr(ctx0, given))); // rows of zeros are padding
                 ggml_tensor * padding  = ggml_reshape_2d(ctx0, weight(c.image ? "dit.x_pad_token" : "dit.cap_pad_token"), n_embd, 1);
                 x   = ggml_mul(ctx0, x, is_given);
@@ -81,7 +99,7 @@ ggml_cgraph * mtmd_graph_z_image::build_velocity(int n_text, int n_image, int n_
                     ggml_tensor * h = normed(c.x, name(c) + ".attention_norm1", eps);
                     ggml_tensor * qkv = linear(name(c) + ".attention.qkv", with_time(c) ? ggml_mul(ctx0, h, m[0]) : h);
                     auto heads = [&](int i) { return ggml_view_3d(ctx0, qkv, d_head, n_head, qkv->ne[1], d_head * sizeof(float), qkv->nb[1], i * n_embd * sizeof(float)); };
-                    auto asked = [&](int i, const char * norm) { return turned(l, c, normed(heads(i), name(c) + norm, 1e-6f), rope_dims, 256.0f); };
+                    auto asked = [&](int i, const char * norm) { return turned(l, c, normed(heads(i), name(c) + norm, ming ? 1e-5f : 1e-6f), rope_dims, 256.0f); };
                     ggml_tensor * q = !alone || c.image ? asked(0, ".attention.q_norm") : nullptr;
                     keep(l, c, q, asked(1, ".attention.k_norm"), heads(2));
                 }

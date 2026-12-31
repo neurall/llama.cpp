@@ -335,7 +335,7 @@ struct safetensors {
 
 static const char * const SD_FIRST = "input_blocks.0.0.weight"; // a file of Stable Diffusion has it
 
-enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED, PART_TO_ROWS, PART_TEXT_TO_ROWS, PART_SOUND, PART_LORA, PART_UPSCALER };
+enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED, PART_TO_ROWS, PART_TEXT_TO_ROWS, PART_SOUND, PART_LORA, PART_UPSCALER, PART_OWN_TEXT };
 
 static void open_gguf(const std::string & path, gguf_context_ptr & gguf, ggml_context_ptr & meta) {
     ggml_context * ctx = nullptr;
@@ -385,6 +385,7 @@ static bool split_lora(const std::string & key, std::string & base, std::string 
 }
 
 static constexpr const char * ACE_FIRST = "decoder.proj_in.1.weight", * ACE_SOUND_FIRST = "decoder.conv1.weight_v"; // of ACE-Step 1.5
+static constexpr const char * MING_TEXT_FIRST = "proj_directvlm.1.weight";
 static constexpr const char * UPSCALER_FIRST = "lq_proj_in.conv1.weight", * KANDINSKY_SR_FIRST = "visual_transformer_blocks.0.xattn_bias_table";
 
 static int scale_of(const safetensors & file) {
@@ -427,8 +428,11 @@ static part_kind kind_of(const std::string & entry) {
         if (split_lora(name, base, what) && what != "alpha") {
             return PART_LORA;
         }
-        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "emb_in.image.weight" || name == "txtfusion.projector.weight" || name == "embed_image_indicator.weight" || name == "cap_pad_token" || name == "video_head_modulation.weight" || name == "patchify_proj.weight" || name == "video_patch_proj.weight" || name == ACE_FIRST || name == SD_FIRST) {
+        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "emb_in.image.weight" || name == "txtfusion.projector.weight" || name == "embed_image_indicator.weight" || name == "cap_pad_token" || name == "cap_embedder.1.weight" || name == "video_head_modulation.weight" || name == "patchify_proj.weight" || name == "video_patch_proj.weight" || name == ACE_FIRST || name == SD_FIRST) {
             return PART_NETWORK;
+        }
+        if (name == MING_TEXT_FIRST) {
+            return PART_OWN_TEXT;
         }
         if (name == ACE_SOUND_FIRST) {
             return PART_SOUND;
@@ -439,7 +443,7 @@ static part_kind kind_of(const std::string & entry) {
 }
 
 mtmd_file_kind mtmd_file_kind_of(const std::string & path) {
-    static_assert((int) PART_TEXT == MTMD_FILE_TEXT && (int) PART_LORA == MTMD_FILE_LORA && (int) PART_UPSCALER == MTMD_FILE_UPSCALER, "the same order");
+    static_assert((int) PART_TEXT == MTMD_FILE_TEXT && (int) PART_LORA == MTMD_FILE_LORA && (int) PART_UPSCALER == MTMD_FILE_UPSCALER && (int) PART_OWN_TEXT == MTMD_FILE_OWN_TEXT, "the same order");
     return (mtmd_file_kind) kind_of(path);
 }
 
@@ -467,6 +471,7 @@ mtmd_models_given mtmd_models_sort(const std::string & list) {
         if (kind != PART_TEXT) {
             res.media   += (res.media.empty() ? "" : ",") + path;
             res.n_media += kind != PART_LORA;
+            res.own_text = res.own_text || kind == PART_OWN_TEXT;
         }
         if (kind != PART_TEXT && kind != PART_TEXT_TO_ROWS) {
             continue;
@@ -1612,7 +1617,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         }
         return open_music(net, network(paths[1 - i]));
     }
-    std::vector<std::string> networks, vaes, packed, to_rows, sounds;
+    std::vector<std::string> networks, vaes, packed, to_rows, sounds, own_texts;
     if (paths.size() == 1 && kind_of(paths[0]) == PART_NETWORK) {
         const network net(paths[0]);
         if (net.tensors.count(SD_FIRST) > 0) {
@@ -1621,7 +1626,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     }
     for (const auto & path : paths) {
         const part_kind kind = paths.size() == 1 ? PART_PACKED : kind_of(path);
-        (kind == PART_NETWORK ? networks : kind == PART_VAE ? vaes : kind == PART_TO_ROWS || kind == PART_TEXT_TO_ROWS ? to_rows : kind == PART_SOUND ? sounds : packed).push_back(path);
+        (kind == PART_NETWORK ? networks : kind == PART_VAE ? vaes : kind == PART_TO_ROWS || kind == PART_TEXT_TO_ROWS ? to_rows : kind == PART_SOUND ? sounds : kind == PART_OWN_TEXT ? own_texts : packed).push_back(path);
     }
     if (packed.size() == 1 && paths.size() == 1) {
         open_gguf(packed[0], res.gguf, res.meta);
@@ -1642,7 +1647,8 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     const bool is_flux = is_flux3 || net.tensors.count("double_blocks.0.img_attn.qkv.weight") > 0;
     const bool is_krea = net.tensors.count("txtfusion.projector.weight") > 0;
     const bool is_ideogram = net.tensors.count("embed_image_indicator.weight") > 0;
-    const bool is_z_image = net.tensors.count("cap_pad_token") > 0;
+    const bool is_ming = net.tensors.count("cap_embedder.1.weight") > 0 && net.tensors.count("cap_pad_token") == 0; // the layers of Z-Image
+    const bool is_z_image = net.tensors.count("cap_pad_token") > 0 || is_ming;
     const bool is_moss_image = net.tensors.count("video_head_modulation.weight") > 0;
     const bool is_flux_vae = is_flux || is_ideogram || is_moss_image;
     const bool is_ltx  = net.tensors.count("patchify_proj.weight") > 0;
@@ -1650,7 +1656,12 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     if (is_ltx != (to_rows.size() == 1)) {
         throw std::runtime_error("LTX is its network, its VAE and its embeddings connectors (2.3) or its text model (2.5), both safetensors: " + list);
     }
-    const bool is_wan_vae = is_wan || is_krea; // Krea 2 makes its pictures in the latent of Wan 2.1
+    const bool is_wan_vae = is_wan || is_krea || is_ming; // Krea 2 makes its pictures in the latent of Wan 2.1, Ming-Image has a VAE of this kind with a fourth color, how solid a pixel is
+    if (is_ming != (own_texts.size() == 1)) {
+        throw std::runtime_error("Ming-Image is its network, its text encoder (both GGUF) and its VAE: " + list);
+    }
+    std::vector<network> encoders;
+    for (const auto & path : own_texts) { encoders.emplace_back(path); }
     if (is_flux3 && net.tensors.count("ref_time_in.in_layer.weight") == 0) {
         throw std::runtime_error(net.path + ": of the FLUX.3 models only the distilled klein is supported");
     }
@@ -1677,7 +1688,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     auto set = [&](const char * key, int64_t value) { gguf_set_val_u32(g, key, (uint32_t) value); };
     gguf_set_val_str (g, "general.architecture", "clip");
     gguf_set_val_str (g, "general.type", "mmproj");
-    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : is_flux3 ? "FLUX.3 klein" : is_flux ? "FLUX.2 klein" : is_krea ? "Krea 2" : is_ideogram ? "Ideogram 4.6" : is_z_image ? "Z-Image" : is_moss_image ? "MOSS-Image" : is_ltx ? net.tensors.count("keyframes_abs_pos_embedding") > 0 ? "LTX 2.5" : "LTX 2.3" : is_h3 ? "MiniMax H3" : "Qwen-Image-2.1");
+    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : is_flux3 ? "FLUX.3 klein" : is_flux ? "FLUX.2 klein" : is_krea ? "Krea 2" : is_ideogram ? "Ideogram 4.6" : is_ming ? "Ming-Image" : is_z_image ? "Z-Image" : is_moss_image ? "MOSS-Image" : is_ltx ? net.tensors.count("keyframes_abs_pos_embedding") > 0 ? "LTX 2.5" : "LTX 2.3" : is_h3 ? "MiniMax H3" : "Qwen-Image-2.1");
     gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
     gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", is_krea || is_ideogram || is_z_image || is_h3 ? 1e-5f : 1e-6f);
     gguf_set_val_str (g, "clip.gen.image.projector_type", is_wan ? "wan" : is_flux ? "flux2" : is_krea ? "krea2" : is_ideogram ? "ideogram4" : is_z_image ? "z_image" : is_moss_image ? "moss_image" : is_ltx ? "ltx" : is_h3 ? "minimax_h3" : "qwen_image_2.1");
@@ -1739,14 +1750,14 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         std::string name = net.path.substr(net.path.find_last_of("/\\") + 1);
         std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char) std::tolower(c); });
         const bool turbo = name.find("turbo") != std::string::npos;
-        gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", turbo ? 1.0f : 4.0f);
-        gguf_set_val_f32(g, "clip.gen.image.sampling.flow_shift", 3.0f);
+        gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", turbo || is_ming ? 1.0f : 4.0f);
+        gguf_set_val_f32(g, "clip.gen.image.sampling.flow_shift", is_ming ? 6.0f : 3.0f);
         gguf_set_val_str(g, KEY_GEN_IMAGE_SCHEDULE, "discrete");
-        set("clip.gen.image.sampling.steps",       turbo ? 8 : 50);
+        set("clip.gen.image.sampling.steps",       is_ming ? 11 : turbo ? 8 : 50);
         set("clip.gen.image.feed_forward_length",  net.size_of("layers.0.feed_forward.w1.weight", 1));
         set("clip.gen.image.block_count",          net.blocks("layers."));
         set("clip.gen.image.attention.head_count", n_embd / net.size_of("layers.0.attention.q_norm.weight", 0));
-        set("clip.gen.image.projection_dim",       net.size_of("cap_embedder.1.weight", 0));
+        set("clip.gen.image.projection_dim",       is_ming ? n_embd : net.size_of("cap_embedder.1.weight", 0));
     } else if (is_moss_image) {
         gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 3.0f);
         gguf_set_val_f32(g, "clip.gen.image.sampling.flow_shift", 5.0f);
@@ -1787,6 +1798,9 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     for (const auto & n : nets) {
         n_tensors += n.tensors.size();
     }
+    for (const auto & n : encoders) {
+        n_tensors += n.tensors.size();
+    }
     for (const auto & [name, info] : vae.tensors.items()) {
         n_tensors += info.at("shape").size() != 5 ? 1 : info.at("shape")[2].get<size_t>();
     }
@@ -1806,6 +1820,25 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     for (const auto & n : nets) {
         res.files.push_back({ n.path, res.size, file_size(n.path) });
         res.size = GGML_PAD(res.size + res.files.back().size, GRID);
+    }
+    for (const auto & n : encoders) {
+        res.files.push_back({ n.path, res.size, file_size(n.path) });
+        res.size = GGML_PAD(res.size + res.files.back().size, GRID);
+        for (const auto & [key, t] : n.tensors) {
+            if (key == "tokenizer_json") {
+                std::string words(ggml_nbytes(t), '\0');
+                std::ifstream f(std::filesystem::u8path(n.path), std::ios::binary);
+                if (!f.seekg((std::streamoff) n.offsets.at(key)) || !f.read(words.data(), (std::streamsize) words.size())) {
+                    throw std::runtime_error("failed to read the tokenizer of " + n.path);
+                }
+                gguf_set_val_str(g, KEY_GEN_IMAGE_TOKENIZER, words.c_str());
+            } else if (key.rfind("vision.", 0) != 0 && key.rfind("linear_proj.", 0) != 0) { // shortcut: pictures from text alone, these are for given ones
+                add("v.gen.text." + key, t->type, std::vector<int64_t>(t->ne, t->ne + ggml_n_dims(t)), res.files.back().at + n.offsets.at(key));
+            }
+        }
+        if (gguf_find_key(g, KEY_GEN_IMAGE_TOKENIZER) < 0) {
+            throw std::runtime_error(n.path + " has no tokenizer_json");
+        }
     }
     auto convert = [&](const std::string & name, const std::vector<int64_t> & ne, mtmd_parts::made m) {
         const size_t n = add(name, m.to, ne, res.size);
@@ -1927,6 +1960,11 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         m.values = values;
         convert("v.gen.vae." + name, { n_channels }, std::move(m));
     };
+    if (is_ming) {
+        known("latent_mean", std::vector<float>(16, 0.0f));
+        known("latent_std",  std::vector<float>(16, 1.0f / 8.0064f));
+        return res;
+    }
     if (is_z_image) {
         known("latent_mean", std::vector<float>(16, 0.1159f)); // of the VAE of FLUX.1, whose file does not hold them
         known("latent_std",  std::vector<float>(16, 1.0f / 0.3611f));

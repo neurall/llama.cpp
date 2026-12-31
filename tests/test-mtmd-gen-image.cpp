@@ -1020,6 +1020,30 @@ static void test_separate_files_z_image(testing & t) {
     for (const auto & path : { net, base, vae }) { std::remove(path.c_str()); }
 }
 
+static void test_separate_files_ming(testing & t) {
+    const std::string net = "test-mtmd-parts-ming.gguf", text = "test-mtmd-parts-ming-text.gguf", vae = "test-mtmd-parts-ming.safetensors";
+    const std::vector<small_tensor> tensors = {
+        { "x_embedder.weight", { 64, 256 } }, { "cap_embedder.1.weight", { 40, 256 } }, { "layers.0.attention.q_norm.weight", { 128 } }, { "layers.0.feed_forward.w1.weight", { 256, 96 } },
+        { "layers.0.attention.qkv.weight", { 256, 768 }, GGML_TYPE_Q8_0 },
+    };
+    const std::vector<small_tensor> words = { { "proj_directvlm.1.weight", { 96, 256 } }, { "query_tokens", { 32, 256 } }, { "tokenizer_json", { 5 }, GGML_TYPE_I8 }, { "vision.blocks.0.weight", { 32 } } };
+    t.assert_true("files written", write_gguf(net, "lumina2", tensors, 0.0f) && write_gguf(text, "t5encoder", words, 0.0f) && write_safetensors(vae,
+        R"({"conv2.weight":{"dtype":"F32","shape":[16,16,1,1,1],"data_offsets":[0,1024]}})", std::vector<float>(256, 1.0f)));
+    t.assert_true("its text encoder is no text model", mtmd_file_kind_of(net) == MTMD_FILE_NETWORK && mtmd_file_kind_of(text) == MTMD_FILE_OWN_TEXT);
+    const std::string list = text + "," + net + "," + vae;
+    const auto given = mtmd_models_sort(list);
+    t.assert_true("all of its files go to the picture model", given.text.empty() && given.own_text && given.media == list);
+    const auto parts = mtmd_parts_open(list);
+    auto key = [&](const char * name) { return gguf_find_key(parts.gguf.get(), name); };
+    t.assert_equal("the width of its rows is that of the network", 256u, gguf_get_val_u32(parts.gguf.get(), key("clip.gen.image.projection_dim")));
+    t.assert_equal("steps", 11u, gguf_get_val_u32(parts.gguf.get(), key("clip.gen.image.sampling.steps")));
+    t.assert_true("its tokenizer is a setting", key("clip.gen.image.tokenizer_json") >= 0 && !ggml_get_tensor(parts.meta.get(), "v.gen.text.tokenizer_json"));
+    t.assert_true("its eyes stay in the file", ggml_get_tensor(parts.meta.get(), "v.gen.text.query_tokens") && !ggml_get_tensor(parts.meta.get(), "v.gen.text.vision.blocks.0.weight"));
+    t.assert_true("the scale of the latent", parts.converted.at(parts.offsets.at("v.gen.vae.latent_std")).values == std::vector<float>(16, 1.0f / 8.0064f));
+    t.assert_true("without its text encoder it is refused", parts_refused(net + "," + vae));
+    for (const auto & path : { net, text, vae }) { std::remove(path.c_str()); }
+}
+
 static void test_separate_files_moss_image(testing & t) {
     const std::string net = "test-mtmd-parts-moss-image.gguf", vae = "test-mtmd-parts-moss-image.safetensors";
     std::vector<small_tensor> tensors = {
@@ -1736,8 +1760,8 @@ struct small_ideogram : small_network {
 struct small_z_image : small_network {
     int n_text, n_image;
 
-    small_z_image(int n_embd, int n_ff, int n_layer, int n_text, int n_image) : small_network(n_embd, n_embd / 128, n_layer, false), n_text(n_text), n_image(n_image) {
-        model.hparams.projection_dim = 8;
+    small_z_image(int n_embd, int n_ff, int n_layer, int n_text, int n_image, bool ming = false) : small_network(n_embd, n_embd / 128, n_layer, false), n_text(n_text), n_image(n_image) {
+        model.hparams.projection_dim = ming ? n_embd : 8;
         auto linear = [&](const std::string & name, int n_in, int n_out) { add(name + ".weight", n_in, n_out); add(name + ".bias", n_out); };
         linear("x_embedder", 16, n_embd);
         linear("cap_embedder.1", 8, n_embd);
@@ -1746,8 +1770,10 @@ struct small_z_image : small_network {
         linear("final_layer.linear", n_embd, 16);
         linear("final_layer.adaLN_modulation.1", 32, n_embd);
         add("cap_embedder.0.weight", 8);
-        add("cap_pad_token", n_embd);
-        add("x_pad_token", n_embd);
+        if (!ming) {
+            add("cap_pad_token", n_embd);
+            add("x_pad_token", n_embd);
+        }
         auto layer = [&](const std::string & name, bool with_time) {
             if (with_time) { linear(name + ".adaLN_modulation.0", 32, 4 * n_embd); }
             add(name + ".attention.qkv.weight", n_embd, 3 * n_embd);
@@ -2318,6 +2344,59 @@ static void test_z_image_network_in_pieces(testing & t) {
     t.assert_true("places of the text", layout.pos[0][0] == 1 && layout.pos[0][31] == 32 && layout.pos[1][31] == 0 && layout.pos[2][31] == 0);
     t.assert_true("places of the picture", layout.pos[0][67] == 33 && layout.pos[1][67] == 2 && layout.pos[2][67] == 11);
     t.assert_true("places of its padding", layout.pos[0][68] == 0 && layout.pos[1][68] == 0 && layout.pos[2][95] == 0);
+}
+
+static void test_ming_network_in_pieces(testing & t) {
+    small_z_image w(256, 96, 3, 260, 20, true); // the last 4 rows of the text have the width of the network
+    const auto first = w.run(1), second = w.run(1, 1, 2);
+    for (int n : { 2, 4, 16 }) {
+        w.same(t, "in " + std::to_string(n) + " pieces", first, w.run(n));
+    }
+    auto both = first;
+    both.insert(both.end(), second.begin(), second.end());
+    for (const auto & borders : std::vector<std::vector<int>>{ {}, { 280, 560 }, { 258, 560 }, { 100, 300, 560 } }) {
+        w.same(t, "two passes, " + std::to_string(borders.size()) + " GPUs", both, w.run(1, 0, 2, borders));
+    }
+    const auto layout = mtmd_gen_image_layout_ming(300, 3, 12);
+    t.assert_true("no padding", layout.n_prefix == 300 && layout.n_tokens() == 336);
+    t.assert_true("places as if the text had some", layout.pos[0][299] == 300 && layout.pos[0][300] == 321 && layout.pos[0][335] == 321 && layout.pos[1][335] == 2 && layout.pos[2][335] == 11);
+}
+
+static void test_ming_text(testing & t) {
+    const auto rows = mtmd_gen_image_ming_places({ 7, 8, 9 }); // the start of the picture is row 3, the rows that ask are 4 to 259
+    t.assert_true("tokens", rows.tokens.size() == 261 && rows.tokens[3] == 157158 && rows.tokens[4] == 157157 && rows.tokens[259] == 157157 && rows.tokens[260] == 157159);
+    auto angle = [&](int row, int j) { return std::atan2(rows.sin[row * 32 + j], rows.cos[row * 32 + j]); };
+    auto near_to = [](double a, double b) { return std::fabs(std::remainder(a - b, 2 * 3.14159265358979)) < 1e-4; };
+    const double f1 = std::pow(600000.0, -1.0 / 32), f25 = std::pow(600000.0, -25.0 / 32);
+    t.assert_true("the place of a word", near_to(angle(2, 0), 2) && near_to(angle(2, 1), 2 * f1));
+    t.assert_true("the rows that ask are at one time, each in a column", near_to(angle(4, 0), 4) && near_to(angle(200, 0), 4) && near_to(angle(4, 1), (4 - 127) * f1) && near_to(angle(200, 1), (200 - 127) * f1) && near_to(angle(200, 25), 4 * f25));
+    t.assert_true("behind them", near_to(angle(260, 0), 5) && near_to(angle(260, 1), 5 * f1));
+
+    // the group with the single best expert is not among the best groups
+    static constexpr int n_each = 32, n_group = 8, n = 2;
+    ggml_context_ptr ctx(ggml_init({ (size_t) 1 << 24, nullptr, false }));
+    ggml_tensor * asked = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, n_each * n_group, n);
+    float * v = (float *) asked->data;
+    for (int i = 0; i < n_each * n_group * n; i++) { v[i] = 0.001f * (i * 37 % 101); }
+    for (int row = 0; row < n; row++) {
+        float * r = v + row * n_each * n_group;
+        r[0 * n_each + 5] = 0.9f; // alone
+        for (int g : { 2, 3, 5, 7 - row }) { r[g * n_each + 1] = r[g * n_each + 30] = 0.6f; }
+    }
+    ggml_tensor * out = mtmd_graph_ming_text::outside_groups(ctx.get(), asked);
+    ggml_cgraph * gf = ggml_new_graph(ctx.get());
+    ggml_build_forward_expand(gf, out);
+    ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+    ggml_backend_graph_compute(backend.get(), gf);
+    bool right = true;
+    for (int row = 0; row < n; row++) {
+        for (int i = 0; i < n_each * n_group; i++) {
+            const int g = i / n_each;
+            const float got = ((const float *) out->data)[row * n_each * n_group + i];
+            right = right && (g == 2 || g == 3 || g == 5 || g == 7 - row ? got == 0.0f : got < -1e29f);
+        }
+    }
+    t.assert_true("only experts of the best groups", right);
 }
 
 // value i of a head turns with the one half a head behind it, not with its neighbour
@@ -2951,9 +3030,12 @@ int main(int argc, char ** argv) {
     t.test("separate files of Ideogram", test_separate_files_ideogram);
     t.test("the Ideogram network in pieces", test_ideogram_network_in_pieces);
     t.test("separate files of Z-Image", test_separate_files_z_image);
+    t.test("separate files of Ming-Image", test_separate_files_ming);
     t.test("separate files of MOSS-Image", test_separate_files_moss_image);
     t.test("separate files of Kandinsky ImageSR", test_separate_files_kandinsky_sr);
     t.test("the Z-Image network in pieces", test_z_image_network_in_pieces);
+    t.test("the Ming-Image network in pieces", test_ming_network_in_pieces);
+    t.test("the text encoder of Ming-Image", test_ming_text);
     t.test("the turned heads of MOSS-Image", test_moss_image_turns);
     t.test("the MOSS-Image network in pieces", test_moss_image_network_in_pieces);
     t.test("the noise levels of Ideogram", test_ideogram_schedule);

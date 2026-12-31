@@ -115,6 +115,7 @@
 #define KEY_GEN_IMAGE_CFG_SCALE    "clip.gen.image.sampling.cfg_scale"
 #define KEY_GEN_IMAGE_FLOW_SHIFT   "clip.gen.image.sampling.flow_shift"
 #define KEY_GEN_IMAGE_SCHEDULE     "clip.gen.image.sampling.schedule"
+#define KEY_GEN_IMAGE_TOKENIZER    "clip.gen.image.tokenizer_json"
 #define KEY_GEN_IMAGE_BOUNDARY     "clip.gen.image.sampling.boundary"   // noise level from which on the second network runs
 #define KEY_GEN_IMAGE_SIZE         "clip.gen.image.sampling.size"       // width and height of the pictures it learned
 #define KEY_GEN_IMAGE_V_PREDICTION "clip.gen.image.sampling.v_prediction"

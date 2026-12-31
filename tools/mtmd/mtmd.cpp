@@ -3379,7 +3379,7 @@ int32_t mtmd_gen_image_n_embd(const mtmd_context * ctx) {
 }
 
 bool mtmd_gen_image_has_text_encoder(const mtmd_context * ctx) {
-    return ctx->gen_image && ctx->gen_image->is_sd();
+    return ctx->gen_image && ctx->gen_image->has_text_encoder();
 }
 
 size_t mtmd_gen_image_encode_text(mtmd_context * ctx, const char * prompt, bool negative, int32_t width, int32_t height, const float ** rows) try {

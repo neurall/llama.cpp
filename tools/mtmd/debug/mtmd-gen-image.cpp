@@ -183,7 +183,7 @@ int llama_pictures(int argc, char ** argv) {
         }
         if (!o.models.empty() && args.size() == 3 && args[0] == "gen") {
             const auto given = mtmd_models_sort(o.models + o.loras);
-            if (given.media.empty() || (given.text.empty() && given.n_media > 1)) { // one file may have its own text encoder
+            if (given.media.empty() || (given.text.empty() && !given.own_text && given.n_media > 1)) { // one file may have its own text encoder
                 throw std::runtime_error("-m needs a text encoder and a picture or video model: " + o.models);
             }
             args.insert(args.begin() + 1, { given.media, given.text });

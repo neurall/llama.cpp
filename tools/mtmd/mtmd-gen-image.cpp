@@ -103,6 +103,18 @@ mtmd_gen_image_layout mtmd_gen_image_layout_z_image(int n_text, int rows, int co
     return res;
 }
 
+mtmd_gen_image_layout mtmd_gen_image_layout_ming(int n_text, int rows, int cols) {
+    mtmd_gen_image_layout res;
+    res.n_prefix = n_text;
+    for (int i = 0; i < n_text + rows * cols; i++) {
+        const int cell = i - n_text;
+        res.pos[0].push_back(cell < 0 ? i + 1 : GGML_PAD(n_text, mtmd_graph_z_image::n_step) + 1);
+        res.pos[1].push_back(cell < 0 ? 0 : cell / cols);
+        res.pos[2].push_back(cell < 0 ? 0 : cell % cols);
+    }
+    return res;
+}
+
 mtmd_gen_image_layout mtmd_gen_image_layout_moss_image(int n_text, int rows, int cols) {
     mtmd_gen_image_layout res;
     res.n_prefix = n_text;
@@ -885,7 +897,31 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
     return false;
 }
 
+bool mtmd_gen_image_runner::encode_text_ming(const std::string & prompt, std::vector<float> & rows) {
+    const int64_t key = gguf_find_key(model.parts->gguf.get(), KEY_GEN_IMAGE_TOKENIZER);
+    GGML_ASSERT(key >= 0);
+    const auto tokens = mtmd_gen_image_ming_tokens(gguf_get_val_str(model.parts->gguf.get(), key), (int) model.cbx_tensors.at("v.gen.text.thinker.embed_tokens.weight")->ne[1], prompt);
+    const auto given  = mtmd_gen_image_ming_places(tokens);
+    const int  n_prompt = (int) tokens.size(), n = (int) given.tokens.size();
+    std::vector<int32_t> place(mtmd_graph_ming_text::n_asked);
+    std::iota(place.begin(), place.end(), 0);
+    std::vector<ggml_fp16_t> mask((size_t) n * n, ggml_fp32_to_fp16(0.0f));
+    for (int q = 0; q < n; q++) {
+        std::fill(mask.begin() + (size_t) q * n + q + 1, mask.begin() + (size_t) (q + 1) * n, ggml_fp32_to_fp16(-INFINITY));
+    }
+    return run_text(std::to_string(n_prompt) + " tokens", [&]() {
+        auto g = std::make_unique<mtmd_graph_ming_text>(weights);
+        set_lanes(*g);
+        ggml_cgraph * gf = g->build(n_prompt);
+        graph = std::move(g);
+        return gf;
+    }, { { "inp_tokens", bytes_of(given.tokens) }, { "inp_cos", bytes_of(given.cos) }, { "inp_sin", bytes_of(given.sin) }, { "inp_mask", bytes_of(mask) }, { "inp_place", bytes_of(place) } }, rows);
+}
+
 bool mtmd_gen_image_runner::encode_text(const std::string & prompt, bool negative, int width, int height, std::vector<float> & rows) {
+    if (is_ming()) {
+        return encode_text_ming(prompt, rows);
+    }
     static constexpr int n = mtmd_graph_clip::n_places;
     const auto    tokens   = mtmd_gen_image_clip_tokens(prompt);
     const bool    xl       = model.cbx_tensors.count("v.gen.text.1.embeddings.token_embedding.weight") > 0;
@@ -2526,7 +2562,7 @@ void mtmd_gen_image_runner::read_to_ram(const std::string & prefix) {
 //
 
 std::unique_ptr<mtmd_graph_vae> mtmd_gen_image_runner::make_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) const {
-    if (is_flux() || is_ideogram() || is_z_image() || is_moss_image() || is_kandinsky_sr() || is_sd()) {
+    if (is_flux() || is_ideogram() || (is_z_image() && !is_ming()) || is_moss_image() || is_kandinsky_sr() || is_sd()) {
         return std::make_unique<mtmd_graph_flux_vae>(weights);
     }
     if (is_ltx()) {
@@ -2545,7 +2581,7 @@ mtmd_gen_image_layout mtmd_gen_image_runner::layout_of(const std::vector<int32_t
     if (sizes.size() > 1) {
         throw std::runtime_error("pictures to edit are not supported with FLUX.2, Krea 2, Ideogram, Z-Image, MOSS-Image and Stable Diffusion yet"); // shortcut: the model can; give each its index as first position when it is asked for
     }
-    auto res = (is_ideogram() ? mtmd_gen_image_layout_ideogram : is_z_image() ? mtmd_gen_image_layout_z_image : is_moss_image() ? mtmd_gen_image_layout_moss_image : mtmd_gen_image_layout_flux)((int) slots.size(), sizes[0].first, sizes[0].second);
+    auto res = (is_ideogram() ? mtmd_gen_image_layout_ideogram : is_ming() ? mtmd_gen_image_layout_ming : is_z_image() ? mtmd_gen_image_layout_z_image : is_moss_image() ? mtmd_gen_image_layout_moss_image : mtmd_gen_image_layout_flux)((int) slots.size(), sizes[0].first, sizes[0].second);
     res.cols = sizes[0].second;
     if (is_flux3()) {
         for (int & place : res.pos[2]) { place *= 2; } // all positions count in halves

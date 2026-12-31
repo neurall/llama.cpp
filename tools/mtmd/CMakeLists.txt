@@ -122,6 +122,7 @@ add_library(mtmd
             models/flux.cpp
             models/ideogram.cpp
             models/z-image.cpp
+            models/ming-text.cpp
             models/moss-image.cpp
             models/ace-step.cpp
             models/krea.cpp

@@ -453,11 +453,15 @@ mtmd_gen_image_layout mtmd_gen_image_layout_ideogram(int n_text, int rows, int c
 struct mtmd_graph_z_image : mtmd_graph_rows {
     using mtmd_graph_rows::mtmd_graph_rows;
     static constexpr int n_step = 32; // the rows of the text and those of the picture are filled up to a multiple of it. A row of zeros is padding, in whose place the model puts a row of its own
+    // Ming-Image has these layers too, but no padding, and only the first rows of its text go through the matrix for text: the others have the width of the network
+    static constexpr int n_asked = 256;
     // as mtmd_graph_krea, with the places of mtmd_gen_image_layout_z_image: "inp_pos_0" of the token in the text, "inp_pos_1" and "inp_pos_2" of its row and column
     ggml_cgraph * build_velocity(int n_text, int n_image, int n_passes = 1);
 };
 // n_text: with its padding. The padding of the picture is counted as tokens of it
 mtmd_gen_image_layout mtmd_gen_image_layout_z_image(int n_text, int rows, int cols);
+// of Ming-Image: without padding, the picture has the places that it had with it
+mtmd_gen_image_layout mtmd_gen_image_layout_ming(int n_text, int rows, int cols);
 
 // MOSS-Image: two layers of the text alone, then one row of layers over the text and the picture
 struct mtmd_graph_moss_image : mtmd_graph_rows {
@@ -490,6 +494,32 @@ private:
     ggml_tensor * norm(ggml_tensor * x, const std::string & name) const;
     ggml_tensor * linear(ggml_tensor * x, const std::string & name) const;
 };
+
+// Ming-Image: the text encoder, a language model that reads the prompt and then rows which ask it for the picture
+struct mtmd_graph_ming_text : mtmd_gen_image_graph {
+    using mtmd_gen_image_graph::mtmd_gen_image_graph;
+    static constexpr int n_asked = mtmd_graph_z_image::n_asked; // rows that ask
+    static constexpr int n_turns = 32;  // pairs of a head that turn by the place of a row
+
+    // "inp_tokens", "inp_cos" and "inp_sin" (mtmd_gen_image_ming_rows), "inp_mask" and "inp_place" (0, 1, ... of the rows that asked) to "out": these rows, then those of the prompt.
+    // The first kind is narrower, the rest of it is zeros
+    ggml_cgraph * build(int n_prompt);
+    // The experts lie in 8 groups. Only those of the 4 groups whose two best ones are the best together may be used. asked: [experts, rows]. 0 for these, far below all others for the rest
+    static ggml_tensor * outside_groups(ggml_context * ctx, ggml_tensor * asked);
+
+private:
+    ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * normed(const std::string & name, ggml_tensor * x, float eps) const;
+    ggml_tensor * mlp(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * attention(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_tensor * mask) const;
+    ggml_tensor * experts(const std::string & name, ggml_tensor * x, int first) const; // first: of the rows that ask
+};
+struct mtmd_gen_image_ming_rows {
+    std::vector<int32_t> tokens;
+    std::vector<float> cos, sin; // n_turns of each row
+};
+mtmd_gen_image_ming_rows mtmd_gen_image_ming_places(const std::vector<int32_t> & prompt);
+std::vector<int32_t> mtmd_gen_image_ming_tokens(const std::string & tokenizer_json, int n_vocab, const std::string & prompt);
 
 struct mtmd_graph_sd : mtmd_gen_image_graph {
     const mtmd_model & model;
@@ -757,6 +787,8 @@ struct mtmd_gen_image_runner {
     bool is_krea()  const { return model.proj_type == PROJECTOR_TYPE_KREA2; }
     bool is_ideogram() const { return model.proj_type == PROJECTOR_TYPE_IDEOGRAM4; }
     bool is_z_image() const { return model.proj_type == PROJECTOR_TYPE_Z_IMAGE; }
+    bool is_ming() const { return is_z_image() && model.cbx_tensors.count("v.gen.text.query_tokens") > 0; } // the network of Z-Image behind another text encoder
+    bool has_text_encoder() const { return is_sd() || is_ming(); }
     bool is_moss_image() const { return model.proj_type == PROJECTOR_TYPE_MOSS_IMAGE; }
     bool is_kandinsky_sr() const { return model.proj_type == PROJECTOR_TYPE_KANDINSKY_SR; }
     bool is_upscaler() const { return model.proj_type == PROJECTOR_TYPE_RELAY_VSR || is_kandinsky_sr(); }
@@ -772,7 +804,7 @@ struct mtmd_gen_image_runner {
     bool text_changes() const { return is_flux() || is_krea() || is_ideogram() || is_z_image() || is_moss_image() || is_sd(); } // its rows see the noise level, nothing of them is alike in two steps
     // of a pass: slots and sizes as for mtmd_gen_image_layout_build
     mtmd_gen_image_layout layout_of(const std::vector<int32_t> & slots, const std::vector<std::pair<int, int>> & sizes) const;
-    int start_text() const { return is_flux3() ? mtmd_graph_flux3::n_text_step : is_flux() ? mtmd_graph_flux::n_text_least : is_sd() ? mtmd_graph_clip::n_places + (model.cbx_tensors.count("v.gen.dit.label_emb.0.0.weight") ? 2 : 0) : is_ltx() ? text_most() : 64; } // rows, for a start that knows no prompt: times and places depend little on them
+    int start_text() const { return is_ming() ? mtmd_graph_ming_text::n_asked + 64 : is_flux3() ? mtmd_graph_flux3::n_text_step : is_flux() ? mtmd_graph_flux::n_text_least : is_sd() ? mtmd_graph_clip::n_places + (model.cbx_tensors.count("v.gen.dit.label_emb.0.0.weight") ? 2 : 0) : is_ltx() ? text_most() : 64; } // rows, for a start that knows no prompt: times and places depend little on them
     // both sides of a picture are a multiple of it
     int  size_multiple() const { return is_sd() ? 64 : is_video() || text_changes() ? n_downscale * n_patch : 32; }
 
@@ -792,8 +824,9 @@ struct mtmd_gen_image_runner {
     int sound_width() const { return (int) model.cbx_tensors.at("v.gen.dit.audio_patchify_proj.weight")->ne[1]; } // LTX: of its rows in the network
     void h3_begin(int n_text, int n_frames, int rows, int cols) { h3 = { n_text, is_ltx() ? mtmd_gen_image_ltx_sound_rows(n_frames) : mtmd_gen_image_h3_sound_steps(n_frames), latent_frames(n_frames), rows, cols, 0.0f }; }
 
-    // Stable Diffusion has its text encoder in its file. rows: what the network reads for this prompt and size
+    // Stable Diffusion has its text encoder in its file, Ming-Image one that no text model runs. rows: what the network reads for this prompt and size
     bool encode_text(const std::string & prompt, bool negative, int width, int height, std::vector<float> & rows);
+    bool encode_text_ming(const std::string & prompt, std::vector<float> & rows);
     // LTX: the states of the text model for a prompt to the rows that its network reads
     bool encode_states(const float * states, int n_tokens, int n_states, std::vector<float> & rows);
     bool encode_music_text(const float * states, int n_text, int n_lyrics, std::vector<float> & rows); // ACE-Step
