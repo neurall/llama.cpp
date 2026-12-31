@@ -444,7 +444,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                         file = clip ? media_new_name("clip-", ".mp4") : media_new_name("picture-", ".png");
                         preview = clip;
                         return params.media_path + file;
-                    }, run.o.seed, [&](int n, int all) {
+                    }, run.o.seed, run.o.scale, run.o.strength, [&](int n, int all) {
                         n_frames = n;
                         std::lock_guard<std::mutex> lock(mutex);
                         if (preview) { job->told += std::to_string(n) + (all > 0 ? " of " + std::to_string(all) : "") + " frames\n"; }

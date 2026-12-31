@@ -1043,6 +1043,39 @@ static void test_separate_files_moss_image(testing & t) {
     for (const auto & path : { net, vae }) { std::remove(path.c_str()); }
 }
 
+static void test_separate_files_kandinsky_sr(testing & t) {
+    const std::string net = "test-mtmd-parts-kandinsky-sr.safetensors", vae = "test-mtmd-parts-kandinsky-sr-vae.safetensors";
+    auto write = [](const std::string & path, const std::string & about, const std::vector<std::pair<std::string, std::vector<int64_t>>> & tensors) {
+        std::string header = about;
+        size_t n = 0;
+        for (const auto & [name, shape] : tensors) {
+            size_t size = 1;
+            std::string sizes;
+            for (int64_t d : shape) { size *= d; sizes += (sizes.empty() ? "" : ",") + std::to_string(d); }
+            header += (header.empty() ? "{\"" : ",\"") + name + "\":{\"dtype\":\"F32\",\"shape\":[" + sizes + "],\"data_offsets\":[" + std::to_string(4 * n) + "," + std::to_string(4 * (n + size)) + "]}";
+            n += size;
+        }
+        return write_safetensors(path, header + "}", std::vector<float>(n, 1.0f));
+    };
+    const std::string block = "visual_transformer_blocks.0.", about = R"({"__metadata__":{"config":"{\"baked_timesteps\": [0.15, 0.244]}"})";
+    std::vector<std::pair<std::string, std::vector<int64_t>>> tensors = { { block + "xattn_bias_table", { 2, 32 } }, { block + "self_attention.to_query.weight", { 256, 32 } },
+        { block + "self_attention.to_query.bias", { 256 } }, { block + "feed_forward.in_layer.weight", { 64, 32 } }, { block + "visual_modulation_table", { 2, 192 } } };
+    t.assert_true("files written", write(net, about, tensors) && write(vae, "", { { "decoder.conv_in.weight", { 512, 16, 3, 3 } }, { "encoder.conv_in.weight", { 4, 3, 3, 3 } } }));
+    t.assert_true("its network is an upscaler", mtmd_file_kind_of(net) == MTMD_FILE_UPSCALER && mtmd_models_upscale(vae + "," + net));
+    const auto parts = mtmd_parts_open(vae + "," + net);
+    auto key = [&](const char * name) { return gguf_find_key(parts.gguf.get(), name); };
+    t.assert_equal("kind", std::string("kandinsky_sr"), std::string(gguf_get_val_str(parts.gguf.get(), key("clip.gen.image.projector_type"))));
+    t.assert_equal("heads", 2u, gguf_get_val_u32(parts.gguf.get(), key("clip.gen.image.attention.head_count")));
+    t.assert_equal("layers", 1u, gguf_get_val_u32(parts.gguf.get(), key("clip.gen.image.block_count")));
+    t.assert_equal("noise levels", (size_t) 2, gguf_get_arr_n(parts.gguf.get(), key("clip.gen.image.sampling.sigmas")));
+    auto type = [&](const char * name) { const ggml_tensor * x = ggml_get_tensor(parts.meta.get(), name); return x ? x->type : GGML_TYPE_COUNT; };
+    t.assert_true("tables are exact, matrices take half", type("v.gen.dit.blocks.0.visual_modulation_table") == GGML_TYPE_F32 && type("v.gen.dit.blocks.0.self_attention.to_query.weight") == GGML_TYPE_F16);
+    t.assert_true("its latent has no shift", parts.converted.at(parts.offsets.at("v.gen.vae.latent_mean")).values == std::vector<float>(16, 0.0f));
+    tensors.pop_back();
+    t.assert_true("a file without the tables is refused", write(net, about, tensors) && parts_refused(net + "," + vae));
+    for (const auto & path : { net, vae }) { std::remove(path.c_str()); }
+}
+
 // the files of a model as they are published: names of the two networks, and a small Wan model written here
 // LoRAs of rank 2 for the matrices of outs x ins values: file, names with a trailing dot, sizes, alpha (0: none), up and down all of one value each
 struct small_lora { std::string name; int64_t n_in, n_out; float down, up, alpha; const char * end_down, * end_up; };
@@ -2917,6 +2950,7 @@ int main(int argc, char ** argv) {
     t.test("the Ideogram network in pieces", test_ideogram_network_in_pieces);
     t.test("separate files of Z-Image", test_separate_files_z_image);
     t.test("separate files of MOSS-Image", test_separate_files_moss_image);
+    t.test("separate files of Kandinsky ImageSR", test_separate_files_kandinsky_sr);
     t.test("the Z-Image network in pieces", test_z_image_network_in_pieces);
     t.test("the turned heads of MOSS-Image", test_moss_image_turns);
     t.test("the MOSS-Image network in pieces", test_moss_image_network_in_pieces);

@@ -121,6 +121,73 @@ inline void upscale_output(const std::vector<float> & in, const std::vector<floa
     }
 }
 
+//
+// a model that makes tiles of a fixed size: each side of them is `side` pixels of the small picture, a quarter of it lies in the next one
+//
+
+inline std::vector<int> upscale_tile_places(int length, int side) {
+    std::vector<int> res = { 0 };
+    while (res.back() + side < length) {
+        res.push_back(std::min(res.back() + side * 3 / 4, length - side));
+    }
+    return res;
+}
+
+// what each tile gives to the pixels along one side of the large picture: it fades to its edges, not at those of the picture. All of a pixel make 1
+inline std::vector<std::vector<float>> upscale_tile_shares(const std::vector<int> & places, int side, int scale) {
+    const int n = side * scale;
+    std::vector<std::vector<float>> res(places.size(), std::vector<float>(n));
+    std::vector<float> sum((places.back() + side) * scale, 0.0f);
+    for (int pass = 0; pass < 2; pass++) {
+        for (size_t i = 0; i < places.size(); i++) {
+            for (int x = 0; x < n; x++) {
+                float & s = res[i][x], & all = sum[places[i] * scale + x];
+                if (pass == 1) {
+                    s /= all;
+                    continue;
+                }
+                const bool edge = (i == 0 && x < n / 2) || (i + 1 == places.size() && x >= n / 2);
+                s = edge ? 1.0f : (float) (0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * x / n));
+                all += s;
+            }
+        }
+    }
+    return res;
+}
+
+// the tile from x0, y0 on in the size of the large picture, values from -1 to 1; behind the edges of the picture the last pixel goes on
+inline std::vector<float> upscale_tile_of(const uint8_t * rgba, int width, int height, int x0, int y0, int side, int scale) {
+    std::vector<float> in((size_t) side * side * 3);
+    for (size_t i = 0; i < in.size(); i++) {
+        const int x = (int) (i % side), y = (int) (i / side % side), c = (int) (i / side / side);
+        in[i] = rgba[((size_t) std::min(y0 + y, height - 1) * width + std::min(x0 + x, width - 1)) * 4 + c] / 127.5f - 1.0f;
+    }
+    auto res = upscale_plain(in, side, side, scale, true);
+    for (float & v : res) { v = std::clamp(v, -1.0f, 1.0f); }
+    return res;
+}
+
+// adds a tile [n, n, 3] of values from -1 to 1 to the large picture [W, H, 3] of values from 0 to 1. false: one is no number
+inline bool upscale_tile_add(std::vector<float> & large, size_t W, size_t H, const float * tile, size_t x0, size_t y0, const std::vector<float> & share_x, const std::vector<float> & share_y) {
+    const size_t n = share_x.size();
+    for (size_t c = 0; c < 3; c++) {
+        for (size_t y = 0; y < n && y0 + y < H; y++) {
+            for (size_t x = 0; x < n && x0 + x < W; x++) {
+                const float v = tile[(c * n + y) * n + x];
+                if (!std::isfinite(v)) { return false; }
+                large[(c * H + y0 + y) * W + x0 + x] += std::clamp(v * 0.5f + 0.5f, 0.0f, 1.0f) * share_x[x] * share_y[y];
+            }
+        }
+    }
+    return true;
+}
+
+// Kandinsky ImageSR: the noise level for how much is drawn anew, 0 to 1 in the nine steps that were published
+inline float upscale_level(int scale, float change) {
+    static constexpr float levels[2][9] = { { 0.07f, 0.086f, 0.118f, 0.134f, 0.15f, 0.18f, 0.21f, 0.27f, 0.30f }, { 0.17f, 0.1885f, 0.207f, 0.2255f, 0.244f, 0.278f, 0.312f, 0.346f, 0.38f } };
+    return levels[scale == 4][(int) std::lround(std::clamp(change, 0.0f, 1.0f) * 8.0f)];
+}
+
 // a clip goes in runs of 16 frames, the last frame of one is the first one of the next: {first frame, frames}
 inline std::vector<std::pair<int, int>> upscale_runs(int n_frames) {
     std::vector<std::pair<int, int>> res;

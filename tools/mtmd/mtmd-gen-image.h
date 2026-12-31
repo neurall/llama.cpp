@@ -547,6 +547,16 @@ private:
     ggml_tensor * attend(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, int d_head, const int rope_dims[3]) const;
 };
 
+struct mtmd_graph_kandinsky_sr : mtmd_gen_image_graph {
+    const mtmd_model & model;
+
+    mtmd_graph_kandinsky_sr(const mtmd_model & model, const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights), model(model) {}
+
+    // w x h tokens of 2 x 2 latent cells: "inp_latent" [64, tokens], row and column of the square before its channels, "inp_pos_0" and "inp_pos_1" the row and column of each token.
+    // Gives [64, tokens], the channel before row and column. i_time: of the noise levels in its file
+    ggml_cgraph * build_velocity(int w, int h, int i_time);
+};
+
 struct mtmd_graph_wan : mtmd_gen_image_graph {
     static constexpr int n_text = 512; // rows of text the model reads, zero behind the prompt
 
@@ -748,10 +758,16 @@ struct mtmd_gen_image_runner {
     bool is_ideogram() const { return model.proj_type == PROJECTOR_TYPE_IDEOGRAM4; }
     bool is_z_image() const { return model.proj_type == PROJECTOR_TYPE_Z_IMAGE; }
     bool is_moss_image() const { return model.proj_type == PROJECTOR_TYPE_MOSS_IMAGE; }
-    bool is_upscaler() const { return model.proj_type == PROJECTOR_TYPE_RELAY_VSR; }
-    int  upscale() const { return is_upscaler() ? (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.lq_proj_in.conv1.weight")->ne[2] / 3.0) / 4.0) : 1; } // how many times larger its pictures are
+    bool is_kandinsky_sr() const { return model.proj_type == PROJECTOR_TYPE_KANDINSKY_SR; }
+    bool is_upscaler() const { return model.proj_type == PROJECTOR_TYPE_RELAY_VSR || is_kandinsky_sr(); }
+    int  upscale() const { return is_kandinsky_sr() ? upscale_to : is_upscaler() ? (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.lq_proj_in.conv1.weight")->ne[2] / 3.0) / 4.0) : 1; } // how many times larger its pictures are
     // rgba: n_frames pictures of width * height * 4 bytes, out: the same frames, each side upscale() times as long
     bool upscale(const uint8_t * rgba, int width, int height, int n_frames, uint64_t seed, uint8_t * out);
+    // how the next pictures are made larger. factor 0: as the model does by itself, change: how much is drawn anew, 0 to 1, below 0: as published. false: it does not do that factor
+    bool upscale_how(int factor, float change);
+    int  upscale_to = 2;
+    float upscale_change = 0.5f;
+    bool upscale_tiles(const uint8_t * rgba, int width, int height, int n_frames, uint8_t * out);
     bool is_sd()    const { return model.proj_type == PROJECTOR_TYPE_STABLE_DIFFUSION; }
     bool text_changes() const { return is_flux() || is_krea() || is_ideogram() || is_z_image() || is_moss_image() || is_sd(); } // its rows see the noise level, nothing of them is alike in two steps
     // of a pass: slots and sizes as for mtmd_gen_image_layout_build

@@ -82,7 +82,7 @@ inline json picture_flags_of(int & argc, char ** argv) {
     static const std::map<std::string, std::string> fields = {
         { "-W", "width" }, { "--width", "width" }, { "-H", "height" }, { "--height", "height" }, { "--steps", "steps" }, { "-g", "cfg_scale" }, { "--cfg-scale", "cfg_scale" },
         { "-S", "flow_shift" }, { "--flow-shift", "flow_shift" }, { "--sampling-method", "sampling_method" }, { "--scheduler", "scheduler" },
-        { "--negative-prompt", "negative_prompt" }, { "--video-frames", "video_frames" }, { "--fps", "fps" }, { "--seconds", "seconds" },
+        { "--negative-prompt", "negative_prompt" }, { "--video-frames", "video_frames" }, { "--fps", "fps" }, { "--seconds", "seconds" }, { "--scale", "scale" }, { "--strength", "strength" },
     };
     json res = json::object();
     int n = 1;
@@ -101,7 +101,7 @@ inline json picture_flags_of(int & argc, char ** argv) {
             res[it->second] = value;
             continue;
         }
-        const bool whole = it->second != "cfg_scale" && it->second != "flow_shift";
+        const bool whole = it->second != "cfg_scale" && it->second != "flow_shift" && it->second != "strength";
         size_t end = 0;
         double number = 0.0;
         try {
@@ -142,6 +142,8 @@ inline gen_image_options picture_options_of(const json & body, gen_image_options
     o.n_frames  = within("video_frames", o.n_frames, 10000);
     o.fps       = within("fps",          o.fps,      1000);
     o.seconds   = within("seconds",      o.seconds,  600);
+    o.scale     = within("scale",        o.scale,    4);
+    o.strength   = json_value(body, "strength",   o.strength);
     o.cfg_scale  = json_value(body, "cfg_scale",  o.cfg_scale);
     o.flow_shift = json_value(body, "flow_shift", o.flow_shift);
     o.sampler    = json_value(body, "sampling_method", o.sampler);

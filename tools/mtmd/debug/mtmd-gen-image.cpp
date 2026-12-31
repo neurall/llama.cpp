@@ -118,6 +118,7 @@ static const std::vector<option> & all_options() {
         { "-f", "--video-frames",    "N",       "4 * n + 1 frames of a video, LTX 8 * n + 1, MiniMax H3 17 * n + 5",                 [](options & o, const std::string & v) { o.n_frames = parse_int(v, 1, 100001); } },
         { "",   "--seconds",         "N",       "length of a piece of music, up to 600; default: 60. Its prompt is a description, then the lyrics from the first line that begins with [, as in [Verse 1]", [](options & o, const std::string & v) { o.seconds = parse_int(v, 1, 600); } },
         { "",   "--fps",             "N",       "frames per second of a video; default: 24",                 [](options & o, const std::string & v) { o.fps = parse_int(v, 1, 1000); } },
+        { "",   "--scale",           "N",       "Kandinsky ImageSR: 2 or 4 times larger, default: 2. How much it draws anew: --strength, default: 0.5", [](options & o, const std::string & v) { o.scale = parse_int(v, 2, 4); } },
         { "",   "--requests",        "N",       "the whole request so many times in one start, each timed: what a server's later requests take", [](options & o, const std::string & v) { o.n_requests = parse_int(v, 1, 100); } },
         { "-b", "--batch-count",     "N",       "results to make, each with the next seed",                  [](options & o, const std::string & v) { o.n_batch = parse_int(v, 1, 1000); } },
     };
@@ -231,7 +232,7 @@ int llama_pictures(int argc, char ** argv) {
                 args[3] = name.substr(0, name.size() - end.size()) + "-" + std::to_string(mtmd_gen_image_upscale_factor(ctx.get())) + "x" + (clip ? ".mp4" : ".png");
             }
             return args[3];
-        }, o.seed == UINT32_MAX ? 42 : o.seed, [&](int n, int all) {
+        }, o.seed == UINT32_MAX ? 42 : o.seed, o.scale, o.strength, [&](int n, int all) {
             if (all != 1) { std::printf("%d of %s frames, %.1f s\n", n, all > 0 ? std::to_string(all).c_str() : "?", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()); std::fflush(stdout); }
             return true;
         });

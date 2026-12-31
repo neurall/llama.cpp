@@ -52,5 +52,33 @@ int main() {
         assert(runs[0].first == 0 && runs.back().first + runs.back().second == n);
         for (size_t i = 1; i < runs.size(); i++) { assert(runs[i].first == runs[i - 1].first + runs[i - 1].second - 1 && runs[i].second > 1); }
     }
+    // tiles of a fixed size: they cover every pixel, share a quarter with the next one, and what they give to a pixel makes 1
+    assert(upscale_tile_places(100, 256) == std::vector<int>{ 0 } && upscale_tile_places(256, 256) == std::vector<int>{ 0 });
+    assert((upscale_tile_places(257, 256) == std::vector<int>{ 0, 1 }) && (upscale_tile_places(1024, 512) == std::vector<int>{ 0, 384, 512 }) && (upscale_tile_places(896, 512) == std::vector<int>{ 0, 384 }));
+    for (int length : { 8, 9, 14, 23, 40 }) {
+        const auto places = upscale_tile_places(length, 8);
+        const auto shares = upscale_tile_shares(places, 8, 4);
+        std::vector<float> sum(length * 4, 0.0f);
+        for (size_t i = 0; i < places.size(); i++) {
+            for (int x = 0; x < 32; x++) { sum[places[i] * 4 + x] += shares[i][x]; }
+        }
+        for (float v : sum) { assert(std::fabs(v - 1.0f) < 1e-5f); }
+    }
+    {   // a picture of 5 x 11 that is grey comes out in one grey, whatever lies behind its edges
+        const int width = 5, height = 11, side = 8, scale = 2;
+        const std::vector<uint8_t> rgba((size_t) width * height * 4, 102);
+        const auto xs = upscale_tile_places(side, side), ys = upscale_tile_places(height, side);
+        const auto share_x = upscale_tile_shares(xs, side, scale), share_y = upscale_tile_shares(ys, side, scale);
+        std::vector<float> large((size_t) width * height * scale * scale * 3, 0.0f);
+        for (size_t y = 0; y < ys.size(); y++) {
+            auto tile = upscale_tile_of(rgba.data(), width, height, 0, ys[y], side, scale);
+            assert(upscale_tile_add(large, width * scale, height * scale, tile.data(), 0, ys[y] * scale, share_x[0], share_y[y]));
+            tile[7] = NAN;
+            auto broken = large;
+            assert(!upscale_tile_add(broken, width * scale, height * scale, tile.data(), 0, ys[y] * scale, share_x[0], share_y[y]));
+        }
+        for (float v : large) { assert(std::fabs(v - 0.4f) < 1e-5f); }
+    }
+    assert(upscale_level(2, 0.5f) == 0.15f && upscale_level(4, 0.5f) == 0.244f && upscale_level(4, 0.0f) == 0.17f && upscale_level(2, 1.0f) == 0.30f);
     printf("ok\n");
 }

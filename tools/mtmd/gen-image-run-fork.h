@@ -166,6 +166,7 @@ struct gen_image_options {
     int  n_requests = 1; // of the picture program
     int  n_steps    = 0;
     int  fps        = 0;
+    int  scale      = 0; // of an upscaler that can do several
     float cfg_scale  = -1.0f;
     float flow_shift = 0.0f;
     float eta        = -1.0f;

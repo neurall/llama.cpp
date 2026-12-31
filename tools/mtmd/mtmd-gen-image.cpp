@@ -563,10 +563,10 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
         mtmd_no_recording(b);
     }
     if (is_upscaler()) { // no picture from noise and text: only upscale() runs
-        n_channels = 48;
+        n_channels = is_kandinsky_sr() ? 16 : 48;
         n_colors = 3;
         n_vae_patch = n_patch = n_time = 1;
-        n_downscale = 16;
+        n_downscale = is_kandinsky_sr() ? 8 : 16;
         n_seen = 0;
         two_networks = false;
         return;
@@ -812,7 +812,7 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
     const size_t n_frame = inp.size() / n_frames; // values of an input frame
     const int    n_ahead = encode ? 0 : n_group_ahead;
     auto ahead = [=](size_t i) { return i + 1 < groups.size() ? n_ahead : 0; };
-    auto group = [=](size_t i) { return [=]() { return build_vae(encode, width, height, groups[i] + ahead(i), i == 0, ahead(i)); }; };
+    auto group = [=](size_t i) { return [=]() { return build_vae(encode, width, height, groups[i] + ahead(i), i == 0 || is_upscaler(), ahead(i)); }; };
 
     running next;
     next.part  = encode ? ENCODER : DECODER;
@@ -820,7 +820,7 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
     next.shape = std::to_string(width) + " x " + std::to_string(height) + ", " + std::to_string(groups.back()) + (groups.size() > 1 ? " in each group" : " alone");
     next.graphs.push_back(group(0));
     const auto angles = is_h3() ? mtmd_gen_image_h3_angles(width / n_downscale, height / n_downscale, groups[0]) : std::vector<float>();
-    if (groups.size() > 1 && !is_h3()) { // its groups know nothing of each other
+    if (groups.size() > 1 && !is_h3() && !is_upscaler()) { // their groups know nothing of each other
         // without room for the weights of the VAE beside the history they are copied for each group
         // before the frames are cut into tiles the history goes to RAM: the overlap of the tiles costs more than one read and one write of it per group.
         // --moe media-kept=ram|card: only there
@@ -1100,6 +1100,9 @@ struct upscale_inputs {
 };
 
 bool mtmd_gen_image_runner::upscale(const uint8_t * rgba, int width, int height, int n_frames, uint64_t seed, uint8_t * out) {
+    if (is_kandinsky_sr()) {
+        return upscale_tiles(rgba, width, height, n_frames, out);
+    }
     const int scale = upscale(), side = 16 / scale, n_values = 48; // side: pixels of the small picture along a cell of the latent
     const int pw = upscale_padded(width, scale), ph = upscale_padded(height, scale), w = pw / side, h = ph / side;
     const size_t n_cells = (size_t) w * h, n_in = (size_t) width * height * 4, n_out = n_in * scale * scale;
@@ -1246,6 +1249,140 @@ bool mtmd_gen_image_runner::upscale(const uint8_t * rgba, int width, int height,
     LOG_INF("%s: %d frames of %d x %d, %d times larger: network %.2f s, decoder %.2f s, of it its graphs %.2f s and waiting for the pictures %.2f s\n", __func__, n_frames, width, height, scale,
         t_network, seconds() - t_begin - t_network, t_graphs, t_pictures);
     return ok;
+}
+
+bool mtmd_gen_image_runner::upscale_how(int factor, float change) {
+    if (!is_kandinsky_sr()) {
+        return factor == 0 || factor == upscale();
+    }
+    if (factor != 0 && factor != 2 && factor != 4) { // shortcut: it can draw a picture anew in its own size too, add 1 when that is asked for
+        return false;
+    }
+    upscale_to     = factor == 0 ? 2 : factor;
+    upscale_change = change < 0.0f ? 0.5f : std::min(change, 1.0f);
+    return true;
+}
+
+bool mtmd_gen_image_runner::upscale_tiles(const uint8_t * rgba, int width, int height, int n_frames, uint8_t * out) {
+    static constexpr int tile = 1024, cells = tile / 8, w = cells / 2, n_values = 16, n_tokens = w * w; // the model knows this size alone
+    static constexpr int n_together = 32; // tiles that go through a stage before the next one: their pixels take 384 MiB
+    const int scale = upscale(), side = tile / scale, pw = std::max(width, side), ph = std::max(height, side);
+    const auto xs = upscale_tile_places(pw, side), ys = upscale_tile_places(ph, side);
+    const float level = upscale_level(scale, upscale_change);
+    const auto & levels = model.hparams.gen_image_sigmas;
+    const auto known = std::find_if(levels.begin(), levels.end(), [&](float t) { return std::fabs(t - level) < 1e-5f; });
+    if (known == levels.end()) {
+        LOG_ERR("%s: the file of the network has no noise level %g\n", __func__, level);
+        return false;
+    }
+    const int i_time = (int) (known - levels.begin());
+    auto network = [&]() {
+        auto g = std::make_unique<mtmd_graph_kandinsky_sr>(model, weights);
+        g->n_layers = n_layers;
+        ggml_cgraph * gf = g->build_velocity(w, w, i_time);
+        graph = std::move(g);
+        return gf;
+    };
+    std::vector<int32_t> pos[2];
+    for (int i = 0; i < n_tokens; i++) {
+        pos[0].push_back(i / w);
+        pos[1].push_back(i % w);
+    }
+    // where a value of a token lies in the latent: [16, cells]. What the network reads has the channels together, what it gives has them apart
+    auto place = [&](int token, int i, bool given) {
+        const int row = given ? i / 2 % 2 : i / (2 * n_values), col = given ? i % 2 : i / n_values % 2, c = given ? i / 4 : i % n_values;
+        return ((size_t) (token / w * 2 + row) * cells + token % w * 2 + col) * n_values + c;
+    };
+    auto stage_of_vae = [&](bool encode, const std::vector<float> & inp, std::vector<float> & res) {
+        const size_t n = inp.size() / (encode ? (size_t) tile * tile * 3 : (size_t) cells * cells * n_values);
+        bool no_room = false;
+        const bool ok = run_groups(encode, tile, tile, std::vector<int>(n, 1), inp, res, /* cpu */ false, no_room);
+        if (!no_room) {
+            return ok;
+        }
+        res.clear();
+        for (size_t i = 0; i < n; i++) { // in parts of a tile, or on the CPU
+            std::vector<float> part;
+            if (!run_vae(encode, tile, tile, { 1 }, std::vector<float>(inp.begin() + i * (inp.size() / n), inp.begin() + (i + 1) * (inp.size() / n)), part)) {
+                return false;
+            }
+            res.insert(res.end(), part.begin(), part.end());
+        }
+        return true;
+    };
+    auto seconds = []() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    double took[3] = {};
+    const size_t n_tiles = xs.size() * ys.size(), n_all = n_tiles * n_frames, W = (size_t) width * scale, H = (size_t) height * scale, n_pixels = (size_t) tile * tile * 3;
+    const auto share_x = upscale_tile_shares(xs, side, scale), share_y = upscale_tile_shares(ys, side, scale);
+    std::vector<float> large;
+    for (size_t from = 0; from < n_all; from += n_together) {
+        const size_t n = std::min<size_t>(n_together, n_all - from);
+        double t = seconds();
+        auto next = [&](int stage) { const double now = seconds(); took[stage] += now - t; t = now; };
+        std::vector<float> pixels, latent, result;
+        for (size_t i = from; i < from + n; i++) {
+            const uint8_t * frame = rgba + i / n_tiles * width * height * 4;
+            const auto part = upscale_tile_of(frame, width, height, xs[i % n_tiles % xs.size()], ys[i % n_tiles / xs.size()], side, scale);
+            pixels.insert(pixels.end(), part.begin(), part.end());
+        }
+        if (!stage_of_vae(true, pixels, latent)) {
+            return false;
+        }
+        pixels.clear();
+        next(0);
+        bool done = false, ok = false;
+        for (bool cpu : { false, true }) {
+            running way;
+            way.part    = NETWORK;
+            way.shape   = "tiles of " + std::to_string(tile) + " x " + std::to_string(tile);
+            way.graphs  = { network };
+            way.choices = { { true, false }, { false, false } };
+            if (cpu) {
+                way.choices = { { false, false, 1, true } };
+            }
+            for (bool there = !done && enter(std::move(way)); there && !done; there = !done && enter_smaller()) {
+                bool no_room = false;
+                std::vector<float> after = latent, x((size_t) n_tokens * 4 * n_values), v;
+                ok = true;
+                for (size_t i = 0; ok && i < n; i++) {
+                    const size_t at = i * cells * cells * n_values;
+                    for (size_t k = 0; k < x.size(); k++) { x[k] = latent[at + place((int) (k / 64), (int) (k % 64), false)]; }
+                    ok = compute(network, { { "inp_latent", bytes_of(x) }, { "inp_pos_0", bytes_of(pos[0]) }, { "inp_pos_1", bytes_of(pos[1]) } }, v, no_room, "a tile"); // they are alike: one graph
+                    for (size_t k = 0; ok && k < x.size(); k++) { after[at + place((int) (k / 64), (int) (k % 64), true)] -= level * v[k]; }
+                }
+                if (!no_room) {
+                    leave();
+                    latent = std::move(after);
+                    done   = true;
+                }
+            }
+        }
+        if (!done || !ok) {
+            return false;
+        }
+        next(1);
+        if (!stage_of_vae(false, latent, pixels)) {
+            return false;
+        }
+        for (size_t i = from; i < from + n; i++) {
+            const size_t ix = i % n_tiles % xs.size(), iy = i % n_tiles / xs.size();
+            if (i % n_tiles == 0) { large.assign(W * H * 3, 0.0f); }
+            if (!upscale_tile_add(large, W, H, pixels.data() + (i - from) * n_pixels, xs[ix] * scale, ys[iy] * scale, share_x[ix], share_y[iy])) {
+                LOG_ERR("%s: the decoded picture holds a value that is not a number\n", __func__);
+                return false;
+            }
+            if ((i + 1) % n_tiles == 0) {
+                uint8_t * to = out + i / n_tiles * W * H * 4;
+                for (size_t k = 0; k < W * H; k++) {
+                    for (int c = 0; c < 3; c++) { to[k * 4 + c] = (uint8_t) std::lround(std::clamp(large[c * W * H + k], 0.0f, 1.0f) * 255.0f); }
+                    to[k * 4 + 3] = 255;
+                }
+            }
+        }
+        next(2);
+    }
+    LOG_INF("%s: %d frames of %d x %d, %d times larger in %zu tiles: encoder %.2f s, network %.2f s, decoder %.2f s\n", __func__, n_frames, width, height, scale, n_all, took[0], took[1], took[2]);
+    return true;
 }
 
 bool mtmd_gen_image_runner::encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent, int n_grey) {
@@ -2389,7 +2526,7 @@ void mtmd_gen_image_runner::read_to_ram(const std::string & prefix) {
 //
 
 std::unique_ptr<mtmd_graph_vae> mtmd_gen_image_runner::make_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) const {
-    if (is_flux() || is_ideogram() || is_z_image() || is_moss_image() || is_sd()) {
+    if (is_flux() || is_ideogram() || is_z_image() || is_moss_image() || is_kandinsky_sr() || is_sd()) {
         return std::make_unique<mtmd_graph_flux_vae>(weights);
     }
     if (is_ltx()) {

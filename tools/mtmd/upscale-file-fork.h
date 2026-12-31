@@ -25,7 +25,12 @@ inline int upscale_portion(size_t bytes_of_frame) {
 }
 
 // name(clip) gives the file to write. said(frames, all, -1 = unknown): after each portion; false stops. "": done, else what went wrong
-inline std::string upscale_file(mtmd_context * ctx, const std::string & in, const std::function<std::string(bool)> & name, uint32_t seed, const std::function<bool(int, int)> & said) {
+// scale and strength: of the options, 0 and below 0 when not given
+inline std::string upscale_file(mtmd_context * ctx, const std::string & in, const std::function<std::string(bool)> & name, uint32_t seed, int scale, float strength, const std::function<bool(int, int)> & said) {
+    if (scale != 0 && !mtmd_gen_image_upscale_how(ctx, scale, strength)) {
+        return "this model does not make a picture " + std::to_string(scale) + " times larger";
+    }
+    if (scale == 0) { mtmd_gen_image_upscale_how(ctx, 0, strength); }
     const int k = mtmd_gen_image_upscale_factor(ctx);
     if (k == 1) {
         return "this model makes no picture larger";

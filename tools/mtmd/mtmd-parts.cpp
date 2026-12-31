@@ -385,7 +385,7 @@ static bool split_lora(const std::string & key, std::string & base, std::string 
 }
 
 static constexpr const char * ACE_FIRST = "decoder.proj_in.1.weight", * ACE_SOUND_FIRST = "decoder.conv1.weight_v"; // of ACE-Step 1.5
-static constexpr const char * UPSCALER_FIRST = "lq_proj_in.conv1.weight";
+static constexpr const char * UPSCALER_FIRST = "lq_proj_in.conv1.weight", * KANDINSKY_SR_FIRST = "visual_transformer_blocks.0.xattn_bias_table";
 
 static int scale_of(const safetensors & file) {
     if (file.tensors.contains(UPSCALER_FIRST)) {
@@ -411,7 +411,7 @@ static part_kind kind_of(const std::string & entry) {
                 return PART_LORA;
             }
         }
-        if (file.tensors.contains(UPSCALER_FIRST)) {
+        if (file.tensors.contains(UPSCALER_FIRST) || file.tensors.contains(KANDINSKY_SR_FIRST)) {
             return PART_UPSCALER;
         }
         return file.tensors.contains(LTX_TO_ROWS) ? file.tensors.contains("model.embed_tokens.weight") ? PART_TEXT_TO_ROWS : PART_TO_ROWS : file.tensors.contains("decoder.conv_pre.weight") || file.tensors.contains("vocoder.vocoder.conv_pre.weight") ? PART_SOUND : PART_VAE;
@@ -1409,6 +1409,71 @@ static mtmd_parts open_upscaler(const safetensors & net, const safetensors & vae
     return res;
 }
 
+// Kandinsky ImageSR 2.0: its network and the VAE of FLUX.1, both safetensors
+static mtmd_parts open_kandinsky_sr(const safetensors & net, const safetensors & vae) {
+    const std::string first = "visual_transformer_blocks.0.", table = first + "visual_modulation_table";
+    const auto config = nlohmann::json::parse(net.about.value("config", "{}"), nullptr, false);
+    const auto levels = config.is_object() ? config.value("baked_timesteps", std::vector<float>()) : std::vector<float>();
+    auto shape = [](const safetensors & file, const std::string & key) {
+        return file.tensors.contains(key) ? file.tensors.at(key).at("shape").get<std::vector<int64_t>>() : std::vector<int64_t>();
+    };
+    const auto q = shape(net, first + "self_attention.to_query.weight"), ffn = shape(net, first + "feed_forward.in_layer.weight"), tables = shape(net, table);
+    if (q.size() != 2 || ffn.size() != 2 || q[0] % 128 != 0 || levels.empty() || tables != std::vector<int64_t>{ (int64_t) levels.size(), 6 * q[1] }) {
+        throw std::runtime_error(net.path + ": of Kandinsky ImageSR only files with a table for each noise level are supported"); // shortcut: the first release computes them, and int8 files are turned
+    }
+    if (shape(vae, "decoder.conv_in.weight") != std::vector<int64_t>{ 512, 16, 3, 3 } || !vae.tensors.contains("encoder.conv_in.weight")) {
+        throw std::runtime_error(vae.path + " is not the VAE of FLUX.1, which Kandinsky ImageSR needs");
+    }
+    int n_layer = 0;
+    while (net.tensors.contains("visual_transformer_blocks." + std::to_string(n_layer) + ".xattn_bias_table")) { n_layer++; }
+
+    mtmd_parts res;
+    res.gguf.reset(gguf_init_empty());
+    gguf_context * g = res.gguf.get();
+    gguf_set_val_str (g, "general.architecture", "clip");
+    gguf_set_val_str (g, "general.type", "mmproj");
+    gguf_set_val_str (g, "general.name", "Kandinsky ImageSR 2.0");
+    gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", "kandinsky_sr");
+    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-5f);
+    gguf_set_val_u32 (g, "clip.gen.image.embedding_length",     (uint32_t) q[1]);
+    gguf_set_val_u32 (g, "clip.gen.image.feed_forward_length",  (uint32_t) ffn[0]);
+    gguf_set_val_u32 (g, "clip.gen.image.block_count",          (uint32_t) n_layer);
+    gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", (uint32_t) (q[0] / 128));
+    gguf_set_val_u32 (g, "clip.gen.image.projection_dim",       (uint32_t) q[1]);
+    gguf_set_arr_data(g, KEY_GEN_IMAGE_SIGMAS, GGUF_TYPE_FLOAT32, levels.data(), levels.size());
+
+    res.files = { { net.path, 0, file_size(net.path) } }; // the loader opens the first file, though every tensor is converted
+    res.size  = GGML_PAD(res.files[0].size, GRID);
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * (net.tensors.size() + vae.tensors.size() + 2), nullptr, true }));
+    auto convert = [&](const std::string & name, const std::vector<int64_t> & ne, mtmd_parts::made m) {
+        ggml_tensor * t = ggml_new_tensor(res.meta.get(), m.to, (int) ne.size(), ne.data());
+        ggml_set_name(t, name.c_str());
+        gguf_add_tensor(g, t);
+        res.offsets[name] = res.size;
+        res.converted[res.size] = std::move(m);
+        res.size = GGML_PAD(res.size + ggml_nbytes(t), 64);
+    };
+    for (const auto * file : { &net, &vae }) {
+        for (const auto & [key, info] : file->tensors.items()) {
+            const std::string blocks = "visual_transformer_blocks.", end = ".weight";
+            const std::string name = file == &vae ? "v.gen.vae." + key : "v.gen.dit." + (key.rfind(blocks, 0) == 0 ? "blocks." + key.substr(blocks.size()) : key);
+            mtmd_parts::made m = file->at(key);
+            const bool matrix = m.shape.size() > 1 && key.size() > end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0;
+            m.to = matrix ? GGML_TYPE_F16 : GGML_TYPE_F32;
+            const std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
+            convert(name, ne, std::move(m));
+        }
+    }
+    // it was trained on the latent of that VAE times 0.3611 alone, without what FLUX.1 takes off before
+    for (const auto & [name, value] : { std::make_pair("v.gen.vae.latent_mean", 0.0f), std::make_pair("v.gen.vae.latent_std", 1.0f / 0.3611f) }) {
+        mtmd_parts::made m;
+        m.values.assign(16, value);
+        convert(name, { 16 }, std::move(m));
+    }
+    return res;
+}
+
 // ACE-Step 1.5: its network and its sound decoder, both GGUF
 static mtmd_parts open_music(const network & net, const network & sound) {
     const int64_t turbo = gguf_find_key(net.gguf.get(), "acestep.is_turbo"), window = gguf_find_key(net.gguf.get(), "acestep.sliding_window");
@@ -1532,7 +1597,8 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
             throw std::runtime_error("an upscaler has two files, its network and its decoder: -m network.safetensors,decoder.safetensors");
         }
         const bool turned = kind_of(paths[0]) != PART_UPSCALER;
-        return open_upscaler(safetensors(paths[turned]), safetensors(paths[!turned]));
+        const safetensors net(paths[turned]), vae(paths[!turned]);
+        return net.tensors.contains(KANDINSKY_SR_FIRST) ? open_kandinsky_sr(net, vae) : open_upscaler(net, vae);
     }
     for (size_t i = 0; paths.size() > 1 && i < paths.size(); i++) {
         if (kind_of(paths[i]) != PART_NETWORK) { continue; }
