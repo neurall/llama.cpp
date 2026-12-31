@@ -1,5 +1,7 @@
 #pragma once
 
+#include <numeric>
+
 #include "../../src/llama-jobplan-fork.h"
 
 // !!! Internal header, to be used by mtmd only !!!
@@ -62,6 +64,27 @@ static inline std::vector<dsb_card> mtmd_costs_rows(const std::vector<double> & 
     std::vector<dsb_card> res;
     for (size_t j = 0; j < seconds.size(); j++) {
         res.push_back({ seconds[j], keys > 0.0 ? 2.0 * keys * (n - 1.0) / n / gpus[j].link : 0.0 });
+    }
+    return res;
+}
+
+// The GPUs compute whole layers in turn, each with its own layers: while one computes the others get their next ones, so a GPU has the time of all layers to be sent its own.
+// layers: of each GPU. rows: bytes that go from a layer to the next one, each GPU gets and gives them for each of its layers. work: beside the weights, with the places where layers land
+static inline std::vector<gpu_share> mtmd_shares_layers(const std::vector<double> & seconds, const std::vector<int> & layers, double weights, double rows, double work) {
+    const double all = std::accumulate(layers.begin(), layers.end(), 0.0);
+    double step = 0.0;
+    for (size_t j = 0; j < layers.size(); j++) {
+        step += seconds[j] * layers[j] / all;
+    }
+    std::vector<gpu_share> res(layers.size());
+    for (size_t j = 0; j < layers.size(); j++) {
+        if (layers[j] == 0) {
+            continue;
+        }
+        res[j].compute = step;
+        res[j].crosses = 2.0 * rows * layers[j];
+        res[j].weights = weights * layers[j] / all;
+        res[j].work    = work;
     }
     return res;
 }

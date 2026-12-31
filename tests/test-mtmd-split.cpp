@@ -738,6 +738,32 @@ int main(int argc, char ** argv) {
         t.assert_true("... keys and values: half of them there and back for two, two thirds for three", std::fabs(mtmd_costs_rows({ 1, 1 }, tiny, 26.7)[0].k - 1.0) < 1e-9 && std::fabs(mtmd_costs_rows({ 1, 1, 1 }, three, 26.7)[0].k - 4.0 / 3.0) < 1e-9);
 
         // a frame of 52 cells: a GPU between two others computes more beyond its borders, so it has fewer cells of its own
+        // layers in turn against rows and matrices, two equal GPUs without room for weights. C: seconds to compute all on one, S: to send all over one link
+        auto step_of = [](double C, double S, const char * way) {
+            const double link = 25.0;
+            const std::vector<gpu_now> two = { { "", link, 1.0 }, { "", link, 1.0 } };
+            std::vector<gpu_share> shares(2);
+            if (std::string(way) == "layers") {
+                shares = mtmd_shares_layers({ C, C }, { 18, 18 }, S * link, 0.0, 1.0);
+            } else {
+                for (auto & s : shares) {
+                    s.compute = C / 2;
+                    s.weights = S * link * (std::string(way) == "rows" ? 1.0 : 0.5);
+                    s.work    = 1.0;
+                }
+            }
+            double res = 0.0;
+            for (size_t j = 0; j < 2; j++) {
+                shares[j].sent = shares[j].lacks(two[j]);
+                res = std::max(res, shares[j].end(two[j], true));
+            }
+            return res;
+        };
+        auto same = [](double a, double b) { return std::fabs(a - b) < 1e-9; };
+        t.assert_true("layers in turn: all of the computing, half of the sending", same(step_of(23, 10, "layers"), 23) && same(step_of(4, 10, "layers"), 5));
+        t.assert_true("the computing takes longer: rows and matrices win", same(step_of(23, 10, "rows"), 11.5) && same(step_of(23, 10, "matrices"), 11.5));
+        t.assert_true("the sending takes longer: layers in turn beat rows, matrices are as good", step_of(4, 10, "layers") < step_of(4, 10, "rows") && same(step_of(4, 10, "matrices"), 5));
+        t.assert_true("a GPU without layers takes no part", mtmd_shares_layers({ 4, 0 }, { 36, 0 }, 1.0, 0.0, 1.0)[1].compute == 0.0);
         const auto cells = mtmd_costs_cells({ 1, 1, 1 }, 52, 3.0);
         t.assert_true("frames: what lies beyond the borders", std::fabs(cells[0].k - 3.0 / 52) < 1e-9 && std::fabs(cells[1].k - 6.0 / 52) < 1e-9 && std::fabs(cells[2].k - 3.0 / 52) < 1e-9);
         const auto s = dsb_target(cells, 1.0, 1.0 / 52, -1);
