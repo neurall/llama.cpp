@@ -165,6 +165,8 @@ bool mtmd_pool_on(ggml_backend_dev_t dev) { return llama_media_pool_due_fork(dev
 
 static std::mutex g_pool_mutex; // photos of a request are encoded on several GPUs at once, the pools of all GPUs share one bookkeeping
 
+static std::map<ggml_backend_dev_t, int> g_pool_stays; // guarded by g_pool_mutex. mtmd_gen_place: the room of a graph is not given back behind it
+
 mtmd_pool_lease::~mtmd_pool_lease() { if (dev) { std::lock_guard<std::mutex> lock(g_pool_mutex); llama_media_return_fork(sched, dev, was); } }
 
 mtmd_pool_hold::~mtmd_pool_hold() { if (dev) { llama_media_drop_fork(dev, was); } }
@@ -228,6 +230,56 @@ bool mtmd_pool_hold::take(ggml_backend_dev_t dev, ggml_context * ctx) {
     return true;
 }
 
+std::shared_ptr<mtmd_gen_place> mtmd_gen_place::take(ggml_backend_dev_t dev, ggml_context * ctx) {
+    if (!mtmd_pool_on(dev)) {
+        return nullptr;
+    }
+    auto res = std::make_shared<mtmd_gen_place>();
+    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
+        if (t->buffer && ggml_backend_buffer_is_host(t->buffer)) {
+            res->homes.push_back({ t, t->buffer, t->data });
+        }
+    }
+    if (res->homes.empty()) {
+        return nullptr;
+    }
+    ggml_init_params params = {
+        /*.mem_size   =*/ ggml_tensor_overhead() * res->homes.size(),
+        /*.mem_buffer =*/ nullptr,
+        /*.no_alloc   =*/ true,
+    };
+    res->copies.reset(ggml_init(params));
+    std::vector<ggml_tensor *> copies;
+    for (const home & h : res->homes) {
+        copies.push_back(ggml_dup_tensor(res->copies.get(), h.t));
+    }
+    if (!res->weights.take(dev, res->copies.get()) || res->weights.was[0] > 0 || res->weights.was[1] > 0) { // shortcut: beside a draft model as before, until a speech model has one
+        res->homes.clear();
+        return nullptr;
+    }
+    for (size_t i = 0; i < copies.size(); i++) {
+        ggml_tensor * t = res->homes[i].t;
+        ggml_backend_tensor_set(copies[i], t->data, 0, ggml_nbytes(t));
+        t->buffer = copies[i]->buffer;
+        t->data   = copies[i]->data;
+    }
+    std::lock_guard<std::mutex> lock(g_pool_mutex);
+    g_pool_stays[dev]++;
+    LOG_INF("%s: %.1f MiB of weights stay on %s until the last frame\n", __func__, mtmd_pool_hold::bytes(dev, res->copies.get()) / 1048576.0, ggml_backend_dev_name(dev));
+    return res;
+}
+
+mtmd_gen_place::~mtmd_gen_place() {
+    for (const home & h : homes) {
+        h.t->buffer = h.buffer;
+        h.t->data   = h.data;
+    }
+    if (!homes.empty()) {
+        std::lock_guard<std::mutex> lock(g_pool_mutex);
+        g_pool_stays[weights.dev]--;
+    }
+}
+
 // the state a stream keeps between its steps. shortcut: with a pool it waits in pinned host memory (in-place slots are then written by the CPU), a place in the pool when a voice model needs the speed
 static ggml_backend_buffer_t mtmd_alloc_state(ggml_context * ctx, ggml_backend_t backend) {
     ggml_backend_dev_t dev = ggml_backend_get_device(backend);
@@ -271,6 +323,9 @@ ggml_cgraph * mtmd_pool_alloc(ggml_backend_sched_t sched, const std::function<gg
     if (lent) {
         lease.dev   = dev;
         lease.sched = sched;
+        if (g_pool_stays[dev] > 0) {
+            lease.was = SIZE_MAX;
+        }
     } else if (sizes[0] > 0) {   // 0: no node of it runs on the card anyway (a speech model's small graph in front of its encoder)
         LOG_WRN("%s: SLOW: the pool on %s has no room for the encode's %.1f MiB, it runs on the CPU\n", __func__, ggml_backend_dev_name(dev), sizes[0] / 1048576.0);
     }
@@ -1095,6 +1150,11 @@ mtmd_subctx_gen_state * mtmd_subcontext::gen_state_init(uint32_t seed) {
     auto st = std::make_unique<mtmd_subctx_gen_state>();
     st->rng.seed(seed == UINT32_MAX ? std::random_device{}() : seed);
 
+    st->place = gen_place.lock();
+    const bool first = !st->place;
+    if (first) {
+        gen_place = st->place = mtmd_gen_place::take(ggml_backend_get_device(backends.backend), model.ctx_data.get());
+    }
     const auto slots = list_gen_state_slots(model.hparams, model);
     if (slots.empty()) {
         return st.release();
@@ -1111,13 +1171,15 @@ mtmd_subctx_gen_state * mtmd_subcontext::gen_state_init(uint32_t seed) {
         ggml_format_name(t, "gen_state_%s", slot.name.c_str());
         st->slots.push_back(t);
     }
-    st->buf.reset(mtmd_alloc_state(st->ctx_data.get(), backends.backend));
-    if (!st->buf) {
-        LOG_ERR("%s: failed to allocate the gen state\n", __func__);
-        return nullptr;
+    if (!first || !st->place || !st->place->state.take(ggml_backend_get_device(backends.backend), st->ctx_data.get())) {
+        st->buf.reset(mtmd_alloc_state(st->ctx_data.get(), backends.backend));
+        if (!st->buf) {
+            LOG_ERR("%s: failed to allocate the gen state\n", __func__);
+            return nullptr;
+        }
     }
     // a zero state is the cold start
-    ggml_backend_buffer_clear(st->buf.get(), 0);
+    st->reset();
 
     return st.release();
 }

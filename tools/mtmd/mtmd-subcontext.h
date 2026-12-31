@@ -56,6 +56,18 @@ struct mtmd_pool_hold {
     // what they take there
     static size_t bytes(ggml_backend_dev_t dev, ggml_context * ctx);
 };
+// speech and music are made frame by frame, a pass of the sound model after each pass of the text model. From the first frame to the last the sound model's weights lie in the
+// pool, and the room of its graphs stays beside them: given back after every frame, the weights crossed the link again and the text model's graphs and KV moved, twice a frame
+struct mtmd_gen_place {
+    mtmd_pool_hold weights, state; // state: what the first stream keeps between its frames, others that run at the same time keep theirs in host memory
+    // nullptr: no pool, no room in it, or a draft model has the front of it. Then each graph gets the weights while it computes
+    static std::shared_ptr<mtmd_gen_place> take(ggml_backend_dev_t dev, ggml_context * ctx);
+    ~mtmd_gen_place(); // the weights are in host memory again
+private:
+    struct home { ggml_tensor * t; ggml_backend_buffer_t buffer; void * data; };
+    std::vector<home> homes;
+    ggml_context_ptr copies;
+};
 // tensors of ctx without a place would count as a part of each graph that is measured: as long as this lives they have an address of that memory that nobody reads
 struct mtmd_no_place {
     mtmd_no_place(ggml_backend_buffer_type_t buft, ggml_context * ctx);
@@ -165,11 +177,12 @@ struct mtmd_subctx_gen_state {
     ggml_context_ptr        ctx_data;
     ggml_backend_buffer_ptr buf;
     std::vector<ggml_tensor *> slots; // same order as list_gen_state_slots(), F32 [ne0, ne1]
+    std::shared_ptr<mtmd_gen_place> place; // nullptr: the weights wait in host memory, or lie on the card for good
 
     // clears the slots and keeps the RNG stream
     void reset() {
-        if (buf) {
-            ggml_backend_buffer_clear(buf.get(), 0);
+        for (ggml_tensor * t : slots) { // not the buffer: it may be the pool
+            ggml_backend_tensor_memset(t, 0, 0, ggml_nbytes(t));
         }
     }
 };
@@ -286,6 +299,8 @@ struct mtmd_subcontext {
     mtmd_subctx_gen_state * gen_state_init(uint32_t seed);
 
 private:
+    std::weak_ptr<mtmd_gen_place> gen_place; // shared by the streams that run at the same time
+
     // a copy of the node, as later graph builds reuse the memory of its tensor
     struct support_info_op {
         ggml_op   op;

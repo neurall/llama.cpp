@@ -2608,7 +2608,7 @@ LLAMA_API void llama_media_scratch_fork(ggml_backend_sched_t sched, ggml_backend
 LLAMA_API void llama_media_return_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t was) {
     ggml_backend_sched_set_prefetch_region_dev(sched, dev, nullptr, 0, 0, true);
     llama_moe_cache_draft_scratch_done_fork(dev);
-    llama_moe_cache_draft_area_set_fork(dev, was, nullptr);
+    if (was != SIZE_MAX) { llama_moe_cache_draft_area_set_fork(dev, was, nullptr); }   // SIZE_MAX: the next frame of the same sound takes the room again, llama_media_drop_fork gives it back
 }
 // fork: weights that several encodes in a row read (the image model over the steps of a picture) take `bytes` at the front of the pool, from *at in *buf. The graphs lent above
 // go behind them, as behind a draft's weights, until llama_media_drop_fork gives the place back. was: the front and the area to give back to. false: no room
