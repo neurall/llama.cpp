@@ -121,6 +121,12 @@ The licences are the models' own. Read them before commercial use.
   `-o CUT.png` writes only the picture without it. A picture with transparent parts is taken as it is. Without the BiRefNet file the background is cut off by its colour:
   take a strong one that the thing does not have, blue or green. The first use of `t3d` downloads 14.3 GB. Its picture encoder DINOv3
   needs its licence accepted on huggingface.co and sparky started with `HF_TOKEN=hf_...`.
+- **Seen while it is made:** the chat page shows a picture, clip or 3D object at every step. Your words stay in the input: change them and a new take starts with the
+  same seed, so only what you changed looks different. "Other take" keeps the words and changes the seed, "Good enough" finishes at the current step.
+  For a page of your own: `"live": true` beside `"stream": true` puts `live` into the events (step, steps, width, height and the pixels as base64), and
+  `POST /moe/enough` with the `id` of the request finishes it early.
+- **Settings:** beside the model's name in the chat page stand size, ratio, steps, guidance, denoiser, seed, length and an upscaler for the result, each at the model's own value
+  until you change it. For text models: length, temperature, top p, top k and anti-loop. `GET /moe/defaults?name=sd` gives the values.
 - **Masks:** `--mask FILE` draws only the white part again; everything outside stays as it was.
 - **LoRAs:** `--lora A,B` mixes one or more LoRAs into the weights while they load. `--lora-scaled A:0.8,B:1` sets their strength.
   LoHa, LoKr and DoRA files are refused with a message.
