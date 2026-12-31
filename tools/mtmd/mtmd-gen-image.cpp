@@ -3217,9 +3217,13 @@ void mtmd_gen_image_runner::send_layer(magi_unit & u, int layer) {
     const auto it    = model.rolling.find(layer);
     if (it != model.rolling.end()) { roll_wait(layer); }
     for (size_t i = 0; i < names.size(); i++) {
-        const ggml_tensor * t = model.cbx_tensors.at(names[i]);
-        GGML_ASSERT(ggml_nbytes(t) == ggml_nbytes(u.tensors[i]) && ggml_backend_buffer_is_host(t->buffer));
-        ggml_backend_tensor_set(u.tensors[i], t->data, 0, ggml_nbytes(t));
+        ggml_tensor * t = model.cbx_tensors.at(names[i]);
+        GGML_ASSERT(ggml_nbytes(t) == ggml_nbytes(u.tensors[i]));
+        if (ggml_backend_buffer_is_host(t->buffer)) {
+            ggml_backend_tensor_set(u.tensors[i], t->data, 0, ggml_nbytes(t));
+        } else { // the stage laid it on the first card, beside the small ones of the other layers
+            ggml_backend_tensor_copy(t, u.tensors[i]);
+        }
     }
     if (it == model.rolling.end()) { return; }
     std::vector<int> turns; // the place in RAM is free: the next one that needs it
