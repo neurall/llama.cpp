@@ -30,6 +30,20 @@ int main() {
     // links to what was made here
     assert(!strcmp(media_kind("picture-20261229-101500-0a1b2c3d.png"), "image") && !strcmp(media_kind("clip-20261229-101500-0a1b2c3d.mp4"), "video") && !strcmp(media_kind("sound-1-a.wav"), "audio"));
     for (const char * bad : { "", "picture-.png", "../picture-1.png", "picture-../../etc/x.png", "picture-1/2.png", "picture-1.mp4", "key.png", "picture-1.png.txt", "picture-1\\2.png", "object-1.png", "picture-1.glb" }) { assert(!media_kind(bad)); }
+    { // a text model that writes a game is told the files of the chat, once each, and nothing for another question
+        const std::string song = "sound-calm-song-20261231-145300-0a1b2c3d.wav";
+        json chat = { {"messages", json::array({ { {"role", "assistant"}, {"content", "[" + song + "](/media?file=" + song + ") clip-1-a.gif key.png"} }, { {"role", "user"}, {"content", "Write a game with " + song} } })} };
+        const std::string told = media_page_rules(chat);
+        assert(told.find("\n" + song + "\n") != std::string::npos && told.find("\n" + song + "\n", told.find(song) + 9) == std::string::npos);
+        assert(told.find("clip-1-a") == std::string::npos && told.find("key.png") == std::string::npos);
+        chat["messages"].push_back({ {"role", "user"}, {"content", "What is the capital of France?"} });
+        assert(media_page_rules(chat).empty());
+    }
+    // words of the prompt in a name, but only in front of the time and the random end: a file that the user put there is not given away
+    assert(media_words("A red fox, sitting in THE snow!", "512x512") == "red-fox-sitting-in-snow-512x512" && media_words("", "8x8") == "8x8" && media_words("\xc5\xa1", "") == "");
+    assert(media_words("seamless grass texture, top view, video game ground") == "seamless-grass-texture-top-view-video");
+    assert(!strcmp(media_kind("picture-red-fox-512x512-20261231-145300-0a1b2c3d.png"), "image") && !strcmp(media_kind("clip-tv-show-20261231-145300-0a1b2c3d-2.mp4"), "video"));
+    for (const char * bad : { "picture-my-holiday.png", "picture-red-fox-512x512.png", "picture-red/fox-20261231-145300-0a1b2c3d.png", "picture-..-20261231-145300-0a1b2c3d.png" }) { assert(!media_kind(bad)); }
     assert(!strcmp(media_kind("object-1-a.glb"), "object") && !strcmp(media_kind("object-1-a.ply"), "object"));
     assert((media_names("object-1-a.glb and picture-1-a.png") == std::vector<std::string>{ "picture-1-a.png" })); // no model reads an object
     {

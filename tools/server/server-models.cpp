@@ -2296,7 +2296,7 @@ static server_http_res_ptr chat_speak(const common_params & params, server_http_
     if (got->status != 200 || sound.compare(0, 4, "RIFF") != 0) {
         text = std::string(CHAT_OWN) + CHAT_NOT_DONE + "the model did not speak. " + sound.substr(0, 300);
     } else {
-        const std::string name = media_new_name("sound-", ".wav");
+        const std::string name = media_new_name("sound-", ".wav", media_words(picture_prompt_of(words)));
         std::ofstream file(std::filesystem::u8path(params.media_path + name), std::ios::binary);
         file.write(sound.data(), (std::streamsize) sound.size());
         file.close();
@@ -3787,6 +3787,10 @@ void server_models_routes::init_routes() {
         const auto meta = models.get_meta(json_value(body, "model", std::string()));
         if (meta.has_value() && json_value(meta->architecture, "output_modalities", std::vector<std::string>()) == std::vector<std::string> { "audio" }) {
             return chat_speak(params, asked, body, [&](const server_http_req & r) { return proxy_post(r); });
+        }
+        if (json * text = chat_last_text(body)) {
+            const std::string rules = meta.has_value() && json_value(meta->architecture, "output_modalities", std::vector<std::string>()) == std::vector<std::string> { "text" } ? media_page_rules(body) : "";
+            if (!rules.empty()) { *text = rules + "\n\n" + text->get<std::string>(); asked.body = safe_json_to_str(body); }
         }
         auto got = proxy_post(asked);
         got = (more || !others.empty()) && got->status == 200 ? chat_more(std::move(got), json_value(body, "stream", false), std::move(more), others, shown) : std::move(got);
