@@ -99,6 +99,8 @@ bool mtmd_models_object(const std::string & list);  // they make a 3D object fro
 
 // the steps that a model or LoRA was made for, when its name says that they are few: 4 for ..._4step..., turbo, lightning and lcm alone, 0 = the name says nothing
 int mtmd_few_steps(const std::string & path);
+// Wan 2.2 5B Turbo goes to the end in each step and back with new noise. With an ordinary sampler a grid of bars lies over its clips. list: files with commas between them
+bool mtmd_wan_new_noise(const std::string & list);
 
 // models with two networks have a file for high and one for low noise levels, the names differ in that word alone.
 // 1 = high, -1 = low, 0 = the name says nothing

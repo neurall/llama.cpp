@@ -1511,6 +1511,10 @@ static void test_separate_files(testing & t) {
             { "stable-diffusion-xl-base-1.0-Q8_0.gguf", 0 }, { "falcmine.gguf", 0 }, { "8stepsister.gguf", 0 } }) {
         t.assert_equal("few steps: " + name, n, mtmd_few_steps(name));
     }
+    for (const auto & [name, is] : std::map<std::string, bool>{ { "a/mmproj-Wan2.2-TI2V-5B-Turbo-Q8_0.gguf", true }, { "a/Wan2_2-TI2V-5B-Turbo-Q8_0.gguf,b/Wan2.2_VAE.safetensors", true }, { "b/vae.safetensors,wan_turbo.gguf", true },
+            { "wan-turbo/Wan2.2-TI2V-5B-Q8_0.gguf", false }, { "a/wan.gguf,b/turbo.safetensors", false }, { "wan2.2_t2v_lightx2v_4step.safetensors", false }, { "z-image-turbo.gguf", false } }) {
+        t.assert_equal("new noise in each step: " + name, is, mtmd_wan_new_noise(name));
+    }
 
     const std::string dir = "test-mtmd-parts-";
     const std::string low = dir + "low_noise.gguf", high = dir + "high_noise.gguf", vae = dir + "vae.safetensors", text = dir + "text.gguf";

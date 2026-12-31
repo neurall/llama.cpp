@@ -91,6 +91,11 @@ int mtmd_few_steps(const std::string & path) {
     return std::regex_search(name, m, number) ? std::stoi(m[2].str()) : std::regex_search(name, word) ? 4 : 0;
 }
 
+bool mtmd_wan_new_noise(const std::string & list) {
+    static const std::regex turbo("wan[^,/\\\\]*turbo[^,/\\\\]*(,|$)", std::regex::icase); // in the name of a file, not of its folder
+    return std::regex_search(list, turbo);
+}
+
 // a model or LoRA that was made for few steps: as many of them, without guidance
 static void set_few_steps(gguf_context * g, const std::string & path) {
     const int n = mtmd_few_steps(path);

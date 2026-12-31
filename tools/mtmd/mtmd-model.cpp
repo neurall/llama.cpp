@@ -241,6 +241,7 @@ struct mtmd_model_loader {
                 get_string(KEY_GEN_IMAGE_SCHEDULE, hparams.gen_image_schedule, false);
                 get_arr_f32(KEY_GEN_IMAGE_SIGMAS, hparams.gen_image_sigmas, false);
                 get_string(KEY_GEN_IMAGE_SAMPLER, hparams.gen_image_sampler, false);
+                if (hparams.gen_image_sampler.empty() && proj_type == "wan" && mtmd_wan_new_noise(fname)) { hparams.gen_image_sampler = "lcm"; }
                 get_f32(KEY_GEN_IMAGE_BOUNDARY, hparams.gen_image_boundary, false);
                 get_u32(KEY_GEN_IMAGE_SIZE, hparams.gen_image_size, false);
                 get_bool(KEY_GEN_IMAGE_V_PREDICTION, hparams.gen_image_v_prediction, false);
