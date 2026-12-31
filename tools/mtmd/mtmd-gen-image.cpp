@@ -3372,7 +3372,8 @@ void mtmd_gen_image_runner::open_units(int n_clip) {
         next.own      = std::make_unique<mtmd_backends>(dev, n_threads, model.max_nodes, nullptr, nullptr);
         next.backends = next.own.get();
         const size_t each = magi_bytes(dev);
-        size_t work = 0, room = 0, all = 0;
+        size_t work = 0;
+        const size_t room = llama_layer_pool_room_fork(dev); // it opens the pool of the card: the places and the graphs are runs of it, nothing asks the driver for memory between two layers
         {
             const auto ctx = magi_context(model.cbx_tensors.size());
             const magi_unit one = { { { u->cards.size(), magi_place(ctx.get()) } } };
@@ -3383,7 +3384,6 @@ void mtmd_gen_image_runner::open_units(int n_clip) {
             work = llama_layer_pool_need_fork(sched, dev, sizes[0], 0);
             ggml_backend_sched_reset(sched);
         }
-        ggml_backend_dev_memory(dev, &room, &all);
         const size_t n = std::min(room > work ? (room - work) / each : 0, large.size() - std::min(large.size(), u->all.size()));
         LOG_INF("%s: %s has %.1f MiB free, a graph takes %.1f, a layer %.1f: places for %zu layers\n", __func__, ggml_backend_dev_name(dev), room / 1048576.0, work / 1048576.0, each / 1048576.0, n);
         if (n == 0) { continue; }
@@ -3484,7 +3484,8 @@ bool mtmd_gen_image_runner::open_shared(int n_clip) {
     u->cards.resize(2);
     u->cards[0].backends = &backends;
     auto rows_on = [&](ggml_context * ctx) { return ggml_new_tensor_2d(ctx, GGML_TYPE_F32, mtmd_graph_magi::n_streams * model.hparams.n_embd, n - n / 2); };
-    size_t work = 0, room = 0, all = 0;
+    size_t work = 0;
+    const size_t room = llama_layer_pool_room_fork(dev); // the pool of the card, see open_units
     const size_t each = magi_bytes(dev, 1, 2), n_rows = (size_t) mtmd_graph_magi::n_streams * model.hparams.n_embd * (n - n / 2) * sizeof(float);
     {
         const auto ctx = magi_context(model.cbx_tensors.size());
@@ -3498,7 +3499,6 @@ bool mtmd_gen_image_runner::open_shared(int n_clip) {
         work = llama_layer_pool_need_fork(sched, dev, sizes[1], 0) + n_rows;
         ggml_backend_sched_reset(sched);
     }
-    ggml_backend_dev_memory(dev, &room, &all);
     const size_t places = std::min({ units_here.size(), room > work ? (room - work) / each : 0, large.size() });
     LOG_INF("%s: %s has %.1f MiB free, a graph takes %.1f, its part of a layer %.1f: %zu places on both cards\n", __func__, ggml_backend_dev_name(dev), room / 1048576.0, work / 1048576.0, each / 1048576.0, places);
     if (places < 2) { return false; }
