@@ -2043,7 +2043,7 @@ static server_http_res_ptr chat_download(const chat_downloads & wanted, const js
         s->changed.notify_all();
     });
     // text that came since the last call; false when all is there
-    auto wait = [s = res->s, &should_stop](std::string & text) {
+    auto wait = [s = res->s, should_stop](std::string & text) {
         std::unique_lock<std::mutex> lock(s->mutex);
         while (!s->changed.wait_for(lock, std::chrono::milliseconds(500), [&] { return s->done || !s->text.empty(); })) {
             if (should_stop()) { s->stop = true; }
@@ -2135,16 +2135,24 @@ static server_http_res_ptr chat_more(server_http_res_ptr from, bool stream, std:
 // fork: the commands in the answer of a text model run one after the other when it is complete, what they give stands below it. find: the commands in an answer. run: one
 // of them, with the answer so far
 static server_http_res_ptr chat_act(server_http_res_ptr from, bool stream, const std::string & shown, std::function<std::vector<std::pair<std::string, std::string>>(const std::string &)> find,
-        std::function<std::string(const std::string & command, const std::string & said)> run) {
+        std::function<server_http_res_ptr(const std::string & command, const std::string & said, bool stream)> run) {
     struct acting : server_http_res {
         server_http_res_ptr from;
         chat_stream_more add;
         std::vector<std::pair<std::string, std::string>> todo;
         size_t at = 0;
         bool told = false;
-        void on_complete() override { if (from) { from->on_complete(); } }
+        server_http_res_ptr part; // the answer of the command that runs
+        chat_live live;
+        void on_complete() override { for (auto * r : { &from, &part }) { if (*r) { (*r)->on_complete(); } } }
     };
-    const auto one = [run](const std::pair<std::string, std::string> & c, const std::string & said) { return c.second.empty() ? run(c.first, said) : CHAT_NOT_DONE + c.second + "."; };
+    // the answer to a command, or the reason why there is none
+    const auto begin = [run](const std::pair<std::string, std::string> & c, const std::string & said, bool stream, std::string & wrong) -> server_http_res_ptr {
+        if (!c.second.empty()) { wrong = CHAT_NOT_DONE + c.second + "."; return nullptr; }
+        auto res = run(c.first, said, stream);
+        if (res && res->status != 200) { wrong = CHAT_NOT_DONE + chat_refusal("the model", res->status, chat_all_of(*res)) + "."; res->on_complete(); return nullptr; }
+        return res;
+    };
     const auto head = [](const std::string & command) { return "\n\n`" + command + "`\n\n"; };
     auto res = std::make_unique<acting>();
     res->content_type = from->content_type;
@@ -2153,7 +2161,7 @@ static server_http_res_ptr chat_act(server_http_res_ptr from, bool stream, const
     res->add.hold     = true;
     res->from         = std::move(from);
     if (stream && res->from->is_stream()) {
-        res->next = [r = res.get(), find, one, head, shown](std::string & out) {
+        res->next = [r = res.get(), find, begin, head, shown](std::string & out) {
             while (r->from) {
                 std::string piece;
                 const bool go = r->from->next(piece);
@@ -2165,16 +2173,38 @@ static server_http_res_ptr chat_act(server_http_res_ptr from, bool stream, const
                 }
                 if (!out.empty()) { return true; }
             }
+            while (r->part) {
+                std::string piece;
+                const bool go = r->part->is_stream() && r->part->next(piece);
+                if (!r->part->is_stream()) { piece = r->part->data; }
+                out = r->live.take(piece, !go, shown);
+                if (!go) {
+                    r->part->on_complete();
+                    r->part.reset();
+                    r->add.said += r->live.text;
+                }
+                if (!out.empty()) { return true; }
+            }
             if (r->at == r->todo.size()) {
                 out = std::exchange(r->add.held, "");
                 return false;
             }
             const auto & c = r->todo[r->at];
-            const std::string text = r->told ? one(c, r->add.said) : head(c.first);
-            if (r->told) { r->at++; }
-            r->told = !r->told;
-            r->add.said += text;
-            out = chat_event(shown, { {"content", text} });
+            if (!r->told) { // a page shows which one of how many
+                json doing = { {"at", r->at}, {"all", json::array()} };
+                for (const auto & t : r->todo) { doing["all"].push_back(t.first); }
+                r->add.said += head(c.first);
+                r->told = true;
+                out = chat_event(shown, { {"content", head(c.first)}, {"doing", doing} });
+                return true;
+            }
+            std::string wrong;
+            r->live = {};
+            r->part = begin(c, r->add.said, true, wrong);
+            r->told = false;
+            r->at++;
+            r->add.said += wrong;
+            out = chat_event(shown, { {"content", wrong} });
             return true;
         };
         return res;
@@ -2187,7 +2217,13 @@ static server_http_res_ptr chat_act(server_http_res_ptr from, bool stream, const
         std::string said = answer["choices"][0]["message"]["content"];
         for (const auto & c : find(said)) {
             said += head(c.first);
-            said += one(c, said);
+            std::string wrong;
+            chat_live live;
+            if (const auto part = begin(c, said, false, wrong)) {
+                live.take(chat_all_of(*part), true, shown);
+                part->on_complete();
+            }
+            said += wrong + live.text;
         }
         answer["choices"][0]["message"]["content"] = said;
         res->data = safe_json_to_str(answer);
@@ -3744,8 +3780,8 @@ void server_models_routes::init_routes() {
             const auto there = models_find(model_folders_looked(params.models_dir, chat_download_folder()));
             return chat_commands_in(said, [&](const std::string & w) { return chat_named(w, there, {}); });
         };
-        const auto run = [this, req, find](const std::string & command, const std::string & said) -> std::string {
-            if (req.should_stop && req.should_stop()) { return ""; }
+        const auto run = [this, req, find](const std::string & command, const std::string & said, bool stream) -> server_http_res_ptr {
+            if (req.should_stop && req.should_stop()) { return nullptr; }
             server_http_req one = req;
             json asks = json::parse(req.body);
             asks["messages"].push_back({ {"role", "assistant"}, {"content", said} });
@@ -3754,17 +3790,10 @@ void server_models_routes::init_routes() {
                 m["content"] = chat_without_commands(m["content"], find(m["content"]));
             }
             asks["messages"].push_back({ {"role", "user"}, {"content", command} });
-            asks["stream"]   = false;
+            asks["stream"]   = stream;
             asks["of_model"] = true;
             one.body = safe_json_to_str(asks);
-            const auto res = post_chat_fork(one);
-            const std::string data = chat_all_of(*res);
-            const json answer = json::parse_no_throw(data);
-            if (res->status != 200 || !answer.is_object() || !answer.contains("choices") || answer["choices"].empty()) { return CHAT_NOT_DONE + chat_refusal("the model", res->status, data) + "."; }
-            std::string text = json_value(json_value(answer["choices"][0], "message", json::object()), "content", std::string());
-            string_replace_all(text, CHAT_OWN, "");
-            if (text.rfind(CHAT_NOT_DONE, 0) == 0) { text = text.substr(0, text.find("\n\n")); } // the help behind it is for the user
-            return text;
+            return post_chat_fork(one);
         };
         std::string others;
         bool taught = false;

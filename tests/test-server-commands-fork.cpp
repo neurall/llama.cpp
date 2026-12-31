@@ -319,6 +319,21 @@ int main() {
             media_wait(gif, 10.0);
             assert(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));
         }
+        { // the answer to a command goes on while it is made, cut anywhere
+            const std::string made = chat_event("m", { {"reasoning_content", "step 1 of 4\n"} }) + chat_event("m", { {"content", "one "} }) + chat_event("m", { {"content", std::string(CHAT_OWN) + "two"} }) + "data: [DONE]\n\n";
+            for (size_t cut = 0; cut <= made.size(); cut++) {
+                chat_live live;
+                const std::string out = live.take(made.substr(0, cut), false, "x") + live.take(made.substr(cut), true, "x");
+                assert(live.text == "one two" && out.find("step 1 of 4") != std::string::npos && out.find("DONE") == std::string::npos);
+            }
+            chat_live wrong; // the help behind the reason is left out, and nothing of it is shown before
+            assert(wrong.take(chat_event("m", { {"content", std::string(CHAT_OWN) + "Not done: no"} }), false, "x").empty() && !wrong.take(chat_event("m", { {"content", " room.\n\nhelp"} }), true, "x").empty() && wrong.text == "Not done: no room.");
+            chat_live all_at_once, gave_up;
+            all_at_once.take("{\"choices\":[{\"message\":{\"content\":\"No\"}}]}", true, "x");
+            gave_up.take("data: {\"error\":{\"message\":\"full\"}}\n\n", true, "x");
+            assert(all_at_once.text == "No" && gave_up.text == "Not done: full.");
+            assert(chat_live().take("data: {\"choices\":[],\"prompt_progress\":{\"total\":9}}\n", false, "x").find("\"progress\":{\"total\":9}") != std::string::npos);
+        }
         const std::string file = media_read(TEACH_RULES_FILE), all = chat_rules(file, "..", "Text: olmo");
         assert(all.find("\nNAME. TEXT\n") != std::string::npos && all.find("..") == std::string::npos && all.rfind("\n\nText: olmo") == all.size() - 12 && all.find("{models}") == std::string::npos);
         assert(chat_rules("a .. b", "##", "Text: olmo") == "a ## b\nText: olmo");

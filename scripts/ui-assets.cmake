@@ -175,16 +175,22 @@ function(emit_files dist_dir)
     # validation, compression and embedding.
     set(assets "")
     if(EXISTS "${dist_dir}/index.html")
-        # fork: three.js and the renderer for Gaussian splats, which the small page puts into its frames
-        file(GLOB lib3d "${LLAMA_SOURCE_DIR}/vendor/lib3d/*.js")
-        file(COPY ${lib3d} DESTINATION "${dist_dir}/lib3d")
         file(GLOB_RECURSE assets
             LIST_DIRECTORIES false
             RELATIVE "${dist_dir}"
             "${dist_dir}/*")
         list(FILTER assets EXCLUDE REGEX "^_gzip/")
-        list(SORT assets)
+        ui_validate_assets("${assets}" "${dist_dir}")
     endif()
+    # fork: three.js and the renderer for Gaussian splats, which the small page puts into its frames: also in a build without the large page
+    file(GLOB lib3d "${LLAMA_SOURCE_DIR}/vendor/lib3d/*.js")
+    file(COPY ${lib3d} DESTINATION "${dist_dir}/lib3d")
+    foreach(f ${lib3d})
+        get_filename_component(f "${f}" NAME)
+        list(APPEND assets "lib3d/${f}")
+    endforeach()
+    list(REMOVE_DUPLICATES assets)
+    list(SORT assets)
 
     if(LLAMA_UI_GZIP AND NOT DEFINED ENV{SOURCE_DATE_EPOCH})
         # Zero the gzip header timestamp so identical inputs give identical
@@ -221,12 +227,10 @@ function(emit_files dist_dir)
     # outputs and stamp out of sync.
     file(REMOVE "${EMBED_STAMP}")
 
-    ui_validate_assets("${assets}" "${dist_dir}")
-
     set(embed_dir "${dist_dir}")
     set(use_gzip FALSE)
 
-    if(EXISTS "${dist_dir}/index.html")
+    if(assets)
         if(EXISTS "${dist_dir}/_gzip")
             # a _gzip tree inside dist_dir can only be a leftover from an
             # older version of this script that staged it there
