@@ -752,6 +752,41 @@ private:
     ggml_tensor * difference(ggml_tensor * q, ggml_tensor * k, ggml_tensor * q2, ggml_tensor * k2, ggml_tensor * v, ggml_tensor * mask) const;
 };
 
+// MAGI 2: clips with sound
+struct mtmd_graph_magi : mtmd_gen_image_graph {
+    static constexpr double fps = 12.5;    // shortcut: it knows 25 frames a second too, with twice the rows
+    static constexpr int n_latent = 48, n_sound_values = 64; // values of a row of the clip and of the sound
+    static constexpr int n_streams = 4, n_time = 64;         // of a row; its values that tell the noise level
+    static constexpr float shift_clip = 7.0f, shift_sound = 3.0f; // of their noise levels
+
+    const mtmd_model & model;
+
+    mtmd_graph_magi(const mtmd_model & model, const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights), model(model) {}
+
+    static int latent_frames(int n_frames);
+    static int sound_rows(int n_latent);
+    static float level_shifted(float level, float from, float to); // a noise level of one shift, as another one has it at the same step
+    static std::vector<float> waves(const std::vector<float> & levels); // n_time values of each
+    struct places_t { std::vector<float> cos, sin; }; // of all rows, half a head each
+    static places_t places(int n_latent, int rows, int cols, int n_sound, int n_text);
+
+    // "inp_latent" [n_latent, n_clip], "inp_sound" [n_sound_values, n_sound], "inp_text", waves() of the clip, the sound and 0 in "inp_time", places() in "inp_cos" and "inp_sin" to "out":
+    // the velocity of the sound, behind it that of the clip
+    ggml_cgraph * build_velocity(int n_clip, int n_sound, int n_text);
+
+private:
+    std::array<int, 3> n_of = {}; // rows of the clip, the sound and the text. The first and the last layers have weights for each kind
+    ggml_tensor * rows(ggml_tensor * x, int64_t from, int64_t n) const;
+    ggml_tensor * by_kind(const std::string & name, ggml_tensor * x, const std::function<ggml_tensor * (const std::string &, ggml_tensor *)> & f) const;
+    ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * normed(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * gated(ggml_tensor * x) const;
+    ggml_tensor * attention(const std::string & name, ggml_tensor * x, ggml_tensor * c, ggml_tensor * s) const;
+    ggml_tensor * experts(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * mlp(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * mixed(const std::string & name, ggml_tensor * x, const std::function<ggml_tensor * (ggml_tensor *)> & f) const;
+};
+
 // the video model of LTX 2.3
 struct mtmd_graph_ltx : mtmd_graph_rows {
     static constexpr int n_text = 1024; // rows of the prompt the network reads

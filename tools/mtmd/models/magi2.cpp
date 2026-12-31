@@ -1,0 +1,243 @@
+#include "../mtmd-gen-image.h"
+
+#include <algorithm>
+#include <cmath>
+
+// MAGI 2: clips with sound from a description. The rows of the clip, of its sound and of the prompt go through one transformer together. Each row is four streams that every attention and
+// every MLP mixes anew; the MLPs are 16 heads that choose 8 of 256 experts each. Ported from the inference code of Sand AI.
+
+static constexpr int   MG_HEAD = 128, MG_WIDE = 160; // values of a head; with room for the key that stands for nothing
+static constexpr int   MG_USED = 8;                  // experts of a head
+static constexpr float MG_SHARE = 5.16f, MG_EPS = 1e-6f;
+
+int mtmd_graph_magi::latent_frames(int n_frames) { return (n_frames - 1 + 3) / 4 + 1; }
+int mtmd_graph_magi::sound_rows(int n_latent) { return std::max(1, (int) std::ceil((1 + 4 * (n_latent - 1)) / fps * (44100.0 / 1024.0))); }
+
+float mtmd_graph_magi::level_shifted(float level, float from, float to) {
+    const float t = level / (from - (from - 1.0f) * level); // the even step of it
+    return to * t / (1.0f + (to - 1.0f) * t);
+}
+
+std::vector<float> mtmd_graph_magi::waves(const std::vector<float> & levels) {
+    static constexpr int n = n_time / 2;
+    std::vector<float> res;
+    for (const float level : levels) {
+        for (int k = 0; k < 2; k++) {
+            for (int i = 0; i < n; i++) {
+                const float angle = 1000.0f * level * std::exp(-std::log(10000.0f) * i / n);
+                res.push_back(k == 0 ? std::cos(angle) : std::sin(angle));
+            }
+        }
+    }
+    return res;
+}
+
+mtmd_graph_magi::places_t mtmd_graph_magi::places(int n_latent, int rows, int cols, int n_sound, int n_text) {
+    static constexpr int n = MG_HEAD / 8;
+    static constexpr double units = 5.0; // of the axis of time in a second
+    places_t res;
+    auto add = [&](double order, double t, double y, double x) {
+        for (const double at : { order, t, y, x }) {
+            for (int i = 0; i < n; i++) {
+                const float angle = (float) at * (1.0f / std::pow(10000.0f, (float) i / n));
+                res.cos.push_back(std::cos(angle));
+                res.sin.push_back(std::sin(angle));
+            }
+        }
+    };
+    const double seconds = std::max((1.0 + 4.0 * (n_latent - 1)) / fps, n_sound * 1024.0 / 44100.0);
+    for (int t = 0; t < n_latent; t++) { // the first one is one frame, the others share the rest
+        const double at = t == 0 ? 0.0 : 1.0 / fps + (seconds - 1.0 / fps) / (n_latent - 1) * (t - 0.5);
+        for (int y = 0; y < rows; y++) { for (int x = 0; x < cols; x++) { add(0, at * units, y - (rows - 1) / 2.0, x - (cols - 1) / 2.0); } }
+    }
+    for (int i = 0; i < n_sound; i++) { add(1, (i + 0.5) * seconds / n_sound * units, 0, 0); }
+    for (int i = 0; i < n_text; i++)  { add((n_sound > 0 ? 2 : 1) + i, 0, 0, 0); }
+    return res;
+}
+
+// rows of the last dimension
+ggml_tensor * mtmd_graph_magi::rows(ggml_tensor * x, int64_t from, int64_t n) const {
+    return x->ne[2] > 1 ? ggml_view_3d(ctx0, x, x->ne[0], x->ne[1], n, x->nb[1], x->nb[2], from * x->nb[2]) : ggml_view_2d(ctx0, x, x->ne[0], n, x->nb[1], from * x->nb[1]);
+}
+
+// f for the rows of each kind with the name of their weights, or once where all kinds share them
+ggml_tensor * mtmd_graph_magi::by_kind(const std::string & name, ggml_tensor * x, const std::function<ggml_tensor * (const std::string &, ggml_tensor *)> & f) const {
+    if (has(name + ".weight")) { return f(name, x); }
+    ggml_tensor * res = nullptr;
+    const int dim = x->ne[2] > 1 ? 2 : 1;
+    for (int k = 0, from = 0; k < 3; from += n_of[k++]) {
+        if (n_of[k] == 0) { continue; }
+        ggml_tensor * y = f(name + "." + std::to_string(k), rows(x, from, n_of[k]));
+        res = res ? ggml_concat(ctx0, res, y, dim) : y;
+    }
+    return res;
+}
+
+ggml_tensor * mtmd_graph_magi::linear(const std::string & name, ggml_tensor * x) const {
+    return by_kind(name, x, [&](const std::string & name, ggml_tensor * x) {
+        x = ggml_mul_mat(ctx0, weight(name + ".weight"), x); // not product(): without the scale of the matrix its sums pass the range of half precision
+        return has(name + ".scale") ? ggml_mul(ctx0, x, weight(name + ".scale")) : x;
+    });
+}
+
+ggml_tensor * mtmd_graph_magi::normed(const std::string & name, ggml_tensor * x) const {
+    return by_kind(name, x, [&](const std::string & name, ggml_tensor * x) { return ggml_mul(ctx0, ggml_rms_norm(ctx0, x, MG_EPS), weight(name + ".weight")); });
+}
+
+// gate and value stand behind each other in the first dimension
+ggml_tensor * mtmd_graph_magi::gated(ggml_tensor * x) const {
+    const int64_t n = x->ne[0] / 2;
+    auto half = [&](int i) { return ggml_view_4d(ctx0, x, n, x->ne[1], x->ne[2], x->ne[3], x->nb[1], x->nb[2], x->nb[3], i * n * x->nb[0]); };
+    ggml_tensor * gate = ggml_clamp(ctx0, ggml_cont(ctx0, half(0)), -INFINITY, 7.0f), * value = ggml_clamp(ctx0, ggml_cont(ctx0, half(1)), -7.0f, 7.0f);
+    gate = ggml_mul(ctx0, gate, ggml_sigmoid(ctx0, ggml_scale(ctx0, gate, 1.702f)));
+    return ggml_mul(ctx0, gate, ggml_scale_bias(ctx0, value, 1.0f, 1.0f));
+}
+
+ggml_tensor * mtmd_graph_magi::attention(const std::string & name, ggml_tensor * x, ggml_tensor * c, ggml_tensor * s) const {
+    const int64_t n = x->ne[1], n_heads = weight(name + ".sinks")->ne[0];
+    x = normed(name + ".pre_norm", x);
+    ggml_tensor * open = ggml_sigmoid(ctx0, linear(name + ".linear_g", x)); // how much of each head goes on
+    ggml_tensor * qkv  = linear(name + ".linear_qkv", x);
+    const int64_t n_kv = (qkv->ne[0] / MG_HEAD - n_heads) / 2; // each of them serves some heads that ask
+    auto part = [&](int64_t from, int64_t n_head) { return ggml_view_3d(ctx0, qkv, MG_HEAD, n_head, n, MG_HEAD * qkv->nb[0], qkv->nb[1], from * MG_HEAD * qkv->nb[0]); };
+    auto turned = [&](ggml_tensor * y) {
+        y = ggml_cont(ctx0, y);
+        const int64_t half = MG_HEAD / 2;
+        ggml_tensor * a = ggml_view_3d(ctx0, y, half, y->ne[1], n, y->nb[1], y->nb[2], 0), * b = ggml_view_3d(ctx0, y, half, y->ne[1], n, y->nb[1], y->nb[2], half * y->nb[0]);
+        return ggml_concat(ctx0, ggml_sub(ctx0, ggml_mul(ctx0, a, c), ggml_mul(ctx0, b, s)), ggml_add(ctx0, ggml_mul(ctx0, b, c), ggml_mul(ctx0, a, s)), 0);
+    };
+    ggml_tensor * q = turned(normed(name + ".q_norm", part(0, n_heads))), * k = turned(normed(name + ".k_norm", part(n_heads, n_kv))), * v = ggml_cont(ctx0, part(n_heads + n_kv, n_kv));
+
+    // One more key has a fixed closeness for each head and no value. It is 1 in a place where all others are 0, and there each q has that closeness
+    const float scale = 1.0f / std::sqrt((float) MG_HEAD);
+    ggml_tensor * close = ggml_pad(ctx0, ggml_scale(ctx0, ggml_reshape_3d(ctx0, weight(name + ".sinks"), 1, n_heads, 1), 1.0f / scale), MG_WIDE - MG_HEAD - 1, 0, 0, 0);
+    q = ggml_concat(ctx0, q, ggml_repeat_4d(ctx0, close, MG_WIDE - MG_HEAD, n_heads, n, 1), 0);
+    k = ggml_pad(ctx0, k, MG_WIDE - MG_HEAD, 0, 1, 0);
+    ggml_tensor * place = ggml_view_3d(ctx0, k, 1, n_kv, 1, k->nb[1], k->nb[2], n * k->nb[2] + MG_HEAD * k->nb[0]);
+    k = ggml_acc(ctx0, k, ggml_scale_bias(ctx0, ggml_cont(ctx0, place), 0.0f, 1.0f), k->nb[1], k->nb[2], k->nb[3], n * k->nb[2] + MG_HEAD * k->nb[0]);
+    v = ggml_scale(ctx0, ggml_pad(ctx0, v, MG_WIDE - MG_HEAD, 0, 1, 0), mtmd_half_sum_scale((int) n));
+    auto half = [&](ggml_tensor * y) { return ggml_permute(ctx0, ggml_cast(ctx0, y, GGML_TYPE_F16), 0, 2, 1, 3); };
+    ggml_tensor * out = ggml_flash_attn_ext(ctx0, ggml_permute(ctx0, q, 0, 2, 1, 3), half(k), half(v), nullptr, scale, 0.0f, 0.0f);
+    ggml_prec_set_acc(out, GGML_PREC_F32);
+    out = ggml_scale(ctx0, ggml_cont(ctx0, ggml_view_3d(ctx0, out, MG_HEAD, n_heads, n, out->nb[1], out->nb[2], 0)), 1.0f / mtmd_half_sum_scale((int) n));
+    out = ggml_mul(ctx0, out, ggml_reshape_3d(ctx0, open, 1, n_heads, n));
+    return linear(name + ".linear_proj", ggml_reshape_2d(ctx0, out, MG_HEAD * n_heads, n));
+}
+
+ggml_tensor * mtmd_graph_magi::experts(const std::string & name, ggml_tensor * x) const {
+    const int64_t n = x->ne[1];
+    x = linear(name + ".split_linear", x);
+    ggml_tensor * res = nullptr;
+    for (int h = 0; has(name + ".moe_mlp." + std::to_string(h) + ".router.weight"); h++) {
+        const std::string head = name + ".moe_mlp." + std::to_string(h) + ".";
+        const int64_t width = weight(head + "router.weight")->ne[0];
+        ggml_tensor * in     = ggml_cont(ctx0, ggml_view_2d(ctx0, x, width, n, x->nb[1], h * width * x->nb[0]));
+        ggml_tensor * score  = ggml_sigmoid(ctx0, ggml_mul_mat(ctx0, weight(head + "router.weight"), in));
+        ggml_tensor * chosen = ggml_argsort_top_k(ctx0, ggml_add(ctx0, score, weight(head + "router.expert_bias")), MG_USED); // [used, rows]
+        ggml_tensor * share  = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, score, 1, score->ne[0], n), chosen), MG_USED, n);
+        share = ggml_scale(ctx0, ggml_div(ctx0, share, ggml_sum_rows(ctx0, share)), MG_SHARE);
+
+        auto chosen_scale = [&](const char * of, int64_t from, int64_t count) { // of the matrix of each chosen expert
+            ggml_tensor * ids = ggml_view_1d(ctx0, chosen, count * MG_USED, from * chosen->nb[1]);
+            return ggml_reshape_3d(ctx0, ggml_get_rows(ctx0, ggml_reshape_2d(ctx0, weight(head + of), 1, score->ne[0]), ids), 1, MG_USED, count);
+        };
+        static constexpr int64_t n_piece = 2048; // rows at once: an expert's hidden values are 128 KiB a row
+        ggml_tensor * out = nullptr;
+        for (int64_t from = 0; from < n; from += n_piece) {
+            const int64_t count = std::min(n_piece, n - from);
+            ggml_tensor * ids = ggml_cont(ctx0, ggml_view_2d(ctx0, chosen, MG_USED, count, chosen->nb[1], from * chosen->nb[1]));
+            ggml_tensor * y = ggml_mul_mat_id(ctx0, weight(head + "W_gate_up.weight"), ggml_reshape_3d(ctx0, ggml_view_2d(ctx0, in, width, count, in->nb[1], from * in->nb[1]), width, 1, count), ids);
+            y = gated(ggml_mul(ctx0, y, chosen_scale("W_gate_up.scale", from, count)));
+            y = ggml_mul_mat_id(ctx0, weight(head + "W_down.weight"), y, ids);
+            y = ggml_mul(ctx0, y, ggml_mul(ctx0, chosen_scale("W_down.scale", from, count), ggml_reshape_3d(ctx0, ggml_view_2d(ctx0, share, MG_USED, count, share->nb[1], from * share->nb[1]), 1, MG_USED, count)));
+            ggml_tensor * sum = nullptr;
+            for (int i = 0; i < MG_USED; i++) {
+                ggml_tensor * one = ggml_view_2d(ctx0, y, width, count, y->nb[2], i * y->nb[1]);
+                sum = sum ? ggml_add(ctx0, sum, one) : one;
+            }
+            out = out ? ggml_concat(ctx0, out, sum, 1) : sum;
+        }
+        res = res ? ggml_concat(ctx0, res, out, 0) : out;
+    }
+    return linear(name + ".merge_linear", res);
+}
+
+ggml_tensor * mtmd_graph_magi::mlp(const std::string & name, ggml_tensor * x) const {
+    x = normed(name + ".pre_norm", x);
+    if (!has(name + ".split_linear.weight")) { return linear(name + ".down_proj", gated(linear(name + ".gate_up_proj", x))); }
+    ggml_tensor * shared = linear(name + ".shared_down_proj", gated(linear(name + ".shared_gate_up_proj", x)));
+    shared = ggml_add(ctx0, shared, linear(name + ".modality_down_proj", gated(linear(name + ".modality_gate_up_proj", x))));
+    return ggml_add(ctx0, experts(name, x), shared);
+}
+
+// x: all streams of a row behind each other. f reads one mixture of them; its result goes into each of them, which are mixed too
+ggml_tensor * mtmd_graph_magi::mixed(const std::string & name, ggml_tensor * x, const std::function<ggml_tensor * (ggml_tensor *)> & f) const {
+    const int64_t n = x->ne[1], n_embd = x->ne[0] / n_streams;
+    ggml_tensor * h = ggml_add(ctx0, linear(name + ".proj", ggml_rms_norm(ctx0, x, MG_EPS)), weight(name + ".bias"));
+    auto some = [&](int64_t from, int64_t count) { return ggml_cont(ctx0, ggml_view_2d(ctx0, h, count, n, h->nb[1], from * h->nb[0])); };
+    ggml_tensor * in = ggml_sigmoid(ctx0, some(0, n_streams)), * back = ggml_scale(ctx0, ggml_sigmoid(ctx0, some(n_streams, n_streams)), 2.0f);
+
+    // which part of each stream goes into each: rows and columns with a sum of 1. A factor for each row and each column finds them, in 20 rounds
+    ggml_tensor * m  = ggml_soft_max(ctx0, ggml_reshape_3d(ctx0, some(2 * n_streams, n_streams * n_streams), n_streams, n_streams, n)); // [from, to, rows]
+    ggml_tensor * mt = ggml_cont(ctx0, ggml_permute(ctx0, m, 1, 0, 2, 3)), * one = ggml_fill(ctx0, ggml_reshape_3d(ctx0, in, n_streams, 1, n), 1.0f), * to = one, * from = one;
+    for (int i = 0; i < 20; i++) {
+        from = ggml_div(ctx0, one, ggml_reshape_3d(ctx0, ggml_sum_rows(ctx0, ggml_mul(ctx0, mt, to)), n_streams, 1, n));
+        to   = ggml_div(ctx0, one, ggml_reshape_3d(ctx0, ggml_sum_rows(ctx0, ggml_mul(ctx0, m, from)), n_streams, 1, n));
+    }
+    m = ggml_mul(ctx0, ggml_mul(ctx0, m, from), ggml_reshape_3d(ctx0, to, 1, n_streams, n));
+
+    auto stream = [&](int i) { return ggml_view_2d(ctx0, x, n_embd, n, x->nb[1], i * n_embd * x->nb[0]); };
+    auto factor = [&](ggml_tensor * of, int i) { return ggml_view_2d(ctx0, of, 1, n, of->nb[of->ne[2] > 1 ? 2 : 1], i * of->nb[0]); };
+    auto sum_of = [&](ggml_tensor * of, int first) {
+        ggml_tensor * sum = nullptr;
+        for (int j = 0; j < n_streams; j++) {
+            ggml_tensor * y = ggml_mul(ctx0, stream(j), factor(of, first + j));
+            sum = sum ? ggml_add(ctx0, sum, y) : y;
+        }
+        return sum;
+    };
+    ggml_tensor * added = f(sum_of(in, 0)), * res = nullptr;
+    ggml_tensor * parts = ggml_reshape_2d(ctx0, m, n_streams * n_streams, n);
+    for (int i = 0; i < n_streams; i++) {
+        ggml_tensor * y = ggml_add(ctx0, sum_of(parts, i * n_streams), ggml_mul(ctx0, added, factor(back, i)));
+        res = res ? ggml_concat(ctx0, res, y, 0) : y;
+    }
+    return res;
+}
+
+// shortcut: one GPU and all rows at once
+ggml_cgraph * mtmd_graph_magi::build_velocity(int n_clip, int n_sound, int n_text) {
+    make_room(1, 24);
+    n_of = { n_clip, n_sound, n_text };
+    ggml_tensor * out = nullptr;
+    const int n = n_clip + n_sound + n_text;
+    lane_rows = n;
+    on_lane(0, [&](int, int) {
+        ggml_tensor * clip  = input(GGML_TYPE_F32, "inp_latent", n_latent, n_clip);
+        ggml_tensor * sound = input(GGML_TYPE_F32, "inp_sound", n_sound_values, n_sound);
+        ggml_tensor * text  = input(GGML_TYPE_F32, "inp_text", weight("dit.pre_adapter.text_embedder.weight")->ne[0], n_text);
+        ggml_tensor * time  = input(GGML_TYPE_F32, "inp_time", n_time, 3);
+        ggml_tensor * c     = input(GGML_TYPE_F32, "inp_cos", MG_HEAD / 2, 1, n), * s = input(GGML_TYPE_F32, "inp_sin", MG_HEAD / 2, 1, n);
+        ggml_tensor * x = nullptr;
+        int kind = 0;
+        for (const auto & [name, in] : { std::pair<const char *, ggml_tensor *>{ "video", clip }, { "audio", sound }, { "text", text } }) {
+            const std::string of = std::string("dit.pre_adapter.") + name + "_embedder";
+            ggml_tensor * y = ggml_add(ctx0, ggml_mul_mat(ctx0, weight(of + ".weight"), in), weight(of + ".bias"));
+            const int64_t width = y->ne[0];
+            y = ggml_view_2d(ctx0, y, width - n_time, y->ne[1], y->nb[1], n_time * y->nb[0]); // in the place of its first values stands the noise level
+            y = ggml_concat(ctx0, ggml_repeat_4d(ctx0, ggml_view_2d(ctx0, time, n_time, 1, time->nb[1], kind++ * time->nb[1]), n_time, y->ne[1], 1, 1), y, 0);
+            x = x ? ggml_concat(ctx0, x, y, 1) : y;
+        }
+        for (int il = 0; il < layers_of(model.hparams.n_layer); il++) {
+            const std::string name = "dit.block.layers." + std::to_string(il) + ".";
+            x = mixed(name + "mhc_attn", x, [&](ggml_tensor * y) { return attention(name + "attention", y, c, s); });
+            x = mixed(name + "mhc_mlp",  x, [&](ggml_tensor * y) { return mlp(name + "mlp", y); });
+        }
+        auto end = [&](const char * name, int from, int count) {
+            ggml_tensor * y = ggml_mul_mat(ctx0, weight(std::string("dit.post_adapter.final_linear_") + name + ".weight"), ggml_rms_norm(ctx0, rows(x, from, count), MG_EPS));
+            return ggml_reshape_1d(ctx0, y, ggml_nelements(y));
+        };
+        out = ggml_concat(ctx0, end("audio", n_clip, n_sound), end("video", 0, n_clip), 0);
+    });
+    return finish(out);
+}

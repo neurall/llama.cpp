@@ -2286,6 +2286,248 @@ static void test_stable_audio(testing & t) {
     t.assert_true("nearer to its border it is not", before > 2.0f * inside);
 }
 
+// The published formulas of MAGI 2, one row and one value after the other. All matrices lie as [outputs][inputs]
+struct plain_magi {
+    using rows_t = std::vector<std::vector<double>>;
+    const std::map<std::string, ggml_tensor *> & weights;
+    std::array<int, 3> n_of;
+    int kind_of(size_t row) const { return row < (size_t) n_of[0] ? 0 : row < (size_t) n_of[0] + n_of[1] ? 1 : 2; }
+    const ggml_tensor * find(const std::string & name, const char * end, size_t row) const {
+        const auto it = weights.find("v.gen.dit." + name + end);
+        return it != weights.end() ? it->second : weights.at("v.gen.dit." + name + "." + std::to_string(kind_of(row)) + end);
+    }
+    static double at(const ggml_tensor * x, int64_t i) { return ((const float *) x->data)[i]; }
+    static double sigmoid(double x) { return 1.0 / (1.0 + std::exp(-x)); }
+    static std::vector<double> times(const ggml_tensor * w, const double * x, int64_t matrix = 0) {
+        std::vector<double> y(w->ne[1], 0.0);
+        for (int64_t o = 0; o < w->ne[1]; o++) { for (int64_t i = 0; i < w->ne[0]; i++) { y[o] += at(w, (matrix * w->ne[1] + o) * w->ne[0] + i) * x[i]; } }
+        return y;
+    }
+    std::vector<double> linear(const std::string & name, const std::vector<double> & x, size_t row) const { return times(find(name, ".weight", row), x.data()); }
+    static void norm(double * x, int64_t n, const ggml_tensor * w) {
+        double sum = 0.0;
+        for (int64_t i = 0; i < n; i++) { sum += x[i] * x[i]; }
+        for (int64_t i = 0; i < n; i++) { x[i] *= (w ? at(w, i) : 1.0) / std::sqrt(sum / n + 1e-6); }
+    }
+    static std::vector<double> gated(const std::vector<double> & x) {
+        const size_t n = x.size() / 2;
+        std::vector<double> y(n);
+        for (size_t i = 0; i < n; i++) {
+            const double g = std::min(x[i], 7.0), u = std::clamp(x[n + i], -7.0, 7.0);
+            y[i] = g * sigmoid(1.702 * g) * (u + 1.0);
+        }
+        return y;
+    }
+    rows_t attention(const std::string & name, rows_t x, const mtmd_graph_magi::places_t & places) const {
+        const size_t n = x.size(), d = 128;
+        const ggml_tensor * sinks = weights.at("v.gen.dit." + name + ".sinks");
+        const size_t n_q = sinks->ne[0];
+        rows_t q, k, v, open, res;
+        for (size_t r = 0; r < n; r++) {
+            norm(x[r].data(), x[r].size(), find(name + ".pre_norm", ".weight", r));
+            open.push_back(linear(name + ".linear_g", x[r], r));
+            const auto qkv = linear(name + ".linear_qkv", x[r], r);
+            const size_t n_kv = (qkv.size() / d - n_q) / 2;
+            q.emplace_back(qkv.begin(), qkv.begin() + n_q * d);
+            k.emplace_back(qkv.begin() + n_q * d, qkv.begin() + (n_q + n_kv) * d);
+            v.emplace_back(qkv.begin() + (n_q + n_kv) * d, qkv.end());
+            auto turn = [&](std::vector<double> & y, const char * of) {
+                for (size_t h = 0; h < y.size() / d; h++) {
+                    double * p = &y[h * d];
+                    norm(p, d, find(name + of, ".weight", r));
+                    for (size_t i = 0; i < d / 2; i++) {
+                        const double c = places.cos[r * d / 2 + i], s = places.sin[r * d / 2 + i], a = p[i], b = p[i + d / 2];
+                        p[i] = a * c - b * s; p[i + d / 2] = b * c + a * s;
+                    }
+                }
+            };
+            turn(q[r], ".q_norm"); turn(k[r], ".k_norm");
+        }
+        const size_t each = n_q / (k[0].size() / d);
+        for (size_t r = 0; r < n; r++) {
+            std::vector<double> out(n_q * d, 0.0);
+            for (size_t h = 0; h < n_q; h++) {
+                std::vector<double> w(n);
+                double sum = std::exp(at(sinks, h)); // the key without a value
+                for (size_t o = 0; o < n; o++) {
+                    double dot = 0.0;
+                    for (size_t i = 0; i < d; i++) { dot += q[r][h * d + i] * k[o][h / each * d + i]; }
+                    sum += w[o] = std::exp(dot / std::sqrt((double) d));
+                }
+                for (size_t o = 0; o < n; o++) { for (size_t i = 0; i < d; i++) { out[h * d + i] += w[o] / sum * v[o][h / each * d + i] * sigmoid(open[r][h]); } }
+            }
+            res.push_back(linear(name + ".linear_proj", out, r));
+        }
+        return res;
+    }
+    std::vector<double> mlp(const std::string & name, std::vector<double> x, size_t r) const {
+        norm(x.data(), x.size(), find(name + ".pre_norm", ".weight", r));
+        if (!weights.count("v.gen.dit." + name + ".split_linear.weight")) { return linear(name + ".down_proj", gated(linear(name + ".gate_up_proj", x, r)), r); }
+        const auto in = linear(name + ".split_linear", x, r);
+        std::vector<double> all(in.size(), 0.0);
+        for (int h = 0; weights.count("v.gen.dit." + name + ".moe_mlp." + std::to_string(h) + ".router.weight"); h++) {
+            const std::string head = "v.gen.dit." + name + ".moe_mlp." + std::to_string(h) + ".";
+            const ggml_tensor * router = weights.at(head + "router.weight"), * bias = weights.at(head + "router.expert_bias");
+            const size_t width = router->ne[0];
+            auto score = times(router, &in[h * width]);
+            for (double & s : score) { s = sigmoid(s); }
+            std::vector<int> order(score.size());
+            std::iota(order.begin(), order.end(), 0);
+            std::sort(order.begin(), order.end(), [&](int a, int b) { return score[a] + at(bias, a) > score[b] + at(bias, b); });
+            order.resize(8);
+            double sum = 0.0;
+            for (int e : order) { sum += score[e]; }
+            for (int e : order) {
+                auto y = times(weights.at(head + "W_gate_up.weight"), &in[h * width], e);
+                for (double & a : y) { a *= at(weights.at(head + "W_gate_up.scale"), e); }
+                y = times(weights.at(head + "W_down.weight"), gated(y).data(), e);
+                for (size_t i = 0; i < width; i++) { all[h * width + i] += 5.16 * score[e] / sum * at(weights.at(head + "W_down.scale"), e) * y[i]; }
+            }
+        }
+        auto res = linear(name + ".merge_linear", all, r);
+        for (const char * of : { ".shared", ".modality" }) {
+            const auto y = linear(name + of + "_down_proj", gated(linear(name + of + "_gate_up_proj", x, r)), r);
+            for (size_t i = 0; i < y.size(); i++) { res[i] += y[i]; }
+        }
+        return res;
+    }
+    void mixed(const std::string & name, rows_t & x, const std::function<rows_t(const rows_t &)> & f) const {
+        const int S = 4;
+        const size_t d = x[0].size() / S;
+        rows_t in, back, m;
+        for (size_t r = 0; r < x.size(); r++) {
+            auto all = x[r];
+            norm(all.data(), all.size(), nullptr);
+            auto h = linear(name + ".proj", all, r);
+            for (size_t i = 0; i < h.size(); i++) { h[i] += at(weights.at("v.gen.dit." + name + ".bias"), i); }
+            in.emplace_back(d, 0.0);
+            for (int j = 0; j < S; j++) { for (size_t i = 0; i < d; i++) { in[r][i] += sigmoid(h[j]) * x[r][j * d + i]; } }
+            back.push_back({ 2 * sigmoid(h[4]), 2 * sigmoid(h[5]), 2 * sigmoid(h[6]), 2 * sigmoid(h[7]) });
+            std::vector<double> p(h.begin() + 2 * S, h.end());
+            for (double & a : p) { a = std::exp(a); }
+            auto even = [&](int step, int next) {
+                for (int a = 0; a < S; a++) {
+                    double sum = 0.0;
+                    for (int b = 0; b < S; b++) { sum += p[a * next + b * step]; }
+                    for (int b = 0; b < S; b++) { p[a * next + b * step] /= sum; }
+                }
+            };
+            even(1, S);
+            for (int i = 0; i < 20; i++) { even(S, 1); even(1, S); }
+            m.push_back(p);
+        }
+        const auto added = f(in);
+        for (size_t r = 0; r < x.size(); r++) {
+            const auto old = x[r];
+            for (int i = 0; i < S; i++) {
+                for (size_t c = 0; c < d; c++) {
+                    double y = back[r][i] * added[r][c];
+                    for (int j = 0; j < S; j++) { y += m[r][i * S + j] * old[j * d + c]; }
+                    x[r][i * d + c] = y;
+                }
+            }
+        }
+    }
+};
+
+static void test_magi(testing & t) {
+    using magi = mtmd_graph_magi;
+    t.assert_equal("latent frames of 61", 16, magi::latent_frames(61));
+    t.assert_equal("rows of sound beside 16 latent frames, 4.88 s", 211, magi::sound_rows(16));
+    t.assert_true("noise level of the sound at the middle step", std::fabs(magi::level_shifted(7.0f * 0.5f / 4.0f, 7.0f, 3.0f) - 0.75f) < 1e-6f && magi::level_shifted(1.0f, 7.0f, 3.0f) == 1.0f && magi::level_shifted(0.0f, 7.0f, 3.0f) == 0.0f);
+
+    const int n_clip = 8, n_sound = 3, n_text = 4, n = n_clip + n_sound + n_text, d = 128, n_q = 4; // rows; width; heads that ask
+    const auto places = magi::places(2, 2, 2, n_sound, n_text);
+    t.assert_true("one place a row", places.cos.size() == (size_t) n * 64 && places.sin.size() == places.cos.size());
+    // seconds = max(5 / 12.5, 3 * 1024 / 44100) = 0.4: the second latent frame is the time from 0.08 to 0.4
+    t.assert_true("time of the second latent frame", std::fabs(places.sin[4 * 64 + 16] - std::sin(0.24 * 5.0)) < 1e-5);
+    t.assert_true("rows and columns lie around the middle", std::fabs(places.sin[32] - std::sin(-0.5)) < 1e-6 && std::fabs(places.sin[64 + 48] - std::sin(0.5)) < 1e-6);
+    t.assert_true("the second row of the text", std::fabs(places.sin[(n_clip + n_sound + 1) * 64] - std::sin(3.0)) < 1e-6 && places.cos[(n_clip + n_sound + 1) * 64 + 16] == 1.0f);
+
+    small_network w(128, 1, 0, false);
+    std::mt19937 random(1);
+    auto draw = [&]() { return (float) random() / (float) random.max() * 2.0f - 1.0f; };
+    auto add = [&](const std::string & name, float scale, float middle, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1) {
+        w.add("magi", ne0, ne1 * ne2);
+        ggml_tensor * x = w.weights["v.gen.dit.magi"];
+        w.weights.erase("v.gen.dit.magi");
+        for (int64_t i = 0; i < ggml_nelements(x); i++) { ((float *) x->data)[i] = middle + scale * draw(); }
+        w.weights["v.gen.dit." + name] = ggml_reshape_3d(w.ctx.get(), x, ne0, ne1, ne2);
+    };
+    auto matrix = [&](const std::string & name, int n_in, int n_out, bool kinds, float gain = 2.0f) {
+        for (int k = 0; k < (kinds ? 3 : 1); k++) { add(name + (kinds ? "." + std::to_string(k) : "") + ".weight", gain / std::sqrt((float) n_in), 0.0f, n_in, n_out); }
+    };
+    auto norm = [&](const std::string & name, int n, bool kinds) { for (int k = 0; k < (kinds ? 3 : 1); k++) { add(name + (kinds ? "." + std::to_string(k) : "") + ".weight", 0.5f, 1.0f, n); } };
+    for (const auto & [name, n_in] : { std::pair<const char *, int>{ "video", magi::n_latent }, { "audio", magi::n_sound_values }, { "text", 96 } }) {
+        matrix(std::string("pre_adapter.") + name + "_embedder", n_in, 4 * d, false);
+        add(std::string("pre_adapter.") + name + "_embedder.bias", 0.1f, 0.0f, 4 * d);
+    }
+    matrix("post_adapter.final_linear_video", 4 * d, magi::n_latent, false); matrix("post_adapter.final_linear_audio", 4 * d, magi::n_sound_values, false);
+    for (int il = 0; il < 2; il++) {
+        const std::string name = "block.layers." + std::to_string(il) + ".";
+        const bool kinds = il == 0;
+        for (const char * of : { "mhc_attn", "mhc_mlp" }) { matrix(name + of + ".proj", 4 * d, 24, kinds, 3.0f); add(name + of + ".bias", 1.0f, 0.0f, 24); }
+        norm(name + "attention.pre_norm", d, kinds); norm(name + "attention.q_norm", 128, kinds); norm(name + "attention.k_norm", 128, kinds);
+        add(name + "attention.sinks", 2.0f, 2.0f, n_q);
+        matrix(name + "attention.linear_g", d, n_q, kinds); matrix(name + "attention.linear_qkv", d, (n_q + 4) * 128, kinds); matrix(name + "attention.linear_proj", n_q * 128, d, kinds);
+        norm(name + "mlp.pre_norm", d, true);
+        if (kinds) { matrix(name + "mlp.gate_up_proj", d, 2 * 96, true, 6.0f); matrix(name + "mlp.down_proj", 96, d, true); continue; }
+        matrix(name + "mlp.split_linear", d, 2 * 64, false); matrix(name + "mlp.merge_linear", 2 * 64, d, false);
+        matrix(name + "mlp.shared_gate_up_proj", d, 2 * 32, false); matrix(name + "mlp.shared_down_proj", 32, d, false);
+        matrix(name + "mlp.modality_gate_up_proj", d, 2 * 48, true); matrix(name + "mlp.modality_down_proj", 48, d, true);
+        for (int h = 0; h < 2; h++) {
+            const std::string head = name + "mlp.moe_mlp." + std::to_string(h) + ".";
+            matrix(head + "router", 64, 20, false); add(head + "router.expert_bias", 0.3f, 0.0f, 20);
+            add(head + "W_gate_up.weight", 0.25f, 0.0f, 64, 2 * 40, 20); add(head + "W_gate_up.scale", 0.3f, 1.0f, 20);
+            add(head + "W_down.weight", 0.25f, 0.0f, 40, 64, 20);        add(head + "W_down.scale", 0.3f, 1.0f, 20);
+        }
+    }
+    std::vector<float> clip(magi::n_latent * n_clip), sound(magi::n_sound_values * n_sound), text(96 * n_text);
+    for (auto * x : { &clip, &sound, &text }) { for (float & v : *x) { v = draw(); } }
+    const auto time = magi::waves({ 0.8f, 0.6f, 0.0f });
+    t.assert_true("waves of the noise levels", time.size() == 3 * 64 && std::fabs(time[1] - std::cos(800.0f * 0.7498942f)) < 1e-3f && time[2 * 64] == 1.0f && time[2 * 64 + 32] == 0.0f);
+
+    plain_magi::rows_t x;
+    const plain_magi plain { w.weights, { n_clip, n_sound, n_text } };
+    for (int r = 0; r < n; r++) {
+        const int kind = plain.kind_of(r), first = kind == 0 ? 0 : kind == 1 ? n_clip : n_clip + n_sound;
+        const std::string name = std::string("v.gen.dit.pre_adapter.") + (kind == 0 ? "video" : kind == 1 ? "audio" : "text") + "_embedder";
+        const auto & from = kind == 0 ? clip : kind == 1 ? sound : text;
+        const size_t width = w.weights.at(name + ".weight")->ne[0];
+        const std::vector<double> in(from.begin() + (r - first) * width, from.begin() + (r - first + 1) * width);
+        x.push_back(plain_magi::times(w.weights.at(name + ".weight"), in.data()));
+        for (size_t i = 0; i < x[r].size(); i++) { x[r][i] = i < 64 ? time[kind * 64 + i] : x[r][i] + plain_magi::at(w.weights.at(name + ".bias"), i); }
+    }
+    for (int il = 0; il < 2; il++) {
+        const std::string name = "block.layers." + std::to_string(il) + ".";
+        plain.mixed(name + "mhc_attn", x, [&](const auto & y) { return plain.attention(name + "attention", y, places); });
+        plain.mixed(name + "mhc_mlp",  x, [&](const auto & y) { auto z = y; for (size_t r = 0; r < y.size(); r++) { z[r] = plain.mlp(name + "mlp", y[r], r); } return z; });
+    }
+    std::vector<double> right;
+    for (int r = n_clip; r < n_clip + n_sound; r++) { plain_magi::norm(x[r].data(), x[r].size(), nullptr); const auto y = plain.linear("post_adapter.final_linear_audio", x[r], r); right.insert(right.end(), y.begin(), y.end()); }
+    for (int r = 0; r < n_clip; r++)                { plain_magi::norm(x[r].data(), x[r].size(), nullptr); const auto y = plain.linear("post_adapter.final_linear_video", x[r], r); right.insert(right.end(), y.begin(), y.end()); }
+
+    mtmd_model model;
+    model.hparams.n_layer = 2;
+    magi g(model, w.weights);
+    ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+    ggml_cgraph * gf = g.build_velocity(n_clip, n_sound, n_text);
+    ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
+    ggml_gallocr_alloc_graph(alloc.get(), gf);
+    for (const auto & [name, values] : { std::pair<const char *, const std::vector<float> *>{ "inp_latent", &clip }, { "inp_sound", &sound }, { "inp_text", &text }, { "inp_time", &time }, { "inp_cos", &places.cos }, { "inp_sin", &places.sin } }) {
+        ggml_tensor * in = ggml_graph_get_tensor(gf, name);
+        t.assert_equal(std::string("size of ") + name, ggml_nbytes(in), values->size() * sizeof(float));
+        std::memcpy(in->data, values->data(), ggml_nbytes(in));
+    }
+    ggml_backend_graph_compute(backend.get(), gf);
+    ggml_tensor * out = ggml_graph_get_tensor(gf, "out");
+    t.assert_equal("values of the sound and the clip", right.size(), (size_t) ggml_nelements(out));
+    double loud = 0.0, off = 0.0;
+    for (size_t i = 0; i < right.size(); i++) { loud += right[i] * right[i]; off += std::pow(right[i] - ((float *) out->data)[i], 2); }
+    printf("MAGI 2: difference from the plain formulas %.2e of the values\n", std::sqrt(off / loud));
+    t.assert_true("the graph computes the published formulas", loud > 0.0 && std::sqrt(off / loud) < 2e-3); // the keys and values of the attention are in half precision
+}
+
 // its five files, two of which are no weights to a text model
 static void test_separate_files_stable_audio(testing & t) {
     const std::string dir = "test-gen-image-sa-", net = dir + "net.gguf", text = dir + "text.gguf", rest = dir + "rest.gguf", words = dir + "words.gguf", sound = dir + "sound.gguf";
@@ -3207,6 +3449,7 @@ int main(int argc, char ** argv) {
     t.test("the sound decoder of ACE-Step", test_ace_sound);
     t.test("published NVFP4 numbers", test_nvfp4_tiles);
     t.test("Stable Audio 3", test_stable_audio);
+    t.test("MAGI 2", test_magi);
     t.test("separate files of Stable Audio 3", test_separate_files_stable_audio);
     t.test("the sound decoder of MiniMax H3", test_h3_sound);
     t.test("the picture decoder of MiniMax H3", test_h3_pictures);
