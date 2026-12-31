@@ -2187,6 +2187,40 @@ static void test_separate_files_ace(testing & t) {
     std::remove(sound.c_str());
 }
 
+// published NVFP4 numbers: the blocks hold what the formula of the publisher gives, less the scale of the matrix
+static void test_nvfp4_tiles(testing & t) {
+    const int64_t n_experts = 2, n_rows = 256, n = 512, n_groups = n / 16;
+    std::vector<uint8_t> values(n_experts * n_rows * n / 2), scales(n_experts * n_rows * n_groups);
+    std::mt19937 random(1);
+    for (auto & v : values) { v = (uint8_t) random(); }
+    for (auto & v : scales) { v = (uint8_t) (random() % 0x77 + 1); }
+    const std::string path = "test-gen-image-nvfp4.bin";
+    std::ofstream(path, std::ios::binary).write((const char *) scales.data(), scales.size()).write((const char *) values.data(), values.size());
+    mtmd_parts::made m;
+    m.path = path; m.from = scales.size(); m.scales = 0; m.how = mtmd_parts::made::NVFP4; m.shape = { n_experts, n_rows, n }; m.to = GGML_TYPE_NVFP4;
+    const auto bytes = m.bytes();
+    std::remove(path.c_str());
+    t.assert_equal("as many bytes as in the file", values.size() + scales.size(), bytes.size());
+    std::vector<float> got(n_experts * n_rows * n);
+    ggml_get_type_traits(GGML_TYPE_NVFP4)->to_float(bytes.data(), got.data(), (int64_t) got.size());
+    static const float level[8] = { 0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f };
+    int64_t wrong = 0;
+    size_t at = 0; // the scales one after the other, as they are written: tile rows, tile columns, 32 rows, 4 of the 128, 4 columns
+    for (int64_t e = 0; e < n_experts; e++) {
+        for (int64_t R = 0; R < n_rows / 128; R++) { for (int64_t C = 0; C < n_groups / 4; C++) { for (int64_t r = 0; r < 32; r++) { for (int64_t a = 0; a < 4; a++) { for (int64_t c = 0; c < 4; c++) {
+            const uint8_t s = scales[at++];
+            const float scale = s >> 3 ? std::ldexp(1.0f + (s & 7) / 8.0f, (s >> 3) - 7) : std::ldexp((float) (s & 7), -9);
+            const int64_t row = R * 128 + a * 32 + r, group = C * 4 + c;
+            for (int64_t i = 0; i < 16; i++) {
+                const int64_t k = (e * n_rows + row) * n + group * 16 + i;
+                const uint8_t v = i % 2 == 0 ? values[k / 2] >> 4 : values[k / 2] & 15;
+                wrong += got[k] != scale * (v & 8 ? -level[v & 7] : level[v & 7]);
+            }
+        } } } } }
+    }
+    t.assert_equal("values that differ", (int64_t) 0, wrong);
+}
+
 // Stable Audio 3: lengths, noise levels, and its decoder in parts, which give the sound of one piece
 static void test_stable_audio(testing & t) {
     using sa = mtmd_graph_stable_audio;
@@ -3171,6 +3205,7 @@ int main(int argc, char ** argv) {
     t.test("separate files of ACE-Step", test_separate_files_ace);
     t.test("the texts of ACE-Step", test_ace_texts);
     t.test("the sound decoder of ACE-Step", test_ace_sound);
+    t.test("published NVFP4 numbers", test_nvfp4_tiles);
     t.test("Stable Audio 3", test_stable_audio);
     t.test("separate files of Stable Audio 3", test_separate_files_stable_audio);
     t.test("the sound decoder of MiniMax H3", test_h3_sound);

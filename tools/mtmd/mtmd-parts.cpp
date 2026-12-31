@@ -1,5 +1,6 @@
 #include "mtmd-parts.h"
 #include "convrot-fork.h"
+#include "nvfp4-fork.h"
 #include "mtmd-gen-image.h"
 
 #include "mtmd-impl.h"
@@ -531,6 +532,25 @@ size_t mtmd_parts::made::size() const {
 }
 
 std::vector<uint8_t> mtmd_parts::made::bytes() const {
+    if (how == NVFP4) {
+        const int64_t n = shape[1] * shape[2]; // of an expert
+        std::vector<uint8_t> values(shape[0] * n / 2), scale(shape[0] * n / 16), res(size());
+        std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+        if (!f.seekg(from) || !f.read((char *) values.data(), values.size()) || !f.seekg(scales) || !f.read((char *) scale.data(), scale.size())) {
+            throw std::runtime_error("failed to read " + path);
+        }
+        std::atomic<int64_t> next { 0 };
+        std::vector<std::future<void>> workers;
+        for (int64_t i = 0; i < std::min<int64_t>(shape[0], 8); i++) { // an expert layer is gigabytes: the drive shall be what takes the time
+            workers.push_back(std::async(std::launch::async, [&] {
+                for (int64_t e; (e = next++) < shape[0];) {
+                    nvfp4_to_blocks(values.data() + e * n / 2, scale.data() + e * n / 16, shape[1], shape[2], res.data() + e * (n / 64 * 36));
+                }
+            }));
+        }
+        for (auto & w : workers) { w.get(); }
+        return res;
+    }
     std::vector<float> data = values;
     if (!path.empty()) {
         int64_t n = 1;

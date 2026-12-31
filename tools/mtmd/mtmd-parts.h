@@ -19,13 +19,13 @@ struct mtmd_parts {
         size_t at, size; // the files lie one behind the other: offsets count from the begin of the first one
     };
     struct made { // a tensor that is converted
-        enum layout { FLAT, PATCHES, FRAME, NORMED };
+        enum layout { FLAT, PATCHES, FRAME, NORMED, NVFP4 };
         std::string path;                       // safetensors or GGUF
         size_t      from   = 0;                 // in that file
         ggml_type   type   = GGML_TYPE_F32;     // there
         layout      how    = FLAT;
         std::vector<int64_t> shape;             // there, the slowest dimension first
-        size_t      scales = 0;                 // I8: where the scales of its rows begin (F32). NORMED: where the lengths of its slowest dimension begin, in the type of the tensor
+        size_t      scales = 0;                 // I8: where the scales of its rows begin (F32). NORMED: where the lengths of its slowest dimension begin, in the type of the tensor. NVFP4: where its tiled scales begin; the shape is experts, outputs, inputs
         int64_t     turned = 0;                 // I8: the values of a row were turned in groups of so many (convrot-fork.h), 0: were not
         int64_t     frame  = 0;                 // FRAME: the part of a kernel over time that reads this frame
         std::vector<float> values;              // or no file: the values themselves
