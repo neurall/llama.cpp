@@ -210,7 +210,15 @@ static bool has_part(const std::map<std::string, ggml_tensor *> & tensors, const
 
 bool mtmd_gen_image_runner::has_cutter() const { return has_part(model.cbx_tensors, "v.gen.cutter"); }
 
-bool mtmd_gen_image_runner::cuts_only() const { return has_cutter() && !has_part(model.cbx_tensors, "v.gen.flow_"); }
+bool mtmd_gen_image_runner::cutter_alone(const std::map<std::string, ggml_tensor *> & tensors) {
+    static const std::string all = "v.gen.", cutter = "v.gen.cutter";
+    for (auto it = tensors.lower_bound(all); it != tensors.end() && it->first.compare(0, all.size(), all) == 0; ++it) {
+        if (it->first.compare(0, cutter.size(), cutter) != 0) { return false; }
+    }
+    return has_part(tensors, cutter);
+}
+
+bool mtmd_gen_image_runner::cuts_only() const { return cutter_alone(model.cbx_tensors); }
 
 bool mtmd_gen_image_runner::object_mask(const std::vector<float> & image, std::vector<float> & mask) {
     const auto by = [&](auto * which) {

@@ -1114,6 +1114,7 @@ struct mtmd_gen_image_runner {
     bool is_ace()   const { return model.proj_type == PROJECTOR_TYPE_ACE_STEP; }
     bool is_stable_audio() const { return model.proj_type == PROJECTOR_TYPE_STABLE_AUDIO; }
     bool cuts_only() const; // the background remover by itself, no 3D model
+    static bool cutter_alone(const std::map<std::string, ggml_tensor *> & tensors);
     bool is_object() const { return model.proj_type == PROJECTOR_TYPE_TRELLIS; } // no pictures: only make_object() runs
     bool is_magi()  const { return model.proj_type == PROJECTOR_TYPE_MAGI; }
     bool is_music() const { return is_ace() || is_stable_audio(); } // a clip of frames of one cell, each a row of its network

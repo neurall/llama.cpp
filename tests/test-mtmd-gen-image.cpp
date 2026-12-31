@@ -1332,6 +1332,16 @@ static void test_idol(testing & t) {
 
 static void test_flito(testing & t) {
     using flito = mtmd_graph_flito;
+    const auto alone = [](const std::string & other) {
+        std::map<std::string, ggml_tensor *> all { { "v.gen.cutter.bb.norm.weight", nullptr }, { "v.position_embd.weight", nullptr } };
+        if (!other.empty()) { all[other] = nullptr; }
+        return mtmd_gen_image_runner::cutter_alone(all);
+    };
+    t.assert_true("a remover alone", alone(""));
+    for (const char * model : { "v.gen.flow_shape.x", "v.gen.flow_idol.input_layer.weight", "v.gen.flito_flow.pos_mtx", "v.gen.any_later_model.x" }) {
+        t.assert_true(std::string("a 3D model with a remover: ") + model, !alone(model));
+    }
+    t.assert_true("no remover", !mtmd_gen_image_runner::cutter_alone({ { "v.gen.flito_flow.pos_mtx", nullptr } }));
     // every row lies in one window, comes back from where it was put, and windows of a piece are filled up with rows that count for nothing
     std::vector<float> places;
     for (int i = 0; i < 300; i++) { for (int c = 0; c < 3; c++) { places.push_back(((i * (c == 0 ? 7 : c == 1 ? 13 : 29)) % 64 + 0.5f) / 32.0f - 1.0f); } }
