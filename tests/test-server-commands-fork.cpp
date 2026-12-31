@@ -144,6 +144,17 @@ int main() {
             chat_stream_more nothing { [](const std::string &) { return ""; } };
             assert(nothing.take(all.substr(0, cut), false) + nothing.take(all.substr(cut), true) == all);
         }
+        // "sd" alone keeps the chat with that model until the next command
+        {
+            const auto names = [](const std::string & w) { return w == "sd" || w == "sd." || w == "g4" || w == "g4." ? 1 : 0; };
+            const std::vector<std::pair<std::string, std::string>> start = { {"user", "sd"}, {"assistant", "Ready"}, {"user", "a red fox"} };
+            auto more = start;
+            assert(chat_stays_with(chat(start), names) == "sd");
+            more.insert(more.end(), { {"assistant", "x"}, {"user", "a blue one"} });
+            assert(chat_stays_with(chat(more), names) == "sd");
+            more.insert(more.end(), { {"assistant", "x"}, {"user", "g4. Hello"}, {"assistant", "x"}, {"user", "a cat"} });
+            assert(chat_stays_with(chat(more), names).empty() && chat_stays_with(chat({ {"user", "sd"} }), names).empty() && chat_stays_with(chat({ {"user", "sd. a fox"}, {"assistant", "x"}, {"user", "What is it?"} }), names).empty());
+        }
         // a thing is cut out of the last picture: its name may stand on either side of the dot, of a model's command too
         for (const char * text : { "getmask red fox", "getmask red fox.", "getmask. red fox" }) {
             json b = chat({ {"user", text} });
