@@ -119,6 +119,7 @@ function inline(to, line) {
 
 // A page that a model wrote runs in a frame without our origin: it reads neither the chat nor the key, and has no network. The files made here that it names are put into it
 const INSIDE = `<meta http-equiv="Content-Security-Policy" content="default-src data: blob: 'unsafe-inline' 'unsafe-eval'"><script>
+{ // no name of ours in the way of one of the page
 for (const store of ['localStorage', 'sessionStorage']) try { window[store]; } catch {
     const kept = new Map();
     Object.defineProperty(window, store, { value: { getItem: k => kept.get(String(k)) ?? null, setItem: (k, v) => { kept.set(String(k), String(v)); }, removeItem: k => { kept.delete(String(k)); }, clear: () => kept.clear(), key: i => [...kept.keys()][i] ?? null, get length() { return kept.size; } } });
@@ -128,6 +129,14 @@ addEventListener('keydown', e => { if (e.key === 'Escape') leave(); }, true);
 document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement) leave(); });
 addEventListener('error', e => parent.postMessage({ wrong: e.message ? e.message + (e.lineno ? ', line ' + e.lineno : '') : 'A file of this page did not load: ' + (e.target.src || e.target.href || '').slice(0, 100), line: /^about:srcdoc/.test(e.filename) ? e.lineno : 0 }, '*'), true);
 addEventListener('unhandledrejection', e => parent.postMessage({ wrong: String(e.reason) }, '*'));
+// three.js throws nothing when it cannot draw, it writes to the console, again in every frame
+const print = console.error, said = new Set();
+console.error = (...a) => {
+    print(...a);
+    const wrong = a.join(' ').slice(0, 300);
+    if (/^THREE\./.test(wrong) && !said.has(wrong)) { said.add(wrong); parent.postMessage({ wrong }, '*'); }
+};
+}
 <\/script>`;
 // alone: for a file of its own, outside of the chat
 async function inside(html, alone) {
