@@ -385,6 +385,7 @@ static bool split_lora(const std::string & key, std::string & base, std::string 
     return true;
 }
 
+static constexpr const char * MAGI_SOUND_FIRST = "decoder.layers.0.weight_v"; // the sound decoder of MAGI 2; a file of its own says how far its latent is from the normal one ("mean", "std")
 static constexpr const char * ACE_FIRST = "decoder.proj_in.1.weight", * ACE_SOUND_FIRST = "decoder.conv1.weight_v"; // of ACE-Step 1.5
 static constexpr const char * MING_TEXT_FIRST = "proj_directvlm.1.weight";
 static constexpr const char * SA_FIRST = "dit.memory_tokens", * SA_TEXT_FIRST = "te.embed.weight", * SA_SOUND_FIRST = "ae.running_std", * SA_REST_FIRST = "te.padding_embedding", * SA_WORDS = "sa3-tokenizer"; // of Stable Audio 3
@@ -420,6 +421,9 @@ static part_kind kind_of(const std::string & entry) {
         }
         if (file.tensors.contains(MAGI_FIRST)) {
             return PART_NETWORK;
+        }
+        if (file.tensors.contains(MAGI_SOUND_FIRST) || (file.tensors.size() == 2 && file.tensors.contains("mean") && file.tensors.contains("std"))) {
+            return PART_SOUND;
         }
         return file.tensors.contains(LTX_TO_ROWS) ? file.tensors.contains("model.embed_tokens.weight") ? PART_TEXT_TO_ROWS : PART_TO_ROWS : file.tensors.contains("decoder.conv_pre.weight") || file.tensors.contains("vocoder.vocoder.conv_pre.weight") ? PART_SOUND : PART_VAE;
     }
@@ -1770,6 +1774,62 @@ static void add_magi(const std::vector<safetensors> & files, const std::vector<s
     }
 }
 
+// The sound decoder of MAGI 2 is that of ACE-Step with two layers of attention in front of it: its names there
+static std::string magi_sound_name(const std::string & key) {
+    static const std::regex form("decoder\\.layers\\.(\\d+)\\.(?:layers\\.(\\d+)\\.)?(?:layers\\.(\\d+)\\.)?(alpha|beta|bias|weight_g|weight_v)");
+    static const char * const of_block[] = { "snake1", "conv_t1" }, * const of_unit[] = { "snake1", "conv1", "snake2", "conv2" };
+    std::smatch m;
+    if (!std::regex_match(key, m, form)) { return key; }
+    const int i = std::stoi(m[1]), j = m[2].matched ? std::stoi(m[2]) : -1, k = m[3].matched ? std::stoi(m[3]) : -1;
+    if (i > 7 || j > 4 || k > 3 || (j >= 0) != (i >= 1 && i <= 5) || (k >= 0) != (j >= 2)) { throw std::runtime_error("unknown part of a sound decoder: " + key); }
+    const std::string name = j < 0 ? i == 0 ? "conv1" : i == 6 ? "snake1" : "conv2" : "block." + std::to_string(i - 1) + "." + (j < 2 ? of_block[j] : "res_unit" + std::to_string(j - 1) + "." + of_unit[k]);
+    return "decoder." + name + "." + m[4].str();
+}
+
+static void add_magi_sound(const std::vector<std::string> & paths, const std::function<void(const std::string &, const std::vector<int64_t> &, mtmd_parts::made)> & convert) {
+    int n_decoders = 0;
+    for (const auto & path : paths) {
+        const safetensors file(path);
+        const bool decoder = file.tensors.contains(MAGI_SOUND_FIRST);
+        n_decoders += decoder;
+        for (const auto & [key, info] : file.tensors.items()) {
+            if (decoder && key.rfind("decoder.", 0) != 0 && (key.rfind("transformers.layers.", 0) != 0 || key.find("norm.beta") != std::string::npos)) {
+                continue; // its encoder is for a given sound, and these are zeros
+            }
+            const std::string name = decoder ? magi_sound_name(key) : key;
+            auto ends = [&](const std::string & end) { return name.size() > end.size() && name.compare(name.size() - end.size(), end.size(), end) == 0; };
+            if (ends("_g")) { continue; } // read with the _v
+            auto m = file.at(key);
+            const auto shape = info.at("shape").get<std::vector<int64_t>>();
+            std::vector<int64_t> ne(shape.rbegin(), shape.rend());
+            m.to = GGML_TYPE_F32;
+            if (ends("_v")) {
+                const auto lengths = file.at(key.substr(0, key.size() - 1) + "g");
+                if (lengths.type != m.type || shape.size() != 3 || file.tensors.at(key.substr(0, key.size() - 1) + "g").at("shape")[0] != shape[0]) {
+                    throw std::runtime_error(path + ": the lengths of " + key + " do not fit");
+                }
+                m.how    = mtmd_parts::made::NORMED;
+                m.shape  = shape;
+                m.scales = lengths.from;
+                convert("v.gen.sound." + name.substr(0, name.size() - 2), ne, std::move(m));
+                continue;
+            }
+            if (ends(".alpha") || ends(".beta")) {
+                const auto bytes = m.bytes();
+                std::vector<float> v(bytes.size() / sizeof(float));
+                std::memcpy(v.data(), bytes.data(), bytes.size());
+                for (float & x : v) { x = ends(".alpha") ? std::exp(x) : 1.0f / (std::exp(x) + 1e-9f); }
+                m = {};
+                m.values = std::move(v);
+            }
+            convert("v.gen.sound." + name, ne, std::move(m));
+        }
+    }
+    if (paths.size() != 2 || n_decoders != 1) {
+        throw std::runtime_error("the sound of MAGI 2 needs two files, its decoder and the numbers of its latent (audio_latent_stats.safetensors)");
+    }
+}
+
 static mtmd_parts open_model(const std::vector<std::string> & paths, const std::string & list) {
     mtmd_parts res;
     if (mtmd_models_upscale(list)) {
@@ -1880,6 +1940,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         if (fewer) { n_layer_magi = std::min(n_layer_magi, std::max(1, std::atoi(fewer))); }
         gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 1.0f);
         gguf_set_val_f32(g, "clip.gen.image.sampling.flow_shift", mtmd_graph_magi::shift_clip);
+        gguf_set_val_str(g, KEY_GEN_IMAGE_SCHEDULE, "sgm_uniform");
         set("clip.gen.image.sampling.steps",       16);
         set("clip.gen.image.feed_forward_length",  n_embd * 16 / 6); // of the first layers
         set("clip.gen.image.block_count",          n_layer_magi);
@@ -2048,6 +2109,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
             res.size = GGML_PAD(res.size + file.size, GRID);
         }
         add_magi(shards, places, n_layer_magi, add, convert);
+        if (!sounds.empty()) { add_magi_sound(sounds, convert); }
     }
     for (size_t i = 0; i < nets.size(); i++) {
         for (const auto & [key, t] : nets[i].tensors) {

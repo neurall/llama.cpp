@@ -243,3 +243,29 @@ ggml_cgraph * mtmd_graph_magi::build_velocity(int n_clip, int n_sound, int n_tex
     });
     return finish(out);
 }
+
+ggml_tensor * mtmd_graph_magi_sound::before(ggml_tensor * x) {
+    static constexpr int n_head_values = 32;
+    static constexpr float eps = 1e-5f;
+    const int64_t width = x->ne[0], n = x->ne[1], n_head = width / n_head_values;
+    ggml_tensor * pos = input(GGML_TYPE_I32, "inp_pos", n);
+    x = ggml_add(ctx0, ggml_mul(ctx0, x, weight("sound.std")), weight("sound.mean"));
+    for (int il = 0; has("sound.transformers.layers." + std::to_string(il) + ".pre_norm.gamma"); il++) {
+        const std::string name = "sound.transformers.layers." + std::to_string(il) + ".";
+        auto normed = [&](const char * of) { return ggml_mul(ctx0, ggml_norm(ctx0, x, eps), weight(name + of + ".gamma")); };
+        ggml_tensor * qkv = ggml_reshape_4d(ctx0, ggml_mul_mat(ctx0, weight(name + "self_attn.to_qkv.weight"), normed("pre_norm")), n_head_values, n_head, 3, n);
+        auto part = [&](int i) { return ggml_cont(ctx0, ggml_view_3d(ctx0, qkv, n_head_values, n_head, n, qkv->nb[1], qkv->nb[3], i * qkv->nb[2])); };
+        auto turned = [&](ggml_tensor * y) { return ggml_permute(ctx0, ggml_rope_ext(ctx0, y, pos, nullptr, n_head_values, GGML_ROPE_TYPE_NEOX, 0, 10000.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f), 0, 2, 1, 3); };
+        ggml_tensor * share = ggml_mul_mat(ctx0, turned(part(1)), turned(part(0)));
+        ggml_prec_set_acc(share, GGML_PREC_F32);
+        share = ggml_soft_max_ext(ctx0, share, nullptr, 1.0f / std::sqrt((float) n_head_values), 0.0f);
+        ggml_tensor * y = ggml_mul_mat(ctx0, ggml_cont(ctx0, ggml_permute(ctx0, part(2), 1, 2, 0, 3)), share);
+        y = ggml_cont_2d(ctx0, ggml_permute(ctx0, y, 0, 2, 1, 3), width, n);
+        x = ggml_add(ctx0, x, ggml_mul_mat(ctx0, weight(name + "self_attn.to_out.weight"), y));
+        y = ggml_add(ctx0, ggml_mul_mat(ctx0, weight(name + "ff.ff.0.proj.weight"), normed("ff_norm")), weight(name + "ff.ff.0.proj.bias"));
+        auto half = [&](int i) { return ggml_view_2d(ctx0, y, y->ne[0] / 2, n, y->nb[1], i * y->nb[1] / 2); };
+        y = ggml_mul(ctx0, half(0), ggml_silu(ctx0, ggml_cont(ctx0, half(1))));
+        x = ggml_add(ctx0, x, ggml_add(ctx0, ggml_mul_mat(ctx0, weight(name + "ff.ff.2.weight"), y), weight(name + "ff.ff.2.bias")));
+    }
+    return x;
+}

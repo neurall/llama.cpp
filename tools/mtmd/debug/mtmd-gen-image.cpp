@@ -299,7 +299,7 @@ int llama_pictures(int argc, char ** argv) {
                 size_t n_samples = 0;
                 int32_t sample_rate = 0;
                 const float * sound = mtmd_gen_image_sound(ctx.get(), k, &n_samples, &sample_rate);
-                res = write_result(batch_path(args.back(), k, gp.n_batch), gp.width, gp.height, gp.n_frames, o.fps, out.data() + k * n_result, sound, n_samples, sample_rate) ? 0 : 1;
+                res = write_result(batch_path(args.back(), k, gp.n_batch), gp.width, gp.height, gp.n_frames, o.fps > 0 ? o.fps : mtmd_gen_video_fps(ctx.get()), out.data() + k * n_result, sound, n_samples, sample_rate) ? 0 : 1;
             }
             char buf[32];
             snprintf(buf, sizeof(buf), " %.2f", std::chrono::duration<double>(std::chrono::steady_clock::now() - t_request).count());

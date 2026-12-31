@@ -111,9 +111,11 @@ inline bool write_wav(const std::string & path, const float * sound, size_t n_sa
     return f.good();
 }
 
-inline bool write_result(const std::string & path, int w, int h, int n_frames, int fps, const unsigned char * rgba,
+inline bool write_result(const std::string & path, int w, int h, int n_frames, double fps, const unsigned char * rgba,
         const float * sound = nullptr, size_t n_samples = 0, int sample_rate = 0, const std::string & about = "") {
-    const std::string rate = std::to_string(fps > 0 ? fps : 24);
+    char rate_text[32];
+    std::snprintf(rate_text, sizeof(rate_text), "%.6g", fps > 0 ? fps : 24.0);
+    const std::string rate = rate_text;
     if (path.size() > 4 && path.compare(path.size() - 4, 4, ".wav") == 0) {
         return sound && write_wav(path, sound, n_samples, sample_rate);
     }

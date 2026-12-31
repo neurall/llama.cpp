@@ -179,7 +179,7 @@ ggml_cgraph * mtmd_graph_ace_sound::build(int n_frames) {
     lane_rows = n_frames;
     on_lane(0, [&](int, int) {
         ggml_tensor * x = input(GGML_TYPE_F32, "inp_latent", weight("sound.decoder.conv1.weight")->ne[1], n_frames);
-        x = conv1d(ggml_cont(ctx0, ggml_transpose(ctx0, x)), "decoder.conv1");
+        x = conv1d(ggml_cont(ctx0, ggml_transpose(ctx0, before(x))), "decoder.conv1");
         for (int i = 0; i < n_blocks(); i++) {
             const std::string name = "decoder.block." + std::to_string(i);
             x = wave(x, name + ".snake1");

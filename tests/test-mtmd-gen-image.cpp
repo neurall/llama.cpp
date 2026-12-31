@@ -2286,6 +2286,111 @@ static void test_stable_audio(testing & t) {
     t.assert_true("nearer to its border it is not", before > 2.0f * inside);
 }
 
+// The two layers of attention in front of the sound decoder of MAGI 2, by its published formulas
+static constexpr int MS_D = 64, MS_N = 5, MS_FF = 256;
+static void test_magi_sound(testing & t) {
+    struct layers : mtmd_graph_magi_sound {
+        using mtmd_graph_magi_sound::mtmd_graph_magi_sound;
+        ggml_cgraph * build() {
+            make_room(1, 2);
+            ggml_tensor * out = nullptr;
+            lane_rows = MS_N;
+            on_lane(0, [&](int, int) { out = before(input(GGML_TYPE_F32, "inp_latent", MS_D, MS_N)); });
+            return finish(out);
+        }
+    };
+    constexpr int d = MS_D, n = MS_N, n_ff = MS_FF, n_head = d / 32;
+    ggml_context_ptr ctx(ggml_init({ (size_t) 1 << 24, nullptr, false }));
+    mtmd_gen_image_weights weights;
+    std::map<std::string, std::vector<float>> v;
+    std::mt19937 rng(3);
+    std::normal_distribution<float> normal(0.0f, 0.2f);
+    auto add = [&](const std::string & name, int64_t a, int64_t b = 1) {
+        std::vector<float> values(a * b);
+        for (float & x : values) { x = normal(rng); }
+        v[name] = values;
+        ggml_tensor * w = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, a, b);
+        std::memcpy(w->data, values.data(), ggml_nbytes(w));
+        weights[mtmd_tensor_name("v.gen.sound." + name)] = w;
+    };
+    add("std", d); add("mean", d);
+    for (int il = 0; il < 2; il++) {
+        const std::string name = "transformers.layers." + std::to_string(il) + ".";
+        add(name + "pre_norm.gamma", d); add(name + "ff_norm.gamma", d);
+        add(name + "self_attn.to_qkv.weight", d, 3 * d); add(name + "self_attn.to_out.weight", d, d);
+        add(name + "ff.ff.0.proj.weight", d, 2 * n_ff); add(name + "ff.ff.0.proj.bias", 2 * n_ff);
+        add(name + "ff.ff.2.weight", n_ff, d); add(name + "ff.ff.2.bias", d);
+    }
+    std::vector<float> latent(d * n);
+    for (float & x : latent) { x = 5.0f * normal(rng); }
+
+    auto product = [&](const std::string & name, const std::vector<float> & x, int in, int out) {
+        const auto & m = v.at(name);
+        std::vector<float> y(out * n, 0.0f);
+        for (int r = 0; r < n; r++) { for (int o = 0; o < out; o++) { for (int i = 0; i < in; i++) { y[r * out + o] += m[o * in + i] * x[r * in + i]; } } }
+        return y;
+    };
+    auto normed = [&](const std::string & name, const std::vector<float> & x) {
+        std::vector<float> y(x.size());
+        for (int r = 0; r < n; r++) {
+            double mean = 0, var = 0;
+            for (int i = 0; i < d; i++) { mean += x[r * d + i] / (double) d; }
+            for (int i = 0; i < d; i++) { var += (x[r * d + i] - mean) * (x[r * d + i] - mean) / d; }
+            for (int i = 0; i < d; i++) { y[r * d + i] = (float) ((x[r * d + i] - mean) / std::sqrt(var + 1e-5)) * v.at(name)[i]; }
+        }
+        return y;
+    };
+    std::vector<float> x(latent);
+    for (int i = 0; i < d * n; i++) { x[i] = x[i] * v.at("std")[i % d] + v.at("mean")[i % d]; }
+    for (int il = 0; il < 2; il++) {
+        const std::string name = "transformers.layers." + std::to_string(il) + ".";
+        const auto qkv = product(name + "self_attn.to_qkv.weight", normed(name + "pre_norm.gamma", x), d, 3 * d);
+        std::vector<float> got(d * n, 0.0f);
+        for (int h = 0; h < n_head; h++) {
+            auto value = [&](int kind, int r, int i) { return qkv[r * 3 * d + kind * d + h * 32 + i]; };
+            auto turned = [&](int kind, int r, int i) { // value i turns with i + 16
+                const double a = r * std::pow(10000.0, -(i % 16) / 16.0);
+                return value(kind, r, i) * std::cos(a) + (i < 16 ? -value(kind, r, i + 16) : value(kind, r, i - 16)) * std::sin(a);
+            };
+            for (int q = 0; q < n; q++) {
+                double share[n], sum = 0;
+                for (int k = 0; k < n; k++) {
+                    double s = 0;
+                    for (int i = 0; i < 32; i++) { s += turned(0, q, i) * turned(1, k, i); }
+                    sum += share[k] = std::exp(s / std::sqrt(32.0));
+                }
+                for (int k = 0; k < n; k++) { for (int i = 0; i < 32; i++) { got[q * d + h * 32 + i] += (float) (share[k] / sum) * value(2, k, i); } }
+            }
+        }
+        got = product(name + "self_attn.to_out.weight", got, d, d);
+        for (int i = 0; i < d * n; i++) { x[i] += got[i]; }
+        const auto both = product(name + "ff.ff.0.proj.weight", normed(name + "ff_norm.gamma", x), d, 2 * n_ff);
+        std::vector<float> gated(n_ff * n);
+        for (int r = 0; r < n; r++) {
+            for (int i = 0; i < n_ff; i++) {
+                const float a = both[r * 2 * n_ff + i] + v.at(name + "ff.ff.0.proj.bias")[i], g = both[r * 2 * n_ff + n_ff + i] + v.at(name + "ff.ff.0.proj.bias")[n_ff + i];
+                gated[r * n_ff + i] = a * g / (1.0f + std::exp(-g));
+            }
+        }
+        got = product(name + "ff.ff.2.weight", gated, n_ff, d);
+        for (int i = 0; i < d * n; i++) { x[i] += got[i] + v.at(name + "ff.ff.2.bias")[i % d]; }
+    }
+
+    layers g(weights);
+    ggml_cgraph * gf = g.build();
+    ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+    ggml_gallocr_ptr place(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
+    ggml_gallocr_alloc_graph(place.get(), gf);
+    std::memcpy(ggml_graph_get_tensor(gf, "inp_latent")->data, latent.data(), latent.size() * sizeof(float));
+    for (int i = 0; i < n; i++) { ((int32_t *) ggml_graph_get_tensor(gf, "inp_pos")->data)[i] = i; }
+    ggml_backend_graph_compute(backend.get(), gf);
+    const float * out = (const float *) ggml_graph_get_tensor(gf, "out")->data;
+    double diff = 0, all = 0;
+    for (int i = 0; i < d * n; i++) { diff += (out[i] - x[i]) * (out[i] - x[i]); all += x[i] * x[i]; }
+    printf("MAGI 2, sound: difference from the plain formulas %.2e of the values\n", std::sqrt(diff / all));
+    t.assert_true("the layers of attention give what the formulas give", std::sqrt(diff / all) < 1e-4);
+}
+
 static void test_layers_rolling(testing & t) {
     std::vector<int> layers(36);
     std::iota(layers.begin(), layers.end(), 2);
@@ -3482,6 +3587,7 @@ int main(int argc, char ** argv) {
     t.test("published NVFP4 numbers", test_nvfp4_tiles);
     t.test("Stable Audio 3", test_stable_audio);
     t.test("MAGI 2", test_magi);
+    t.test("the sound of MAGI 2", test_magi_sound);
     t.test("layers that take turns in RAM", test_layers_rolling);
     t.test("separate files of Stable Audio 3", test_separate_files_stable_audio);
     t.test("the sound decoder of MiniMax H3", test_h3_sound);

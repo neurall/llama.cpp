@@ -425,7 +425,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                     int32_t rate = 0;
                     const float * sound = mtmd_gen_image_sound(run.ctx.get(), 0, &n_samples, &rate);
                     const std::string made_so = job->prompt + "\nSteps: " + std::to_string(n_steps) + ", Seed: " + std::to_string(run.o.seed) + string_format(", Size: %dx%d", gp.width, gp.height) + ", Model: " + name;
-                    if (!write_result(params.media_path + file, gp.width, gp.height, gp.n_frames, run.o.fps, out.data(), sound, n_samples, rate, made_so) || !std::filesystem::exists(std::filesystem::u8path(params.media_path + file))) {
+                    if (!write_result(params.media_path + file, gp.width, gp.height, gp.n_frames, run.o.fps > 0 ? run.o.fps : mtmd_gen_video_fps(run.ctx.get()), out.data(), sound, n_samples, rate, made_so) || !std::filesystem::exists(std::filesystem::u8path(params.media_path + file))) {
                         error = "failed to write " + params.media_path + file + (gp.n_frames > 1 && !music ? " (a clip needs ffmpeg)" : "");
                     } else {
                         if (!run.mask.empty()) { // can be given again: --mask mask-X.png

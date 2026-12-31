@@ -1028,6 +1028,24 @@ bool mtmd_gen_image_runner::run_text(const std::string & shape, const std::funct
 }
 
 bool mtmd_gen_image_runner::decode_sound(const std::vector<float> & x, std::vector<float> & out) {
+    if (is_magi()) { // shortcut: in one piece, all frames see each other: 1 GB of graph for 5 s. For long clips: these layers once, the convolutions in parts
+        const int n_frames = (int) x.size() / sound_row();
+        std::vector<int32_t> pos(n_frames);
+        std::iota(pos.begin(), pos.end(), 0);
+        std::vector<float> both;
+        if (!run_part(SOUND, std::to_string(n_frames) + " frames of sound", [&]() {
+            auto g = std::make_unique<mtmd_graph_magi_sound>(weights);
+            set_lanes(*g);
+            ggml_cgraph * gf = g->build(n_frames);
+            graph = std::move(g);
+            return gf;
+        }, { { "inp_latent", bytes_of(x) }, { "inp_pos", bytes_of(pos) } }, both)) {
+            return false;
+        }
+        out.resize(both.size());
+        for (size_t i = 0; i < both.size(); i++) { out[2 * (i % (both.size() / 2)) + i / (both.size() / 2)] = both[i]; }
+        return true;
+    }
     if (is_music()) {
         // in parts that overlap by what a value depends on: the same sound as in one piece
         static constexpr int n_part = 128; // suspect: latent frames of a part, 5 s and about 1 GB of graph (Stable Audio: 12 s); compute it from the room of the card

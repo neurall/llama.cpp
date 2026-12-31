@@ -713,6 +713,7 @@ private:
     int n_blocks() const;
     int stride_of(int block) const;
     ggml_tensor * wave(ggml_tensor * x, const std::string & name) const;
+    virtual ggml_tensor * before(ggml_tensor * x) { return x; } // the first convolution
 };
 
 // Stable Audio 3: music and sounds from a description
@@ -786,6 +787,15 @@ private:
     ggml_tensor * experts(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * mlp(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * mixed(const std::string & name, ggml_tensor * x, const std::function<ggml_tensor * (ggml_tensor *)> & f) const;
+};
+
+// its sound decoder: that of ACE-Step behind two layers in which all frames see each other. Also "inp_pos" of the frames
+struct mtmd_graph_magi_sound : mtmd_graph_ace_sound {
+    static constexpr int rate = 44100;
+    using mtmd_graph_ace_sound::mtmd_graph_ace_sound;
+
+protected:
+    ggml_tensor * before(ggml_tensor * x) override;
 };
 
 // the video model of LTX 2.3
@@ -891,14 +901,14 @@ struct mtmd_gen_image_runner {
     // MiniMax H3: what a step of a clip knows beside its rows. Its x is the sound, one row of a token for each step of a channel, then the clip
     struct h3_clip { int n_text = 0, n_sound_steps = 0, n_latent = 0, rows = 0, cols = 0; float next = 0.0f; int n_frames = 0; }; // LTX reads rows and cols too. next: the noise at the end of the step
     h3_clip h3;
-    bool has_sound() const { return is_music() || model.cbx_tensors.count(is_ltx() ? "v.gen.sound.conv_in.weight" : "v.gen.sound.dec_in_proj.weight") > 0; }
+    bool has_sound() const { return is_music() || model.cbx_tensors.count(is_magi() ? "v.gen.sound.mean" : is_ltx() ? "v.gen.sound.conv_in.weight" : "v.gen.sound.dec_in_proj.weight") > 0; }
     std::vector<std::vector<float>> sounds; // of the last request, for each time: a value of the left and one of the right channel, and so on
     // x: the rows of the sound behind the last step
     bool decode_sound(const std::vector<float> & x, std::vector<float> & out);
     int sound_rows() const { return is_h3() ? 2 * h3.n_sound_steps : is_magi() ? h3.n_sound_steps : is_ltx() && has_sound() ? h3.n_sound_steps : 0; } // of the clip that h3_begin named
     int sound_values() const { return is_magi() ? mtmd_graph_magi::n_sound_values : is_ltx() ? mtmd_gen_image_ltx_sound_values : (int) mtmd_gen_image_h3_sound_values; }
     int sound_row() const { return is_magi() ? mtmd_graph_magi::n_sound_values : n_channels * n_patch * n_patch; } // values of x for each of these rows
-    int sound_rate() const { return is_stable_audio() ? mtmd_graph_stable_audio::rate : is_ace() ? mtmd_graph_ace_sound::rate : is_ltx() ? mtmd_graph_ltx_sound::rate : mtmd_graph_h3_sound::rate; }
+    int sound_rate() const { return is_stable_audio() ? mtmd_graph_stable_audio::rate : is_ace() ? mtmd_graph_ace_sound::rate : is_magi() ? mtmd_graph_magi_sound::rate : is_ltx() ? mtmd_graph_ltx_sound::rate : mtmd_graph_h3_sound::rate; }
     int sound_width() const { return (int) model.cbx_tensors.at("v.gen.dit.audio_patchify_proj.weight")->ne[1]; } // LTX: of its rows in the network
     void h3_begin(int n_text, int n_frames, int rows, int cols) { h3 = { n_text, is_magi() ? mtmd_graph_magi::sound_rows(latent_frames(n_frames)) : is_ltx() ? mtmd_gen_image_ltx_sound_rows(n_frames) : mtmd_gen_image_h3_sound_steps(n_frames), latent_frames(n_frames), rows, cols, 0.0f, n_frames }; }
 

@@ -3191,9 +3191,10 @@ mtmd_gen_image_params mtmd_gen_image_params_default(const mtmd_context * ctx) {
     const int own = ctx->gen_image ? ctx->gen_image->model.hparams.gen_image_size : 0;
     const bool is_ltx = is_video && ctx->gen_image->is_ltx();
     const bool is_h3  = is_video && ctx->gen_image->is_h3();
-    res.width      = own > 0 ? own : is_h3 ? 864 : is_ltx ? 768 : is_video ? 832 : 1024;
-    res.height     = own > 0 ? own : is_ltx ? 512 : is_video ? 480 : 1024;
-    res.n_frames   = is_h3 ? 56 : is_ltx ? 121 : is_video ? 33 : 1;
+    const bool is_magi = is_video && ctx->gen_image->is_magi();
+    res.width      = own > 0 ? own : is_magi ? 896 : is_h3 ? 864 : is_ltx ? 768 : is_video ? 832 : 1024;
+    res.height     = own > 0 ? own : is_ltx || is_magi ? 512 : is_video ? 480 : 1024;
+    res.n_frames   = is_magi ? 61 : is_h3 ? 56 : is_ltx ? 121 : is_video ? 33 : 1;
     if (mtmd_support_gen_music(ctx)) {
         res.width = res.height = 1;
         res.n_frames = mtmd_gen_music_frames(60);
@@ -3400,6 +3401,8 @@ size_t mtmd_gen_image_encode_text(mtmd_context * ctx, const char * prompt, bool 
 }
 
 static constexpr int32_t LTX_STATES = 49; // of Gemma 3 12B: what goes into each of its layers, and what comes out behind the last norm
+
+double mtmd_gen_video_fps(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->is_magi() ? mtmd_graph_magi::fps : 24.0; }
 
 bool mtmd_gen_image_is_magi(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->is_magi(); }
 
