@@ -3878,7 +3878,7 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
         const int n = (int) (to - from);
         const std::string as = std::to_string(n) + " passes of a clip of " + std::to_string(n_tokens) + ", " + std::to_string(n_given) + " given, " + std::to_string(n_beside) + " of sound, in " + std::to_string(n_chunks) + ", " +
             std::to_string(n_layers) + " layers";
-        if (!compute_network([&]() { return build_network_video(n_tokens, n_given, n); }, inp, texts[from].first, n * n_tokens, true, all, no_room, as, n)) {
+        if (!compute_network([&]() { return build_network_video(n_tokens, n_given, n); }, inp, texts[from].first, n * (n_tokens + (is_h3() ? h3.n_text : 0)), true, all, no_room, as, n)) { // MiniMax H3 has its text among the rows
             return false;
         }
         for (size_t p = from; p < to; p++) {
