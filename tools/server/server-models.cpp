@@ -1250,8 +1250,7 @@ void server_models::load_startup_models() {
         load(name);
     }
     if (common_chat_commands_fork()) {
-        const char * sep = common_chat_separator_fork().c_str();
-        SRV_INF("chat commands are on: a message may begin with %s -m model.gguf %s or %s --lora style --steps 8 %s\n", sep, sep, sep, sep);
+        SRV_INF("%s", "chat commands are on: a message may begin with the short name of a model and a dot, sd. a red fox\n");
         chat_state start;
         start.model = g_chat_start;
         if (!start.model.empty()) {
@@ -1553,7 +1552,15 @@ static std::string chat_rules_here(const std::vector<listed_model> & there) {
 }
 
 // what a word of a chat names: 1 a model, 2 a LoRA, 3 a model of another server, 0 nothing
+// a dot behind the word, "sd.": the whole short name is meant, no part of a name. An older name (also = in models.ini) counts when it has a digit: "ace" and "ming" are words
 static int chat_named(const std::string & word, const std::vector<listed_model> & there, const std::vector<named_model> & remotes) {
+    if (word.size() > 1 && word.back() == '.') {
+        std::string name = word.substr(0, word.size() - 1);
+        for (char & c : name) { c = (char) std::tolower((unsigned char) c); }
+        for (const auto & m : there) { if (m.acronym == name) { return m.type == "LoRA" ? 2 : 1; } }
+        const std::string known = chat_known(name).first;
+        return !known.empty() && (known == name || name.find_first_of("0123456789") != std::string::npos) ? 1 : 0;
+    }
     if (std::any_of(remotes.begin(), remotes.end(), [&](const named_model & e) { return e.acronym == word; })) { return 3; }
     return !models_meant(there, word, false).empty() ? 1 : !models_meant(there, word, true).empty() ? 2 : chat_known(word).first.empty() ? 0 : 1;
 }
@@ -1575,12 +1582,12 @@ static std::string chat_taught_here(const common_params & params, const std::str
     }
     if (name.empty()) { name = chat_known("35b").first; }
     const std::string res = chat_taught(text, common_chat_separator_fork(), [&](const std::string & w) { return chat_named(w, there, chat_remotes(params)); }, is_text, name);
-    const std::string begin = common_chat_separator_fork() + " " + name + " ";
+    const std::string begin = name + ".\n";
     if (!name.empty() && name != "35b" && text.rfind(begin, 0) != 0 && res.rfind(begin, 0) == 0) { fprintf(stderr, "no model is named and none is called 35b: %s answers\n", name.c_str()); }
     return res;
 }
 
-// .. add oai ADDRESS TOKEN NAME MODEL .. and .. remove NAME ..; what the chat is told
+// rma ADDRESS TOKEN NAME MODEL. and rmd NAME.; what the chat is told
 static std::string chat_remote_change(const common_params & params, const std::vector<std::string> & words, const std::function<bool(const std::string &)> & here, const std::function<bool()> & should_stop) {
     const auto folders = chat_ini_folders(params);
     const std::string name = words[words[0] == "add" ? 3 : 1];
@@ -1620,7 +1627,7 @@ static std::string chat_remote_change(const common_params & params, const std::v
     if (!entry.token.empty()) {
         res += "\n\n**Warning:** the token stands as plain text in " + (std::filesystem::u8path(folders[0]) / "models.ini").u8string() + ". Whoever can read that file can use it. This chat shows it too: delete the chat, or your message with it, when others see it.";
         if (url.scheme == "http" && !common_http_is_loopback(url.host)) { res += " The address is http, so the token also goes over the network unencrypted: use https when the server has it."; }
-        res += " `" + common_chat_separator_fork() + " remove " + name + " " + common_chat_separator_fork() + "` takes it out of the file.";
+        res += " `rmd " + name + ".` takes it out of the file.";
     }
     return res;
 }
@@ -1631,16 +1638,17 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
     const std::string shown = name.empty() ? "sparky" : name;
     auto say = [&](const std::string & text) { chat_answer(*res, body, shown, CHAT_OWN + text); return std::move(res); };
     const std::string sep = common_chat_separator_fork();
-    const auto cmd = [&](const std::string & options, const std::string & text = "") { return "`" + sep + " " + options + " " + sep + (text.empty() ? "" : " " + text) + "`"; };
+    const auto cmd = [&](const std::string & options, const std::string & text = "") { return "`" + options + "." + (text.empty() ? "" : " " + text) + "`"; };
     const std::string help =
-        "Begin a message with options between two `" + sep + "`, the text comes behind them:\n\n" +
+        "Begin a message with the short name of a model and a dot, the text comes behind it:\n\n" +
+        cmd("sd", "a red fox") + ", also with settings, " + cmd("sd --seed 7 --steps 20", "a red fox") + ". The next messages go to the same model. A name or a command alone on its line needs no dot.\n\n" +
         cmd("-m /models/qwen.gguf", "Hello") + "\n\n" +
         cmd("-m /models/network.gguf,/models/text-encoder.gguf,/models/vae.safetensors --steps 8", "a red fox") + "\n\n" +
-        cmd("--lora /models/pixel-art.safetensors") + " adds a LoRA, an address (https://...) does for both, " + cmd("reload") + " loads the model without LoRAs. " + cmd("--temp 0.2") + ", " + cmd("--seed 7") + ", " + cmd("-n 500") + " set how it answers.\n\n" +
-        cmd("--image /pictures/a.png", "What is this?") + " gives a file to any model that reads it, " + "`--audio` and `--video` too. What a model made in this chat reaches the next model by itself: one that edits changes the last picture as you say, one that sees tells about it when a message says describe. " + cmd("extract 1") + " gives it the first frame alone of the last clip, " + cmd("extract 3") + " the first, middle and last, " + cmd("extract 25%") + " every fourth; without it all frames. " + cmd("frame 45") + " shows one frame of it, " + cmd("s") + " the one that the last answer names. Ask about frames right after a clip was made, and those that the answer names are shown below it.\n\n" +
+        cmd("--lora /models/pixel-art.safetensors") + " adds a LoRA, an address (https://...) does for both, " + cmd("rld") + " loads the model without LoRAs. " + cmd("--temp 0.2") + ", " + cmd("--seed 7") + ", " + cmd("-n 500") + " set how it answers.\n\n" +
+        cmd("--image /pictures/a.png", "What is this?") + " gives a file to any model that reads it, " + "`--audio` and `--video` too. What a model made in this chat reaches the next model by itself: one that edits changes the last picture as you say, one that sees tells about it when a message says describe. " + cmd("xtr 1") + " gives it the first frame alone of the last clip, " + cmd("xtr 3") + " the first, middle and last, " + cmd("xtr 25%") + " every fourth; without it all frames. " + cmd("frm 45") + " shows one frame of it, " + cmd("frm") + " the one that the last answer names. Ask about frames right after a clip was made, and those that the answer names are shown below it.\n\n" +
         cmd("--mask 40%,5%,75%,40%", "a green hat") + " draws only this box of the last picture anew (left, top, right, bottom; pixels too), " + cmd("--mask name.png") + " the white parts of a picture. " + cmd("--mask auto", "remove the ball") + " lets an editing model change what it wants and puts everything else back exactly.\n\n" +
-        cmd("set audio") + " puts the last sound of the chat on its last clip, " + cmd("append audio") + " mixes it with the clip's own. Both make a new clip.\n\n" +
-        cmd("models") + " shows the models, " + cmd("loras") + " the LoRAs, " + cmd("models /models,/more") + " those of other folders. " + cmd("stats") + " tells the free memory and what is loaded, " + cmd("unload NAME") + " unloads it. `@NAME Hello` talks to another model, `ask @NAME how much is 1+1` lets the model of this chat ask it. " + cmd("add oai https://api.example.com/v1 TOKEN NAME") + " adds a model of another server under a name. " + cmd("teach rules @NAME", "make a picture book of three pages") + " tells a text model how it uses the others; the commands it writes run in their order, with names of models and settings only. The names there do for `-m` and `--lora`, several with spaces or commas between them: " + cmd("olmoe --temp 0.2", "Hello") + ".\n\n"
+        cmd("sau") + " puts the last sound of the chat on its last clip, " + cmd("aau") + " mixes it with the clip's own. Both make a new clip.\n\n" +
+        cmd("mls") + " shows the models, " + cmd("lrs") + " the LoRAs, " + cmd("mls /models,/more") + " those of other folders. " + cmd("sts") + " tells the free memory and what is loaded, " + cmd("unl NAME") + " unloads it. `@NAME Hello` talks to another model, `ask @NAME how much is 1+1` lets the model of this chat ask it. " + cmd("rma https://api.example.com/v1 TOKEN NAME") + " adds a model of another server under a name. " + cmd("rls NAME", "make a picture book of three pages") + " tells a text model how it uses the others; the commands it writes run in their order, with names of models and settings only. The names there do for `-m` and `--lora`, several with spaces or commas between them: " + cmd("olmoe --temp 0.2", "Hello") + ".\n\n"
         "What a chat has set stays for that chat. A path with spaces stands in quotes.";
     chat_commands c;
     std::vector<listed_model> found;
@@ -1675,7 +1683,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
         }
         std::string where;
         for (const auto & f : c.asked.empty() ? folders : c.asked) { where += (where.empty() ? "" : ", ") + f; }
-        if (some.empty()) { return "No " + std::string(loras ? "LoRA" : "model") + " lies in " + (where.empty() ? "the folder where sparky was started" : where) + ". " + cmd("models /models") + " looks in another folder, `sparky -sint --models-dir /models` always.\n\n"; }
+        if (some.empty()) { return "No " + std::string(loras ? "LoRA" : "model") + " lies in " + (where.empty() ? "the folder where sparky was started" : where) + ". " + cmd("mls /models") + " looks in another folder, `sparky -sint --models-dir /models` always.\n\n"; }
         std::string away;
         for (const auto & e : loras ? std::vector<named_model>() : chat_remotes(params)) { away += "| `@" + e.acronym + "` | " + e.model + " | " + e.oai + " |\n"; }
         return models_table(some) + (away.empty() ? "" : "\n**Remote**\n\n| name | model | address |\n|---|---|---|\n" + away) + "\n";
@@ -1686,7 +1694,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
         const auto remotes = chat_remotes(params);
         const auto words = [&](const std::string & word) { const int n = chat_named(word, look(), remotes); return n != 3 && models.get_meta(word).has_value() ? 1 : n; };
         json first = body;
-        for (const auto & f : chat_commands_of(first, {}, sep, [](const std::string &) { return true; }).folders) {
+        for (const auto & f : chat_commands_of(first, {}, sep, [](const std::string & w) { return w.back() != '.'; }).folders) {
             if (open) { return say(std::string(CHAT_NOT_DONE) + "this server is open to other computers, so a chat sees the files of --models-dir only."); }
             folders.push_back(f);
         }
@@ -1704,7 +1712,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             if (open) { return say(std::string(CHAT_NOT_DONE) + "this server is open to other computers, so no chat adds or removes models of other servers."); }
             return say(chat_remote_change(params, c.remote, [&](const std::string & w) { return models.get_meta(w).has_value() || std::any_of(look().begin(), look().end(), [&](const listed_model & m) { return m.acronym == w; }); }, req.should_stop));
         }
-        if (!c.list.empty()) { return say(table(c.list == "loras") + cmd("stats") + " tells what is loaded, " + cmd("NAME", "Hello") + " loads a model by its name, " + cmd("--lora NAME") + " a LoRA."); }
+        if (!c.list.empty()) { return say(table(c.list == "loras") + cmd("sts") + " tells what is loaded, " + cmd("NAME", "Hello") + " loads a model by its name, " + cmd("--lora NAME") + " a LoRA."); }
         std::vector<std::string> readable = model_folders(params.models_dir);
         readable.push_back(params.media_path);
         const auto frames = [&params, local, readable](const std::string & file, bool made_here, const std::string & spec) {
@@ -1888,7 +1896,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             meta->preset.get_option("LLAMA_ARG_MODEL", files);
             if (mtmd_models_make(files) == MTMD_MAKES_PICTURES) {
                 body["media_url"] = media_url_fork(params, req);
-                if (mtmd_models_upscale(files)) { // .. up2 .. alone is a request: it takes the last picture or clip
+                if (mtmd_models_upscale(files)) { // up2. alone is a request: it takes the last picture or clip
                     auto [file, made_here] = media_to_enlarge(body);
                     if (!file.empty() && !made_here && file.compare(0, 5, "data:") != 0) {
                         // shortcut: the whole file goes to the model in the request, a clip of some GB would need its path there
@@ -2027,7 +2035,7 @@ static server_http_res_ptr chat_download(const chat_downloads & wanted, const js
             try {
                 for (const auto & e : models_entries(wanted.entries, wanted.there)) {
                     models_ini_add(wanted.folder, e);
-                    s->tell("Next time " + common_chat_separator_fork() + " " + (e.lora ? "--lora " : "") + e.acronym + " " + common_chat_separator_fork() + " loads it.");
+                    s->tell("Next time `" + std::string(e.lora ? "--lora " : "") + e.acronym + ".` loads it.");
                 }
             } catch (const std::exception & e) { SRV_WRN("%s\n", e.what()); }
         }
@@ -2213,7 +2221,8 @@ static server_http_res_ptr chat_others(server_models & models, const common_para
         m = one["messages"][0];
     }
     std::string said_by_user = chat_last_text(told_to)->get<std::string>(), command;
-    while (chat_command_of(said_by_user, command, sep, named)) {}
+    bool prompt = false;
+    while (chat_command_of(said_by_user, command, sep, named, &prompt)) {}
     const auto asks = chat_asks_of(said_by_user, [&](const std::string & w) { return remote(w) != remotes.end() || (w.size() > 2 && (models.get_meta(w).has_value() || !models_meant(there, w, false).empty())); });
     if (asks.empty()) { return nullptr; }
     const auto not_done = [&](const std::string & why) { auto res = std::make_unique<server_http_res>(); chat_answer(*res, body, shown, std::string(CHAT_OWN) + CHAT_NOT_DONE + why + "."); return res; };
@@ -3700,6 +3709,21 @@ void server_models_routes::init_routes() {
         models.proxy_ws(req, conn, name, autoload);
     };
 
+    this->get_names_fork = [this](const server_http_req &) {
+        json list = json::array();
+        std::set<std::string> here;
+        const auto put = [&](const std::string & name, const std::string & type, bool there) { if (here.insert(name).second) { list.push_back({ {"name", name}, {"type", type}, {"here", there} }); } };
+        if (common_chat_commands_fork()) {
+            for (const auto & m : models_find(model_folders_looked(params.models_dir, chat_download_folder()))) { if (m.missing.empty()) { put(m.acronym, m.clips ? "Clips" : m.type, true); } }
+            for (const auto & e : chat_remotes(params)) { put("@" + e.acronym, "Text", true); }
+            for (const auto & e : chat_known_models()) { put(e.acronym, e.type, false); }
+        }
+        auto res = std::make_unique<server_http_res>();
+        res->status = 200;
+        res->data = safe_json_to_str(list);
+        return res;
+    };
+
     this->post_chat_fork = [this](const server_http_req & req) {
         if (!common_chat_commands_fork()) {
             return proxy_post(req);
@@ -3716,9 +3740,10 @@ void server_models_routes::init_routes() {
         const std::string shown = json_value(body, "model", std::string("sparky"));
         const bool of_model = json_value(body, "of_model", false); // a command that a model wrote: it asks no others, and commands in its answer are text
         const auto find = [this](const std::string & said) {
-            if (said.find(common_chat_separator_fork()) == std::string::npos) { return std::vector<std::pair<std::string, std::string>>(); }
+            // no line looks like one: the folders need no look
+            if (chat_commands_in(said, [](const std::string & w) { return w.back() == '.'; }).empty()) { return std::vector<std::pair<std::string, std::string>>(); }
             const auto there = models_find(model_folders_looked(params.models_dir, chat_download_folder()));
-            return chat_commands_in(said, common_chat_separator_fork(), [&](const std::string & w) { return chat_named(w, there, {}); });
+            return chat_commands_in(said, [&](const std::string & w) { return chat_named(w, there, {}); });
         };
         const auto run = [this, req, find](const std::string & command, const std::string & said) -> std::string {
             if (req.should_stop && req.should_stop()) { return ""; }

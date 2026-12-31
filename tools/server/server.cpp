@@ -679,6 +679,7 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
         ctx.post("/models/load",          ex_wrapper(models_routes->post_router_models_load));
         ctx.post("/models/unload",        ex_wrapper(models_routes->post_router_models_unload));
         ctx.get ("/models/sse",           ex_wrapper(models_routes->get_router_models_sse));
+        ctx.get ("/moe/names",            ex_wrapper(models_routes->get_names_fork));
         ctx.get ("/media",                ex_wrapper([&params](const server_http_req & req) { return media_page_fork(params, req); }));
         ctx.del ("/models",               ex_wrapper(models_routes->del_router_models));
 

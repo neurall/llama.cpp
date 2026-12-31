@@ -553,6 +553,7 @@ struct server_models_routes {
     server_http_context::handler_t proxy_get;
     server_http_context::handler_t proxy_post;
     server_http_context::handler_t post_chat_fork; // proxy_post behind the commands of the chat, -sint
+    server_http_context::handler_t get_names_fork; // the short names a message may begin with, for the chat page
     server_http_context::ws_handler_t proxy_ws;
 
     server_http_context::handler_t get_router_models;

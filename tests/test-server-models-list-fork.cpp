@@ -18,13 +18,13 @@ int main() {
     }
     m.push_back({ "LoRA", "pixel-art-xl", "", "/l/pixel-art-xl.safetensors", "", 1ull << 20 });
     models_name(m);
-    const char * want[] = { "olmoe", "gemma-4-12b", "gemma-4-31b", "qwen3.6-35b", "qwen3.6-27b-q4", "qwen3.6-27b-q8", "same", "same-2", "sd-xl", "sd-v1", "pixel" };
+    const char * want[] = { "l1", "g412", "g431", "q3635", "q36274", "q36278", "sm", "sm-2", "s10", "s15", "px" };
     for (size_t i = 0; i < m.size(); i++) { if (m[i].acronym != want[i]) { printf("%s\n", m[i].acronym.c_str()); } assert(m[i].acronym == want[i]); }
     const auto n = [&](const char * word, bool loras = false) { return models_meant(m, word, loras).size(); };
     assert(n("olmo") == 1 && n("OLMoE") == 1 && n("gemma") == 2 && n("gemma-4-31b") == 1 && n("31b") == 1 && n("27b") == 2 && n("same") == 1 && n("so") == 0 && n("pixel") == 0 && n("sd") == 2 && n("sdxl") == 1 && n("stable-diffusion-xl") == 1 && n("") == 0);
     assert(n("pixel", true) == 1 && n("olmo", true) == 0);
     const std::string t = models_table(m);
-    assert(t.find("**Text**") == 0 && t.find("| 1.0 GiB | `olmoe` | /m/OLMoE") != std::string::npos && t.find("| 1 MiB | `pixel` |") != std::string::npos);
+    assert(t.find("**Text**") == 0 && t.find("| 1.0 GiB | `l1` | /m/OLMoE") != std::string::npos && t.find("| 1 MiB | `px` |") != std::string::npos);
     assert(model_folders("").empty() && model_folders("/a,/b").size() == 2);
     // a plain start names no folder: what a chat downloaded is found by its name the next time
     assert((model_folders_looked("", "/dl") == std::vector<std::string> { ".", "/dl" }) && (model_folders_looked("/a", "/dl") == std::vector<std::string> { "/a" }));

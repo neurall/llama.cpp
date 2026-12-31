@@ -73,6 +73,10 @@ set_target_properties(${TARGET} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 # fork: what a text model is told about the commands of a chat: a plain file beside the program, and a copy of it in the program for when that is gone
 file(READ rules.ini TEACH_RULES)
 configure_file(server-teach-rules-fork.h.in ${CMAKE_CURRENT_BINARY_DIR}/server-teach-rules-fork.h @ONLY)
+# fork: the chat page
+file(READ chat-fork.html CHAT_PAGE)
+configure_file(server-chat-page-fork.h.in ${CMAKE_CURRENT_BINARY_DIR}/server-chat-page-fork.h @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS chat-fork.html)
 configure_file(rules.ini ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rules.ini COPYONLY)
 configure_file(models.ini ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/models.ini COPYONLY)
 install(FILES rules.ini models.ini DESTINATION ${CMAKE_INSTALL_BINDIR})

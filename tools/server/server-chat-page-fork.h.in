@@ -1,0 +1,3 @@
+#pragma once
+// made from chat-fork.html at the build: the chat page, one file without anything to load
+static constexpr const char * CHAT_PAGE = R"PAGE(@CHAT_PAGE@)PAGE";

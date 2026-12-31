@@ -457,34 +457,46 @@ std::string models_place(const std::string & folder, const std::vector<named_mod
 }
 
 void models_name(std::vector<listed_model> & models) {
-    // the begins of a name at its - and _
-    const auto begins = [](const std::string & name) {
-        std::vector<std::string> res;
+    // Short and no word of a language, because a message that begins with it is a command: the consonants of the name, as few as tell it from the others, and its
+    // numbers. gemma-4-31B: g4, beside another gemma 4: g431
+    const auto shorts = [](const std::string & name) {
+        std::string letters, number;
+        std::vector<std::string> numbers;
         std::string s = lower(name);
-        string_replace_all(s, "stable-diffusion", "sd");
-        for (size_t at = 0; at != std::string::npos;) {
-            at = s.find_first_of("-_ ", at + 1);
-            res.push_back(s.substr(0, at));
+        for (size_t i = 0; i <= s.size(); i++) {
+            const char c = i < s.size() ? s[i] : '-';
+            if (std::isdigit((unsigned char) c)) { number += c; continue; }
+            if (c == '.' && !number.empty()) { continue; } // 3.6 is 36
+            if (!number.empty()) { numbers.push_back(std::exchange(number, "")); }
+            if (c >= 'a' && c <= 'z' && !strchr("aeiouy", c)) { letters += c; }
         }
+        if (letters.empty()) { letters = "x"; }
+        std::vector<std::string> res;
+        std::string behind = numbers.empty() ? "" : numbers[0];
+        for (size_t i = 0; i < std::max<size_t>(numbers.size(), 1); i++) {
+            if (i > 0) { behind += numbers[i]; }
+            for (size_t k = 1; k <= std::min<size_t>(letters.size(), 3); k++) { if (k + behind.size() > 1) { res.push_back(letters.substr(0, k) + behind); } }
+        }
+        for (size_t k = 4; k <= letters.size(); k++) { res.push_back(letters.substr(0, k) + behind); }
+        if (res.empty()) { res.push_back(letters + "1"); }
         return res;
     };
-    std::map<std::string, int> used;
+    std::map<std::string, int> used, given;
+    for (const auto & k : g_known) { given[k.acronym]++; for (const auto & a : k.also) { given[a]++; } }
     for (const auto & m : models) {
-        for (const auto & b : begins(m.name)) { used[b]++; }
+        if (!m.acronym.empty()) { given[m.acronym]++; continue; }
+        for (const auto & b : shorts(m.name)) { used[b]++; }
     }
-    std::map<std::string, int> given;
-    for (const auto & m : models) { if (!m.acronym.empty()) { given[m.acronym]++; } }
     for (auto & m : models) {
         if (!m.acronym.empty()) { continue; }
-        const auto all = begins(m.name);
+        const auto all = shorts(m.name);
         m.acronym = all.back();
         for (const auto & b : all) {
-            if (used[b] == 1 && b.size() > 2 && !given.count(b)) {
+            if (used[b] == 1 && !given.count(b)) {
                 m.acronym = b;
                 break;
             }
         }
-        std::replace(m.acronym.begin(), m.acronym.end(), ' ', '-');
         const int n = ++given[m.acronym]; // the same name in two folders
         if (n > 1) { m.acronym += "-" + std::to_string(n); }
     }

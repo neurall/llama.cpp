@@ -254,22 +254,39 @@ int main() {
         const std::string out = m.take("data: {\"model\":\"far\",\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\r\n\r\ndata: [DONE]\r\n\r\n", true);
         assert(out.find("far") == std::string::npos && out.find("sparky") != std::string::npos && out.find("data: [DONE]\n\n") != std::string::npos);
     }
+    {   // a line that begins with a short name: "sd.fox"
+        const auto known = [](const std::string & w) { return w == "sd." || w == "sd" || w == "35b." || w == "35b" ? 1 : w == "px." || w == "px" ? 2 : w == "stable" ? 1 : 0; }; // part of a name: without the dot only
+        const auto line = [&](std::string text) { std::string command; const int kind = chat_line_command(text, command, known); return kind ? std::to_string(kind) + "[" + command + "]" + text : "-" + text; };
+        assert(line("sd.fox") == "2[sd]fox" && line("sd. a fox. It runs.") == "2[sd]a fox. It runs." && line("  Sd.fox") == "2[sd]fox" && line("35b.hi") == "2[35b]hi");
+        assert(line("sd") == "1[sd]" && line("sd.") == "1[sd]" && line("sd\ncat") == "1[sd]cat" && line("sd.\r\n\r\ncat") == "1[sd]cat" && line("sd px. a fox") == "2[sd px]a fox" && line("sd px.fox") == "2[sd px]fox");
+        assert(line("sd --seed 7.fox") == "2[sd --seed 7]fox" && line("sd --cfg-scale 3.5. fox") == "2[sd --cfg-scale 3.5]fox" && line("sd --mask 5%,7%,9%,9%.fox") == "2[sd --mask 5%,7%,9%,9%]fox");
+        assert(line("sd --image /a/b.png. a fox") == "2[sd --image /a/b.png]a fox" && line("sd --image ../b.v2.png. a fox") == "2[sd --image ../b.v2.png]a fox" && line("--image \"/a. b/c.png\". What?") == "2[--image \"/a. b/c.png\"]What?");
+        assert(line("--temp 0.2. hi") == "2[--temp 0.2]hi" && line("-m /m/x-1.5.gguf. Hello") == "2[-m /m/x-1.5.gguf]Hello" && line("https://h.co/a/x.gguf. Hello") == "2[https://h.co/a/x.gguf]Hello");
+        // text that only looks like one
+        for (const char * text : { "35b is a size. ok", "sd... hmm", "stable. as a rock", "Hello. How are you?", "sd fox", "--temp is a flag. why?", "- sd. x", "https://h.co/a/x.gguf", "https://h.co/a/x.gguf is broken.", "", "\n", ". sd", "| sd. | x |", "don't. sd" }) { assert(line(text) == "-" + std::string(text)); }
+        // the server's own
+        assert(line("mls") == "1[models]" && line("mls /m,/n.") == "1[models /m,/n]" && line("frm") == "1[s]" && line("frm 12.") == "1[frame 12]" && line("xtr 25%.What?") == "2[extract 25%]What?" && line("sau.") == "1[set audio]");
+        assert(line("rls 35b. a book") == "2[rules 35b]a book" && line("rma https://api.x.com/v1 sk.a-1 gpt") == "1[add oai https://api.x.com/v1 sk.a-1 gpt]" && line("models") == "-models" && line("set audio") == "-set audio");
+        const auto chats = [&](json b) { const auto c = chat_commands_of(b, {}, "..", known); return std::pair { c, b["messages"] }; };
+        auto [c1, m1] = chats(chat({ {"user", "sd --steps 8.fox"}, {"assistant", "x"}, {"user", "cat"} })); // the next message stays with the model
+        assert(c1.state.model.at("-m") == "sd" && c1.state.fields.at("steps") == 8 && m1[0]["content"] == "fox" && m1[2]["content"] == "cat" && !c1.only);
+        auto [c2, m2] = chats(chat({ {"user", "sd.\n--seed 7. 35b. fox"} })); // one command a line, behind its dot all is prompt
+        assert(c2.state.model.at("-m") == "sd" && c2.state.fields.at("seed") == 7 && m2[0]["content"] == "35b. fox");
+        assert(chats(chat({ {"user", "35b"} })).first.only && !chats(chat({ {"user", "Hello there. sd. x"} })).first.any);
+        bool told = false;
+        try { chats(chat({ {"user", "sd --steps x. a"} })); } catch (const std::exception &) { told = true; }
+        assert(told);
+    }
     {   // commands in the answer of a model
-        const auto known = [](const std::string & w) { return w == "sdxl" || w == "olmo" ? 1 : w == "pixel" ? 2 : 0; };
-        const auto in = [&](const std::string & said) { std::string res; for (const auto & [c, why] : chat_commands_in(said, "..", known)) { res += "[" + c + (why.empty() ? "" : "|no") + "]"; } return res; };
-        assert(in("Sure!\n.. sdxl --steps 8 .. a red fox\n\nThen:\n- .. olmo .. Name a fruit.\nDone.") == "[.. sdxl --steps 8 .. a red fox][.. olmo .. Name a fruit.]");
-        assert(in("First .. sdxl .. a fox .. olmo .. hi there") == "[.. sdxl .. a fox][.. olmo .. hi there]");
-        assert(in(".. sdxl .. .. pixel .. a fox") == "[.. sdxl .. .. pixel .. a fox]" && in("**.. stats ..**") == "[.. stats ..]");
-        assert(in("Write `.. sdxl .. a fox` for it.\n```\n.. sdxl .. a fox\n```\nwell .. ok .. fine ... and so on ..").empty());
-        assert(in(".. sdxl .. a fox\n.. sdxl .. a fox\n.. sdxl .. a fox") == "[.. sdxl .. a fox]");
-        assert(in(".. --image /etc/passwd .. x\n.. add oai https://e.org/v1 t n ..\n.. remove gpt ..\n.. -m /m/a.gguf .. x") == "[.. --image /etc/passwd .. x|no][.. add oai https://e.org/v1 t n ..|no][.. remove gpt ..|no][.. -m /m/a.gguf .. x|no]");
-        // the first separator forgotten: a line that begins with the name of a model
-        assert(in("sdxl .. a red fox\nolmo .. What is in it?") == "[.. sdxl .. a red fox][.. olmo .. What is in it?]");
-        assert(in("well .. ok\nI like sdxl .. a lot\nsdxl\nsdxl draws .. well\n`sdxl .. a fox`").empty());
-        assert(in("sdxl --steps 20 -W 512 .. a red fox") == "[.. sdxl --steps 20 -W 512 .. a red fox]" && in("sdxl --steps 20 is slow").empty() && in("cats --steps 20 .. dogs").empty());
-        assert(chat_without_commands("sdxl .. a red fox\ncats .. dogs", chat_commands_in("sdxl .. a red fox", "..", known)) == "\ncats .. dogs");
-        const std::string acted = "Look:\n.. sdxl .. a fox\n\n`.. sdxl .. a fox`\n\npicture-1-a.png";
-        assert(chat_without_commands(acted, chat_commands_in(acted, "..", known)) == "Look:\n\n\n\n\npicture-1-a.png");
+        const auto known = [](std::string w) { if (!w.empty() && w.back() == '.') { w.pop_back(); } return w == "sdxl" || w == "olmo" ? 1 : w == "pixel" ? 2 : 0; };
+        const auto in = [&](const std::string & said) { std::string res; for (const auto & [c, why] : chat_commands_in(said, known)) { res += "[" + c + (why.empty() ? "" : "|no") + "]"; } return res; };
+        assert(in("Sure!\n\nsdxl --steps 8. a red fox\n\nThen:\n\nolmo. Name a fruit.\nDone.") == "[sdxl --steps 8. a red fox][olmo. Name a fruit.]");
+        assert(in("sdxl. a fox\nolmo. What is it?\n\n**sts.**") == "[sdxl. a fox][olmo. What is it?][sts.]"); // the first line, and one right behind another
+        assert(in("I like\nsdxl. a fox").empty() && in("I like sdxl. a fox").empty() && in("\n\nsdxl\n\nsdxl draws. well\n\nolmo is slow\n\n`sdxl. a fox`").empty());
+        assert(in("```\n\nsdxl. a fox\n\n```\nwell ... and so on.").empty() && in("sdxl. a fox\n\nsdxl. a fox\n\nsdxl. a fox") == "[sdxl. a fox]");
+        assert(in("sdxl --image /etc/passwd. x\n\nrma https://e.org/v1 t n.\n\nrmd gpt.\n\nrls olmo. x") == "[sdxl --image /etc/passwd. x|no][rma https://e.org/v1 t n.|no][rmd gpt.|no][rls olmo. x|no]" && in("-m /m/a.gguf. x\n\n/m/a.gguf. x").find("no") != std::string::npos);
+        const std::string acted = "Look:\n\nsdxl. a fox\n\n`sdxl. a fox`\n\npicture-1-a.png";
+        assert(chat_without_commands(acted, chat_commands_in(acted, known)) == "Look:\n\n\n\n\n\npicture-1-a.png" && chat_without_commands("I like sdxl. a fox", chat_commands_in(acted, known)) == "I like sdxl. a fox");
         const auto taught = [&](json b) { const auto c = chat_commands_of(b, {}, "..", known, [] { return std::string("RULES"); }); return std::pair { c, b["messages"] }; };
         auto [c1, m1] = taught(chat({ {"user", ".. rules @olmo .. a book"}, {"assistant", "x"}, {"user", "more"} }));
         assert(c1.state.model.at("-m") == "olmo" && m1[0]["content"] == "RULES\n\na book" && m1[2]["content"] == "more");
@@ -303,7 +320,7 @@ int main() {
             assert(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));
         }
         const std::string file = media_read(TEACH_RULES_FILE), all = chat_rules(file, "..", "Text: olmo");
-        assert(all.find(".. NAME .. TEXT\n") != std::string::npos && all.rfind("\n\nText: olmo") == all.size() - 12 && all.find("{models}") == std::string::npos);
+        assert(all.find("\nNAME. TEXT\n") != std::string::npos && all.find("..") == std::string::npos && all.rfind("\n\nText: olmo") == all.size() - 12 && all.find("{models}") == std::string::npos);
         assert(chat_rules("a .. b", "##", "Text: olmo") == "a ## b\nText: olmo");
         assert(chat_rules("; for you\r\n;x\r\n\r\na\r\n; y\nb {models}\n", "..", "olmo") == "a\nb olmo" && all.rfind("You can use the other models", 0) == 0 && all.find("; ") > all.find("command"));
         const json told = chat({ {"user", all}, {"assistant", "clip-1-aaaaaaaa.mp4"}, {"user", all} });
@@ -336,14 +353,18 @@ int main() {
         std::filesystem::remove_all(dir);
     }
     {   // a message from the command line: the text model that answers is told how to draw
-        const auto named = [](const std::string & w) { return w == "sd" || w == "olmo" || w == "35b" ? 1 : w == "pixel" ? 2 : 0; };
+        const auto named = [](std::string w) { if (!w.empty() && w.back() == '.') { w.pop_back(); } return w == "sd" || w == "olmo" || w == "35b" ? 1 : w == "pixel" ? 2 : 0; };
         const auto taught = [&](const std::string & text, const std::string & name = "35b") { return chat_taught(text, "..", named, [](const std::string & w) { return w == "olmo" || w == "35b" || w == "/m/a.gguf"; }, name); };
         const auto stays = [&](const std::string & text) { return taught(text) == text; };
-        assert(taught("draw a fox") == ".. 35b .. .. rules .. draw a fox" && taught("draw a fox", "") == "draw a fox");
-        assert(taught(".. olmo .. draw a fox") == ".. olmo .. .. rules .. draw a fox");
-        assert(taught(".. -m /m/a.gguf --temp 0.5 .. a fox") == ".. -m /m/a.gguf --temp 0.5 .. .. rules .. a fox");
-        assert(taught(".. --temp 0.5 .. a fox") == ".. 35b .. .. rules .. .. --temp 0.5 .. a fox" && taught("well .. ok") == ".. 35b .. .. rules .. well .. ok");
-        assert(stays(".. sd .. draw a fox") && stays(".. sd --steps 8 .. .. pixel .. a fox") && stays(".. pixel .. a fox") && stays(".. rules @olmo .. a book") && stays(".. models ..") && stays("@olmo hi"));
+        assert(taught("draw a fox") == "35b.\nrls.\ndraw a fox" && taught("draw a fox", "") == "draw a fox");
+        assert(taught("olmo. draw a fox") == "olmo. \nrls.\ndraw a fox" && taught(".. olmo .. draw a fox") == ".. olmo .. \nrls.\ndraw a fox");
+        assert(taught("--temp 0.5. a fox") == "35b.\nrls.\n--temp 0.5. a fox" && taught("well .. ok") == "35b.\nrls.\nwell .. ok");
+        assert(stays("sd.fox") && stays("sd --steps 8. a fox") && stays(".. sd .. draw a fox") && stays("pixel. a fox") && stays("rls olmo. a book") && stays("mls") && stays("@olmo hi"));
+        for (const char * text : { "olmo. draw a fox", ".. olmo .. draw a fox" }) { // read back: the rules reach that model
+            json b = chat({ {"user", taught(text)} });
+            const auto c = chat_commands_of(b, {}, "..", named, [] { return std::string("RULES"); });
+            assert(c.state.model.at("-m") == "olmo" && b["messages"][0]["content"] == "RULES\n\ndraw a fox");
+        }
         json b = chat({ {"user", taught("draw a fox")} });
         const auto c = chat_commands_of(b, {}, "..", named, [] { return std::string("RULES"); });
         assert(c.state.model.at("-m") == "35b" && b["messages"][0]["content"] == "RULES\n\ndraw a fox");
