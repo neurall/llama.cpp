@@ -396,6 +396,7 @@ mtmd_ahead::~mtmd_ahead() {
     }
 }
 
+LLAMA_API void llama_pins_media_fork(size_t bytes); // llama-moecache-fork.cpp
 void mtmd_ahead_start(const std::string & path, size_t ram_free) {
     auto a = std::make_unique<mtmd_ahead>();
     a->path = path;
@@ -404,6 +405,9 @@ void mtmd_ahead_start(const std::string & path, size_t ram_free) {
     } catch (const std::exception &) {
         return; // the load says it
     }
+    size_t n_weights = 0;
+    for (ggml_tensor * t = ggml_get_first_tensor(a->parts->meta.get()); t; t = ggml_get_next_tensor(a->parts->meta.get(), t)) { n_weights += ggml_nbytes(t); }
+    llama_pins_media_fork(std::min(n_weights, ram_free)); // shortcut: the program for one picture model; a server that loads one later has no such room, for weights beyond 100 GiB
     ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
     ggml_backend_buffer_type_t buft = dev ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
     if (!buft || a->parts->size > ram_free) {

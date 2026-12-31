@@ -10631,6 +10631,9 @@ LLAMA_API void llama_fa_media_fork(int dk, int dv, int tk, int tv) {
     const std::string s = ";" + std::to_string(dk) + ":" + std::to_string(dv) + ":" + std::to_string(tk) + ":" + std::to_string(tv);
     if (g_fa_media.find(s) == std::string::npos) { g_fa_media += s; }
 }
+// bytes of a picture or video model that will be pinned in RAM behind the pool's start: their page tables take card memory too (0.5 GiB for 240 GiB)
+static std::atomic<size_t> g_pins_media{0};
+LLAMA_API void llama_pins_media_fork(size_t bytes) { g_pins_media = std::max(g_pins_media.load(), bytes); }
 // what the pool on dev can lend at most (0: no pool there)
 size_t llama_moe_cache_draft_span_fork(ggml_backend_dev_t dev) {
     if (g_cache && alias_on()) { for (const auto & a : g_cache->alias) { if (a.dev == dev) { return a.span_full; } } }
@@ -15724,6 +15727,7 @@ void llama_pool_open_fork(const std::vector<ggml_backend_dev_t> & cards) {
         const char * ot = moe_opt("pool-tail");
         size_t pins = 0, room_max = 0, gran = 0, vsz = 0;
         const size_t need = ot && atoi(ot) != 0 && room_capable(buft, free) ? room_area_need(dev, (kvx_fa_spec({}, {}, {}) + g_fa_media).c_str(), free, pins) : 0;
+        pins = std::max(pins, poolx_pins_vram(g_pins_media, 0));
         const size_t margin = need > 0 ? 0 : vram_margin(dev, "", false, nullptr, nullptr);
         const int32_t n = free > margin ? (int32_t) ((free - margin) / B) : 0;
         const size_t area_b = poolx_tail_area_bytes(need + pins, B, (size_t) std::max(0, n));
