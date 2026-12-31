@@ -428,7 +428,7 @@ struct chat_stream_more {
 // where a thing is, as a model that sees answers it: every "[left, top, right, bottom]" of thousandths of the picture. In pixels, a box without any size is none
 static constexpr const char * MASK_ASKS = "Find in this picture: %s. Answer with JSON alone, one entry for each that you find: [{\"bbox_2d\": [left, top, right, bottom]}]. The four numbers go from 0 to 1000, of the width and of the height of the picture. Nothing found: []";
 inline std::vector<std::array<double, 4>> mask_boxes(const std::string & said, int w, int h) {
-    static const std::regex four("\\[\\s*(-?[0-9.]+)\\s*,\\s*(-?[0-9.]+)\\s*,\\s*(-?[0-9.]+)\\s*,\\s*(-?[0-9.]+)\\s*\\]");
+    static const std::regex four("\\[\\s*(-?[0-9.]+)\\s*,\\s*(-?[0-9.]+)\\s*,\\s*(-?[0-9.]+)\\s*,\\s*(-?[0-9.]+)\\s*[\\]}]"); // some close it as "630}]"
     std::vector<std::array<double, 4>> res;
     for (std::sregex_iterator it(said.begin(), said.end(), four), end; it != end; ++it) {
         std::array<double, 4> box;
