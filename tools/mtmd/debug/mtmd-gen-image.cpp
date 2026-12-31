@@ -247,7 +247,7 @@ int llama_pictures(int argc, char ** argv) {
             return true;
         });
         if (error.empty() && object) {
-            std::printf("%s: %.2f s\n", args[3].c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+            std::printf("%s\nstart %.2f s, request %.2f s\n", args[3].c_str(), std::chrono::duration<double>(t0 - t_begin).count(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
         } else if (error.empty()) {
             std::printf("%s: %d times larger, %.2f s\n", args[3].c_str(), mtmd_gen_image_upscale_factor(ctx.get()), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
         } else {

@@ -1,6 +1,7 @@
 #include "../mtmd-gen-image.h"
 #include "../voxel-mesh-fork.h"
 
+#include <chrono>
 #include <cmath>
 #include <numeric>
 #include <stdexcept>
@@ -264,6 +265,8 @@ ggml_cgraph * mtmd_graph_trellis::build_level(const std::string & top, int level
 // the way from the picture to the object
 //
 
+static double ms_since(std::chrono::steady_clock::time_point t) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); }
+
 template <typename T>
 static std::pair<const void *, size_t> bytes_of(const std::vector<T> & v) { return { v.data(), v.size() * sizeof(T) }; }
 
@@ -289,6 +292,7 @@ bool mtmd_gen_image_runner::object_flow(int part, const std::vector<voxel> & at,
     const auto levels = t3::levels(how.n_steps, how.shift);
     for (int i = 0; i < how.n_steps; i++) {
         const float t = levels[i];
+        const auto begun = std::chrono::steady_clock::now();
         const auto time = t3::waves(t);
         const auto both = beside.empty() ? x : mtmd_gen_image_join(x, (int) (x.size() / n), beside, (int) (beside.size() / n));
         auto velocity = [&](const std::vector<float> & rows, std::vector<float> & v) {
@@ -308,6 +312,7 @@ bool mtmd_gen_image_runner::object_flow(int part, const std::vector<voxel> & at,
             v = t3::guided(x, t, v, without, how.guidance, how.rescale);
         }
         for (size_t j = 0; j < x.size(); j++) { x[j] -= (t - levels[i + 1]) * v[j]; }
+        LOG_INF("%s: step %d of %d, %zu voxels, %s, %.0f ms\n", __func__, i + 1, how.n_steps, n, without.empty() ? "one pass" : "two passes", ms_since(begun));
     }
     return true;
 }
@@ -422,11 +427,12 @@ bool mtmd_gen_image_runner::make_object(const std::vector<float> patches[2], uin
     if (!said("colours") || !object_flow(OBJECT_FLOW_LOOKS, at, seen[1], x, { 12, 3.0f, 1.0f, 0.0f }, look)) { return false; }
 
     std::vector<float> made;
+    const auto begun = std::chrono::steady_clock::now();
     if (!said("surface") || !object_decode(OBJECT_SHAPE, at, spread(x, T3_SHAPE_MEAN, T3_SHAPE_STD, false), splits, &made)) { return false; }
     mesh = voxel_surface(at, made, n_grid);
     at = rows;
     if (!object_decode(OBJECT_LOOKS, at, spread(look, T3_LOOK_MEAN, T3_LOOK_STD, false), splits, &looks)) { return false; }
     for (float & v : looks) { v = 0.5f * v + 0.5f; }
-    LOG_INF("%s: %zu voxels, %zu triangles\n", __func__, at.size(), mesh.faces.size());
+    LOG_INF("%s: %zu voxels, %zu triangles, decoded in %.0f ms\n", __func__, at.size(), mesh.faces.size(), ms_since(begun));
     return !mesh.faces.empty();
 }
