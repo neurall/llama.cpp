@@ -157,6 +157,7 @@ int main() {
         {
             const auto two = mask_boxes("```json\n[{\"bbox_2d\": [100, 0, 500, 1000], \"label\": \"fox\"}, {\"bbox_2d\": [ 600.5, 200, 1200, 400 ]}, {\"bbox_2d\": [5, 5, 5, 5]}]", 800, 400);
             assert(two.size() == 2 && two[0] == (std::array<double, 4> { 80, 0, 400, 400 }) && two[1][2] == 800 && two[1][3] == 160);
+            assert(mask_boxes("[{\"bbox_2d\": [10, 190, 400, 630}]", 1000, 1000).size() == 1);
             assert(mask_boxes("[]", 800, 400).empty() && mask_boxes("[1, 2, 3]", 800, 400).empty());
         }
         // the last sound of the chat, or a named one, goes on its last clip

@@ -1831,10 +1831,28 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             chat_answer(*res, body, shown, shows + "\n\nFrame " + number + " of " + clip.substr(clip.find_last_of("/\\") + 1));
             return res;
         }
+        // a download that was stopped: some files of the model are here and look like a model of their own. All of them came when models.ini has the name
+        const auto cut_off = [&](const std::string & word) {
+            const auto mine = model_folders(params.models_dir);
+            const std::string folder = mine.empty() ? chat_download_folder() : mine[0];
+            const auto [name, urls] = chat_known(word);
+            if (urls.empty()) { return false; }
+            const auto entries = models_ini_read(folder);
+            if (std::any_of(entries.begin(), entries.end(), [&, own = name](const named_model & e) { return e.acronym == own; })) { return false; }
+            bool some = false, all = true;
+            for (const auto & url : string_split<std::string>(urls, ',')) {
+                const auto file = std::filesystem::u8path(folder) / std::filesystem::u8path(chat_url_file(url).second);
+                std::error_code ec;
+                const bool here = std::filesystem::exists(file, ec);
+                some = some || (here && std::filesystem::exists(std::filesystem::u8path(file.u8string() + ".etag"), ec)); // written by our download alone
+                all  = all && here;
+            }
+            return some && !all;
+        };
         if (const auto it = c.state.model.find("-m"); it != c.state.model.end()) { // a known name that means nothing here: its addresses
             std::string all;
             for (const auto & one : string_split<std::string>(it->second, ',')) {
-                const std::string from = models.get_meta(one).has_value() || !models_meant(look(), one, false).empty() ? "" : chat_known(one).second;
+                const std::string from = !cut_off(one) && (models.get_meta(one).has_value() || !models_meant(look(), one, false).empty()) ? "" : chat_known(one).second;
                 all += (all.empty() ? "" : ",") + (from.empty() ? one : from);
             }
             it->second = all;
