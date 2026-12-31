@@ -2097,6 +2097,8 @@ static void test_ace_texts(testing & t) {
     const auto c = music_texts_of("slow jazz [Verse 1] it rains / all day [Chorus] oh", 10);
     t.assert_true("lyrics on one line", c.about.find("# Caption\nslow jazz\n") != std::string::npos && c.lyrics.find("\n[Verse 1]\nit rains\nall day [Chorus]\noh<") != std::string::npos);
     t.assert_true("nothing at all", music_texts_of("", 10).lyrics.find("[Instrumental]") != std::string::npos && music_texts_of("\n  \n", 10).lyrics.find("[Instrumental]") != std::string::npos);
+    t.assert_equal("a song for YuE 2", std::string("[Tags]\nslow jazz\n[Lyrics]\n[Verse 1]\nit rains\nall day"), music_song_of("slow jazz [Verse 1] it rains / all day"));
+    t.assert_equal("one that is in its form", std::string("[Tags]\na / b\n[Lyrics]\n[x] y"), music_song_of("[Tags]\na / b\n[Lyrics]\n[x] y"));
     const int n = mtmd_graph_ace::window + 3;
     const auto mask = mtmd_graph_ace::near_rows(n);
     int n_far = 0;

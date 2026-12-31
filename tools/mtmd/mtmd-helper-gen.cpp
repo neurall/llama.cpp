@@ -135,6 +135,8 @@ public:
     virtual bool supports_cfg() const { return false; }
     // mtmd_helper_gen_audio_inp::flow_steps other than the default
     virtual bool supports_flow_steps() const { return false; }
+    // mtmd_helper_gen_audio_inp::seconds
+    virtual bool supports_seconds() const { return false; }
     // the MTMD_HELPER_GEN_AUDIO_SETTING_* that the model reads
     virtual uint32_t settings() const = 0;
     virtual bool next_is_text() const { return false; }
@@ -3977,6 +3979,8 @@ public:
     bool supports_cfg() const override { return true; }
     bool supports_flow_steps() const override { return true; }
 
+    bool supports_seconds() const override { return true; }
+
     // step_gen() stops at the score and code limits of the reference
     int32_t max_frames() const override { return 0; }
 
@@ -4032,6 +4036,7 @@ public:
         out_type = inp->out_type;
         stream   = inp->stream;
         code_cfg.temp = inp->temp >= 0.0f ? inp->temp : 1.0f;
+        n_codes_most  = inp->seconds > 0 ? std::min(25 * inp->seconds, code_cfg.max_tokens) : code_cfg.max_tokens;
         flow_steps    = inp->flow_steps;
         rng.seed(inp->seed == UINT32_MAX ? std::random_device{}() : inp->seed);
         if (!init_gen_state(inp->seed)) {
@@ -4168,7 +4173,7 @@ public:
             }
         } else {
             // the NAR pass also attends to <|music_end|>, the uncond sequence shares the unified KV cache
-            const bool full = (int32_t) codes.size() + 1 >= code_cfg.max_tokens || pos + upos + 2 >= (llama_pos) llama_n_ctx_seq(lctx);
+            const bool full = (int32_t) codes.size() + 1 >= n_codes_most || pos + upos + 2 >= (llama_pos) llama_n_ctx_seq(lctx);
             if (tok == tok_music_end || full) {
                 if (!decode(&tok_music_end, 1)) {
                     return 1;
@@ -4317,6 +4322,7 @@ private:
     };
     sampling abc_cfg  = { 0.7f, 0.9f,  30,  1.005f, 100, 32,  4096 };
     sampling code_cfg = { 1.0f, 0.95f, 100, 1.2f,   50,  200, 9000 };
+    int32_t n_codes_most = 0; // 25 for each second
 
     bool decode_ctx(llama_context * ctx, const llama_token * toks, int32_t n, llama_seq_id seq, llama_pos & p) {
         llama_batch_ext_ptr batch(llama_batch_ext_init(ctx));
@@ -6467,6 +6473,10 @@ int32_t mtmd_helper_gen_audio_set_input(mtmd_helper_gen_audio * ctx, const mtmd_
     }
     if (inp->flow_steps != 0 && !ctx->pipeline->supports_flow_steps()) {
         LOG_ERR("mtmd_helper_gen_audio: the model does not support flow_steps\n");
+        return 2;
+    }
+    if (inp->seconds < 0 || (inp->seconds != 0 && !ctx->pipeline->supports_seconds())) {
+        LOG_ERR("mtmd_helper_gen_audio: the model does not support a length in seconds\n");
         return 2;
     }
     ctx->pipeline->logit_bias.clear();

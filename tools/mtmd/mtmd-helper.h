@@ -383,6 +383,9 @@ struct mtmd_helper_gen_audio_inp {
     // default: 0 = the model's own; other models reject non-default values
     int32_t flow_steps;
 
+    // the longest song in seconds, 0 = as long as the model makes it (only for models that make songs)
+    int32_t seconds;
+
     enum mtmd_helper_gen_audio_outtype out_type;
 };
 

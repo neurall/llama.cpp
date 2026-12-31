@@ -8,6 +8,7 @@ LLAMA_API int llama_state_seq_can_part_fork(const llama_context * ctx);   // src
 extern "C" void ggml_pheap_lent_fork(bool on);
 #include "server-call-fork.h"
 #include "server-pause-fork.h"
+#include "../mtmd/gen-music-text-fork.h"
 #include "server-context.h"
 #ifdef _WIN32
 #include <process.h>
@@ -2955,7 +2956,7 @@ private:
             task.tts_inp.data.seq_id = slot.id;
             const int32_t ret = slot.tts.ctx.set_input(task.tts_inp.get());
             if (ret == 2) {
-                send_error(task, "invalid TTS input: the model may not support \"speed\", \"loudness\", \"cfg_scale\" or \"flow_steps\", see the server log", ERROR_TYPE_INVALID_REQUEST);
+                send_error(task, "invalid TTS input: the model may not support \"speed\", \"loudness\", \"cfg_scale\", \"flow_steps\" or \"seconds\", see the server log", ERROR_TYPE_INVALID_REQUEST);
                 return false;
             }
             if (ret != 0) {
@@ -7753,7 +7754,7 @@ json server_routes::get_model_info() const {
 // body of /tts and /v1/audio/speech; multipart form fields arrive as strings, the numeric and boolean params get their types back
 static json parse_tts_body(const server_http_req & req) {
     json body = json::parse(req.body);
-    for (const char * k : { "top_k", "n_predict", "max_tokens", "seed", "flow_steps" }) {
+    for (const char * k : { "top_k", "n_predict", "max_tokens", "seed", "flow_steps", "seconds" }) {
         if (body.contains(k) && body[k].is_string()) {
             body[k] = std::stoll(body[k].get<std::string>());
         }
@@ -9312,6 +9313,10 @@ std::unique_ptr<server_res_generator> server_routes::handle_tts_impl(const serve
     if (prompt.empty()) {
         res->error(format_error_response("\"input\" must be a non-empty string", ERROR_TYPE_INVALID_REQUEST));
         return res;
+    }
+
+    if (info.type == MTMD_GEN_AUDIO_TYPE_YUE2 || info.type == MTMD_GEN_AUDIO_TYPE_MINIMAX_MUSIC3) {
+        prompt = music_song_of(prompt);
     }
 
     const std::string response_format = json_value(body, "response_format", std::string("wav"));

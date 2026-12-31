@@ -128,6 +128,13 @@ int main() {
         gguf_free(g);
         const auto here = models_find({ d + "/voice" });
         assert(here.size() == 1 && here[0].type == "Speech" && here[0].path == d + "/voice/chatty-Q8_0.gguf," + d + "/voice/mmproj-chatty-F16.gguf");
+        gguf_set_val_str(g = gguf_init_empty(), "general.architecture", "clip");
+        gguf_set_val_bool(g, "clip.has_gen_audio_encoder", true);
+        gguf_set_val_str(g, "clip.gen.audio.projector_type", "yue2_gen");
+        assert(gguf_write_to_file(g, (d + "/voice/mmproj-chatty-F16.gguf").c_str(), false));
+        gguf_free(g);
+        std::filesystem::last_write_time(d + "/voice/mmproj-chatty-F16.gguf", std::filesystem::file_time_type::clock::now() + std::chrono::seconds(5));
+        assert(models_find({ d + "/voice" })[0].type == "Music"); // it sings
         std::filesystem::remove_all(d + "/voice");
     }
     const auto k = models_ini_read(d);

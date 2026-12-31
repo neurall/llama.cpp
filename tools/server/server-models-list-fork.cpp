@@ -107,6 +107,8 @@ static file_facts read_facts(const std::string & path) {
         res.of = text("general.base_model.0.name");
         if (res.of.empty()) { res.of = text("general.name"); }
         const std::string net = text("clip.gen.image.projector_type");
+        const std::string voice = text("clip.gen.audio.projector_type").empty() ? text("clip.projector_type") : text("clip.gen.audio.projector_type");
+        res.makes_music = voice == "yue2_gen" || voice == "minimax_music3_gen";
         res.makes_clips = net == "wan" || net == "ltx" || net == "minimax_h3";
         res.width  = std::max({ number("clip.vision.projection_dim"), number("clip.audio.projection_dim"), number("clip.projection_dim") });
         return res;
@@ -302,7 +304,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
             res.push_back({ TYPES[4], f.name, "", f.path, "", f.size });
         } else if (f.facts.kind == MTMD_FILE_TEXT && !parts.count(f.path)) {
             const found_file * eyes = eyes_of(f, files);
-            listed_model m { eyes ? eyes->facts.speaks && !f.facts.chats ? TYPES[2] : TYPES[1] : TYPES[0], f.name, "", f.path, "", f.size };
+            listed_model m { eyes ? eyes->facts.speaks && !f.facts.chats ? TYPES[eyes->facts.makes_music ? 6 : 2] : TYPES[1] : TYPES[0], f.name, "", f.path, "", f.size };
             if (eyes) {
                 m.path += "," + eyes->path;
                 m.size += eyes->size;

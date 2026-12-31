@@ -569,6 +569,10 @@ std::vector<std::unique_ptr<field>> make_tts_schema(server_task & task) {
         ->set_hard_limits(0, 1024)
         ->set_desc("Steps of the flow-matching ODE solver, for models that support it (0 = model default); fewer is faster, less accurate"));
 
+    add((new field_num("seconds", task.tts_inp.data.seconds))
+        ->set_hard_limits(0, 600)
+        ->set_desc("The longest song in seconds, for models that make songs (0 = as long as the model makes it)"));
+
     add((new field_num("n_predict", task.params.n_predict))
         ->set_hard_limits(-1, INT32_MAX)
         ->add_alias("max_tokens")

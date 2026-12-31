@@ -2269,7 +2269,7 @@ static server_http_res_ptr chat_speak(const common_params & params, server_http_
     asked.path = "/v1/audio/speech";
     json request = { {"model", body.at("model")}, {"response_format", "wav"} };
     if (const std::string voice = json_value(body, "speaker_ref_b64", voice_of(body)); !voice.empty()) { request["speaker_ref_b64"] = voice; }
-    for (const char * key : { "lang", "seed" }) { if (body.contains(key)) { request[key] = body.at(key); } }
+    for (const char * key : { "lang", "seed", "seconds" }) { if (body.contains(key)) { request[key] = body.at(key); } }
     json words = body;
     if (json & content = words["messages"].back()["content"]; content.is_array()) {
         for (auto & part : content) { if (json_value(part, "type", std::string()) == "input_audio") { part["of_chat"] = true; } } // the voice, not words
