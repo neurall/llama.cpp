@@ -862,8 +862,12 @@ llama_context::llama_context(
     cparams.pooling_type      = params.pooling_type;
 
     cparams.n_ctx            = params.n_ctx           == 0    ? hparams.n_ctx_train           : params.n_ctx;
+    extern bool llama_moe_cache_kv_tail_any_fork();
+    extern thread_local bool g_kv_plain_fork;   // llama-kv-cache.cpp
+    const bool kv_plain = kvz_beside(llama_moe_cache_kv_tail_any_fork(), params.n_moe_cache_slots != 0, params.ctx_other != nullptr, params.n_ctx);
+    struct plain_scope { plain_scope(bool on) { g_kv_plain_fork = on; } ~plain_scope() { g_kv_plain_fork = false; } } kv_plain_scope(kv_plain);   // to the end of this constructor
     // the load-time fit measures a context with no_alloc: it must see the small context common handed over, not the tail's per-request size (it counted the KV of 82k tokens and moved experts to the CPU)
-    if (const char * kt = llama_moe_get_opt("kv-tail"); kt && atoi(kt) != 0 && !model.no_alloc()) {   // the context of a request is calculated from the request, -c is not used (fork/docs/kv-tail.md)
+    if (const char * kt = llama_moe_get_opt("kv-tail"); kt && atoi(kt) != 0 && !model.no_alloc() && !kv_plain) {   // the context of a request is calculated from the request, -c is not used (fork/docs/kv-tail.md)
         const char * ac = llama_moe_get_opt("kv-auto-ctx");   // --moe kv-auto-ctx=0: -c is accepted again (the cap of the virtual record)
         const bool tail_possible = kvz_grows(params.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_DISABLED, params.n_seq_max, params.kv_unified, params.type_k == params.type_v, !model.devices.empty() && params.offload_kqv);
         const char * given = llama_moe_get_opt("kv-ctx-given");   // set by the common code: 1 when the user passed -c

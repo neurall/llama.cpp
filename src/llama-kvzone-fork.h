@@ -64,6 +64,9 @@ static inline uint32_t kvz_search_from(uint32_t end, uint32_t used) { return use
 static inline bool kvz_grows(bool flash_off, uint32_t n_seq_max, bool one_store, bool same_type, bool on_cards) {
     return !flash_off && kvz_users_ok(n_seq_max, one_store) && same_type && on_cards;
 }
+// a context made beside one whose KV grows, neither for the pool nor as a draft, with a size of its own (the second stage of a song model): it lives for one answer and has rows
+// before its first call. A plain store of that size, not a second growing record with the model's maximum and no memory yet
+static inline bool kvz_beside(bool one_grows, bool pool, bool draft, uint32_t n_ctx) { return one_grows && !pool && !draft && n_ctx > 0; }
 // the cells of the store without -c: each user may reach the model's maximum, all of them together what the cards' free VRAM holds (`fit`; every cell costs 52 bytes of RAM
 // whether it is used or not), and one user alone always the maximum. OLMoE's 4 users shared its 4096 cells
 static inline uint32_t kvz_store_cells(uint32_t n_ctx_train, uint32_t n_seq_max, uint64_t fit) {

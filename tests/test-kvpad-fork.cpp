@@ -504,6 +504,7 @@ int main() {
         CHECK(!kvz_grows(true, 1, true, true, true) && !kvz_grows(false, 1, true, false, true) && !kvz_grows(false, 1, true, true, false));
         // the store without -c: one user the model's maximum whatever fits; OLMoE's 4 users 4096 each, not 4096 together; else what fits, never less than one maximum
         CHECK(kvz_store_cells(262144, 1, 0) == 262144 && kvz_store_cells(262144, 1, 2330000) == 262144);
+        CHECK(kvz_beside(true, false, false, 2489) && !kvz_beside(false, false, false, 2489) && !kvz_beside(true, true, false, 2489) && !kvz_beside(true, false, true, 2489) && !kvz_beside(true, false, false, 0));   // the second stage of a song
         CHECK(kvz_store_cells(4096, 4, 5000000) == 16384 && kvz_store_cells(262144, 2, 299008) == 299008 && kvz_store_cells(262144, 2, 0) == 262144);
         CHECK(kvz_store_cells(10485760, 1000, UINT64_MAX) == UINT32_MAX / 256 * 256);
         {   // the bound holds for any mix of users: cells taken lowest first never pass kvz_call_end

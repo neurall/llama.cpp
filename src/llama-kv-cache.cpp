@@ -13,6 +13,8 @@
 // fork: set by the DeepSeek 4 cache (llama-kv-cache-dsv4.cpp) while it builds its compressed caches: their readers ignore the cache's rotation tensors (the graph
 // rotates after the read, deepseek41.cpp comp_k), so the readers do not honor the tier rotation (kvrot_tier_on)
 thread_local bool g_kv_no_tier_rot_fork = false;
+thread_local bool g_kv_plain_fork = false;   // set by llama_context while it makes the memory of a context beside the growing one (kvz_beside)
+static const char * kv_tail_opt() { return g_kv_plain_fork ? nullptr : llama_moe_get_opt("kv-tail"); }
 
 #include "llama-impl.h"
 #include "llama-io.h"
@@ -238,9 +240,9 @@ llama_kv_cache::llama_kv_cache(
     }
 
     {   // --moe kv-tail=1 made the context the model's trained maximum (llama_context); a cache that cannot take the record layout goes back to the context the user asked for
-        const char * kt = llama_moe_get_opt("kv-tail");
+        const char * kt = kv_tail_opt();
         const char * uc = llama_moe_get_opt("kv-user-ctx");
-        const char * tm = llama_moe_get_opt("kv-token-major");
+        const char * tm = (g_kv_plain_fork ? nullptr : llama_moe_get_opt("kv-token-major"));
         bool gpu_kv = false;   // the tail record lives on a GPU: a model whose KV layers all sit on the CPU (-ngl 0) keeps a normal buffer, of the full size asked for
         bool any_kv = false;   // no layer at all (DeepSeek 4.1's full-attention half of the sliding-window pair): nothing to lay out, nothing to report
         for (uint32_t il = 0; il < hparams.n_layer_all; ++il) {
@@ -342,8 +344,8 @@ llama_kv_cache::llama_kv_cache(
     // into it. The cache then has one growing dimension, the cell count: its capacity is the end of a single range, not a stride shared by every layer's
     // tensor, which is what lets the KV cache sit in the per-GPU arena and grow and shrink at the end of it (branch dynkv; the arena part is not written yet).
     // Needs equal K and V types of plain floats (rows of whole elements), one stream, flash attention (V not transposed) and no shared cells.
-    const char * o_tm = llama_moe_get_opt("kv-token-major");
-    const char * o_kt_rev = llama_moe_get_opt("kv-tail");
+    const char * o_tm = (g_kv_plain_fork ? nullptr : llama_moe_get_opt("kv-token-major"));
+    const char * o_kt_rev = kv_tail_opt();
     const bool   tail_req = o_kt_rev && atoi(o_kt_rev) != 0;
     const bool   tm_base = o_tm && atoi(o_tm) != 0 && !other && n_stream == 1 && !v_trans && type_k == type_v &&
                            (type_k == GGML_TYPE_F16 || type_k == GGML_TYPE_BF16 || type_k == GGML_TYPE_F32 || type_k == GGML_TYPE_F8_E4M3 || ggml_is_quantized(type_k)) && !share;   // f8_e4m3: whole 1-byte elements (the 8 GB laptop Inkling -ctk/-ctv f8_e4m3 fell back to a KV buffer of its own, 16 GiB cudaMalloc on an 8 GB card)
@@ -574,7 +576,7 @@ llama_kv_cache::llama_kv_cache(
     // fork: --moe kv-tail=1 (needs kv-token-major=2): on a GPU the record starts in a small buffer that only backs its LAST rows (the record's address range is
     // virtual: nothing below the backed part is ever read or written); when the expert pool is created it takes the memory back, the record is placed at the
     // tail of the pool and the blocks under the used rows are claimed per graph (llama_moe_cache_kv_tail_*, fork/docs/kv-tail.md)
-    const char * o_kt = llama_moe_get_opt("kv-tail");
+    const char * o_kt = kv_tail_opt();
     const bool   kv_tail = tm_on && !kv_rev && o_kt && atoi(o_kt) != 0;
     if (o_kt && atoi(o_kt) != 0 && !kv_tail) { LLAMA_LOG_WARN("%s: kv-tail needs the token-major record (kv-token-major=1 or 2): the KV stays in its own buffer\n", __func__); }
     if (kv_tail) {   // growth step of the pool's horizon from the layer pattern: more than half of the layers keep a full-length KV -> quadratic, small steps

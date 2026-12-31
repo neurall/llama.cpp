@@ -7609,6 +7609,7 @@ static std::mutex             g_kvt_pb_mtx;   // only around this set: get_size_
 static std::set<const void *> g_kvt_pool_bound;
 static bool kvt_pool_bound(const void * owner) { std::lock_guard<std::mutex> lk(g_kvt_pb_mtx); return g_kvt_pool_bound.count(owner) > 0; }
 bool llama_moe_cache_kv_pool_bound_fork(const void * owner) { return kvt_pool_bound(owner); }   // declared where it is used (llama-kv-cache.cpp), no header edit
+bool llama_moe_cache_kv_tail_any_fork() { std::lock_guard<std::mutex> lk(g_kvt_mtx); return !g_kvt.empty(); }   // declared where it is used (llama-context.cpp), no header edit
 void llama_moe_cache_kv_tail_add_fork(const llama_kv_tail_fork & rec) {
     std::lock_guard<std::mutex> lk(g_kvt_mtx);
     g_kvt.push_back(rec);
