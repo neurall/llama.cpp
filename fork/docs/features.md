@@ -58,7 +58,7 @@ Short names are no words of any language, so no sentence begins with one. `mls` 
 | `-m /models/a.gguf. Hello` | the same with a file name |
 | `sdxl px bl. a fox` | a model and two LoRAs by their short names |
 | `--lora px`, `rld` | adds a LoRA; loads the model again without LoRAs |
-| `https://huggingface.co/….gguf. Hello` | downloads a model or a LoRA, shows the progress in the chat and gives it a short name |
+| `https://huggingface.co/….gguf. Hello` | downloads a model or a LoRA and gives it a short name. The chat page shows a bar, the speed and the time left; × stops it, and the next try goes on from there |
 | `sts` | free RAM and VRAM, and which models are loaded |
 | `unl g4` | takes a model out of memory. A name is needed |
 | `--temp 0.2 -n 500` | settings of this chat: `--temp`, `--top-p`, `--top-k`, `--min-p`, `--repeat-penalty`, `--seed`, `-n`; for pictures `-W`, `-H`, `--steps`, `--cfg-scale`, `--flow-shift`, `--sampling-method`, `--scheduler`, `--negative-prompt`, `--video-frames`, `--fps` |
@@ -66,6 +66,8 @@ Short names are no words of any language, so no sentence begins with one. `mls` 
 | `--mask FILE. a red hat` | changes only a part of the picture. White in the mask is drawn again. Instead of a file: a box `left,top,right,bottom` in pixels or percent, or `auto` with an editing model |
 | `xtr 3. What changed?` | the first, middle and last frame of the last clip. `25%` is every fourth frame, `100%` all |
 | `paint` or `paint. Build this page` | in the chat page: a sheet for boxes, texts and free lines, with finger, pen or mouse. The next message takes the drawing along as a picture, and `paint` opens it again |
+| microphone | in the chat page, behind Enter: what you say is written into the message. "Sparky, stable diffusion" loads that model and says when it is ready, "go" sends. The model that listens (Qwen3-ASR 0.6B) is downloaded when it is not here. Browsers allow a microphone only at `https://` or `localhost` |
+| `sd` alone, then `a red fox` | the chat stays with this model until the next command |
 | `frm 45`, `frm` | shows one frame (the first is 1), or the frame that the last answer named |
 | `getmask red fox`, `setmask red fox` | makes a mask of what is named in the last picture, and cuts it out: the rest gets transparent. A model that sees finds it; a box instead of a name (`getmask 10%,20%,60%,90%`) needs none. The cutting runs on the CPU in seconds; its model (0.4 GB) is loaded once |
 | `sau`, `aau` | puts the last sound of the chat on its last clip, or mixes it in. Makes a new clip; needs ffmpeg |
