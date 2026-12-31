@@ -165,7 +165,7 @@ static constexpr const char * MEDIA_PAGE = "/media?file=";
 // guessed, the page asks for no key: words of the prompt are allowed in front of a time and such an end alone
 inline const char * media_kind(const std::string & name) {
     static const std::regex middle("[0-9a-f-]+|[0-9a-z-]{1,80}-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}(-[0-9]{1,4})?");
-    static const std::vector<std::array<const char *, 3>> known = { { "picture-", ".png", "image" }, { "picture-", ".jpg", "image" }, { "clip-", ".mp4", "video" }, { "clip-", ".gif", "preview" }, { "sound-", ".wav", "audio" }, { "mask-", ".png", "mask" }, { "object-", ".glb", "object" }, { "object-", ".ply", "object" } };
+    static const std::vector<std::array<const char *, 3>> known = { { "picture-", ".png", "image" }, { "picture-", ".jpg", "image" }, { "clip-", ".mp4", "video" }, { "clip-", ".gif", "preview" }, { "sound-", ".wav", "audio" }, { "mask-", ".png", "mask" }, { "object-", ".glb", "object" }, { "object-", ".ply", "object" }, { "object-", ".spz", "object" } };
     for (const auto & [start, end, kind] : known) {
         const size_t a = std::strlen(start), b = std::strlen(end);
         if (name.size() > a + b && name.compare(0, a, start) == 0 && name.compare(name.size() - b, b, end) == 0 &&

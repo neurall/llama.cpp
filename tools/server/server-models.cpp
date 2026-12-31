@@ -2,6 +2,7 @@
 #include "http.h"
 #include "server-teach-rules-fork.h"
 #include "server-commands-fork.h"
+#include "splat-file-fork.h"
 #include "server-models-list-fork.h"
 #include "server-place-fork.h"
 #include "server-pictures-fork.h"
@@ -1668,7 +1669,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
         cmd("--lora /models/pixel-art.safetensors") + " adds a LoRA, an address (https://...) does for both, " + cmd("rld") + " loads the model without LoRAs. " + cmd("--temp 0.2") + ", " + cmd("--seed 7") + ", " + cmd("-n 500") + " set how it answers.\n\n" +
         cmd("--image /pictures/a.png", "What is this?") + " gives a file to any model that reads it, " + "`--audio` and `--video` too. What a model made in this chat reaches the next model by itself: one that edits changes the last picture as you say, one that sees tells about it when a message says describe. " + cmd("xtr 1") + " gives it the first frame alone of the last clip, " + cmd("xtr 3") + " the first, middle and last, " + cmd("xtr 25%") + " every fourth; without it all frames. " + cmd("frm 45") + " shows one frame of it, " + cmd("frm") + " the one that the last answer names. Ask about frames right after a clip was made, and those that the answer names are shown below it.\n\n" +
         cmd("--mask 40%,5%,75%,40%", "a green hat") + " draws only this box of the last picture anew (left, top, right, bottom; pixels too), " + cmd("--mask name.png") + " the white parts of a picture. " + cmd("--mask auto", "remove the ball") + " lets an editing model change what it wants and puts everything else back exactly.\n\n" +
-        cmd("getmask NAME") + " makes a mask of what you name in the last picture, " + cmd("setmask NAME") + " cuts it out: the rest gets transparent.\n\n" +
+        cmd("getmask NAME") + " makes a mask of what you name in the last picture, " + cmd("setmask NAME") + " cuts it out: the rest gets transparent. " + cmd("to spz") + " makes the last .ply of Gaussians a small .spz.\n\n" +
         cmd("sau") + " puts the last sound of the chat on its last clip, " + cmd("aau") + " mixes it with the clip's own. Both make a new clip.\n\n" +
         cmd("mls") + " shows the models, " + cmd("lrs") + " the LoRAs, " + cmd("mls /models,/more") + " those of other folders. " + cmd("sts") + " tells the free memory and what is loaded, " + cmd("unl NAME") + " unloads it. `@NAME Hello` talks to another model, `ask @NAME how much is 1+1` lets the model of this chat ask it. " + cmd("rma https://api.example.com/v1 TOKEN NAME") + " adds a model of another server under a name. " + cmd("rls NAME", "make a picture book of three pages") + " tells a text model how it uses the others; the commands it writes run in their order, with names of models and settings only. The names there do for `-m` and `--lora`, several with spaces or commas between them: " + cmd("olmoe --temp 0.2", "Hello") + ".\n\n"
         "What a chat has set stays for that chat. A path with spaces stands in quotes.";
@@ -1812,6 +1813,24 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             if (c.mask[0] == "setmask") {
                 const std::string mask = media_last_mask(body, words);
                 if (mask.empty()) { throw std::invalid_argument("this chat has no mask" + (thing.empty() ? "" : " of " + thing) + " yet: `getmask " + (thing.empty() ? "NAME" : thing) + ".` makes it"); }
+        if (!c.to.empty()) {
+            auto [file, file_here] = media_last(body, "object");
+            if (c.to.size() > 1) { file = c.to[1]; file_here = media_kind(file) != nullptr; }
+            if (file.empty()) { throw std::invalid_argument("there is no 3D object in this chat yet: make one, or name a .ply file"); }
+            if (file.size() > 4 && file.compare(file.size() - 4, 4, ".spz") == 0) { throw std::invalid_argument(file + " has this format already"); }
+            if (file.size() < 5 || file.compare(file.size() - 4, 4, ".ply") != 0) { throw std::invalid_argument(file + " is a mesh: only a .ply file of Gaussians becomes .spz"); }
+            if (!file_here && !chat_media_allowed(file, local, readable)) { throw std::invalid_argument("this server may not read " + file); }
+            const std::string from = file_here ? params.media_path + file : file, data = media_read(from);
+            if (data.empty()) { throw std::invalid_argument(file + " cannot be read"); }
+            const std::string made = media_new_name("object-", ".spz"), packed = splats_to_spz(splats_of_ply(data));
+            std::ofstream out(std::filesystem::u8path(params.media_path + made), std::ios::binary);
+            out.write(packed.data(), (std::streamsize) packed.size());
+            out.close();
+            if (!out) { throw std::invalid_argument("failed to write " + params.media_path + made); }
+            auto res = std::make_unique<server_http_res>(); // without CHAT_OWN: it is the last object of the chat now
+            chat_answer(*res, body, shown, media_answer(media_url_fork(params, req), made) + string_format("\n\n%.1f MB, the .ply had %.1f MB", packed.size() / 1e6, data.size() / 1e6));
+            return res;
+        }
                 const std::string made = media_new_name("picture-", ".png", media_words("cut out " + (thing.empty() ? "" : thing)));
                 if (const auto wrong = media_cut(data, media_read(params.media_path + mask), params.media_path + made); !wrong.empty()) { throw std::invalid_argument(wrong); }
                 chat_answer(*res, body, shown, shows("picture", made));

@@ -624,7 +624,7 @@ text.onpaste = e => { if (e.clipboardData.files.length) { e.preventDefault(); at
 const COMMANDS = [ // name, long name, what it does, what mostly follows
     ['mls', 'models', 'the models that are here', '.'], ['lrs', 'loras', 'the LoRAs that are here', '.'], ['sts', 'stats', 'free memory and what is loaded', '.'], ['unl', 'unload', 'takes a model out of memory', ' NAME.'],
     ['rld', 'reload', 'loads the model again without LoRAs', '.'], ['rls', 'rules', 'tells a text model how to draw and speak', '.'], ['xtr', 'extract', 'pictures out of the last clip', ' 25%.'], ['frm', 'frame', 'one picture of the last clip', ' 1.'],
-    ['sau', 'set audio', 'the last sound on the last clip', '.'], ['aau', 'append audio', "the last sound mixed with the clip's own", '.'], ['getmask', '', 'a mask of what you name in the last picture', ' NAME.'], ['setmask', '', 'cuts out what you name', ' NAME.'],
+    ['sau', 'set audio', 'the last sound on the last clip', '.'], ['aau', 'append audio', "the last sound mixed with the clip's own", '.'], ['getmask', '', 'a mask of what you name in the last picture', ' NAME.'], ['setmask', '', 'cuts out what you name', ' NAME.'], ['to spz', '', 'the last .ply of Gaussians as a small .spz', '.'],
     ['rma', 'add oai', 'adds a model of another server', ' ADDRESS TOKEN NAME MODEL.'], ['rmd', 'remove', 'takes a model of another server away', ' NAME.'], ['paint', '', 'opens the drawing sheet', ''],
 ];
 const OPTIONS = { '--seed': '7', '--steps': '20', '-W': '1024', '-H': '1024', '--cfg-scale': '3.5', '--lora': 'NAME', '--image': 'FILE', '--mask': 'auto', '--temp': '0.2', '-n': '500' };

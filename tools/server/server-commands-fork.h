@@ -31,6 +31,7 @@ struct chat_commands {
     long long frame = 0;              // the last message asks to see this frame of the last clip
     std::vector<std::string> sound;   // the last message puts a sound on a clip: "set" or "append", and the names behind it
     std::vector<std::string> mask;    // the last message cuts a thing out of the last picture: "getmask" or "setmask", and the name of the thing or its box
+    std::vector<std::string> to;      // the last message asks for the last file in another format: the format, and the file where it is named
     std::vector<std::string> remote;  // the last message adds a model of another server or removes it: "add", address, token, name, model there; "remove", name
     std::string list;                 // "models", "loras", "stats" or "unload": what the last message asks of the server
     std::vector<std::string> folders; // that the chat named behind it, in all its messages
@@ -181,6 +182,12 @@ inline int chat_line_command(std::string & text, std::string & command, const st
     const size_t line = std::min(text.find('\n', start), text.size());
     const auto lowered = [](std::string w) { for (char & c : w) { c = (char) std::tolower((unsigned char) c); } return w; }; // a phone begins a line with a capital
     const auto exact = [&](const std::string & w) { return named && named(lowered(w) + "."); };
+// "to spz", "to spz dog.ply": a sentence may begin with "to", so the format has to follow
+inline bool chat_is_to(const std::vector<std::string> & words) {
+    const auto same = [](std::string w, const char * as) { for (char & c : w) { c = (char) std::tolower((unsigned char) c); } return w == as; };
+    return words.size() > 1 && words.size() < 4 && same(words[0], "to") && same(words[1], "spz") && (words.size() == 2 || (words[2].size() > 4 && same(words[2].substr(words[2].size() - 4), ".ply")));
+}
+
     size_t end = line, word = start;
     bool option = false; // the names stand in front of the options
     char quote = 0;
@@ -238,6 +245,8 @@ inline int chat_line_command(std::string & text, std::string & command, const st
 // named: a word without a switch is the short name of a model, the same as -m WORD. prompt: what is left is the prompt and holds no other command
 inline bool chat_command_of(std::string & text, std::string & command, const std::string & sep, const std::function<int(const std::string &)> & named = nullptr, bool * prompt = nullptr) {
     if (prompt && *prompt) { return false; }
+    } else if (chat_is_to(words)) {
+        found = "to spz" + found.substr(6);
     if (const int kind = chat_line_command(text, command, named)) {
         if (prompt) { *prompt = kind == 2; }
         return true;
@@ -743,6 +752,11 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
                             teach = false;
                             if (!text.empty()) { text = "@" + words[0] + " " + text; }
                             continue;
+                    if (chat_is_to(words)) {
+                        if (i + 1 == messages.size()) { res.to = { words.begin() + 1, words.end() }; }
+                        cut = "Make a file of the format spz of it.";
+                        continue;
+                    }
                         }
                     }
                     if (words[0] == "add" || words[0] == "remove") {

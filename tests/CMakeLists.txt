@@ -409,6 +409,8 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     target_link_libraries(test-server-models-list-fork PRIVATE server-context mtmd)
     target_compile_definitions(test-server-models-list-fork PRIVATE KNOWN_MODELS_FILE="${PROJECT_SOURCE_DIR}/tools/server/models.ini")
 
+    llama_build_and_test(test-splat-file-fork.cpp  LABEL behavior) # .ply of Gaussians to .spz
+
     llama_build_and_test(test-server-commands-fork.cpp  LABEL behavior) # options inside a chat message, -sint
     target_include_directories(test-server-commands-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/server ${PROJECT_SOURCE_DIR}/tools/mtmd ${PROJECT_SOURCE_DIR}/tools/cli)
     target_link_libraries(test-server-commands-fork PRIVATE server-context mtmd)

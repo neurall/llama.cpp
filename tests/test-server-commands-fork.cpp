@@ -161,6 +161,11 @@ int main() {
             const auto c = read(b, {}, "..");
             assert(c.mask == (std::vector<std::string> { "getmask", "red fox" }) && !c.only && b["messages"][0]["content"] == "Make a mask of red fox.");
         }
+        // the last file in another format; "to" alone begins a sentence
+        for (const char * text : { "to spz", "To SPZ.", ".to spz" }) { json b = chat({ {"user", text} }); const auto c = read(b, {}, ".."); assert(c.to == std::vector<std::string> { "spz" } || c.to == std::vector<std::string> { "SPZ" }); assert(!c.only); }
+        { json b = chat({ {"user", "to spz /x/dog.v2.ply."} }); assert(read(b, {}, "..").to == (std::vector<std::string> { "spz", "/x/dog.v2.ply" })); }
+        for (const char * text : { "to be honest. I like it", "To spz or not to spz", "to", "to spz dog" }) { json b = chat({ {"user", text} }); const auto c = read(b, {}, ".."); assert(c.to.empty() && !c.any && b["messages"][0]["content"] == text); }
+        { json b = chat({ {"user", "to spz."}, {"assistant", "x"}, {"user", "Hello"} }); assert(read(b, {}, "..").to.empty() && b["messages"].size() == 3); }
         { json b = chat({ {"user", "getmask 10%,20%,60.5%,90%."} }); assert(read(b, {}, "..").mask[1] == "10%,20%,60.5%,90%"); }
         { json b = chat({ {"user", "setmask"} }); assert(read(b, {}, "..").mask == (std::vector<std::string> { "setmask", "" })); }
         { json b = chat({ {"user", "getmask"} }); bool told = false; try { read(b, {}, ".."); } catch (const std::exception &) { told = true; } assert(told); }

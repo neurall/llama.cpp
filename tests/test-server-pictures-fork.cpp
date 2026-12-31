@@ -46,7 +46,7 @@ int main() {
     assert(media_words("seamless grass texture, top view, video game ground") == "seamless-grass-texture-top-view-video");
     assert(!strcmp(media_kind("picture-red-fox-512x512-20261231-145300-0a1b2c3d.png"), "image") && !strcmp(media_kind("clip-tv-show-20261231-145300-0a1b2c3d-2.mp4"), "video"));
     for (const char * bad : { "picture-my-holiday.png", "picture-red-fox-512x512.png", "picture-red/fox-20261231-145300-0a1b2c3d.png", "picture-..-20261231-145300-0a1b2c3d.png" }) { assert(!media_kind(bad)); }
-    assert(!strcmp(media_kind("object-1-a.glb"), "object") && !strcmp(media_kind("object-1-a.ply"), "object"));
+    assert(!strcmp(media_kind("object-1-a.glb"), "object") && !strcmp(media_kind("object-1-a.ply"), "object") && !strcmp(media_kind("object-1-a.spz"), "object"));
     assert((media_names("object-1-a.glb and picture-1-a.png") == std::vector<std::string>{ "picture-1-a.png" })); // no model reads an object
     {
         const std::string url = "http://h:1/media?file=", fox = media_answer(url, "picture-1-a.png"), clip = media_answer(url, "clip-1-a.mp4", true), sound = media_answer(url, "sound-1-a.wav");
