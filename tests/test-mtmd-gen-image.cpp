@@ -3496,8 +3496,8 @@ static void test_hat_large_values(testing & t) {
         for (int i = 0; i < std::max(n_in, n_out); i++) {
             ((ggml_fp16_t *) w->data)[(size_t) (i % n_out * n_in + i % n_in) * k * k + k * k / 2] = ggml_fp32_to_fp16(scale);
         }
-        net.weights["v.gen.dit." + name + ".weight"] = w;
-        net.weights["v.gen.dit." + name + ".bias"]   = b;
+        net.weights[mtmd_tensor_name("v.gen.dit." + name + ".weight")] = w;
+        net.weights[mtmd_tensor_name("v.gen.dit." + name + ".bias")]   = b;
     };
     auto both = [&](const std::string & name, int n_in, int n_out = 0) { // a matrix, or a norm
         if (n_out) { net.add(name + ".weight", n_in, n_out); } else { net.add(name + ".weight", n_in); }
