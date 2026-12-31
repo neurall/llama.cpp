@@ -29,7 +29,9 @@ int main() {
 
     // links to what was made here
     assert(!strcmp(media_kind("picture-20261229-101500-0a1b2c3d.png"), "image") && !strcmp(media_kind("clip-20261229-101500-0a1b2c3d.mp4"), "video") && !strcmp(media_kind("sound-1-a.wav"), "audio"));
-    for (const char * bad : { "", "picture-.png", "../picture-1.png", "picture-../../etc/x.png", "picture-1/2.png", "picture-1.mp4", "key.png", "picture-1.png.txt", "picture-1\\2.png" }) { assert(!media_kind(bad)); }
+    for (const char * bad : { "", "picture-.png", "../picture-1.png", "picture-../../etc/x.png", "picture-1/2.png", "picture-1.mp4", "key.png", "picture-1.png.txt", "picture-1\\2.png", "object-1.png", "picture-1.glb" }) { assert(!media_kind(bad)); }
+    assert(!strcmp(media_kind("object-1-a.glb"), "object") && !strcmp(media_kind("object-1-a.ply"), "object"));
+    assert((media_names("object-1-a.glb and picture-1-a.png") == std::vector<std::string>{ "picture-1-a.png" })); // no model reads an object
     {
         const std::string url = "http://h:1/media?file=", fox = media_answer(url, "picture-1-a.png"), clip = media_answer(url, "clip-1-a.mp4", true), sound = media_answer(url, "sound-1-a.wav");
         assert(fox == "![picture](http://h:1/media?file=picture-1-a.png)\n\n[picture-1-a.png](http://h:1/media?file=picture-1-a.png)");
