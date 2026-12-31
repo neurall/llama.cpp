@@ -778,19 +778,27 @@ struct mtmd_graph_magi : mtmd_gen_image_graph {
     // "inp_latent" [n_latent, n_clip], "inp_sound" [n_sound_values, n_sound], "inp_text", waves() of the clip, the sound and 0 in "inp_time", places() in "inp_cos" and "inp_sin" to "out":
     // the velocity of the sound, behind it that of the clip. Only the layers [from, to): from > 0 reads all rows from "inp_rows" and no text, to < all gives them
     int from = 0, to = 0; // to 0: all
+    // With lanes the cards share a layer: each has the experts of some heads, for all rows, and does the rest for its own rows with all other weights
+    std::vector<ggml_tensor *> here; // of each lane, [n_streams * n_embd, its rows]: a layer reads them there and writes them again, instead of "inp_rows" and "out"
+    static int first_head(size_t card, size_t n_cards, int n_heads); // of this card; the next one's is behind its last
     ggml_cgraph * build_velocity(int n_clip, int n_sound, int n_text);
 
 private:
-    std::array<int, 3> n_of = {}; // rows of the clip, the sound and the text. The first and the last layers have weights for each kind
+    using parts_t = std::vector<ggml_tensor *>; // of each lane, its rows
+    std::array<int, 3> n_all = {}, n_of = {}; // rows of the clip, the sound and the text, all and those of the lane that is built. The first and the last layers have weights for each kind
+    void each(const std::function<void(size_t j)> & f); // on each lane
+    ggml_tensor * joined(const parts_t & x, int dim) const;
+    ggml_tensor * first_rows() const;
+    ggml_tensor * heads(const std::string & name, ggml_tensor * x, int from_head, int to_head) const;
     ggml_tensor * rows(ggml_tensor * x, int64_t from, int64_t n) const;
     ggml_tensor * by_kind(const std::string & name, ggml_tensor * x, const std::function<ggml_tensor * (const std::string &, ggml_tensor *)> & f) const;
     ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * normed(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * gated(ggml_tensor * x) const;
-    ggml_tensor * attention(const std::string & name, ggml_tensor * x, ggml_tensor * c, ggml_tensor * s) const;
-    ggml_tensor * experts(const std::string & name, ggml_tensor * x) const;
-    ggml_tensor * mlp(const std::string & name, ggml_tensor * x) const;
-    ggml_tensor * mixed(const std::string & name, ggml_tensor * x, const std::function<ggml_tensor * (ggml_tensor *)> & f) const;
+    parts_t attention(const std::string & name, parts_t x, const parts_t & c, const parts_t & s);
+    parts_t experts(const std::string & name, parts_t x);
+    parts_t mlp(const std::string & name, parts_t x);
+    parts_t mixed(const std::string & name, parts_t all, const std::function<parts_t (parts_t)> & f);
 };
 
 // its sound decoder: that of ACE-Step behind two layers in which all frames see each other. Also "inp_pos" of the frames

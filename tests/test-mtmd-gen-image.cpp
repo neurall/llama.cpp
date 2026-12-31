@@ -2736,6 +2736,50 @@ static void test_magi(testing & t) {
         rows.assign((float *) of->data, (float *) of->data + ggml_nelements(of));
     }
     t.assert_true("one layer after the other gives the same", rows.size() == right.size() && std::memcmp(rows.data(), out->data, rows.size() * sizeof(float)) == 0);
+    // Two cards share the second layer, as one between others: the same rows whatever the border is, also when each keeps its own rows. No card asks for the experts of the other one
+    model.hparams.n_layer = 3;
+    std::vector<float> before((size_t) 4 * d * n), alone;
+    for (float & v : before) { v = draw(); }
+    for (int border : { 0, 5, 9, 13 }) {
+        for (const bool keeps : { false, true }) {
+            if (border == 0 && keeps) { continue; }
+            std::vector<mtmd_gen_image_weights> own(2, w.weights);
+            for (int card = 0; card < 2; card++) {
+                const std::string other = "v.gen.dit.block.layers.1.mlp.moe_mlp." + std::to_string(1 - card) + ".";
+                for (auto it = own[card].begin(); it != own[card].end();) { it = it->first.rfind(other, 0) == 0 ? own[card].erase(it) : std::next(it); }
+            }
+            magi both(model, w.weights);
+            both.from = 1;
+            both.to   = 2;
+            ggml_context_ptr kept(ggml_init({ (size_t) 16 << 20, nullptr, false }));
+            if (border > 0) {
+                both.lanes = { { &own[0], border }, { &own[1], n } };
+                for (int card = 0; keeps && card < 2; card++) {
+                    both.here.push_back(ggml_new_tensor_2d(kept.get(), GGML_TYPE_F32, 4 * d, card == 0 ? border : n - border));
+                    std::memcpy(both.here[card]->data, before.data() + (card == 0 ? 0 : (size_t) 4 * d * border), ggml_nbytes(both.here[card]));
+                }
+            }
+            ggml_cgraph * part = both.build_velocity(n_clip, n_sound, n_text);
+            ggml_gallocr_ptr place(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
+            ggml_gallocr_alloc_graph(place.get(), part);
+            for (const auto & [name, values] : { std::pair<const char *, const std::vector<float> *>{ "inp_rows", &before }, { "inp_cos", &places.cos }, { "inp_sin", &places.sin } }) {
+                if (ggml_tensor * in = ggml_graph_get_tensor(part, name)) { std::memcpy(in->data, values->data(), ggml_nbytes(in)); }
+            }
+            ggml_backend_graph_compute(backend.get(), part);
+            std::vector<float> res;
+            if (keeps) {
+                for (ggml_tensor * x : both.here) { res.insert(res.end(), (float *) x->data, (float *) x->data + ggml_nelements(x)); }
+            } else {
+                ggml_tensor * x = ggml_graph_get_tensor(part, "out");
+                res.assign((float *) x->data, (float *) x->data + ggml_nelements(x));
+            }
+            if (border == 0) { alone = res; continue; }
+            double all = 0.0, diff = 0.0;
+            for (size_t i = 0; i < alone.size(); i++) { all += alone[i] * alone[i]; diff += std::pow(alone[i] - res[i], 2); }
+            t.assert_true("two cards, border at row " + std::to_string(border) + (keeps ? ", rows stay" : ""), res.size() == alone.size() && all > 0.0 && std::sqrt(diff / all) < 1e-5);
+        }
+    }
+    t.assert_true("16 heads over 2 and 3 cards", magi::first_head(1, 2, 16) == 8 && magi::first_head(1, 3, 16) == 5 && magi::first_head(3, 3, 16) == 16);
     printf("MAGI 2: difference from the plain formulas %.2e of the values\n", std::sqrt(off / loud));
     t.assert_true("the graph computes the published formulas", loud > 0.0 && std::sqrt(off / loud) < 2e-3); // the keys and values of the attention are in half precision
 }
