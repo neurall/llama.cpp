@@ -1167,6 +1167,7 @@ private:
     void open_units(int n_clip);
     void send_layer(magi_unit & u, int layer); // the caller waits for `load`
     magi_unit & unit_with(int layer);
+    void verify_layer(const magi_unit & u, int layer) const; // --moe verify=1: the bytes in the place against those in RAM
     bool compute_unit(magi_unit & u, int n_clip, int layer, const inputs & inp);
     void roll_begin(int layer);
     void roll_wait(int layer);

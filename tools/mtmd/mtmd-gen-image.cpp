@@ -3532,6 +3532,27 @@ mtmd_gen_image_runner::magi_unit & mtmd_gen_image_runner::unit_with(int layer) {
     return u;
 }
 
+void mtmd_gen_image_runner::verify_layer(const magi_unit & u, int layer) const {
+    const char * o = llama_moe_get_opt("verify");
+    if (!o || atoi(o) == 0 || model.rolling.count(layer)) { return; } // shortcut: the place in RAM of a layer that takes turns may hold the next one already
+    size_t n = 0, wrong = 0;
+    for (size_t part = 0; part < u.on.size(); part++) {
+        const auto names = magi_names(layer, part, u.on.size());
+        for (size_t i = 0; i < names.size(); i++) {
+            const ggml_tensor * t = model.cbx_tensors.at(names[i]);
+            std::vector<uint8_t> here(ggml_nbytes(t)), right(ggml_nbytes(t));
+            ggml_backend_tensor_get(u.on[part].second[i], here.data(), 0, here.size());
+            ggml_backend_tensor_get(t, right.data(), 0, right.size());
+            n++;
+            if (here != right) {
+                wrong++;
+                LOG_ERR("%s: WRONG: %s on card %zu is not what lies in RAM\n", __func__, names[i].c_str(), u.on[part].first);
+            }
+        }
+    }
+    LOG_INF("%s: layer %d: %zu matrices compared, %zu wrong\n", __func__, layer, n, wrong);
+}
+
 bool mtmd_gen_image_runner::compute_unit(magi_unit & u, int n_clip, int layer, const inputs & inp) {
     mtmd_backends & on = *units->cards[u.on[0].first].backends;
     ggml_backend_sched_t sched = on.sched.get();
@@ -3633,6 +3654,7 @@ bool mtmd_gen_image_runner::velocity_magi(const std::vector<float> & x, const st
                 magi_unit & u = unit_with(first);
                 if (!on_cards) { to_cards(in_buffer ? (const float *) ggml_backend_buffer_get_base(units->rows.get()) : magi_rows.data()); }
                 on_cards = true;
+                verify_layer(u, first);
                 if (!compute_shared(u, n_clip, first, inp)) {
                     LOG_WRN("%s: SLOW: the cards have no room for the graph of a layer that they share\n", __func__);
                     auto & all = stage.choices;
@@ -3653,7 +3675,9 @@ bool mtmd_gen_image_runner::velocity_magi(const std::vector<float> & x, const st
                 inp.push_back({ "inp_rows", in_buffer ? std::make_pair((const void *) ggml_backend_buffer_get_base(units->rows.get()), n_rows) : bytes_of(magi_rows) });
             }
             if (large) {
-                if (!compute_unit(unit_with(first), n_clip, first, inp)) {
+                magi_unit & u = unit_with(first);
+                verify_layer(u, first);
+                if (!compute_unit(u, n_clip, first, inp)) {
                     LOG_WRN("%s: SLOW: a card has no room for the graph beside its layers, they are sent in small pieces\n", __func__);
                     auto & all = stage.choices;
                     all.erase(std::remove_if(all.begin(), all.end(), [](const choice & c) { return c.units > 0; }), all.end());
