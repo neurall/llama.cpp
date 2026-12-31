@@ -331,7 +331,7 @@ inline std::pair<std::string, bool> media_last(const json & body, const char * k
 inline std::pair<std::string, bool> media_to_enlarge(const json & body) {
     std::pair<std::string, bool> res;
     const auto look = [&](const std::string & text) {
-        for (const auto & name : media_names(text)) { if (std::strcmp(media_kind(name), "audio") != 0) { res = { name, true }; } }
+        for (const auto & name : media_names(text)) { const std::string kind = media_kind(name); if (kind == "image" || kind == "video") { res = { name, true }; } } // no mask
     };
     for (const auto & m : json_value(body, "messages", json::array())) {
         for (const auto & given : json_value(m, "media_fork", json::array())) {
@@ -351,6 +351,23 @@ inline std::pair<std::string, bool> media_to_enlarge(const json & body) {
     }
     return res;
 }
+// the last mask of a chat that has these words (media_words) and no others in front of -DATE-TIME-RANDOM.png, "" = none
+inline std::string media_last_mask(const json & body, const std::string & words) {
+    std::string res;
+    static const std::regex names("mask-[0-9a-z-]+\\.png");
+    for (const auto & m : json_value(body, "messages", json::array())) {
+        const json content = json_value(m, "content", json());
+        if (!content.is_string()) { continue; }
+        const std::string text = content.get<std::string>();
+        for (std::sregex_iterator it(text.begin(), text.end(), names), end; it != end; ++it) {
+            const std::string name = it->str();
+            const char * kind = media_kind(name);
+            if (kind && !std::strcmp(kind, "mask") && (words.empty() || (name.compare(5, words.size() + 1, words + "-") == 0 && name.size() == 5 + words.size() + 29))) { res = name; }
+        }
+    }
+    return res;
+}
+
 inline std::pair<std::string, bool> media_last_clip(const json & body) { return media_last(body, "video"); }
 
 // what is made from clip-X.mp4 or from clip-X-2.mp4: the next number that is not there

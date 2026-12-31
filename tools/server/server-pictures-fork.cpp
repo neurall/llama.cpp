@@ -6,6 +6,7 @@
 #include "server-common.h"
 #include "server-picture-request-fork.h"
 #include "upscale-file-fork.h"
+#include "server-cut-fork.h"
 
 #include <random>
 #include <atomic>
@@ -140,6 +141,42 @@ std::string media_with_sound(const std::string & clip, const std::string & sound
         mix ? "[0:a:0]volume=0.5[a];[1:a:0]volume=0.5[b];[a][b]amix=inputs=2:duration=longest:normalize=0,apad[s]" : "[1:a:0]apad[s]",
         "-map", "0:v:0", "-map", "[s]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-fflags", "+shortest", "-max_interleave_delta", "100M", "file:" + to }, said);
     return fine ? "" : said.empty() ? "ffmpeg is not installed" : said;
+}
+
+static mtmd::bitmap picture_of(const std::string & data) {
+    return mtmd::bitmap(mtmd_helper_bitmap_init_from_buf(nullptr, (const unsigned char *) data.data(), data.size(), false, mtmd_helper_init_opt_default()).bitmap);
+}
+
+std::pair<int, int> media_size(const std::string & picture) {
+    const auto p = picture_of(picture);
+    return p.ptr ? std::make_pair((int) p.nx(), (int) p.ny()) : std::make_pair(0, 0);
+}
+
+std::string media_mask(const std::string & model, const std::string & picture, const std::vector<std::array<double, 4>> & boxes, const std::string & to) {
+    const auto p = picture_of(picture);
+    if (!p.ptr) { return "the picture cannot be read"; }
+    try {
+        cut_network network(model);
+        std::vector<uint8_t> all((size_t) p.nx() * p.ny(), 0);
+        for (const auto & box : boxes) {
+            const auto one = network.mask(p.data(), p.nx(), p.ny(), box);
+            for (size_t i = 0; i < all.size(); i++) { all[i] = std::max(all[i], one[i]); }
+        }
+        std::vector<unsigned char> grey;
+        for (const uint8_t v : all) { grey.insert(grey.end(), { v, v, v, 255 }); }
+        return write_png(to, p.nx(), p.ny(), grey.data()) ? "" : "failed to write " + to;
+    } catch (const std::exception & e) { return e.what(); }
+}
+
+std::string media_cut(const std::string & picture, const std::string & mask, const std::string & to) {
+    const auto p = picture_of(picture), m = picture_of(mask);
+    if (!p.ptr || !m.ptr) { return "the picture or its mask cannot be read"; }
+    std::vector<float> part((size_t) m.nx() * m.ny());
+    for (size_t i = 0; i < part.size(); i++) { part[i] = m.data()[i * 3]; }
+    if (m.nx() != p.nx() || m.ny() != p.ny()) { part = cut_resample(part, m.nx(), m.ny(), 1, p.nx(), p.ny()); } // the picture was made larger since
+    std::vector<unsigned char> rgba(part.size() * 4);
+    for (size_t i = 0; i < part.size(); i++) { std::copy_n(p.data() + i * 3, 3, &rgba[i * 4]); rgba[i * 4 + 3] = (unsigned char) std::lround(part[i]); }
+    return write_png(to, p.nx(), p.ny(), rgba.data()) ? "" : "failed to write " + to;
 }
 
 std::vector<clip_frame> media_frames(const std::string & clip, const std::string & spec) {
