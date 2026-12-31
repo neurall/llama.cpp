@@ -898,9 +898,7 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
 }
 
 bool mtmd_gen_image_runner::encode_text_ming(const std::string & prompt, std::vector<float> & rows) {
-    const int64_t key = gguf_find_key(model.parts->gguf.get(), KEY_GEN_IMAGE_TOKENIZER);
-    GGML_ASSERT(key >= 0);
-    const auto tokens = mtmd_gen_image_ming_tokens(gguf_get_val_str(model.parts->gguf.get(), key), (int) model.cbx_tensors.at("v.gen.text.thinker.embed_tokens.weight")->ne[1], prompt);
+    const auto tokens = mtmd_gen_image_ming_tokens(model.parts->tokenizer_json, (int) model.cbx_tensors.at("v.gen.text.thinker.embed_tokens.weight")->ne[1], prompt);
     const auto given  = mtmd_gen_image_ming_places(tokens);
     const int  n_prompt = (int) tokens.size(), n = (int) given.tokens.size();
     std::vector<int32_t> place(mtmd_graph_ming_text::n_asked);

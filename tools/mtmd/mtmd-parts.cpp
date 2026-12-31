@@ -1826,17 +1826,17 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         res.size = GGML_PAD(res.size + res.files.back().size, GRID);
         for (const auto & [key, t] : n.tensors) {
             if (key == "tokenizer_json") {
-                std::string words(ggml_nbytes(t), '\0');
+                std::string & words = res.tokenizer_json;
+                words.resize(ggml_nbytes(t));
                 std::ifstream f(std::filesystem::u8path(n.path), std::ios::binary);
                 if (!f.seekg((std::streamoff) n.offsets.at(key)) || !f.read(words.data(), (std::streamsize) words.size())) {
                     throw std::runtime_error("failed to read the tokenizer of " + n.path);
                 }
-                gguf_set_val_str(g, KEY_GEN_IMAGE_TOKENIZER, words.c_str());
             } else if (key.rfind("vision.", 0) != 0 && key.rfind("linear_proj.", 0) != 0) { // shortcut: pictures from text alone, these are for given ones
                 add("v.gen.text." + key, t->type, std::vector<int64_t>(t->ne, t->ne + ggml_n_dims(t)), res.files.back().at + n.offsets.at(key));
             }
         }
-        if (gguf_find_key(g, KEY_GEN_IMAGE_TOKENIZER) < 0) {
+        if (res.tokenizer_json.empty()) {
             throw std::runtime_error(n.path + " has no tokenizer_json");
         }
     }

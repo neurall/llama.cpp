@@ -52,6 +52,7 @@ struct mtmd_parts {
     gguf_context_ptr gguf;                      // settings, names and types of the tensors; their offsets only when it is one file
     ggml_context_ptr meta;
     std::map<std::string, size_t> offsets;
+    std::string tokenizer_json;                 // of a text encoder that only its picture model runs
     std::map<std::string, std::string> full;    // the names that were too long, by what they are here
 
     // fills tensors past the page cache: pairs of a tensor and its offset. Throws when a file cannot be read

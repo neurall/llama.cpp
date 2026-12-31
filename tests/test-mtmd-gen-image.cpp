@@ -1037,7 +1037,7 @@ static void test_separate_files_ming(testing & t) {
     auto key = [&](const char * name) { return gguf_find_key(parts.gguf.get(), name); };
     t.assert_equal("the width of its rows is that of the network", 256u, gguf_get_val_u32(parts.gguf.get(), key("clip.gen.image.projection_dim")));
     t.assert_equal("steps", 11u, gguf_get_val_u32(parts.gguf.get(), key("clip.gen.image.sampling.steps")));
-    t.assert_true("its tokenizer is a setting", key("clip.gen.image.tokenizer_json") >= 0 && !ggml_get_tensor(parts.meta.get(), "v.gen.text.tokenizer_json"));
+    t.assert_true("its tokenizer is beside the weights", parts.tokenizer_json.size() == 5 && !ggml_get_tensor(parts.meta.get(), "v.gen.text.tokenizer_json"));
     t.assert_true("its eyes stay in the file", ggml_get_tensor(parts.meta.get(), "v.gen.text.query_tokens") && !ggml_get_tensor(parts.meta.get(), "v.gen.text.vision.blocks.0.weight"));
     t.assert_true("the scale of the latent", parts.converted.at(parts.offsets.at("v.gen.vae.latent_std")).values == std::vector<float>(16, 1.0f / 8.0064f));
     t.assert_true("without its text encoder it is refused", parts_refused(net + "," + vae));
