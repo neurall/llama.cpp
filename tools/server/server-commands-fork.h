@@ -202,7 +202,7 @@ inline int chat_line_command(std::string & text, std::string & command, const st
     std::string found = text.substr(start, end - start);
     const auto name_then_text = [&]() { // .sd a fox
         const size_t space = text.find_first_of(" \t", start), rest = text.find_first_not_of(" \t", space);
-        if (!asked || space >= line || rest >= line || !exact(text.substr(start, space - start))) { return 0; }
+        if (!asked || space >= line || rest >= line || text.find_first_of("\"'", start) < space || !exact(text.substr(start, space - start))) { return 0; }
         command = lowered(text.substr(start, space - start));
         text = text.substr(rest);
         return 2;

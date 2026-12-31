@@ -262,8 +262,8 @@ ggml_cgraph * mtmd_graph_trellis::build_level(const std::string & top, int level
         const std::string name = name_of(level, n_blocks);
         out = has(name + "to_subdiv.weight") ? linear(name + "to_subdiv", x) : nullptr;
         if (!places_only) {
-            ggml_tensor * h = ggml_concat(ctx0, around(name + "conv1", ggml_silu(ctx0, normed(name + "norm1", x, T3_EPS)), cells), x, 0);
-            out = out ? ggml_concat(ctx0, out, h, 0) : h;
+            ggml_tensor * h = around(name + "conv1", ggml_silu(ctx0, normed(name + "norm1", x, T3_EPS)), cells);
+            out = ggml_concat(ctx0, out ? ggml_concat(ctx0, out, h, 0) : h, x, 0); // x last: it is the largest and stands twice only here
         }
     });
     return finish(out);
