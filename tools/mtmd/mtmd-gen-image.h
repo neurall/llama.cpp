@@ -338,6 +338,7 @@ protected:
 struct mtmd_graph_seedvr2_vae : mtmd_graph_flux_vae {
     using mtmd_graph_flux_vae::mtmd_graph_flux_vae;
 
+    int n_downscale() const override { return 1 << (n_levels("vae.decoder.up") - 1); }
     ggml_cgraph * build_encode(int width, int height, int n_frames, bool first, int n_ahead = 0) override;
     ggml_cgraph * build_decode(int width, int height, int n_frames, bool first, int n_ahead = 0) override;
 

@@ -46,19 +46,20 @@ textarea, select, button { font: inherit; color: inherit; background: var(--box)
 #offers [aria-selected=true] { background: var(--line); }
 textarea { width: 100%; resize: none; field-sizing: content; max-height: 40dvh; }
 select { max-width: 8rem; }
-#sets { max-width: 50rem; width: 100%; margin: 0 auto; padding: .4rem 1rem 0; display: flex; gap: .5rem; align-items: center; font-size: .8rem; overflow-x: auto; scrollbar-width: none; flex: none; }
+#sets { max-width: 50rem; width: 100%; margin: 0 auto; padding: .4rem 1rem 0; display: flex; gap: .5rem; align-items: start; font-size: .8rem; flex: none; }
 #sets select, #sets input, #sets button { padding: .15rem .35rem; border-radius: .4rem; }
 #sets input[type=number] { font: inherit; color: inherit; background: var(--box); border: 1px solid var(--line); width: 4.2rem; }
 #sets input[type=range] { width: 5rem; padding: 0; accent-color: var(--mark); }
 #sets output { min-width: 1.8rem; }
-#fields { display: flex; gap: .7rem; align-items: center; }
+#fields { display: flex; flex-wrap: wrap; gap: .3rem .7rem; align-items: center; }
 #fields label { display: flex; gap: .3rem; align-items: center; color: var(--dim); white-space: nowrap; }
 #fields .own { color: var(--mark); }
 #of:empty { display: none; }
 button { cursor: pointer; }
 #send { background: var(--mark); border-color: var(--mark); color: var(--back); }
 :focus-visible { outline: 2px solid var(--mark); outline-offset: 1px; }
-.live { margin: .4rem 0; font-size: .85rem; color: var(--dim); }
+.live { margin: .4rem auto; font-size: .85rem; color: var(--dim); }
+.live canvas[hidden] { display: none; }
 .live canvas { display: block; width: min(100%, 32rem); max-height: 60dvh; object-fit: contain; border-radius: .5rem; margin-bottom: .3rem; background: var(--box); }
 .live button { padding: .2rem .7rem; margin-left: .6rem; }
 img, video { display: block; max-width: 100%; max-height: 70dvh; border-radius: .5rem; margin: .3rem 0; }
