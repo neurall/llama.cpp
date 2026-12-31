@@ -1769,6 +1769,31 @@ struct test_gated_act_fork : public test_case {
     }
 };
 
+// fork: the stream mixing of MAGI 2, and the sum that a layer reads (CUDA: one kernel, stream-mix-fork.cu). All that it reads was computed just before and nothing else reads it
+struct test_stream_mix_fork : public test_case {
+    const int64_t width, n_rows;
+    const bool all;
+    test_stream_mix_fork(int64_t width = 6144, int64_t n_rows = 64, bool all = true) : width(width), n_rows(n_rows), all(all) {}
+    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "STREAM_MIX_FORK"; }
+    std::string vars() override { return VARS_TO_STR3(width, n_rows, all); }
+    bool run_whole_graph() override { return true; }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        auto rows = [&](int64_t n) { return ggml_scale(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, n_rows), 1.5f); };
+        auto part = [&](ggml_tensor * x, int64_t n, int64_t i) { return ggml_view_2d(ctx, x, n, n_rows, x->nb[1], i * n * x->nb[0]); };
+        ggml_tensor * x = rows(4 * width), * f = rows(all ? 16 : 4), * add = rows(width), * back = rows(4), * res = nullptr;
+        for (int i = 0; i < (all ? 4 : 1); i++) {
+            ggml_tensor * sum = nullptr;
+            for (int j = 0; j < 4; j++) {
+                ggml_tensor * y = ggml_mul(ctx, part(x, width, j), part(f, 1, 4 * i + j));
+                sum = sum ? ggml_add(ctx, sum, y) : y;
+            }
+            if (all) { sum = ggml_add(ctx, sum, ggml_mul(ctx, add, part(back, 1, i))); }
+            res = res ? ggml_concat(ctx, res, sum, 0) : sum;
+        }
+        return ggml_scale(ctx, res, 0.5f);
+    }
+};
+
 // fork: the shared expert's down matvec (Q8_0 [512, N], one token) feeding the gated add (CUDA: the down matvec runs inside the gated add kernel, gated-add-fork.cu)
 struct test_gated_add_down_fork : public test_case {
     const int64_t K, N, KD, E;   // the gate's K, the output rows N, the down matvec's K (512: 16 q8_0 blocks), E experts' weighted sum deferred (0: a plain base)
@@ -6338,6 +6363,9 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
     test_cases.emplace_back(new test_gated_add_fork(100, 300, 2));
     for (int64_t n : { 2048, 33 }) {
         for (int64_t n_rows : { 1, 7, 64 }) { test_cases.emplace_back(new test_gated_act_fork(n, 8, n_rows)); }
+        for (int64_t n_rows : { 1, 7, 64 }) {
+            for (bool all : { true, false }) { test_cases.emplace_back(new test_stream_mix_fork(3 * n, n_rows, all)); }
+        }
     }
     for (ggml_unary_op op : { GGML_UNARY_OP_SILU, GGML_UNARY_OP_GELU, GGML_UNARY_OP_TANH, GGML_UNARY_OP_RELU, GGML_UNARY_OP_SOFTPLUS }) {
         test_cases.emplace_back(new test_gated_add_fork(512, 1024, 2, 1, op, true));

@@ -2991,6 +2991,12 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
             return n;
         }
     }
+    if (node->op == GGML_OP_MUL) {   // fork: streams of a row mixed with each other (stream-mix-fork.cu)
+        extern int ggml_cuda_try_fuse_stream_mix_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
+        if (const int n = ggml_cuda_try_fuse_stream_mix_fork(*cuda_ctx, cgraph, i)) {
+            return n;
+        }
+    }
     if (node->op == GGML_OP_CONT) {   // fork: clamped gate times its sigmoid times the clamped value (gated-act-fork.cu)
         extern int ggml_cuda_try_fuse_gated_act_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
         if (const int n = ggml_cuda_try_fuse_gated_act_fork(*cuda_ctx, cgraph, i)) {
@@ -4044,8 +4050,13 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
             continue;
         }
         const ggml_tensor * keep[GGML_CUDA_MEDIA_BLOCK_KEEP_FORK];
+        static_assert(GGML_CUDA_MEDIA_BLOCK_KEEP_FORK >= 4);
         int n_keep = 0;
-        int last = ggml_cuda_conv_step_keep_fork(cgraph, i, keep, n_keep);
+        extern int ggml_cuda_stream_mix_keep_fork(const ggml_cgraph * cgraph, int i, const ggml_tensor ** keep, int * n_keep);   // stream-mix-fork.cu, 4 at most
+        int last = ggml_cuda_stream_mix_keep_fork(cgraph, i, keep, &n_keep);
+        if (last < 0) {
+            last = ggml_cuda_conv_step_keep_fork(cgraph, i, keep, n_keep);
+        }
         if (last < 0) {
             last = ggml_cuda_media_block_keep_fork(cgraph, i, keep, n_keep);
         }

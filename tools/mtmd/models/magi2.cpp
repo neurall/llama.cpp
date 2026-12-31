@@ -279,7 +279,8 @@ mtmd_graph_magi::parts_t mtmd_graph_magi::mixed(const std::string & name, parts_
         shares[card] = ggml_reshape_2d(ctx0, m, n_streams * n_streams, n);
     });
     const parts_t added = f(one_of);
-    each([&](size_t card) {
+    each([&](size_t card) { // all that the mixing reads stands before it in the graph: its nodes follow each other and a backend can compute them in one kernel
+        for (ggml_tensor * t : { added[card], backs[card], shares[card] }) { ggml_build_forward_expand(gf, t); }
         ggml_tensor * res = nullptr;
         for (int i = 0; i < n_streams; i++) {
             ggml_tensor * y = ggml_add(ctx0, sum_of(all[card], shares[card], i * n_streams), ggml_mul(ctx0, added[card], factor(backs[card], i)));
