@@ -587,6 +587,15 @@ const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
         { "VAE decoder", 1, { "v.gen.vae.decoder.", "v.gen.vae.post_quant_conv.", "v.gen.vae.latent_" } },
         { "text encoder", 1, { "v.gen.text." } }, // only some models have it
         { "sound decoder", 1, { "v.gen.sound." } }, // only some models have it
+        // of a 3D object
+        { "picture encoder",        1, { "v.gen.eye." } },
+        { "network of the places",  2, { "v.gen.flow_places." } },
+        { "network of the rough shape", 2, { "v.gen.flow_shape_low." } },
+        { "network of the shape",   2, { "v.gen.flow_shape." } },
+        { "network of the colours", 2, { "v.gen.flow_looks." } },
+        { "decoder of the places",  1, { "v.gen.voxels_structure." } },
+        { "decoder of the shape",   1, { "v.gen.voxels_shape." } },
+        { "decoder of the colours", 1, { "v.gen.voxels_looks." } },
     };
     return parts;
 }
@@ -605,6 +614,13 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
         n_colors = 3;
         n_vae_patch = n_patch = n_time = 1;
         n_downscale = is_kandinsky_sr() ? 8 : 16;
+        n_seen = 0;
+        two_networks = false;
+        return;
+    }
+    if (is_object()) {
+        n_channels = n_colors = 3;
+        n_vae_patch = n_patch = n_time = n_downscale = 1;
         n_seen = 0;
         two_networks = false;
         return;

@@ -24,6 +24,21 @@ inline int upscale_portion(size_t bytes_of_frame) {
     return n < 31 ? 16 : (int) std::min<size_t>((n - 1) / 15, 16) * 15 + 1;
 }
 
+// a 3D object from a picture. "": done, else what went wrong
+inline std::string object_file(mtmd_context * ctx, const std::string & in, const std::string & out, uint32_t seed, const std::function<bool(const std::string &)> & said) {
+    int w = 0, h = 0;
+    const std::unique_ptr<unsigned char, void (*)(void *)> rgba(mtmd_helper_picture_rgba(in.c_str(), &w, &h), std::free);
+    if (!rgba) { return in + " cannot be read as a picture"; }
+    bool stopped = false;
+    struct told { const std::function<bool(const std::string &)> & said; bool & stopped; } user { said, stopped };
+    const int res = mtmd_gen_object(ctx, w, h, rgba.get(), seed, out.c_str(), [](const char * part, void * p) {
+        auto & user = *(told *) p;
+        user.stopped = !user.said(part);
+        return !user.stopped;
+    }, &user);
+    return res == 0 ? "" : stopped ? "stopped" : res == 3 ? "failed to write " + out : "the object was not made, the log says why";
+}
+
 // name(clip) gives the file to write. said(frames, all, -1 = unknown): after each portion; false stops. "": done, else what went wrong
 // scale and strength: of the options, 0 and below 0 when not given
 inline std::string upscale_file(mtmd_context * ctx, const std::string & in, const std::function<std::string(bool)> & name, uint32_t seed, int scale, float strength, const std::function<bool(int, int)> & said) {

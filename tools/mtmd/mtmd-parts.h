@@ -19,7 +19,7 @@ struct mtmd_parts {
         size_t at, size; // the files lie one behind the other: offsets count from the begin of the first one
     };
     struct made { // a tensor that is converted
-        enum layout { FLAT, PATCHES, FRAME, NORMED, NVFP4 };
+        enum layout { FLAT, PATCHES, FRAME, NORMED, NVFP4, AROUND }; // AROUND: a kernel over space, outputs x inputs x 27, becomes outputs x 27 x inputs
         std::string path;                       // safetensors or GGUF
         size_t      from   = 0;                 // in that file
         ggml_type   type   = GGML_TYPE_F32;     // there
@@ -74,11 +74,12 @@ mtmd_models_given mtmd_models_sort(const std::string & list);
 enum mtmd_makes { MTMD_MAKES_TEXT, MTMD_MAKES_PICTURES, MTMD_MAKES_SPEECH };
 mtmd_makes mtmd_models_make(const std::string & list);
 // what one file is. OWN_TEXT: a text encoder that only its picture model runs. PACKED: a GGUF of the kind "clip", TO_ROWS: between a text model and a network. Throws when it cannot be read
-enum mtmd_file_kind { MTMD_FILE_TEXT, MTMD_FILE_NETWORK, MTMD_FILE_VAE, MTMD_FILE_PACKED, MTMD_FILE_TO_ROWS, MTMD_FILE_TEXT_TO_ROWS, MTMD_FILE_SOUND, MTMD_FILE_LORA, MTMD_FILE_UPSCALER, MTMD_FILE_OWN_TEXT, MTMD_FILE_UNKNOWN };
+enum mtmd_file_kind { MTMD_FILE_TEXT, MTMD_FILE_NETWORK, MTMD_FILE_VAE, MTMD_FILE_PACKED, MTMD_FILE_TO_ROWS, MTMD_FILE_TEXT_TO_ROWS, MTMD_FILE_SOUND, MTMD_FILE_LORA, MTMD_FILE_UPSCALER, MTMD_FILE_OWN_TEXT, MTMD_FILE_OBJECT, MTMD_FILE_UNKNOWN };
 mtmd_file_kind mtmd_file_kind_of(const std::string & path);
 // how many times larger the network or the decoder of an upscaler makes a picture, 0 = the file is of none
 int mtmd_upscaler_scale(const std::string & path);
 bool mtmd_models_upscale(const std::string & list); // the files of -m are an upscaler
+bool mtmd_models_object(const std::string & list);  // they make a 3D object from a picture
 
 // the steps that a model or LoRA was made for, when its name says that they are few: 4 for ..._4step..., turbo, lightning and lcm alone, 0 = the name says nothing
 int mtmd_few_steps(const std::string & path);

@@ -1339,6 +1339,7 @@ struct mtmd_model_loader {
                 case PROJECTOR_TYPE_MINIMAX_H3:
                 case PROJECTOR_TYPE_RELAY_VSR:
                 case PROJECTOR_TYPE_KANDINSKY_SR:
+                case PROJECTOR_TYPE_TRELLIS:
                 case PROJECTOR_TYPE_STABLE_DIFFUSION:
                     break;
                 case PROJECTOR_TYPE_KOKORO:
@@ -1929,6 +1930,7 @@ struct mtmd_model_loader {
             model.proj_type != PROJECTOR_TYPE_MINIMAX_H3 &&
             model.proj_type != PROJECTOR_TYPE_RELAY_VSR &&
             model.proj_type != PROJECTOR_TYPE_KANDINSKY_SR &&
+            model.proj_type != PROJECTOR_TYPE_TRELLIS &&
             model.proj_type != PROJECTOR_TYPE_STABLE_DIFFUSION &&
             model.proj_type != PROJECTOR_TYPE_TINY_VOCA &&
             model.proj_type != PROJECTOR_TYPE_MUSE_SPARK_AUDIO &&
@@ -4142,6 +4144,7 @@ struct mtmd_model_loader {
             case PROJECTOR_TYPE_MINIMAX_H3:
             case PROJECTOR_TYPE_RELAY_VSR:
             case PROJECTOR_TYPE_KANDINSKY_SR:
+            case PROJECTOR_TYPE_TRELLIS:
             case PROJECTOR_TYPE_STABLE_DIFFUSION:
                 {
                     // the graphs look the tensors up by name, see models/qwen-image.cpp, models/wan.cpp, models/flux.cpp, models/krea.cpp, models/ltx.cpp and models/minimax-h3.cpp
@@ -5932,6 +5935,7 @@ int mtmd_model::n_mmproj_embd() const {
         case PROJECTOR_TYPE_MINIMAX_H3:
         case PROJECTOR_TYPE_RELAY_VSR:
         case PROJECTOR_TYPE_KANDINSKY_SR:
+        case PROJECTOR_TYPE_TRELLIS:
         case PROJECTOR_TYPE_STABLE_DIFFUSION:
             return hparams.projection_dim;
         case PROJECTOR_TYPE_PARAKEET:

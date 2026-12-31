@@ -85,6 +85,9 @@ struct mtmd_helper_bitmap_wrapper {
     mtmd_helper_video * video_ctx;
 };
 
+// a picture file as width * height * 4 bytes, with its alpha. nullptr: it cannot be read. To be freed with free()
+MTMD_API unsigned char * mtmd_helper_picture_rgba(const char * fname, int * width, int * height);
+
 // helper function to construct a mtmd_bitmap from a file
 // it calls mtmd_helper_bitmap_init_from_buf() internally
 // returns nullptr on failure

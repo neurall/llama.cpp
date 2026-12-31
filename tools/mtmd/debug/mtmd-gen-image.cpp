@@ -130,7 +130,8 @@ static void print_usage(const char * program) {
                 "       %s [options] gen <mmproj> <text model> <prompt> <out>\n"
                 "       %s [options] gen <mmproj> <text model> <prompt> <width> <height> <steps, 0 = default> <seed> <out>\n"
                 "       %s [options] vae <mmproj> <picture> <out>\n"
-                "       %s -m <network>,<VAE of an upscaler> -i <picture or clip> [-o <out>]\n", program, program, program, program, program);
+                "       %s -m <network>,<VAE of an upscaler> -i <picture or clip> [-o <out>]\n"
+                "       %s -m <files of a 3D model> -i <picture> [-o <out.glb>]\n", program, program, program, program, program, program);
     for (const auto & o : all_options()) {
         std::printf("  %-3s %-18s %-8s %s\n", o.short_name, o.name, o.value ? o.value : "", o.help.c_str());
     }
@@ -178,7 +179,7 @@ int llama_pictures(int argc, char ** argv) {
             args = { "gen", o.prompt, o.out };
         }
         const std::vector<std::string> given_in = !o.init_img.empty() ? std::vector<std::string>{ o.init_img } : o.images;
-        if (!o.models.empty() && args.empty() && given_in.size() == 1) { // a picture and no prompt: an upscaler makes it larger
+        if (!o.models.empty() && args.empty() && given_in.size() == 1) { // a picture and no prompt: an upscaler makes it larger, a 3D model an object of it
             args = { "upscale", o.models, given_in[0], o.out };
         }
         if (!o.models.empty() && args.size() == 3 && args[0] == "gen") {
@@ -226,7 +227,16 @@ int llama_pictures(int argc, char ** argv) {
     int res = 1;
     if (is_up) {
         const auto t0 = std::chrono::steady_clock::now();
-        const std::string error = upscale_file(ctx.get(), args[2], [&](bool clip) {
+        const bool object = mtmd_support_gen_object(ctx.get());
+        if (object && args[3].empty()) {
+            const std::string name = args[2].substr(args[2].find_last_of("/\\") + 1);
+            args[3] = name.substr(0, name.size() - upscale_ending(name).size()) + ".glb";
+        }
+        const std::string error = object ? object_file(ctx.get(), args[2], args[3], o.seed == UINT32_MAX ? 42 : o.seed, [&](const std::string & part) {
+            std::printf("%s, %.1f s\n", part.c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+            std::fflush(stdout);
+            return true;
+        }) : upscale_file(ctx.get(), args[2], [&](bool clip) {
             if (args[3].empty()) {
                 const std::string name = args[2].substr(args[2].find_last_of("/\\") + 1), end = upscale_ending(name);
                 args[3] = name.substr(0, name.size() - end.size()) + "-" + std::to_string(mtmd_gen_image_upscale_factor(ctx.get())) + "x" + (clip ? ".mp4" : ".png");
@@ -236,7 +246,9 @@ int llama_pictures(int argc, char ** argv) {
             if (all != 1) { std::printf("%d of %s frames, %.1f s\n", n, all > 0 ? std::to_string(all).c_str() : "?", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()); std::fflush(stdout); }
             return true;
         });
-        if (error.empty()) {
+        if (error.empty() && object) {
+            std::printf("%s: %.2f s\n", args[3].c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        } else if (error.empty()) {
             std::printf("%s: %d times larger, %.2f s\n", args[3].c_str(), mtmd_gen_image_upscale_factor(ctx.get()), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
         } else {
             std::printf("%s\n", error.c_str());

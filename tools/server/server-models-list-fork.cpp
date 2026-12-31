@@ -559,7 +559,7 @@ models_given models_group(const std::vector<std::string> & items) {
         const auto facts = facts_now(item);
         if (facts.kind == MTMD_FILE_LORA) { res.loras.push_back(item); continue; }
         if (facts.whole)                  { res.models.push_back(item); continue; }
-        network = network || facts.kind == MTMD_FILE_NETWORK || facts.kind == MTMD_FILE_UPSCALER || facts.makes_pictures;
+        network = network || facts.kind == MTMD_FILE_NETWORK || facts.kind == MTMD_FILE_UPSCALER || facts.kind == MTMD_FILE_OBJECT || facts.makes_pictures;
         loose.push_back(item);
     }
     for (const auto & item : loose) {
@@ -574,7 +574,7 @@ std::string models_blind(const std::string & files) {
     bool dropped = false;
     for (const auto & file : string_split<std::string>(files, ',')) {
         const auto facts = facts_now(file);
-        if (facts.kind == MTMD_FILE_NETWORK || facts.kind == MTMD_FILE_UPSCALER || facts.makes_pictures || facts.whole) { return ""; }
+        if (facts.kind == MTMD_FILE_NETWORK || facts.kind == MTMD_FILE_UPSCALER || facts.kind == MTMD_FILE_OBJECT || facts.makes_pictures || facts.whole) { return ""; }
         if (!res.empty() && facts.sees && !facts.chats) { dropped = true; } else { res += (res.empty() ? "" : ",") + file; }
     }
     return dropped ? res : "";

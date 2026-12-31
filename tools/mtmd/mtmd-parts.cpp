@@ -336,7 +336,7 @@ struct safetensors {
 
 static const char * const SD_FIRST = "input_blocks.0.0.weight"; // a file of Stable Diffusion has it
 
-enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED, PART_TO_ROWS, PART_TEXT_TO_ROWS, PART_SOUND, PART_LORA, PART_UPSCALER, PART_OWN_TEXT };
+enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED, PART_TO_ROWS, PART_TEXT_TO_ROWS, PART_SOUND, PART_LORA, PART_UPSCALER, PART_OWN_TEXT, PART_OBJECT };
 
 static void open_gguf(const std::string & path, gguf_context_ptr & gguf, ggml_context_ptr & meta) {
     ggml_context * ctx = nullptr;
@@ -400,6 +400,23 @@ static int scale_of(const safetensors & file) {
         ? nlohmann::json::parse(file.about.value("config", "{}"), nullptr, false).value("upscale_factor", 0) : 0;
 }
 
+// the files of a model that makes 3D objects, by the part of the picture model that each one is. "": it is none of them
+static std::string object_part(const safetensors & file) {
+    auto size = [&](const char * key, size_t i) { return file.tensors.contains(key) ? file.tensors.at(key).at("shape").at(i).get<int64_t>() : 0; };
+    if (file.tensors.contains("embeddings.register_tokens") && file.tensors.contains("layer.0.layer_scale1.lambda1")) { return "eye"; }
+    if (file.tensors.contains("middle_block.0.conv1.weight") && size("input_layer.weight", 1) == 8 && size("out_layer.2.weight", 0) == 1) { return "voxels_structure"; }
+    if (file.tensors.contains("from_latent.weight") && file.tensors.contains("blocks.0.0.conv.weight")) { return size("output_layer.weight", 0) == 7 ? "voxels_shape" : "voxels_looks"; }
+    if (!file.tensors.contains("blocks.0.self_attn.to_qkv.weight") || !file.tensors.contains("blocks.0.modulation")) { return ""; }
+    const std::string name = std::filesystem::u8path(file.path).filename().u8string(); // the networks for 512 and for 1024 voxels a side differ in their name alone
+    const bool low = name.find("512") != std::string::npos;
+    switch (size("input_layer.weight", 1)) {
+        case 8:  return "flow_places";
+        case 32: return low ? "flow_shape_low" : "flow_shape";
+        case 64: return low ? "flow_looks_low" : "flow_looks";
+    }
+    return "";
+}
+
 static part_kind kind_of(const std::string & entry) {
     const std::string path = with_strength(entry).first;
     std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
@@ -418,6 +435,9 @@ static part_kind kind_of(const std::string & entry) {
         }
         if (file.tensors.contains(UPSCALER_FIRST) || file.tensors.contains(KANDINSKY_SR_FIRST)) {
             return PART_UPSCALER;
+        }
+        if (!object_part(file).empty()) {
+            return PART_OBJECT;
         }
         if (file.tensors.contains(MAGI_FIRST) || file.tensors.contains(std::string("model.diffusion_model.") + SD_FIRST)) {
             return PART_NETWORK;
@@ -457,7 +477,7 @@ static part_kind kind_of(const std::string & entry) {
 }
 
 mtmd_file_kind mtmd_file_kind_of(const std::string & path) {
-    static_assert((int) PART_TEXT == MTMD_FILE_TEXT && (int) PART_LORA == MTMD_FILE_LORA && (int) PART_UPSCALER == MTMD_FILE_UPSCALER && (int) PART_OWN_TEXT == MTMD_FILE_OWN_TEXT, "the same order");
+    static_assert((int) PART_TEXT == MTMD_FILE_TEXT && (int) PART_LORA == MTMD_FILE_LORA && (int) PART_UPSCALER == MTMD_FILE_UPSCALER && (int) PART_OBJECT == MTMD_FILE_OBJECT, "the same order");
     return (mtmd_file_kind) kind_of(path);
 }
 
@@ -504,6 +524,13 @@ bool mtmd_models_upscale(const std::string & list) {
     const auto paths = split_list(list);
     return std::any_of(paths.begin(), paths.end(), [](const std::string & path) {
         try { return kind_of(path) == PART_UPSCALER; } catch (const std::exception &) { return false; } // the load says what is wrong
+    });
+}
+
+bool mtmd_models_object(const std::string & list) {
+    const auto paths = split_list(list);
+    return std::any_of(paths.begin(), paths.end(), [](const std::string & path) {
+        try { return kind_of(path) == PART_OBJECT; } catch (const std::exception &) { return false; } // the load says what is wrong
     });
 }
 
@@ -612,6 +639,16 @@ std::vector<uint8_t> mtmd_parts::made::bytes() const {
             }
         }
         data = std::move(res);
+    }
+    if (how == AROUND) {
+        const std::vector<float> was = std::move(data);
+        data.resize(was.size());
+        const int64_t n_in = shape[1], n = 27;
+        for (int64_t o = 0; o < shape[0]; o++) {
+            for (int64_t c = 0; c < n_in; c++) {
+                for (int64_t i = 0; i < n; i++) { data[(o * n + i) * n_in + c] = was[(o * n_in + c) * n + i]; }
+            }
+        }
     }
     if (how == NORMED) { // the direction of each part and its length are stored apart
         const size_t n = data.size() / shape[0];
@@ -1872,8 +1909,76 @@ static void add_magi_sound(const std::vector<std::string> & paths, const std::fu
     }
 }
 
+// TRELLIS.2: the picture encoder, four networks and three decoders, all safetensors
+static mtmd_parts open_object(const std::vector<std::string> & paths) {
+    std::map<std::string, safetensors> files;
+    for (const auto & path : paths) {
+        safetensors file(path);
+        const std::string part = object_part(file);
+        if (part.empty() || !files.emplace(part, std::move(file)).second) {
+            throw std::runtime_error(path + (part.empty() ? " is no part of TRELLIS.2" : ": there are two files for the same part of TRELLIS.2"));
+        }
+    }
+    files.erase("flow_looks_low"); // shortcut: colours at 1024 voxels a side alone
+    std::string missing;
+    for (const auto & [part, about] : std::map<std::string, std::string>{ { "eye", "DINOv3 ViT-L" }, { "flow_places", "ss_flow_img_dit" }, { "flow_shape_low", "slat_flow_img2shape at 512" },
+            { "flow_shape", "slat_flow_img2shape at 1024" }, { "flow_looks", "slat_flow_imgshape2tex at 1024" }, { "voxels_structure", "ss_dec_conv3d_16l8" }, { "voxels_shape", "shape_dec" }, { "voxels_looks", "tex_dec" } }) {
+        if (files.count(part) == 0) { missing += (missing.empty() ? "" : ", ") + about; }
+    }
+    if (!missing.empty()) { throw std::runtime_error("TRELLIS.2 is eight safetensors files, these are missing: " + missing); }
+    const auto q = files.at("flow_shape").tensors.at("blocks.0.self_attn.to_qkv.weight").at("shape").get<std::vector<int64_t>>();
+    const auto ffn = files.at("flow_shape").tensors.at("blocks.0.mlp.mlp.0.weight").at("shape").get<std::vector<int64_t>>();
+
+    mtmd_parts res;
+    res.gguf.reset(gguf_init_empty());
+    gguf_context * g = res.gguf.get();
+    gguf_set_val_str (g, "general.architecture", "clip");
+    gguf_set_val_str (g, "general.type", "mmproj");
+    gguf_set_val_str (g, "general.name", "TRELLIS.2");
+    gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", "trellis_2");
+    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-6f);
+    gguf_set_val_u32 (g, "clip.gen.image.embedding_length",     (uint32_t) q.at(1));
+    gguf_set_val_u32 (g, "clip.gen.image.feed_forward_length",  (uint32_t) ffn.at(0));
+    gguf_set_val_u32 (g, "clip.gen.image.block_count",          30);
+    gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", (uint32_t) (q.at(1) / 128));
+    gguf_set_val_u32 (g, "clip.gen.image.projection_dim",       (uint32_t) q.at(1));
+
+    const auto & first = files.begin()->second;
+    res.files = { { first.path, 0, file_size(first.path) } }; // the loader opens the first file, though every tensor is converted
+    res.size  = GGML_PAD(res.files[0].size, GRID);
+    size_t n_tensors = 0;
+    for (const auto & [part, file] : files) { n_tensors += file.tensors.size(); }
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * n_tensors, nullptr, true }));
+    for (const auto & [part, file] : files) {
+        for (const auto & [key, info] : file.tensors.items()) {
+            if (part == "eye" && (key == "embeddings.mask_token" || key.rfind("norm.", 0) == 0)) { continue; } // it reads whole pictures, and what comes behind its last layer is another norm
+            mtmd_parts::made m = file.at(key);
+            const std::string end = ".weight";
+            const bool matrix = m.shape.size() > 1 && key.size() > end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0;
+            m.to = matrix ? GGML_TYPE_F16 : GGML_TYPE_F32;
+            std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
+            if (matrix) { // all kernels become matrices over what a voxel or a patch reads
+                if (part == "voxels_structure" && m.shape.size() == 5) { m.how = mtmd_parts::made::AROUND; }
+                int64_t n_in = 1;
+                for (size_t i = 1; i < m.shape.size(); i++) { n_in *= m.shape[i]; }
+                ne = { n_in, m.shape[0] };
+            }
+            const std::string name = mtmd_tensor_name("v.gen." + part + "." + key);
+            ggml_tensor * t = ggml_new_tensor(res.meta.get(), m.to, (int) ne.size(), ne.data());
+            ggml_set_name(t, name.c_str());
+            gguf_add_tensor(g, t);
+            res.offsets[name] = res.size;
+            res.converted[res.size] = std::move(m);
+            res.size = GGML_PAD(res.size + ggml_nbytes(t), 64);
+        }
+    }
+    return res;
+}
+
 static mtmd_parts open_model(const std::vector<std::string> & paths, const std::string & list) {
     mtmd_parts res;
+    if (mtmd_models_object(list)) { return open_object(paths); }
     if (mtmd_models_upscale(list)) {
         if (paths.size() != 2) {
             throw std::runtime_error("an upscaler has two files, its network and its decoder: -m network.safetensors,decoder.safetensors");

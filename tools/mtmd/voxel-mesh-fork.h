@@ -10,6 +10,7 @@
 #include <fstream>
 #include <limits>
 #include <string>
+#include <thread>
 #include <vector>
 
 // 3D objects as voxels that lie near a surface, and the mesh made of them. A network works on the rows of these voxels; which rows are neighbours is found here.
@@ -44,17 +45,28 @@ private:
     }
 };
 
-// for each of the 27 places of a 3 x 3 x 3 kernel (x slowest, as its weights lie) the row that each voxel reads there; the row behind the last one, which holds zeros, where no voxel is
+// f(from, to) for all of n, on some threads
+template <typename F> inline void voxel_threads(size_t n, F && f) {
+    const size_t n_threads = std::clamp<size_t>(std::min<size_t>(n / 4096, std::thread::hardware_concurrency()), 1, 16);
+    std::vector<std::thread> threads;
+    for (size_t i = 1; i < n_threads; i++) { threads.emplace_back([&f, n, i, n_threads] { f(n * i / n_threads, n * (i + 1) / n_threads); }); }
+    f(size_t(0), n / n_threads);
+    for (auto & t : threads) { t.join(); }
+}
+
+// for each voxel the rows at the 27 places of a 3 x 3 x 3 kernel around it (x slowest, as its weights lie); the row behind the last one, which holds zeros, where no voxel is
 inline std::vector<int32_t> voxel_neighbours(const std::vector<voxel> & at) {
     const voxel_index index(at);
     const size_t n = at.size();
     std::vector<int32_t> res(27 * n);
-    for (int k = 0; k < 27; k++) {
-        for (size_t i = 0; i < n; i++) {
-            const int32_t j = index.find({ at[i][0] + k / 9 - 1, at[i][1] + k / 3 % 3 - 1, at[i][2] + k % 3 - 1 });
-            res[k * n + i] = j < 0 ? (int32_t) n : j;
+    voxel_threads(n, [&](size_t from, size_t to) {
+        for (size_t i = from; i < to; i++) {
+            for (int k = 0; k < 27; k++) {
+                const int32_t j = index.find({ at[i][0] + k / 9 - 1, at[i][1] + k / 3 % 3 - 1, at[i][2] + k % 3 - 1 });
+                res[27 * i + k] = j < 0 ? (int32_t) n : j;
+            }
         }
-    }
+    });
     return res;
 }
 

@@ -38,6 +38,10 @@
 #include "miniaudio/miniaudio.h"
 
 #include "wuffs/wuffs-image.h"
+#include <iterator>
+#include <fstream>
+#include <filesystem>
+#include <climits>
 
 #ifdef MTMD_INTERNAL_HEADER
 #error "mtmd-helper is a public library outside of mtmd. it must not include internal headers"
@@ -637,6 +641,20 @@ static mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_impl(const mtmd_contex
 mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_from_buf(const mtmd_context * ctx, const unsigned char * buf, size_t len, bool placeholder,
                                                             mtmd_helper_init_opt opt) {
     return mtmd_helper_bitmap_init_impl(ctx, nullptr, buf, len, placeholder, opt);
+}
+
+extern "C" unsigned char * stbi_load_from_memory(const unsigned char * buffer, int len, int * x, int * y, int * channels_in_file, int desired_channels); // of wuffs: its header here has no alpha
+
+unsigned char * mtmd_helper_picture_rgba(const char * fname, int * width, int * height) {
+    std::ifstream in(std::filesystem::u8path(fname), std::ios::binary);
+    const std::string buf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (buf.empty() || buf.size() > INT_MAX) { return nullptr; }
+    unsigned char * data = stbi_load_from_memory((const unsigned char *) buf.data(), (int) buf.size(), width, height, nullptr, 4);
+    if (!data) { return nullptr; }
+    unsigned char * res = (unsigned char *) malloc((size_t) *width * *height * 4);
+    if (res) { memcpy(res, data, (size_t) *width * *height * 4); }
+    wuffs_image_free(data);
+    return res;
 }
 
 mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_from_file(const mtmd_context * ctx, const char * fname, bool placeholder,

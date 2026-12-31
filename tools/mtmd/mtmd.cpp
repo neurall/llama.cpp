@@ -6,6 +6,8 @@
 #include "mtmd-audio.h"
 #include "mtmd-image.h"
 #include "mtmd-gen-image.h"
+#include "object-picture-fork.h"
+#include "voxel-mesh-fork.h"
 #include "mtmd-picture-mask.h"
 #include "mtmd-split-plan.h"
 #include "debug/mtmd-debug.h"
@@ -3841,6 +3843,31 @@ bool mtmd_gen_image_upscale_how(mtmd_context * ctx, int32_t factor, float change
     }
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
     return ctx->gen_image->upscale_how(factor, change);
+}
+
+bool mtmd_support_gen_object(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->is_object(); }
+
+int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const unsigned char * rgba, uint32_t seed, const char * path, bool (*said)(const char *, void *), void * user) try {
+    if (!mtmd_support_gen_object(ctx) || width <= 0 || height <= 0 || std::max(width, height) > 16384) {
+        return 1;
+    }
+    std::lock_guard<std::mutex> lock(ctx->compute_mutex);
+    const gen_image_end end { *ctx->gen_image };
+    const auto cut = object_cut(rgba, width, height);
+    if (cut.side == 0) {
+        LOG_ERR("%s: there is nothing in the picture but its background\n", __func__);
+        return 2;
+    }
+    const std::vector<float> patches[2] = { object_patches(cut, 512), object_patches(cut, 1024) };
+    voxel_mesh mesh;
+    std::vector<float> looks;
+    if (!ctx->gen_image->make_object(patches, seed, [&](const char * part) { return !said || said(part, user); }, mesh, looks)) {
+        return 2;
+    }
+    return write_glb(path, mesh, looks) ? 0 : 3;
+} catch (const std::exception & e) {
+    LOG_ERR("%s: %s\n", "mtmd_gen_object", e.what());
+    return 2;
 }
 
 int32_t mtmd_gen_image_upscale(mtmd_context * ctx, int32_t width, int32_t height, int32_t n_frames, uint32_t seed, const unsigned char * rgba, unsigned char * out) try {

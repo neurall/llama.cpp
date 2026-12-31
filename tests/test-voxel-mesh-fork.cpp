@@ -24,7 +24,7 @@ int main() {
     {
         const std::vector<voxel> at = { { 5, 5, 5 }, { 6, 5, 5 }, { 5, 5, 4 }, { 1048575, 0, 0 } };
         const auto near = voxel_neighbours(at);
-        auto reads = [&](int x, int y, int z, int i) { return near[((x + 1) * 9 + (y + 1) * 3 + z + 1) * 4 + i]; };
+        auto reads = [&](int x, int y, int z, int i) { return near[(x + 1) * 9 + (y + 1) * 3 + z + 1 + 27 * i]; };
         for (int i = 0; i < 4; i++) { assert(reads(0, 0, 0, i) == i); }
         assert(reads(1, 0, 0, 0) == 1 && reads(-1, 0, 0, 1) == 0 && reads(0, 0, -1, 0) == 2 && reads(1, 0, 1, 2) == 1);
         assert(reads(0, 1, 0, 0) == 4 && reads(-1, 0, 0, 3) == 4);

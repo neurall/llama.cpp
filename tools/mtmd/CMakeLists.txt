@@ -119,6 +119,7 @@ add_library(mtmd
             models/wan.cpp
             models/relay-vsr.cpp
             models/kandinsky-imagesr.cpp
+            models/trellis.cpp
             models/flux.cpp
             models/ideogram.cpp
             models/z-image.cpp

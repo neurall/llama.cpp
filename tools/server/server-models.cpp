@@ -1982,7 +1982,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             meta->preset.get_option("LLAMA_ARG_MODEL", files);
             if (mtmd_models_make(files) == MTMD_MAKES_PICTURES) {
                 body["media_url"] = media_url_fork(params, req);
-                if (mtmd_models_upscale(files)) { // up2. alone is a request: it takes the last picture or clip
+                if (mtmd_models_upscale(files) || mtmd_models_object(files)) { // up2. alone is a request: it takes the last picture or clip
                     auto [file, made_here] = media_to_enlarge(body);
                     if (!file.empty() && !made_here && file.compare(0, 5, "data:") != 0) {
                         // shortcut: the whole file goes to the model in the request, a clip of some GB would need its path there
@@ -1994,7 +1994,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                         body["larger"] = file;
                         return nullptr;
                     }
-                    if (!c.only) { throw std::invalid_argument("there is no picture or clip in this chat to make larger"); }
+                    if (!c.only) { throw std::invalid_argument("there is no picture or clip in this chat for this model"); }
                 }
             } else {
                 // a question about frames: those that the answer names are shown below it

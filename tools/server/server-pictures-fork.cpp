@@ -299,7 +299,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         auto job = std::make_shared<work>();
         if (upscales.load()) {
             job->larger = body.contains("larger") ? body.at("larger").get<std::string>() : media_to_enlarge(body).first;
-            if (job->larger.compare(0, 5, "data:") != 0 && !media_kind(job->larger)) { throw std::invalid_argument("an upscaler needs a picture or a clip, as data: or by the name it got here"); }
+            if (job->larger.compare(0, 5, "data:") != 0 && !media_kind(job->larger)) { throw std::invalid_argument("this model needs a picture (one that makes it larger, also a clip), as data: or by the name it got here"); }
         } else {
             job->prompt = picture_prompt_of(body);
         }
@@ -399,7 +399,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         }
         if (started) {
             changes  = run.edits();
-            upscales = mtmd_gen_image_upscale_factor(run.ctx.get()) > 1;
+            upscales = mtmd_gen_image_upscale_factor(run.ctx.get()) > 1 || mtmd_support_gen_object(run.ctx.get());
             http.is_ready.store(true);
             install_signals();
             for (const auto & address : http.listening_addresses) {
@@ -491,7 +491,17 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                     about = std::to_string(mtmd_gen_image_upscale_factor(run.ctx.get())) + " times larger";
                     if (error.empty() && preview) { beside = write_beside(params.media_path + file, n_frames); }
                 };
-                if (job->larger.empty()) { draw(); } else { enlarge(); }
+                const auto build = [&]() {
+                    file  = media_new_name("object-", ".glb");
+                    about = "seed " + std::to_string(run.o.seed);
+                    error = object_file(run.ctx.get(), job->larger, params.media_path + file, run.o.seed, [&](const std::string & part) {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        job->told += part + "\n";
+                        changed.notify_all();
+                        return !job->stop && !stopping.load();
+                    });
+                };
+                if (job->larger.empty()) { draw(); } else if (mtmd_support_gen_object(run.ctx.get())) { build(); } else { enlarge(); }
             } catch (const std::exception & e) {
                 error = e.what();
             }

@@ -763,6 +763,38 @@ private:
     ggml_tensor * difference(ggml_tensor * q, ggml_tensor * k, ggml_tensor * q2, ggml_tensor * k2, ggml_tensor * v, ggml_tensor * mask) const;
 };
 
+// TRELLIS.2: a 3D object from a picture. "top": the begin of the names of a network or decoder, there are several
+struct mtmd_graph_trellis : mtmd_gen_image_graph {
+    static constexpr int n_coarse = 16, n_coarse_values = 8; // a side of the latent of the first network, and its values
+    static constexpr int n_latent = 32, n_seen_values = 1024; // values of a voxel in the latents of shape and colour, of a row of the encoded picture
+    static constexpr int n_levels = 5;                       // of the decoders, each has voxels of half the size
+    static constexpr float guided_from = 0.6f;               // below this noise level a step has no guidance
+
+    explicit mtmd_graph_trellis(const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights) {}
+
+    static std::vector<float> levels(int n_steps, float shift); // of the noise, with the last 0
+    static std::vector<float> waves(float level);
+    static void eye_places(int n_side, std::vector<float> & cos, std::vector<float> & sin); // [64, 1, rows] each
+    // the velocity with guidance; rescale: how much of the spread of the result with the picture alone it gets back
+    static std::vector<float> guided(const std::vector<float> & x, float t, const std::vector<float> & with, const std::vector<float> & without, float guidance, float rescale);
+    static int level_values(int level);
+
+    // "inp_patches" [3 * 16 * 16, n_side * n_side] (colour, row, column) and eye_places() to "out" [n_seen_values, 5 + n_side * n_side]
+    ggml_cgraph * build_eye(int n_side);
+    // "inp_latent", "inp_seen" [n_seen_values, n_seen], waves() in "inp_time" and the places of the voxels in "inp_pos_0" to "inp_pos_2" to "out"
+    ggml_cgraph * build_velocity(const std::string & top, int n_rows, int n_seen);
+    // "inp_latent" [8, 16^3] and voxel_neighbours() of the grids of 16, 32 and 64 in "inp_near_0" to "inp_near_2" to "out": above 0 where the object is
+    ggml_cgraph * build_structure();
+    // one level: "inp_latent" and "inp_near" to "out": 8 values that say which halves exist (the decoder of the shape), the rows of these halves, and the row before. The last level gives the result
+    ggml_cgraph * build_level(const std::string & top, int level, int64_t n_voxels, bool places_only);
+
+private:
+    ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * normed(const std::string & name, ggml_tensor * x, float eps) const; // name empty: without weights
+    ggml_tensor * attention(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const; // [head, heads, rows]
+    ggml_tensor * around(const std::string & name, ggml_tensor * x, ggml_tensor * near) const; // a 3 x 3 x 3 convolution over the voxels
+};
+
 // MAGI 2: clips with sound
 struct mtmd_graph_magi : mtmd_gen_image_graph {
     static constexpr double fps = 12.5;    // shortcut: it knows 25 frames a second too, with twice the rows
@@ -882,6 +914,7 @@ struct mtmd_gen_image_runner {
     bool is_h3_image() const { return is_h3() && model.cbx_tensors.count("v.gen.dit.adaln_t_table") > 0; } // a clip of one frame without sound
     bool is_ace()   const { return model.proj_type == PROJECTOR_TYPE_ACE_STEP; }
     bool is_stable_audio() const { return model.proj_type == PROJECTOR_TYPE_STABLE_AUDIO; }
+    bool is_object() const { return model.proj_type == PROJECTOR_TYPE_TRELLIS; } // no pictures: only make_object() runs
     bool is_magi()  const { return model.proj_type == PROJECTOR_TYPE_MAGI; }
     bool is_music() const { return is_ace() || is_stable_audio(); } // a clip of frames of one cell, each a row of its network
     bool is_video() const { return model.proj_type == PROJECTOR_TYPE_WAN || is_ltx() || is_h3() || is_magi() || is_music(); }
@@ -905,6 +938,9 @@ struct mtmd_gen_image_runner {
     // how the next pictures are made larger. factor 0: as the model does by itself, change: how much is drawn anew, 0 to 1, below 0: as published. false: it does not do that factor
     bool upscale_how(int factor, float change);
     int  upscale_to = 2;
+    // a 3D object. patches: the picture as mtmd_graph_trellis::build_eye reads it, with 512 and with 1024 pixels a side. said: before each part of the work, false stops
+    // looks: of each vertex red, green, blue, metal, rough, alpha, 0 to 1
+    bool make_object(const std::vector<float> patches[2], uint64_t seed, const std::function<bool(const char *)> & said, struct voxel_mesh & mesh, std::vector<float> & looks);
     float upscale_change = 0.5f;
     bool upscale_tiles(const uint8_t * rgba, int width, int height, int n_frames, uint8_t * out);
     bool is_sd()    const { return model.proj_type == PROJECTOR_TYPE_STABLE_DIFFUSION; }
@@ -972,7 +1008,7 @@ struct mtmd_gen_image_runner {
         std::vector<std::vector<float>> & out);
 
 private:
-    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {
@@ -1202,6 +1238,12 @@ private:
     // each: takes the result of a group instead of `out`; the first group may come again
     bool run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out, bool cpu, bool & no_room, const std::function<void(size_t i_group, const std::vector<float> & part)> & each = nullptr);
 
+    using voxels = std::vector<std::array<int32_t, 3>>;
+    struct object_steps { int n_steps; float shift, guidance, rescale; };
+    bool object_see(const std::vector<float> & patches, int n_side, std::vector<float> & seen);
+    bool object_flow(int part, const voxels & at, const std::vector<float> & seen, const std::vector<float> & beside, const object_steps & how, std::vector<float> & x);
+    bool object_places(const std::vector<float> & latent, voxels & at);
+    bool object_decode(int part, voxels & at, std::vector<float> x, std::vector<std::vector<float>> & splits, std::vector<float> * out);
     bool run_part(int part, const std::string & shape, const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out);
     // no_room: set when the pool holds something for the stage but has no room for the graph, which did not run then
     // more: other results of the graph, by name and with their size

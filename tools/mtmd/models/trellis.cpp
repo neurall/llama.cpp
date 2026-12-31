@@ -1,0 +1,432 @@
+#include "../mtmd-gen-image.h"
+#include "../voxel-mesh-fork.h"
+
+#include <cmath>
+#include <numeric>
+#include <stdexcept>
+
+// TRELLIS.2: a 3D object from a picture. An encoder (DINOv3) reads the picture. A first network makes a coarse grid that says where the object is, two more its shape on the voxels
+// near the surface, first at 512 voxels a side and then at 1024, a fourth one its colours. Decoders that work on such voxels make the mesh. Ported from the code of its publisher.
+
+static constexpr int   T3_HEAD = 128, T3_AXIS = 42; // values of a head, and those that turn with each axis
+static constexpr int   T3_EYE_HEAD = 64, T3_EYE_FRONT = 5; // of the encoder, and its rows in front of the picture
+static constexpr float T3_EPS = 1e-6f, T3_EPS_LAST = 1e-5f; // of the norms, of the one behind the last layer
+static constexpr int   T3_LEVELS[] = { 1024, 512, 256, 128, 64 }; // values of a voxel in the decoders
+
+using t3 = mtmd_graph_trellis;
+
+// what the networks of shape and colour learned to make is spread evenly: these bring it to the values of the decoders
+static constexpr float T3_SHAPE_MEAN[] = { 0.781296f, 0.018091f, -0.495192f, -0.558457f, 1.06053f, 0.093252f, 1.518149f, -0.933218f, -0.732996f, 2.604095f, -0.118341f, -2.143904f, 0.495076f,
+    -2.179512f, -2.130751f, -0.996944f, 0.261421f, -2.217463f, 1.260067f, -0.150213f, 3.790713f, 1.481266f, -1.046058f, -1.523667f, -0.059621f, 2.22078f, 1.621212f, 0.87723f, 0.567247f,
+    -3.175944f, -3.186688f, 1.578665f };
+static constexpr float T3_SHAPE_STD[] = { 5.972266f, 4.706852f, 5.44501f, 5.209927f, 5.32022f, 4.547237f, 5.020802f, 5.444004f, 5.226681f, 5.683095f, 4.831436f, 5.286469f, 5.652043f,
+    5.367606f, 5.525084f, 4.730578f, 4.805265f, 5.124013f, 5.530808f, 5.619001f, 5.10393f, 5.41767f, 5.269677f, 5.547194f, 5.634698f, 5.235274f, 6.110351f, 5.511298f, 6.237273f, 4.879207f,
+    5.347008f, 5.405691f };
+static constexpr float T3_LOOK_MEAN[] = { 3.501659f, 2.212398f, 2.226094f, 0.251093f, -0.026248f, -0.687364f, 0.439898f, -0.928075f, 0.029398f, -0.339596f, -0.869527f, 1.038479f, -0.972385f,
+    0.126042f, -1.129303f, 0.455149f, -1.209521f, 2.069067f, 0.544735f, 2.569128f, -0.323407f, 2.293f, -1.925608f, -1.217717f, 1.213905f, 0.971588f, -0.023631f, 0.10675f, 2.021786f,
+    0.250524f, -0.662387f, -0.768862f };
+static constexpr float T3_LOOK_STD[] = { 2.665652f, 2.743913f, 2.765121f, 2.595319f, 3.037293f, 2.291316f, 2.144656f, 2.911822f, 2.969419f, 2.501689f, 2.154811f, 3.163343f, 2.621215f,
+    2.381943f, 3.186697f, 3.021588f, 2.295916f, 3.234985f, 3.233086f, 2.26014f, 2.874801f, 2.810596f, 3.29272f, 2.674999f, 2.680878f, 2.372054f, 2.451546f, 2.353556f, 2.995195f, 2.379849f,
+    2.786195f, 2.77519f };
+
+std::vector<float> mtmd_graph_trellis::levels(int n_steps, float shift) {
+    std::vector<float> res;
+    for (int i = 0; i <= n_steps; i++) {
+        const float t = 1.0f - (float) i / n_steps;
+        res.push_back(shift * t / (1.0f + (shift - 1.0f) * t));
+    }
+    return res;
+}
+
+std::vector<float> mtmd_graph_trellis::waves(float level) {
+    static constexpr int n = 128;
+    std::vector<float> res(2 * n);
+    for (int i = 0; i < n; i++) {
+        const float angle = 1000.0f * level * std::exp(-std::log(10000.0f) * i / n);
+        res[i]     = std::cos(angle);
+        res[n + i] = std::sin(angle);
+    }
+    return res;
+}
+
+void mtmd_graph_trellis::eye_places(int n_side, std::vector<float> & cos, std::vector<float> & sin) {
+    static constexpr int n = T3_EYE_HEAD / 4;
+    cos.assign((size_t) T3_EYE_HEAD * (T3_EYE_FRONT + n_side * n_side), 1.0f);
+    sin.assign(cos.size(), 0.0f);
+    for (int i = 0; i < n_side * n_side; i++) {
+        for (int axis = 0; axis < 2; axis++) { // the row turns the first quarter, the column the second; the other half of a head has the partners
+            const float at = 2.0f * ((axis == 0 ? i / n_side : i % n_side) + 0.5f) / n_side - 1.0f;
+            for (int j = 0; j < n; j++) {
+                const float angle = 2.0f * (float) M_PI * at * std::pow(100.0f, -(float) j / n);
+                for (int half : { 0, T3_EYE_HEAD / 2 }) {
+                    const size_t k = (size_t) (T3_EYE_FRONT + i) * T3_EYE_HEAD + half + axis * n + j;
+                    cos[k] = std::cos(angle);
+                    sin[k] = std::sin(angle);
+                }
+            }
+        }
+    }
+}
+
+std::vector<float> mtmd_graph_trellis::guided(const std::vector<float> & x, float t, const std::vector<float> & with, const std::vector<float> & without, float guidance, float rescale) {
+    const size_t n = x.size();
+    std::vector<float> v(n);
+    for (size_t i = 0; i < n; i++) { v[i] = guidance * with[i] + (1.0f - guidance) * without[i]; }
+    if (rescale <= 0.0f) { return v; }
+    auto spread = [&](const std::vector<float> & v) { // of the object that this velocity leads to
+        double sum = 0.0, squares = 0.0;
+        for (size_t i = 0; i < n; i++) { const double y = x[i] - t * v[i]; sum += y; squares += y * y; }
+        return std::sqrt(std::max(0.0, squares / n - sum / n * (sum / n)));
+    };
+    const double now = spread(v);
+    const float k = now > 0.0 ? (float) (rescale * spread(with) / now + 1.0 - rescale) : 1.0f;
+    for (size_t i = 0; i < n; i++) { v[i] = (x[i] - k * (x[i] - t * v[i])) / t; }
+    return v;
+}
+
+ggml_tensor * mtmd_graph_trellis::linear(const std::string & name, ggml_tensor * x) const {
+    return ggml_add(ctx0, ggml_mul_mat(ctx0, weight(name + ".weight"), x), weight(name + ".bias")); // not in half precision: sums of these networks were never seen in it
+}
+
+ggml_tensor * mtmd_graph_trellis::normed(const std::string & name, ggml_tensor * x, float eps) const {
+    x = ggml_norm(ctx0, x, eps);
+    return name.empty() ? x : ggml_add(ctx0, ggml_mul(ctx0, x, weight(name + ".weight")), weight(name + ".bias"));
+}
+
+ggml_tensor * mtmd_graph_trellis::attention(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const {
+    auto half = [&](ggml_tensor * x) { return ggml_permute(ctx0, ggml_cast(ctx0, x, GGML_TYPE_F16), 0, 2, 1, 3); };
+    ggml_tensor * out = ggml_flash_attn_ext(ctx0, ggml_permute(ctx0, q, 0, 2, 1, 3), half(k), half(v), nullptr, 1.0f / std::sqrt((float) q->ne[0]), 0.0f, 0.0f);
+    ggml_prec_set_acc(out, GGML_PREC_F32);
+    return ggml_reshape_2d(ctx0, out, out->ne[0] * out->ne[1], q->ne[2]);
+}
+
+// what each voxel reads of the 27 around it is put behind each other, then it is a matrix
+ggml_tensor * mtmd_graph_trellis::around(const std::string & name, ggml_tensor * x, ggml_tensor * near) const {
+    const int64_t n_in = x->ne[0], n = x->ne[1];
+    const int64_t n_piece = std::max<int64_t>(1, (int64_t(512) << 20) / (27 * n_in * (int64_t) sizeof(float))); // suspect: a piece of 512 MiB, more of them take less memory and more copies
+    x = ggml_pad(ctx0, x, 0, 1, 0, 0); // the row of zeros
+    ggml_tensor * res = nullptr;
+    for (int64_t from = 0; from < n; from += n_piece) {
+        const int64_t m = std::min(n_piece, n - from);
+        ggml_tensor * read = ggml_get_rows(ctx0, x, ggml_view_1d(ctx0, near, 27 * m, from * 27 * near->nb[0]));
+        read = linear(name, ggml_reshape_2d(ctx0, read, 27 * n_in, m));
+        res = res ? ggml_concat(ctx0, res, read, 1) : read;
+    }
+    return res;
+}
+
+ggml_cgraph * mtmd_graph_trellis::build_eye(int n_side) {
+    make_room(1);
+    ggml_tensor * out = nullptr;
+    lane_rows = 1;
+    on_lane(0, [&](int, int) {
+        const std::string top = "eye.";
+        const int64_t n_all = T3_EYE_FRONT + (int64_t) n_side * n_side;
+        ggml_tensor * x   = input(GGML_TYPE_F32, "inp_patches", weight(top + "embeddings.patch_embeddings.weight")->ne[0], (int64_t) n_side * n_side);
+        ggml_tensor * cos = input(GGML_TYPE_F32, "inp_cos", T3_EYE_HEAD, 1, n_all);
+        ggml_tensor * sin = input(GGML_TYPE_F32, "inp_sin", T3_EYE_HEAD, 1, n_all);
+        x = linear(top + "embeddings.patch_embeddings", x);
+        const int64_t n_embd = x->ne[0];
+        auto front = [&](const char * name, int64_t n) { return ggml_reshape_2d(ctx0, weight(top + "embeddings." + name), n_embd, n); };
+        x = ggml_concat(ctx0, ggml_concat(ctx0, front("cls_token", 1), front("register_tokens", T3_EYE_FRONT - 1), 1), x, 1);
+        auto heads = [&](ggml_tensor * y) { return ggml_reshape_3d(ctx0, y, T3_EYE_HEAD, n_embd / T3_EYE_HEAD, n_all); };
+        auto turned = [&](ggml_tensor * y) {
+            const int64_t h = T3_EYE_HEAD / 2;
+            auto part = [&](int i) { return ggml_view_3d(ctx0, y, h, y->ne[1], y->ne[2], y->nb[1], y->nb[2], i * h * y->nb[0]); };
+            ggml_tensor * partner = ggml_concat(ctx0, ggml_neg(ctx0, part(1)), ggml_cont(ctx0, part(0)), 0);
+            return ggml_add(ctx0, ggml_mul(ctx0, y, cos), ggml_mul(ctx0, partner, sin));
+        };
+        for (int il = 0; has(top + "layer." + std::to_string(il) + ".norm1.weight"); il++) {
+            const std::string name = top + "layer." + std::to_string(il) + ".";
+            ggml_tensor * h = normed(name + "norm1", x, 1e-5f);
+            ggml_tensor * k = ggml_mul_mat(ctx0, weight(name + "attention.k_proj.weight"), h); // the only one without a bias
+            h = attention(turned(heads(linear(name + "attention.q_proj", h))), turned(heads(k)), heads(linear(name + "attention.v_proj", h)));
+            x = ggml_add(ctx0, x, ggml_mul(ctx0, linear(name + "attention.o_proj", h), weight(name + "layer_scale1.lambda1")));
+            h = linear(name + "mlp.down_proj", ggml_gelu_erf(ctx0, linear(name + "mlp.up_proj", normed(name + "norm2", x, 1e-5f))));
+            x = ggml_add(ctx0, x, ggml_mul(ctx0, h, weight(name + "layer_scale2.lambda1")));
+        }
+        out = normed("", x, 1e-5f); // not its own last norm: that one has weights
+    });
+    return finish(out);
+}
+
+// shortcut: one GPU and all rows at once; lanes when it is worth dividing
+ggml_cgraph * mtmd_graph_trellis::build_velocity(const std::string & top, int n_rows, int n_seen) {
+    make_room(1);
+    ggml_tensor * out = nullptr;
+    lane_rows = n_rows;
+    on_lane(0, [&](int, int) {
+        ggml_tensor * x    = input(GGML_TYPE_F32, "inp_latent", weight(top + "input_layer.weight")->ne[0], n_rows);
+        ggml_tensor * seen = input(GGML_TYPE_F32, "inp_seen", weight(top + "blocks.0.cross_attn.to_kv.weight")->ne[0], n_seen);
+        ggml_tensor * time = input(GGML_TYPE_F32, "inp_time", weight(top + "t_embedder.mlp.0.weight")->ne[0]);
+        ggml_tensor * pos[3];
+        const int dims[3] = { T3_AXIS, T3_AXIS, T3_AXIS };
+        for (int i = 0; i < 3; i++) { pos[i] = input(GGML_TYPE_I32, ("inp_pos_" + std::to_string(i)).c_str(), n_rows); }
+        x = linear(top + "input_layer", x);
+        const int64_t n_embd = x->ne[0];
+        ggml_tensor * mod = linear(top + "t_embedder.mlp.2", ggml_silu(ctx0, linear(top + "t_embedder.mlp.0", time)));
+        mod = linear(top + "adaLN_modulation.1", ggml_silu(ctx0, mod));
+        auto heads = [&](ggml_tensor * y, int i) { return ggml_view_3d(ctx0, y, T3_HEAD, n_embd / T3_HEAD, y->ne[1], T3_HEAD * y->nb[0], y->nb[1], i * n_embd * y->nb[0]); };
+        for (int il = 0; has(top + "blocks." + std::to_string(il) + ".modulation"); il++) {
+            if (n_layers > 0 && il >= n_layers) { break; }
+            const std::string name = top + "blocks." + std::to_string(il) + ".", self = name + "self_attn.", cross = name + "cross_attn.";
+            ggml_tensor * m = ggml_add(ctx0, mod, weight(name + "modulation")); // shift, scale and gate of the attention, then of the MLP
+            auto part  = [&](int i) { return ggml_view_1d(ctx0, m, n_embd, i * n_embd * m->nb[0]); };
+            auto moved = [&](ggml_tensor * y, int i) { return ggml_add(ctx0, ggml_mul(ctx0, y, ggml_scale_bias(ctx0, part(i + 1), 1.0f, 1.0f)), part(i)); };
+            auto of_one = [&](const std::string & norm, ggml_tensor * y) { return ggml_mul(ctx0, ggml_rms_norm(ctx0, y, 1e-12f), weight(norm + ".gamma")); };
+
+            ggml_tensor * h = linear(self + "to_qkv", moved(normed("", x, T3_EPS), 0));
+            h = attention(rope(of_one(self + "q_rms_norm", heads(h, 0)), pos, dims), rope(of_one(self + "k_rms_norm", heads(h, 1)), pos, dims), heads(h, 2));
+            x = ggml_add(ctx0, x, ggml_mul(ctx0, linear(self + "to_out", h), part(2)));
+
+            ggml_tensor * asks = linear(cross + "to_q", normed(name + "norm2", x, T3_EPS)), * reads = linear(cross + "to_kv", seen);
+            h = attention(of_one(cross + "q_rms_norm", heads(asks, 0)), of_one(cross + "k_rms_norm", heads(reads, 0)), heads(reads, 1));
+            x = ggml_add(ctx0, x, linear(cross + "to_out", h));
+
+            h = linear(name + "mlp.mlp.2", ggml_gelu(ctx0, linear(name + "mlp.mlp.0", moved(normed("", x, T3_EPS), 3))));
+            x = ggml_add(ctx0, x, ggml_mul(ctx0, h, part(5)));
+        }
+        out = linear(top + "out_layer", normed("", x, T3_EPS_LAST));
+    });
+    return finish(out);
+}
+
+ggml_cgraph * mtmd_graph_trellis::build_structure() {
+    make_room(1);
+    ggml_tensor * out = nullptr;
+    lane_rows = 1;
+    on_lane(0, [&](int, int) {
+        const std::string top = "voxels_structure.";
+        int64_t n = (int64_t) n_coarse * n_coarse * n_coarse;
+        ggml_tensor * x = input(GGML_TYPE_F32, "inp_latent", n_coarse_values, n);
+        ggml_tensor * near[3];
+        for (int i = 0; i < 3; i++) { near[i] = input(GGML_TYPE_I32, ("inp_near_" + std::to_string(i)).c_str(), 27 * (n << 3 * i)); }
+        auto conv = [&](const std::string & norm, const std::string & name, ggml_tensor * y, int level) { return around(top + name, ggml_silu(ctx0, normed(top + norm, y, 1e-5f)), near[level]); };
+        auto block = [&](const std::string & name, int level) { x = ggml_add(ctx0, x, conv(name + "norm2", name + "conv2", conv(name + "norm1", name + "conv1", x, level), level)); };
+        x = around(top + "input_layer", x, near[0]);
+        for (int i = 0; i < 2; i++) { block("middle_block." + std::to_string(i) + ".", 0); }
+        for (int level = 0; level < 3; level++) {
+            for (int i = 0; i < 2; i++) { block("blocks." + std::to_string(3 * level + i) + ".", level); }
+            if (level < 2) { // the values of the 8 halves of a voxel become their rows
+                x = around(top + "blocks." + std::to_string(3 * level + 2) + ".conv", x, near[level]);
+                x = ggml_reshape_3d(ctx0, x, 8, x->ne[0] / 8, x->ne[1]);
+                x = ggml_cont_2d(ctx0, ggml_permute(ctx0, x, 1, 0, 2, 3), x->ne[1], 8 * x->ne[2]);
+            }
+        }
+        out = conv("out_layer.0", "out_layer.2", x, 2);
+    });
+    return finish(out);
+}
+
+int mtmd_graph_trellis::level_values(int level) { return T3_LEVELS[level]; }
+
+ggml_cgraph * mtmd_graph_trellis::build_level(const std::string & top, int level, int64_t n_voxels, bool places_only) {
+    make_room(1);
+    ggml_tensor * out = nullptr;
+    lane_rows = 1;
+    on_lane(0, [&](int, int) {
+        const int64_t c = T3_LEVELS[level];
+        auto name_of = [&](int level, int i) { return top + "blocks." + std::to_string(level) + "." + std::to_string(i) + "."; };
+        auto last_of = [&](int level) { int i = 0; while (has(name_of(level, i) + "norm.weight")) { i++; } return i; };
+        ggml_tensor * near = input(GGML_TYPE_I32, "inp_near", 27 * n_voxels);
+        ggml_tensor * x;
+        if (level == 0) {
+            x = linear(top + "from_latent", input(GGML_TYPE_F32, "inp_latent", n_latent, n_voxels));
+        } else { // the second half of the block that divides the voxels
+            const int64_t c_skip = T3_LEVELS[level - 1] / 8;
+            ggml_tensor * both = input(GGML_TYPE_F32, "inp_latent", c + c_skip, n_voxels);
+            ggml_tensor * h    = ggml_cont(ctx0, ggml_view_2d(ctx0, both, c, n_voxels, both->nb[1], 0));
+            ggml_tensor * skip = ggml_cont_3d(ctx0, ggml_view_2d(ctx0, both, c_skip, n_voxels, both->nb[1], c * both->nb[0]), 1, c_skip, n_voxels);
+            h = around(name_of(level - 1, last_of(level - 1)) + "conv2", ggml_silu(ctx0, normed("", h, T3_EPS)), near);
+            x = ggml_add(ctx0, h, ggml_reshape_2d(ctx0, ggml_repeat_4d(ctx0, skip, c / c_skip, c_skip, n_voxels, 1), c, n_voxels));
+        }
+        const int n_blocks = last_of(level);
+        for (int i = 0; i < n_blocks; i++) {
+            const std::string name = name_of(level, i);
+            ggml_tensor * h = normed(name + "norm", around(name + "conv", x, near), T3_EPS);
+            x = ggml_add(ctx0, x, linear(name + "mlp.2", ggml_silu(ctx0, linear(name + "mlp.0", h))));
+        }
+        if (level + 1 == n_levels) {
+            out = linear(top + "output_layer", normed("", x, T3_EPS_LAST));
+            return;
+        }
+        const std::string name = name_of(level, n_blocks);
+        out = has(name + "to_subdiv.weight") ? linear(name + "to_subdiv", x) : nullptr;
+        if (!places_only) {
+            ggml_tensor * h = ggml_concat(ctx0, around(name + "conv1", ggml_silu(ctx0, normed(name + "norm1", x, T3_EPS)), near), x, 0);
+            out = out ? ggml_concat(ctx0, out, h, 0) : h;
+        }
+    });
+    return finish(out);
+}
+
+//
+// the way from the picture to the object
+//
+
+template <typename T>
+static std::pair<const void *, size_t> bytes_of(const std::vector<T> & v) { return { v.data(), v.size() * sizeof(T) }; }
+
+bool mtmd_gen_image_runner::object_see(const std::vector<float> & patches, int n_side, std::vector<float> & seen) {
+    std::vector<float> cos, sin;
+    t3::eye_places(n_side, cos, sin);
+    return run_part(OBJECT_EYE, std::to_string(n_side) + " patches a side", [&]() {
+        auto g = std::make_unique<t3>(weights);
+        set_lanes(*g);
+        ggml_cgraph * gf = g->build_eye(n_side);
+        graph = std::move(g);
+        return gf;
+    }, { { "inp_patches", bytes_of(patches) }, { "inp_cos", bytes_of(cos) }, { "inp_sin", bytes_of(sin) } }, seen);
+}
+
+// beside: of each voxel, values that the network reads behind the noisy ones, or empty
+bool mtmd_gen_image_runner::object_flow(int part, const std::vector<voxel> & at, const std::vector<float> & seen, const std::vector<float> & beside, const object_steps & how, std::vector<float> & x) {
+    const std::string top = mtmd_gen_image_parts()[part].prefixes[0].substr(6); // behind v.gen.
+    const size_t n = at.size();
+    std::vector<int32_t> pos[3];
+    for (int i = 0; i < 3; i++) { for (const auto & v : at) { pos[i].push_back(v[i]); } }
+    const std::vector<float> nothing(t3::n_seen_values, 0.0f); // the model learned to do without a picture with zeros in its place: all of its rows are alike, so one will do
+    const auto levels = t3::levels(how.n_steps, how.shift);
+    for (int i = 0; i < how.n_steps; i++) {
+        const float t = levels[i];
+        const auto time = t3::waves(t);
+        const auto both = beside.empty() ? x : mtmd_gen_image_join(x, (int) (x.size() / n), beside, (int) (beside.size() / n));
+        auto velocity = [&](const std::vector<float> & rows, std::vector<float> & v) {
+            const int n_seen = (int) (rows.size() / t3::n_seen_values);
+            return run_part(part, std::to_string(n) + " voxels, " + std::to_string(n_seen) + " rows of the picture", [&]() {
+                auto g = std::make_unique<t3>(weights);
+                set_lanes(*g);
+                ggml_cgraph * gf = g->build_velocity(top, (int) n, n_seen);
+                graph = std::move(g);
+                return gf;
+            }, { { "inp_latent", bytes_of(both) }, { "inp_seen", bytes_of(rows) }, { "inp_time", bytes_of(time) }, { "inp_pos_0", bytes_of(pos[0]) }, { "inp_pos_1", bytes_of(pos[1]) }, { "inp_pos_2", bytes_of(pos[2]) } }, v);
+        };
+        std::vector<float> v, without;
+        if (!velocity(seen, v)) { return false; }
+        if (how.guidance != 1.0f && t >= t3::guided_from) {
+            if (!velocity(nothing, without)) { return false; }
+            v = t3::guided(x, t, v, without, how.guidance, how.rescale);
+        }
+        for (size_t j = 0; j < x.size(); j++) { x[j] -= (t - levels[i + 1]) * v[j]; }
+    }
+    return true;
+}
+
+bool mtmd_gen_image_runner::object_places(const std::vector<float> & latent, std::vector<voxel> & at) {
+    std::vector<voxel> grid[3];
+    std::vector<int32_t> near[3];
+    static constexpr int n = t3::n_coarse;
+    for (int i = 0; i < n * n * n; i++) { grid[0].push_back({ i / (n * n), i / n % n, i % n }); }
+    for (int level = 0; level < 3; level++) {
+        near[level] = voxel_neighbours(grid[level]);
+        for (size_t i = 0; level < 2 && i < 8 * grid[level].size(); i++) { // here the halves along z come first
+            const auto & v = grid[level][i / 8];
+            grid[level + 1].push_back({ 2 * v[0] + (int) (i >> 2 & 1), 2 * v[1] + (int) (i >> 1 & 1), 2 * v[2] + (int) (i & 1) });
+        }
+    }
+    std::vector<float> full;
+    if (!run_part(OBJECT_PLACES, "all", [&]() {
+        auto g = std::make_unique<t3>(weights);
+        set_lanes(*g);
+        ggml_cgraph * gf = g->build_structure();
+        graph = std::move(g);
+        return gf;
+    }, { { "inp_latent", bytes_of(latent) }, { "inp_near_0", bytes_of(near[0]) }, { "inp_near_1", bytes_of(near[1]) }, { "inp_near_2", bytes_of(near[2]) } }, full)) {
+        return false;
+    }
+    at.clear();
+    for (size_t i = 0; i < full.size(); i++) { if (full[i] > 0.0f) { at.push_back(grid[2][i]); } }
+    at = voxel_coarse(std::move(at), 4 * n, 2 * n);
+    return true;
+}
+
+// at: the voxels of the latent, then those of the result. splits: filled when the decoder says how the voxels divide, else read. out empty: only the voxels are asked for
+bool mtmd_gen_image_runner::object_decode(int part, std::vector<voxel> & at, std::vector<float> x, std::vector<std::vector<float>> & splits, std::vector<float> * out) {
+    const std::string top = mtmd_gen_image_parts()[part].prefixes[0].substr(6);
+    const bool says = part == OBJECT_SHAPE;
+    if (says) { splits.clear(); }
+    for (int level = 0; level < t3::n_levels; level++) {
+        const bool last = level + 1 == t3::n_levels, places_only = !out && level + 2 == t3::n_levels;
+        const auto near = voxel_neighbours(at);
+        const size_t n = at.size();
+        std::vector<float> made;
+        if (!run_part(part, "level " + std::to_string(level) + ", " + std::to_string(n) + " voxels" + (places_only ? ", their halves alone" : ""), [&]() {
+            auto g = std::make_unique<t3>(weights);
+            set_lanes(*g);
+            ggml_cgraph * gf = g->build_level(top, level, (int64_t) n, places_only);
+            graph = std::move(g);
+            return gf;
+        }, { { "inp_near", bytes_of(near) }, { "inp_latent", bytes_of(x) } }, made)) {
+            return false;
+        }
+        if (last) {
+            *out = std::move(made);
+            return true;
+        }
+        const size_t n_flags = says ? 8 : 0, n_each = made.size() / n;
+        if (says) {
+            splits.emplace_back(8 * n);
+            for (size_t i = 0; i < n; i++) { std::copy_n(made.begin() + i * n_each, 8, splits.back().begin() + 8 * i); }
+        }
+        const auto split = voxel_halves(at, splits[level]);
+        if (split.at.empty()) { return false; }
+        at = split.at;
+        if (places_only) { return true; }
+        // shortcut: the rows of the halves are picked in RAM; on the card when these copies count
+        const size_t n_h = t3::level_values(level + 1), n_skip = t3::level_values(level) / 8;
+        x.resize(at.size() * (n_h + n_skip));
+        voxel_threads(at.size(), [&](size_t from, size_t to) {
+            for (size_t i = from; i < to; i++) {
+                const float * row = made.data() + (split.from[i] / 8) * n_each + n_flags;
+                const size_t half = split.from[i] % 8;
+                std::copy_n(row + half * n_h, n_h, x.data() + i * (n_h + n_skip));
+                std::copy_n(row + 8 * n_h + half * n_skip, n_skip, x.data() + i * (n_h + n_skip) + n_h);
+            }
+        });
+    }
+    return false;
+}
+
+bool mtmd_gen_image_runner::make_object(const std::vector<float> patches[2], uint64_t seed, const std::function<bool(const char *)> & said, voxel_mesh & mesh, std::vector<float> & looks) {
+    static constexpr int n_low = 512, n_high = 1024, n_each = 16; // voxels a side of the first shape and of the last one, and those of them that one of the latent stands for
+    std::vector<float> seen[2];
+    if (!said("looking at the picture") || !object_see(patches[0], n_low / 16, seen[0]) || !object_see(patches[1], n_high / 16, seen[1])) { return false; }
+    uint32_t draw = 0;
+    auto noise = [&](size_t n) { return mtmd_gen_image_philox(seed, n, draw++); };
+    auto spread = [](std::vector<float> x, const float * mean, const float * std, bool back) {
+        for (size_t i = 0; i < x.size(); i++) { x[i] = back ? (x[i] - mean[i % t3::n_latent]) / std[i % t3::n_latent] : x[i] * std[i % t3::n_latent] + mean[i % t3::n_latent]; }
+        return x;
+    };
+
+    std::vector<voxel> at;
+    static constexpr int n = t3::n_coarse;
+    for (int i = 0; i < n * n * n; i++) { at.push_back({ i / (n * n), i / n % n, i % n }); }
+    auto x = noise(at.size() * t3::n_coarse_values);
+    if (!said("finding its place") || !object_flow(OBJECT_FLOW_PLACES, at, seen[0], {}, { 12, 5.0f, 7.5f, 0.7f }, x) || !object_places(x, at)) { return false; }
+    LOG_INF("%s: %zu of %d places are taken\n", __func__, at.size(), 8 * n * n * n);
+    if (at.empty()) { LOG_ERR("%s: the model saw no object in the picture\n", __func__); return false; }
+
+    const object_steps of_shape = { 12, 3.0f, 7.5f, 0.5f };
+    std::vector<std::vector<float>> splits;
+    x = noise(at.size() * t3::n_latent);
+    if (!said("rough shape") || !object_flow(OBJECT_FLOW_SHAPE_LOW, at, seen[0], {}, of_shape, x) || !object_decode(OBJECT_SHAPE, at, spread(x, T3_SHAPE_MEAN, T3_SHAPE_STD, false), splits, nullptr)) { return false; }
+    // the finest grid whose rows the network can take
+    int n_grid = n_high;
+    std::vector<voxel> fine = voxel_coarse(at, n_low, n_grid / n_each);
+    LOG_INF("%s: %zu voxels of the rough shape, %zu rows for the fine one\n", __func__, at.size(), fine.size());
+    at = fine;
+    x = noise(at.size() * t3::n_latent);
+    if (!said("fine shape") || !object_flow(OBJECT_FLOW_SHAPE, at, seen[1], {}, of_shape, x)) { return false; }
+    const auto rows = at;
+    auto look = noise(at.size() * t3::n_latent);
+    if (!said("colours") || !object_flow(OBJECT_FLOW_LOOKS, at, seen[1], x, { 12, 3.0f, 1.0f, 0.0f }, look)) { return false; }
+
+    std::vector<float> made;
+    if (!said("surface") || !object_decode(OBJECT_SHAPE, at, spread(x, T3_SHAPE_MEAN, T3_SHAPE_STD, false), splits, &made)) { return false; }
+    mesh = voxel_surface(at, made, n_grid);
+    at = rows;
+    if (!object_decode(OBJECT_LOOKS, at, spread(look, T3_LOOK_MEAN, T3_LOOK_STD, false), splits, &looks)) { return false; }
+    for (float & v : looks) { v = 0.5f * v + 0.5f; }
+    LOG_INF("%s: %zu voxels, %zu triangles\n", __func__, at.size(), mesh.faces.size());
+    return !mesh.faces.empty();
+}
