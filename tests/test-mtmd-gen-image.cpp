@@ -248,6 +248,22 @@ static void test_h3(testing & t) {
     close_to("first cell, time", (1.0 / 7 - 1) * 6.283185307, angles[0]);
     close_to("second cell, column, second speed", (3.0 / 16 - 1) * 6.283185307 * std::pow(100.0, -0.125), angles[24 + 17]);
     close_to("rows that are no cells", 0, angles.back());
+    // the picture model: heads by row and column alone, a row between two of the table of times, and the output head of each step
+    const auto flat_angles = mtmd_gen_image_h3_angles(16, 16, 1, false);
+    t.assert_equal("angles of the picture decoder", (size_t) 16 * (16 * 16 + 5), flat_angles.size());
+    close_to("first cell, row", (1.0 / 16 - 1) * 6.283185307, flat_angles[0]);
+    close_to("second cell, column", (3.0 / 16 - 1) * 6.283185307, flat_angles[16 + 8]);
+    const auto curve = mtmd_gen_image_h3_curve({ 0.0f, 0.3125f, 1.0f }, 5);
+    alike(t, "rows of the table of times", std::vector<float>({ 1, 0, 0, 0, 0, 0, 0.75f, 0.25f, 0, 0, 0, 0, 0, 0, 1 }), curve);
+    const auto & levels = mtmd_gen_image_h3_levels;
+    for (int i = 0; i < 6; i++) { // its own six steps: the first head and all of one other
+        std::vector<float> want(6, 0.0f);
+        want[0] = want[i] = 1.0f;
+        alike(t, "heads of step " + std::to_string(i), want, mtmd_gen_image_h3_heads(levels[i], levels[i + 1]));
+    }
+    const auto joined = mtmd_gen_image_h3_heads(levels[1], levels[3]); // two steps in one: each by its share of the way
+    close_to("share of the second head", (levels[1] - levels[2]) / (levels[1] - levels[3]), joined[1]);
+    close_to("both shares", 1, joined[1] + joined[2]);
     alike(t, "tiles of 864 pixels", std::vector<int>({ 0, 12, 25, 38 }), mtmd_gen_image_h3_tiles(54, 16));
     alike(t, "tiles of 480 pixels", std::vector<int>({ 0, 14 }), mtmd_gen_image_h3_tiles(30, 16));
     alike(t, "one tile", std::vector<int>({ 0 }), mtmd_gen_image_h3_tiles(16, 16));
