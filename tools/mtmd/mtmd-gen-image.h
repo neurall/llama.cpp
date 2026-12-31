@@ -1048,6 +1048,24 @@ private:
     ggml_tensor * matrix(const std::string & name, ggml_tensor * x) const { return ggml_mul_mat(ctx0, weight(name + ".weight"), x); }
 };
 
+// SkinTokens: bones for a mesh, written by a text model that has rows for the points of the mesh in front of its words
+struct mtmd_graph_skintokens : mtmd_graph_trellis {
+    static constexpr int n_wave = 54, n_front = 512, n_beside = 384, n_latent = 512; // values of a point, rows for the text, rows for the skin and their values
+
+    using mtmd_graph_trellis::mtmd_graph_trellis;
+
+    // point_waves() of n_front points in "inp_ask", of n_points in "inp_points", with phases of n_beside points in "inp_skin_ask", of all in "inp_skin_points" to "out": the rows for the text, then those for the skin
+    ggml_cgraph * build_mesh(int n_points);
+    // "inp_front" [width, n_rows_front] and behind it "inp_words", for each row its place in the text "inp_pos", where it is kept "inp_cells", and which of the kept rows it reads, 0 or -inf, "inp_mask" [n_cells, rows]
+    // to "out" [words, n_out]: what comes behind the last n_out rows
+    ggml_cgraph * build_text(mtmd_gen_image_history & history, int n_rows_front, int n_words, int n_out, int n_cells);
+    // "inp_code" [5, 4], "inp_beside" [n_latent, n_beside] and point_waves() with phases of "inp_corners" to "out" [n_corners]: from 0 to 1
+    ggml_cgraph * build_skin(int n_corners);
+
+private:
+    ggml_tensor * block(const std::string & name, ggml_tensor * x, ggml_tensor * from) const; // from: read these rows, else its own
+};
+
 // BiRefNet-V2: the mask of the thing in a picture
 struct mtmd_graph_birefnet : mtmd_gen_image_graph {
     static constexpr int n_side = 1024, n_patches = 64; // of the picture that it sees, in pixels and in patches of its encoder
@@ -1255,6 +1273,7 @@ struct mtmd_gen_image_runner {
     bool make_object(const std::vector<float> patches[2], uint64_t seed, const std::function<bool(const char *)> & said, struct voxel_mesh & mesh, std::vector<float> & looks);
     bool is_idol() const;
     bool is_flito() const;
+    bool gives_bones() const; // SkinTokens: a mesh gets bones
     bool is_scene() const; // Grog3D: makes a mesh of all that a picture shows
     bool is_world() const; // makes a scene of a panorama, not a thing of a picture
     bool is_vecshape() const;
@@ -1269,6 +1288,8 @@ struct mtmd_gen_image_runner {
     // FLiTo. patches: as mtmd_graph_flito::build_seen reads them
     // rgb: [h][w][3], 0 to 1, a panorama
     bool make_scene(const std::vector<float> & rgb, int w, int h, uint64_t seed, const std::function<bool(const char *)> & said, struct voxel_mesh & mesh, std::vector<float> & looks);
+    // skin: of each bone, how much it moves each corner
+    bool make_bones(struct voxel_mesh mesh, uint64_t seed, const std::function<bool(const char *)> & said, std::vector<std::array<float, 3>> & joints, std::vector<int> & parents, std::vector<std::vector<float>> & skin);
     bool make_world(std::vector<float> rgb, int w, int h, const std::function<bool(const char *)> & said, struct splats_fork & splats);
     bool make_splats_lit(const std::vector<float> & patches, uint64_t seed, const std::function<bool(const char *)> & said, struct splats_fork & splats);
     // the same with a model that makes Gaussians. patches: with 1024 pixels a side; pixels: [3][1024][1024], -1 to 1
@@ -1350,7 +1371,7 @@ struct mtmd_gen_image_runner {
         std::vector<std::vector<float>> & out);
 
 private:
-    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS, WORLD_DISTANCE, SCENE_DISTANCES }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS, WORLD_DISTANCE, SCENE_DISTANCES, BONES }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {

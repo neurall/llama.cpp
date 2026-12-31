@@ -184,6 +184,8 @@ int main() {
         // a third one, which takes the decoder of rough shapes from TRELLIS
         one("scene/net.safetensors", { { "refiner.bottleneck_stage.0.conv1.weight", "4,4" }, { "encoder.backbone.pos_embed", "1,4,4" } });
         { bool there = false; for (const auto & m : models_find({ d + "/3d" })) { there |= m.name == "Mundus" && m.missing.empty(); } assert(there); }
+        one("bones/net.safetensors", { { "vae.model.cond_quant.weight", "4,4" }, { "transformer.lm_head.weight", "4,4" } });
+        { bool there = false; for (const auto & m : models_find({ d + "/3d" })) { there |= m.name == "SkinTokens" && m.missing.empty(); } assert(there); }
         // Grog3D: networks of the same shape as those of TRELLIS, whose eye and decoders it takes
         const auto grog = [&] { for (const auto & m : models_find({ d + "/3d" })) { if (m.name == "Grog3D") { return m; } } return listed_model {}; };
         for (const auto & [name, n] : { std::pair<std::string, std::string> { "shape", "4,32" }, { "places", "4,8" }, { "looks", "4,64" } }) {

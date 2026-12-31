@@ -8,6 +8,7 @@
 #include "mtmd-gen-image.h"
 #include "mtmd-parts.h"
 #include "object-picture-fork.h"
+#include "mesh-bones-fork.h"
 #include "voxel-mesh-fork.h"
 #include "panorama-fork.h"
 #include "../../common/splat-file-fork.h"
@@ -3916,8 +3917,25 @@ int32_t mtmd_gen_object_cut(mtmd_context * ctx, int32_t width, int32_t height, c
     return 2;
 }
 
+bool mtmd_gen_object_bones_only(const mtmd_context * ctx) { return mtmd_support_gen_object(ctx) && ctx->gen_image->gives_bones(); }
+
+int32_t mtmd_gen_object_bones(mtmd_context * ctx, const char * mesh, uint32_t seed, const char * path, bool (*said)(const char *, void *), void * user) try {
+    if (!mtmd_gen_object_bones_only(ctx)) { return 1; }
+    const glb_file file(mesh);
+    std::lock_guard<std::mutex> lock(ctx->compute_mutex);
+    const gen_image_end end { *ctx->gen_image };
+    std::vector<std::array<float, 3>> joints;
+    std::vector<int> parents;
+    std::vector<std::vector<float>> skin;
+    if (!ctx->gen_image->make_bones(file.mesh, seed, [&](const char * part) { return !said || said(part, user); }, joints, parents, skin)) { return 2; }
+    return file.write(path, joints, parents, skin) ? 0 : 3;
+} catch (const std::exception & e) {
+    LOG_ERR("%s: %s\n", "mtmd_gen_object_bones", e.what());
+    return 2;
+}
+
 int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const unsigned char * rgba, uint32_t seed, const char * path, bool (*said)(const char *, void *), void * user) try {
-    if (!mtmd_support_gen_object(ctx) || mtmd_gen_object_cuts_only(ctx) || width <= 0 || height <= 0 || std::max(width, height) > 16384) {
+    if (!mtmd_support_gen_object(ctx) || mtmd_gen_object_cuts_only(ctx) || mtmd_gen_object_bones_only(ctx) || width <= 0 || height <= 0 || std::max(width, height) > 16384) {
         return 1;
     }
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);

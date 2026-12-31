@@ -602,6 +602,10 @@ MTMD_API int32_t mtmd_gen_object_cut(mtmd_context * ctx, int32_t width, int32_t 
 // rgba: as above; without a background remover among the files the object in it stands on transparent or on one plain colour. path: the file to write. said: before each part of the work, false stops. 0: done
 MTMD_API int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const unsigned char * rgba, uint32_t seed, const char * path, bool (*said)(const char * part, void * user), void * user);
 
+MTMD_API bool mtmd_gen_object_bones_only(const mtmd_context * ctx); // it gives a mesh bones: mtmd_gen_object_bones, no picture
+// mesh and path: .glb files, the second gets what the first holds and bones. As above
+MTMD_API int32_t mtmd_gen_object_bones(mtmd_context * ctx, const char * mesh, uint32_t seed, const char * path, bool (*said)(const char * part, void * user), void * user);
+
 // test function: encodes a picture or a clip to its latent and decodes it again
 MTMD_API int32_t mtmd_gen_image_roundtrip(mtmd_context * ctx, int32_t width, int32_t height, int32_t n_frames, const unsigned char * rgba, unsigned char * out);
 

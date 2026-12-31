@@ -126,6 +126,7 @@ add_library(mtmd
             models/flito.cpp
             models/moge.cpp
             models/grog3d.cpp
+            models/skintokens.cpp
             models/direct3d.cpp
             models/birefnet.cpp
             models/birefnet-1.cpp

@@ -50,6 +50,18 @@ inline bool cut_in_boxes(int w, int h, const unsigned char * rgba, const std::ve
 
 // a 3D object from a picture, as .png only the picture without its background, of what stands in the boxes when there are any. "": done, else what went wrong
 inline std::string object_file(mtmd_context * ctx, const std::string & in, const std::string & out, uint32_t seed, const std::function<bool(const std::string &)> & said, const std::vector<picture_box> & boxes = {}) {
+    bool stopped = false;
+    struct told { const std::function<bool(const std::string &)> & said; bool & stopped; } user { said, stopped };
+    const auto say = [](const char * part, void * p) {
+        auto & user = *(told *) p;
+        user.stopped = !user.said(part);
+        return !user.stopped;
+    };
+    const auto end = [&](int res, const char * what) { return res == 0 ? "" : stopped ? "stopped" : res == 3 ? "failed to write " + out : std::string(what) + ", the log says why"; };
+    if (mtmd_gen_object_bones_only(ctx)) {
+        if (upscale_ending(in) != ".glb") { return "this model gives a mesh bones, it needs a .glb file"; }
+        return end(mtmd_gen_object_bones(ctx, in.c_str(), seed, out.c_str(), say, &user), "the mesh got no bones");
+    }
     int w = 0, h = 0;
     const std::unique_ptr<unsigned char, void (*)(void *)> rgba(mtmd_helper_picture_rgba(in.c_str(), &w, &h), std::free);
     if (!rgba) { return in + " cannot be read as a picture"; }
@@ -60,14 +72,7 @@ inline std::string object_file(mtmd_context * ctx, const std::string & in, const
         return write_result(out, w, h, 1, 0, cut.data()) ? "" : "failed to write " + out;
     }
     if (mtmd_gen_object_cuts_only(ctx)) { return "this model removes the background of a picture, its result is a .png"; }
-    bool stopped = false;
-    struct told { const std::function<bool(const std::string &)> & said; bool & stopped; } user { said, stopped };
-    const int res = mtmd_gen_object(ctx, w, h, rgba.get(), seed, out.c_str(), [](const char * part, void * p) {
-        auto & user = *(told *) p;
-        user.stopped = !user.said(part);
-        return !user.stopped;
-    }, &user);
-    return res == 0 ? "" : stopped ? "stopped" : res == 3 ? "failed to write " + out : "the object was not made, the log says why";
+    return end(mtmd_gen_object(ctx, w, h, rgba.get(), seed, out.c_str(), say, &user), "the object was not made");
 }
 
 // name(clip) gives the file to write. said(frames, all, -1 = unknown): after each portion; false stops. "": done, else what went wrong
