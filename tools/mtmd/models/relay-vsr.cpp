@@ -20,9 +20,9 @@ ggml_tensor * mtmd_graph_relay_vsr::rms(const std::string & name, ggml_tensor * 
 }
 
 ggml_tensor * mtmd_graph_relay_vsr::kept(const std::string & name, int64_t n_values, int64_t n_cells) const {
-    ggml_tensor *& t = history->frames[{ 0, name }];
+    ggml_tensor *& t = history->frames[{ lane_now, name }];
     if (!t) {
-        t = ggml_new_tensor_2d(history->ctx.at(0), GGML_TYPE_F16, n_values, n_cells);
+        t = ggml_new_tensor_2d(history->ctx.at(lane_now), GGML_TYPE_F16, n_values, n_cells);
     }
     return t;
 }
@@ -31,16 +31,16 @@ void mtmd_graph_relay_vsr::set_inputs(const std::vector<upscale_plane> & planes)
     const int n = w * h;
     tiles = &windows->of(w, h, planes);
     for (int i = 0; i < 3; i++) {
-        q_pos[i] = input(GGML_TYPE_I32, ("inp_q_pos_" + std::to_string(i)).c_str(), n);
-        k_pos[i] = input(GGML_TYPE_I32, ("inp_k_pos_" + std::to_string(i)).c_str(), n * planes.size());
+        q_pos[i] = in(GGML_TYPE_I32, "inp_q_pos_" + std::to_string(i), n);
+        k_pos[i] = in(GGML_TYPE_I32, "inp_k_pos_" + std::to_string(i), n * planes.size());
     }
     int64_t n_reads = 0, n_mask = 0;
     for (const auto & t : tiles->tiles) { n_reads += t.reads.size(); }
     for (const auto & m : tiles->masks) { n_mask += m.size(); }
-    inp_cells = input(GGML_TYPE_I32, "inp_cells", n);
-    inp_order = tiles->tiles.size() > 1 ? input(GGML_TYPE_I32, "inp_order", n) : nullptr;
-    inp_reads = input(GGML_TYPE_I32, "inp_reads", n_reads);
-    inp_mask  = n_mask > 0 ? ggml_cast(ctx0, input(GGML_TYPE_F32, "inp_mask", n_mask), GGML_TYPE_F16) : nullptr;
+    inp_cells = in(GGML_TYPE_I32, "inp_cells", n);
+    inp_order = tiles->tiles.size() > 1 ? in(GGML_TYPE_I32, "inp_order", n) : nullptr;
+    inp_reads = in(GGML_TYPE_I32, "inp_reads", n_reads);
+    inp_mask  = n_mask > 0 ? ggml_cast(ctx0, in(GGML_TYPE_F32, "inp_mask", n_mask), GGML_TYPE_F16) : nullptr;
 }
 
 // q: [values, cells], k and v: [values, cells of all planes]
@@ -111,22 +111,46 @@ std::vector<int> mtmd_graph_relay_vsr::times_of(int i_frame) {
     return res;
 }
 
-ggml_cgraph * mtmd_graph_relay_vsr::build_network(int i_frame, bool keeps) {
+ggml_cgraph * mtmd_graph_relay_vsr::of_each(int n_runs, const std::function<ggml_tensor * ()> & f) {
+    ggml_tensor * outs[2] = {};
+    make_room(n_runs);
+    lane_rows = 1;
+    for (int i = 0; i < n_runs; i++) {
+        on_lane(i, [&](int, int) {
+            of      = i == 0 ? "" : "_1";
+            outs[i] = f();
+        });
+    }
+    if (outs[1]) {
+        ggml_set_name(outs[1], "out_1");
+        ggml_set_output(outs[1]);
+        ggml_build_forward_expand(gf, outs[1]);
+    }
+    return finish(outs[0]);
+}
+
+ggml_cgraph * mtmd_graph_relay_vsr::build_network(int i_frame, bool keeps, int n_runs) { return of_each(n_runs, [&]() { return network(i_frame, keeps); }); }
+
+ggml_cgraph * mtmd_graph_relay_vsr::build_decoder(int slot, int slot_start, int slot_end, bool follows, int n_runs) {
+    return of_each(n_runs, [&]() { return decoder(slot, slot_start, slot_end, follows); });
+}
+
+ggml_tensor * mtmd_graph_relay_vsr::network(int i_frame, bool keeps) {
     static const int rope_dims[3] = { 44, 42, 42 };
     const int   n = w * h, d_head = 128, planes = std::min(i_frame, n_past) + 1;
     const float eps = 1e-6f;
     const std::string dit = "dit.";
     set_inputs(planes_of_network(planes));
 
-    ggml_tensor * x     = linear(dit + "patch_embedding", input(GGML_TYPE_F32, "inp_latent", weight(dit + "patch_embedding.weight")->ne[0], n));
-    ggml_tensor * low_res = input(GGML_TYPE_F32, "inp_small", 2 * w, 2 * h, weight(dit + "lq_proj_in.conv1.weight")->ne[2]);
+    ggml_tensor * x     = linear(dit + "patch_embedding", in(GGML_TYPE_F32, "inp_latent", weight(dit + "patch_embedding.weight")->ne[0], n));
+    ggml_tensor * low_res = in(GGML_TYPE_F32, "inp_small", 2 * w, 2 * h, weight(dit + "lq_proj_in.conv1.weight")->ne[2]);
     low_res = ggml_silu(ctx0, rms(dit + "lq_proj_in.norm1", rows_of_cells(ctx0, conv(low_res, dit + "lq_proj_in.conv1", 1, 0)), eps));
     low_res = ggml_reshape_3d(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, low_res)), 2 * w, 2 * h, low_res->ne[0]);
     low_res = ggml_silu(ctx0, rms(dit + "lq_proj_in.norm2", rows_of_cells(ctx0, conv(low_res, dit + "lq_proj_in.conv2", 2, 1)), eps));
     x = ggml_add(ctx0, x, linear(dit + "lq_proj_in.linear", low_res));
 
     const int64_t n_embd = x->ne[0];
-    ggml_tensor * time = ggml_timestep_embedding(ctx0, input(GGML_TYPE_F32, "inp_time", 1), (int) weight(dit + "time_embedding.0.weight")->ne[0], 10000);
+    ggml_tensor * time = ggml_timestep_embedding(ctx0, in(GGML_TYPE_F32, "inp_time", 1), (int) weight(dit + "time_embedding.0.weight")->ne[0], 10000);
     time = linear(dit + "time_embedding.2", ggml_silu(ctx0, linear(dit + "time_embedding.0", time)));
     ggml_tensor * mod  = ggml_reshape_2d(ctx0, linear(dit + "time_projection.1", ggml_silu(ctx0, time)), n_embd, 6);
     ggml_tensor * text = linear(dit + "text_embedding.0", weight(dit + "positive_conditioning"));
@@ -178,14 +202,14 @@ ggml_cgraph * mtmd_graph_relay_vsr::build_network(int i_frame, bool keeps) {
         x = ggml_add(ctx0, x, ggml_mul(ctx0, y, part(m, 5)));
     }
     ggml_tensor * m = ggml_add(ctx0, ggml_repeat_4d(ctx0, time, n_embd, 2, 1, 1), ggml_reshape_2d(ctx0, weight(dit + "head.modulation"), n_embd, 2));
-    return finish(linear(dit + "head.head", modulate(ggml_norm(ctx0, x, eps), m, 0)));
+    return linear(dit + "head.head", modulate(ggml_norm(ctx0, x, eps), m, 0));
 }
 
 //
 // the decoder. A keyframe of the latent only leaves its keys and values in slot 0 or 1; a frame reads those of the keyframes on both sides and of the frame before
 //
 
-ggml_cgraph * mtmd_graph_relay_vsr::build_decoder(int slot, int slot_start, int slot_end, bool follows) {
+ggml_tensor * mtmd_graph_relay_vsr::decoder(int slot, int slot_start, int slot_end, bool follows) {
     static const int rope_dims[3] = { 16, 24, 24 };
     const int   n = w * h, d_head = 64;
     const float eps = 1e-5f;
@@ -196,10 +220,10 @@ ggml_cgraph * mtmd_graph_relay_vsr::build_decoder(int slot, int slot_start, int 
     ggml_tensor * x;
     if (keyframe) {
         ggml_tensor * p = weight(vae + "condition_encoder.projection.weight");
-        x = ggml_mul_mat(ctx0, ggml_reshape_2d(ctx0, p, p->ne[2], p->ne[3]), input(GGML_TYPE_F32, "inp_latent", p->ne[2], n));
+        x = ggml_mul_mat(ctx0, ggml_reshape_2d(ctx0, p, p->ne[2], p->ne[3]), in(GGML_TYPE_F32, "inp_latent", p->ne[2], n));
         x = rms(vae + "condition_encoder.norm", ggml_add(ctx0, x, weight(vae + "condition_encoder.projection.bias")), eps);
     } else {
-        x = input(GGML_TYPE_F32, "inp_pixels", w * scale_in, h * scale_in, 3);
+        x = in(GGML_TYPE_F32, "inp_pixels", w * scale_in, h * scale_in, 3);
         for (int i = 0; i < 3; i++) {
             x = ggml_silu(ctx0, conv(x, vae + "lr_encoder.layers." + std::to_string(2 * i), i < 2 ? 2 : scale_in / 4, 1));
         }
@@ -240,5 +264,5 @@ ggml_cgraph * mtmd_graph_relay_vsr::build_decoder(int slot, int slot_start, int 
     if (!keyframe) { // the values of 16 x 16 pixels: column, row, color
         x = linear(vae + "residual_projection", ggml_silu(ctx0, linear(vae + "spatial_head.0", x)));
     }
-    return finish(x);
+    return x;
 }

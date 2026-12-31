@@ -563,9 +563,10 @@ struct mtmd_graph_relay_vsr : mtmd_gen_image_graph {
         mtmd_gen_image_graph(weights), model(model), history(history), w(w), h(h), scale_in(scale_in), windows(windows) {}
 
     // "inp_latent" [values, cells], "inp_small" [2 w, 2 h, values], "inp_time" to "out" [values, cells]. keeps: a clip, later frames read this one
-    ggml_cgraph * build_network(int i_frame, bool keeps);
+    // n_runs: 2 for the same frame of two runs of a clip at once, each on its lane. The inputs and the output of the second end in _1
+    ggml_cgraph * build_network(int i_frame, bool keeps, int n_runs = 1);
     // slot 0 or 1: a keyframe, "inp_latent" [48, cells]. -1: a frame, "inp_pixels" [width, height, 3] to "out" [768, cells]; follows: not the first one behind a keyframe
-    ggml_cgraph * build_decoder(int slot, int slot_start, int slot_end, bool follows);
+    ggml_cgraph * build_decoder(int slot, int slot_start, int slot_end, bool follows, int n_runs = 1);
 
     // both: "inp_q_pos_*", "inp_k_pos_*", and from the tiles "inp_cells", "inp_order", "inp_reads" and, unless every cell reads all, "inp_mask"
     upscale_windows * windows;
@@ -579,6 +580,11 @@ struct mtmd_graph_relay_vsr : mtmd_gen_image_graph {
     }
 
 private:
+    std::string of; // behind the names of the inputs of this lane
+    ggml_cgraph * of_each(int n_runs, const std::function<ggml_tensor * ()> & f);
+    ggml_tensor * network(int i_frame, bool keeps);
+    ggml_tensor * decoder(int slot, int slot_start, int slot_end, bool follows);
+    ggml_tensor * in(ggml_type type, const std::string & name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1) const { return input(type, (name + of).c_str(), ne0, ne1, ne2); }
     const upscale_tiling * tiles = nullptr;
     ggml_tensor * q_pos[3], * k_pos[3], * inp_cells, * inp_order, * inp_reads, * inp_mask;
     void set_inputs(const std::vector<upscale_plane> & planes);
@@ -1098,6 +1104,7 @@ private:
         bool   one_card = false; // the split was given up
         std::function<ggml_cgraph * ()> pair; // both passes of a step at once, each with pair_rows rows and on a GPU of its own
         int    pair_rows = 0;
+        bool pair_keeps = false; // each keeps a history (make_kept)
         bool pair_apart = false; // each card computes a pass of its own, else half of the rows of one
         bool   alone    = false; // the weights of the other stages have to leave
     } stage;

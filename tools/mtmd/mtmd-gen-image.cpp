@@ -670,7 +670,8 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
         for (size_t i = 0; more && i < more->size(); i++) {
             auto & [name, v] = (*more)[i];
             ggml_tensor * t = ggml_graph_get_tensor(gf, name.c_str());
-            GGML_ASSERT(t != nullptr && ggml_nbytes(t) == v.size() * sizeof(float));
+            GGML_ASSERT(t != nullptr && (v.empty() || ggml_nbytes(t) == v.size() * sizeof(float)));
+            v.resize(ggml_nelements(t));
             ggml_backend_tensor_get(t, v.data(), 0, ggml_nbytes(t));
         }
     };
@@ -1253,12 +1254,15 @@ bool mtmd_gen_image_runner::upscale(const uint8_t * rgba, int width, int height,
     auto input_of = [&](int i) { return upscale_input(rgba + i * n_in, width, height, scale); };
 
     // a stage over all frames, again from the start when a smaller way is needed
-    auto run = [&](int part, const char * what, const std::vector<std::function<ggml_cgraph * ()>> & graphs, bool keeps, const std::function<bool(bool & no_room)> & frames) {
+    auto run = [&](int part, const char * what, const std::vector<std::function<ggml_cgraph * ()>> & graphs, bool keeps, const std::function<ggml_cgraph * ()> & pair, const std::function<bool(bool & no_room)> & frames) {
         for (bool cpu : { false, true }) {
             running next;
             next.part   = part;
             next.shape  = std::to_string(width) + " x " + std::to_string(height) + what;
             next.graphs = graphs;
+            next.pair   = cpu ? nullptr : pair;
+            next.pair_rows  = 1;
+            next.pair_apart = next.pair_keeps = true;
             if (keeps) {
                 next.choices   = { { true, true }, { false, true }, { true, true, 1, false, false, /* kept_ram */ true } };
                 next.make_kept = [&](ggml_context * ctx) {
@@ -1286,44 +1290,76 @@ bool mtmd_gen_image_runner::upscale(const uint8_t * rgba, int width, int height,
 
     // the network: the keyframes of each run, its first and its last frame
     const bool clip = n_frames > 1;
-    auto network = [&](int i_frame) {
-        return [this, w, h, clip, i_frame]() {
+    // two GPUs: two runs at once, for they know nothing of each other. A run of one frame has it twice there
+    const bool pairs = runs.size() > 1;
+    auto runs_at = [&](size_t r) { // those that are computed together. Without a partner the last one is computed twice
+        std::vector<size_t> res = { r };
+        if (lanes) { res.push_back(std::min(r + 1, runs.size() - 1)); }
+        return res;
+    };
+    auto add = [](inputs & all, const inputs & one, bool second) { for (const auto & [name, data] : one) { all.push_back({ name + (second ? "_1" : ""), data }); } };
+    auto both = [&](const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> * res, bool & no_room, const char * as) {
+        std::vector<std::pair<std::string, std::vector<float>>> more;
+        if (lanes) {
+            more.push_back({ "out_1", {} });
+        }
+        if (!compute(build, inp, res[0], no_room, as, &more)) { return false; }
+        if (lanes) { res[1] = std::move(more[0].second); }
+        return true;
+    };
+    auto network = [&](int i_frame, int n_runs = 1) {
+        return [this, w, h, clip, i_frame, n_runs]() {
             auto g = std::make_unique<mtmd_graph_relay_vsr>(model, weights, &history, &windows, w / 2, h / 2, 0);
+            set_lanes(*g);
             g->n_layers = n_layers;
-            ggml_cgraph * gf = g->build_network(i_frame, clip);
+            ggml_cgraph * gf = g->build_network(i_frame, clip, n_runs);
             graph = std::move(g);
             return gf;
         };
     };
-    std::vector<std::vector<float>> latents; // of all keyframes, [values, cells]
+    std::vector<std::array<std::vector<float>, 2>> latents(runs.size()); // of the keyframes of each run, [values, cells]
     std::vector<std::function<ggml_cgraph * ()>> graphs = { network(clip ? 1 : 0) };
-    if (!run(NETWORK, ", network", graphs, clip, [&](bool & no_room) {
-        latents.clear();
-        for (size_t r = 0; r < runs.size(); r++) {
-            const auto [first, n] = runs[r];
-            const int n_keys = n > 1 ? 2 : 1;
-            const auto noise = mtmd_gen_image_philox(seed, n_cells * n_keys * n_values, (uint32_t) r);
-            for (int k = 0; k < n_keys; k++) {
-                std::vector<float> cells(n_cells * n_values), result;
-                for (int v = 0; v < n_values; v++) {
-                    std::copy_n(noise.begin() + ((size_t) v * n_keys + k) * n_cells, n_cells, cells.begin() + v * n_cells);
-                }
-                const auto x = upscale_tokens(cells, w, h, n_values, false), low_res = upscale_squares(input_of(first + (k == 0 ? 0 : n - 1)), pw, ph, scale);
+    if (!run(NETWORK, ", network", graphs, clip, pairs ? network(1, 2) : std::function<ggml_cgraph * ()>(), [&](bool & no_room) {
+        for (size_t r = 0; r < runs.size(); r += lanes ? 2 : 1) {
+            const auto now = runs_at(r);
+            std::vector<float> noise[2];
+            for (size_t j = 0; j < now.size(); j++) { noise[j] = mtmd_gen_image_philox(seed, n_cells * (runs[now[j]].second > 1 ? 2 : 1) * n_values, (uint32_t) now[j]); }
+            for (int k = 0; k < (lanes || runs[r].second > 1 ? 2 : 1); k++) {
                 const auto times = mtmd_graph_relay_vsr::times_of(k);
                 const upscale_inputs at(windows, w / 2, h / 2, mtmd_graph_relay_vsr::planes_of_network((int) times.size()), times);
                 const float time = 1000.0f;
-                inputs inp = { { "inp_latent", bytes_of(x) }, { "inp_small", bytes_of(low_res) }, { "inp_time", { &time, sizeof(time) } } };
-                at.add_to(inp);
-                if (!compute(network(k), inp, result, no_room)) {
+                std::vector<float> x[2], low_res[2], result[2];
+                inputs inp;
+                for (size_t j = 0; j < now.size(); j++) {
+                    const auto [first, n] = runs[now[j]];
+                    const int n_keys = n > 1 ? 2 : 1, key = std::min(k, n_keys - 1);
+                    std::vector<float> cells(n_cells * n_values);
+                    for (int v = 0; v < n_values; v++) {
+                        std::copy_n(noise[j].begin() + ((size_t) v * n_keys + key) * n_cells, n_cells, cells.begin() + v * n_cells);
+                    }
+                    x[j]       = upscale_tokens(cells, w, h, n_values, false);
+                    low_res[j] = upscale_squares(input_of(first + (key == 0 ? 0 : n - 1)), pw, ph, scale);
+                    inputs one = { { "inp_latent", bytes_of(x[j]) }, { "inp_small", bytes_of(low_res[j]) }, { "inp_time", { &time, sizeof(time) } } };
+                    at.add_to(one);
+                    add(inp, one, j > 0);
+                }
+                if (!both(network(k, (int) now.size()), inp, result, no_room, "")) {
                     return false;
                 }
-                for (size_t i = 0; i < result.size(); i++) {
-                    result[i] = x[i] - result[i];
-                }
-                cells = upscale_tokens(result, w, h, n_values, true);
-                auto & latent = latents.emplace_back(cells.size());
-                for (size_t i = 0; i < cells.size(); i++) {
-                    latent[i % n_cells * n_values + i / n_cells] = cells[i];
+                for (size_t j = 0; j < now.size(); j++) {
+                    if (k == 1 && runs[now[j]].second == 1) { // its only frame stands for both
+                        latents[now[j]][1] = latents[now[j]][0];
+                        continue;
+                    }
+                    for (size_t i = 0; i < result[j].size(); i++) {
+                        result[j][i] = x[j][i] - result[j][i];
+                    }
+                    const auto cells = upscale_tokens(result[j], w, h, n_values, true);
+                    auto & latent = latents[now[j]][k];
+                    latent.resize(cells.size());
+                    for (size_t i = 0; i < cells.size(); i++) {
+                        latent[i % n_cells * n_values + i / n_cells] = cells[i];
+                    }
                 }
             }
         }
@@ -1333,10 +1369,11 @@ bool mtmd_gen_image_runner::upscale(const uint8_t * rgba, int width, int height,
     }
 
     // the decoder: every frame of a run between its keyframes
-    auto decoder = [&](int slot, int end, bool follows) {
-        return [this, w, h, side, slot, end, follows]() {
+    auto decoder = [&](int slot, int end, bool follows, int n_runs = 1) {
+        return [this, w, h, side, slot, end, follows, n_runs]() {
             auto g = std::make_unique<mtmd_graph_relay_vsr>(model, weights, &history, &windows, w, h, side);
-            ggml_cgraph * gf = g->build_decoder(slot, 0, end, follows);
+            set_lanes(*g);
+            ggml_cgraph * gf = g->build_decoder(slot, 0, end, follows, n_runs);
             graph = std::move(g);
             return gf;
         };
@@ -1348,33 +1385,47 @@ bool mtmd_gen_image_runner::upscale(const uint8_t * rgba, int width, int height,
     const upscale_inputs earlier(windows, w, h, mtmd_graph_relay_vsr::planes_of_decoder(false, false), { 0, 0, 0 }), later(windows, w, h, mtmd_graph_relay_vsr::planes_of_decoder(false, true), { 0, 0, -1, 0 });
     double t_graphs = 0.0, t_pictures = 0.0;
     const double t_network = seconds() - t_begin;
-    const bool ok = run(DECODER, ", decoder", graphs, true, [&](bool & no_room) {
-        size_t i_key = 0;
-        std::future<void> picture; // of the last frame: put together while the card computes the next one
-        for (const auto & [first, n] : runs) {
-            std::vector<float> more;
-            for (int slot = 0; slot < (n > 1 ? 2 : 1); slot++) {
+    const bool ok = run(DECODER, ", decoder", graphs, true, pairs ? decoder(-1, 1, true, 2) : std::function<ggml_cgraph * ()>(), [&](bool & no_room) {
+        std::future<void> picture[2]; // of the last frame of each run: put together while the card computes the next one
+        for (size_t r = 0; r < runs.size(); r += lanes ? 2 : 1) {
+            const auto now = runs_at(r);
+            const int  n_both = (int) now.size(), n_most = std::max(runs[now[0]].second, runs[now.back()].second);
+            const bool two_keys = lanes || runs[r].second > 1;
+            std::vector<float> more[2];
+            for (int slot = 0; slot < (two_keys ? 2 : 1); slot++) {
                 const upscale_inputs at(windows, w, h, mtmd_graph_relay_vsr::planes_of_decoder(true, false), { 0 });
-                inputs inp = { { "inp_latent", bytes_of(latents[i_key++]) } };
-                at.add_to(inp);
-                if (!compute(decoder(slot, 0, false), inp, more, no_room)) {
+                inputs inp;
+                for (int j = 0; j < n_both; j++) {
+                    inputs one = { { "inp_latent", bytes_of(latents[now[j]][slot]) } };
+                    at.add_to(one);
+                    add(inp, one, j > 0);
+                }
+                if (!both(decoder(slot, 0, false, n_both), inp, more, no_room, "")) {
                     return false;
                 }
             }
-            for (int i = 0; i < n; i++) {
-                auto pixels = input_of(first + i);
+            for (int i = 0; i < n_most; i++) {
                 const auto & at = i > 0 ? later : earlier;
-                inputs inp = { { "inp_pixels", bytes_of(pixels) } };
-                at.add_to(inp);
+                std::vector<float> pixels[2];
+                inputs inp;
+                for (int j = 0; j < n_both; j++) {
+                    const auto [first, n] = runs[now[j]];
+                    pixels[j] = input_of(first + std::min(i, n - 1)); // the shorter run goes on with its last frame, for nobody
+                    inputs one = { { "inp_pixels", bytes_of(pixels[j]) } };
+                    at.add_to(one);
+                    add(inp, one, j > 0);
+                }
                 const double t = seconds();
-                if (!compute(decoder(-1, n > 1 ? 1 : 0, i > 0), inp, more, no_room, i > 0 ? "a later frame" : "")) { // these are alike: one graph for them
+                if (!both(decoder(-1, two_keys ? 1 : 0, i > 0, n_both), inp, more, no_room, i > 0 ? "a later frame" : "")) { // these are alike: one graph for them
                     return false;
                 }
                 t_graphs += seconds() - t;
-                if (i > 0 || first == 0) { // the run before made this frame
+                for (int j = 0; j < n_both; j++) {
+                    const auto [first, n] = runs[now[j]];
+                    if (i >= n || (i == 0 && first > 0) || (j > 0 && now[j] == now[0])) { continue; } // the run before makes its first frame
                     const double t = seconds();
-                    if (picture.valid()) { picture.get(); }
-                    picture = std::async(std::launch::async, [pixels = std::move(pixels), more = std::exchange(more, {}), width, height, scale, to = out + (first + i) * n_out]() {
+                    if (picture[j].valid()) { picture[j].get(); }
+                    picture[j] = std::async(std::launch::async, [pixels = std::move(pixels[j]), more = std::exchange(more[j], {}), width, height, scale, to = out + (first + i) * n_out]() {
                         upscale_output(pixels, more, width, height, scale, to);
                     });
                     t_pictures += seconds() - t;
@@ -1382,7 +1433,7 @@ bool mtmd_gen_image_runner::upscale(const uint8_t * rgba, int width, int height,
             }
         }
         const double t = seconds();
-        picture.get();
+        for (auto & p : picture) { if (p.valid()) { p.get(); } }
         t_pictures += seconds() - t;
         return true;
     });
@@ -2623,8 +2674,22 @@ bool mtmd_gen_image_runner::enter_pair() {
     lanes->apart   = stage.pair_apart;
     lanes->borders = stage.pair_apart ? std::vector<int>{ stage.pair_rows, 2 * stage.pair_rows } : std::vector<int>{ stage.pair_rows / 2, stage.pair_rows };
     lanes->set_weights(weights, mtmd_gen_image_parts()[stage.part].prefixes, card.ahead);
-    if (lanes->measure(build, /* whole */ true) && lanes->lay(build)) {
-        LOG_INF("%s: DECISION media_split: %s: each of two GPUs computes %s of a step\n", __func__, mtmd_gen_image_parts()[stage.part].name, stage.part == NETWORK ? "a tile" : stage.pair_apart ? "a pass" : "half of the rows");
+    if (stage.pair_keeps) { // each card keeps the history of its own part
+        lanes->kept.assign(2, 0);
+        history    = {};
+        kept_parts = std::make_unique<kept_tensors>();
+        for (int i = 0; i < 2; i++) { history.ctx.push_back(kept_parts->add(model.cbx_tensors.size())); }
+        build();
+        history.ctx.clear();
+        for (int i = 0; i < 2; i++) {
+            ggml_backend_dev_t dev = ggml_backend_get_device(cards->all[i]);
+            ggml_context *     ctx = kept_parts->ctx[i].get();
+            lanes->kept[i] = mtmd_pool_hold::bytes(dev, ctx);
+            kept_parts->no_places.push_back(std::make_unique<mtmd_no_place>(ggml_backend_dev_buffer_type(dev), ctx));
+        }
+    }
+    if (lanes->measure(build, /* whole */ true) && lanes->lay(build) && (!kept_parts || kept_parts->take({ cards->all[0], cards->all[1] }, false))) {
+        LOG_INF("%s: DECISION media_split: %s: each of two GPUs computes %s of a step\n", __func__, mtmd_gen_image_parts()[stage.part].name, stage.pair_keeps ? "a run of frames" : stage.part == NETWORK ? "a tile" : stage.pair_apart ? "a pass" : "half of the rows");
         return true;
     }
     leave();
