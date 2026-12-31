@@ -95,10 +95,11 @@ ggml_tensor * mtmd_graph_trellis::normed(const std::string & name, ggml_tensor *
 }
 
 ggml_tensor * mtmd_graph_trellis::attention(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const {
+    static constexpr float small_v = 1.0f / 256.0f; // nothing norms the values: in the fine shape some are above 65504, the largest half precision number. What comes out grows with them, so it is scaled back
     auto half = [&](ggml_tensor * x) { return ggml_permute(ctx0, ggml_cast(ctx0, x, GGML_TYPE_F16), 0, 2, 1, 3); };
-    ggml_tensor * out = ggml_flash_attn_ext(ctx0, ggml_permute(ctx0, q, 0, 2, 1, 3), half(k), half(v), nullptr, 1.0f / std::sqrt((float) q->ne[0]), 0.0f, 0.0f);
+    ggml_tensor * out = ggml_flash_attn_ext(ctx0, ggml_permute(ctx0, q, 0, 2, 1, 3), half(k), half(ggml_scale(ctx0, v, small_v)), nullptr, 1.0f / std::sqrt((float) q->ne[0]), 0.0f, 0.0f);
     ggml_prec_set_acc(out, GGML_PREC_F32);
-    return ggml_reshape_2d(ctx0, out, out->ne[0] * out->ne[1], q->ne[2]);
+    return ggml_scale(ctx0, ggml_reshape_2d(ctx0, out, out->ne[0] * out->ne[1], q->ne[2]), 1.0f / small_v);
 }
 
 // what each voxel reads of the 27 around it is put behind each other, then it is a matrix
