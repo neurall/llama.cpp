@@ -4,6 +4,7 @@
 
 #include "gzip-fork.h"
 
+#include <array>
 #include <cmath>
 #include <map>
 #include <sstream>
@@ -20,6 +21,56 @@ struct splats_fork {
     std::vector<float> turns;   // [n][4]
     std::vector<float> sh;      // [n][n_sh][3]
 };
+
+// the 15 values that sh is multiplied with, for the direction one looks along, of length 1
+inline std::array<double, 15> splat_waves(double x, double y, double z) {
+    static constexpr double a = 0.4886025119029199, b = 1.0925484305920792, c = 0.31539156525252005, d = 0.5462742152960396, e = 0.5900435899266435, f = 2.890611442640554, g = 0.4570457994644658, h = 0.3731763325901154, k = 1.445305721320277;
+    return { -a * y, a * z, -a * x,
+        b * x * y, -b * y * z, c * (2 * z * z - x * x - y * y), -b * x * z, d * (x * x - y * y),
+        -e * y * (3 * x * x - y * y), f * x * y * z, -g * y * (4 * z * z - x * x - y * y), h * z * (2 * z * z - 3 * x * x - 3 * y * y), -g * x * (4 * z * z - x * x - y * y), k * z * (x * x - y * y), -e * x * (x * x - 3 * y * y) };
+}
+
+// a model that has z above and x in front, to y above and z in front: x, y, z become y, z, x
+inline void splats_upright(splats_fork & s) {
+    for (size_t i = 0; i < s.n; i++) {
+        float * p = &s.places[3 * i], * t = &s.turns[4 * i];
+        const float x = p[0], qw = t[0], qx = t[1], qy = t[2], qz = t[3];
+        p[0] = p[1]; p[1] = p[2]; p[2] = x;
+        t[0] = 0.5f * (qw + qx + qy + qz);
+        t[1] = 0.5f * (qx - qw - qz + qy);
+        t[2] = 0.5f * (qy - qw + qz - qx);
+        t[3] = 0.5f * (qz - qw - qy + qx);
+    }
+    // what a degree gives in some directions says what its values must be after the turn: as many equations as values
+    for (int degree = 1, first = 0; first < s.n_sh; first += 2 * degree + 1, degree++) {
+        const int m = 2 * degree + 1;
+        std::vector<std::vector<double>> rows(m, std::vector<double>(2 * m)); // after | before, solved to 1 | the change
+        for (int i = 0; i < m; i++) {
+            const double z = 1.0 - (2.0 * i + 1.0) / m * 0.95, angle = 2.399963 * i + 0.3, w = std::sqrt(1.0 - z * z), x = w * std::cos(angle), y = w * std::sin(angle);
+            const auto before = splat_waves(x, y, z), after = splat_waves(y, z, x);
+            for (int j = 0; j < m; j++) { rows[i][j] = after[first + j]; rows[i][m + j] = before[first + j]; }
+        }
+        for (int c = 0; c < m; c++) {
+            int best = c;
+            for (int i = c + 1; i < m; i++) { if (std::fabs(rows[i][c]) > std::fabs(rows[best][c])) { best = i; } }
+            std::swap(rows[c], rows[best]);
+            const double by = rows[c][c];
+            for (double & v : rows[c]) { v /= by; }
+            for (int i = 0; i < m; i++) {
+                const double k = rows[i][c];
+                for (int j = 0; i != c && j < 2 * m; j++) { rows[i][j] -= k * rows[c][j]; }
+            }
+        }
+        for (size_t i = 0; i < s.n; i++) {
+            for (int colour = 0; colour < 3; colour++) {
+                float * v = &s.sh[(i * s.n_sh + first) * 3 + colour];
+                float made[7] = {};
+                for (int j = 0; j < m; j++) { for (int k = 0; k < m; k++) { made[j] += (float) rows[j][m + k] * v[3 * k]; } }
+                for (int j = 0; j < m; j++) { v[3 * j] = made[j]; }
+            }
+        }
+    }
+}
 
 inline splats_fork splats_of_ply(const std::string & file) {
     const std::string stop = "end_header\n";

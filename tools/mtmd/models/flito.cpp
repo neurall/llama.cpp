@@ -306,6 +306,7 @@ bool mtmd_gen_image_runner::make_splats_lit(const std::vector<float> & patches, 
             { "inp_reads_0", flito_raw(w[0].reads) }, { "inp_mask_0", flito_raw(w[0].mask) }, { "inp_back_0", flito_raw(w[0].back) },
             { "inp_reads_1", flito_raw(w[1].reads) }, { "inp_mask_1", flito_raw(w[1].mask) }, { "inp_back_1", flito_raw(w[1].back) } }, made)) { return false; }
     splats = flito::splats_of(places, made);
+    splats_upright(splats);
     LOG_INF("%s: %zu Gaussians that can be seen of %zu in %zu cells, %.0f ms\n", __func__, splats.n, cells.size() * flito::n_each, cells.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count());
     return true;
 }

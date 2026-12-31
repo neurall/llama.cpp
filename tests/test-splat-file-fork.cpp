@@ -63,6 +63,30 @@ static std::string ply_of(size_t n, int n_rest, const std::function<float(size_t
 static bool refused(const std::string & file) { try { splats_of_ply(file); } catch (const std::invalid_argument &) { return true; } return false; }
 
 int main() {
+    { // turned upright: a place, what an axis of its own points to and its colour from each side go with it
+        splats_fork s;
+        s.n = 1; s.n_sh = 15;
+        s.places = { 1.0f, 2.0f, 3.0f };
+        s.turns  = { 0.5f, 0.1f, -0.7f, 0.5f };
+        s.opacity = { 0.0f }; s.colours = { 0.0f, 0.0f, 0.0f }; s.sizes = { 0.0f, 0.0f, 0.0f };
+        for (int i = 0; i < 45; i++) { s.sh.push_back(std::sin(1.7f * i)); }
+        const auto old = s;
+        splats_upright(s);
+        assert(s.places == std::vector<float>({ 2.0f, 3.0f, 1.0f }));
+        auto axis = [](const std::vector<float> & q) { // the first one
+            return std::array<float, 3>{ 1.0f - 2.0f * (q[2] * q[2] + q[3] * q[3]), 2.0f * (q[1] * q[2] + q[0] * q[3]), 2.0f * (q[1] * q[3] - q[0] * q[2]) };
+        };
+        const auto a = axis(old.turns), b = axis(s.turns);
+        assert(std::fabs(b[0] - a[1]) < 1e-5f && std::fabs(b[1] - a[2]) < 1e-5f && std::fabs(b[2] - a[0]) < 1e-5f);
+        for (const auto & d : { std::array<double, 3>{ 0.6, 0.0, 0.8 }, { 0.0, -0.6, 0.8 }, { 0.36, 0.48, -0.8 }, { -0.48, 0.64, 0.6 } }) {
+            const auto before = splat_waves(d[0], d[1], d[2]), after = splat_waves(d[1], d[2], d[0]);
+            for (int c = 0; c < 3; c++) {
+                double x = 0.0, y = 0.0;
+                for (int i = 0; i < 15; i++) { x += before[i] * old.sh[3 * i + c]; y += after[i] * s.sh[3 * i + c]; }
+                assert(std::fabs(x - y) < 1e-4);
+            }
+        }
+    }
     std::mt19937 rng(1);
     for (const std::string & text : { std::string(), std::string("a"), std::string(100000, 'a'), std::string("abababababab") }) { assert(gunzip(gzip_fork(text)) == text); }
     { std::string some; for (int i = 0; i < 90000; i++) { some += (char) (rng() % 3 ? rng() % 7 : rng()); } assert(gunzip(gzip_fork(some)) == some); }
