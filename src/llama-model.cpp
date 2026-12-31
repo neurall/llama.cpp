@@ -1565,6 +1565,7 @@ struct llama_model::impl {
     std::vector<std::pair<ggml_context_ptr, std::vector<ggml_backend_buffer_ptr>>> ctxs_bufs;
     struct waiting { ggml_backend_buffer_type_t buft; ggml_backend_buffer_ptr ram; };
     std::map<const ggml_context *, waiting> waits;   // fork: weights that wait in RAM, because something else needed the card (llama_model_to_ram_fork)
+    void (*pins_stay)(int) = nullptr;   // fork: set once the RAM of waiting weights was left pinned in the RAM pool for the next time
     std::map<ggml_backend_buffer_t, ggml_backend_dev_t> ram_first;   // fork: a draft's weights read into host memory because their card had no room, and that card
 
     // bytes of the tensors that are read on demand from the mapped file
@@ -1670,6 +1671,7 @@ LLAMA_API void llama_model_wait_loaded_fork(const struct llama_model * m) { if (
 
 void llama_draft_shape_forget_fork(const llama_model * model);       // llama-context.cpp
 llama_model::~llama_model() {
+    if (pimpl->pins_stay) { pimpl->waits.clear(); pimpl->pins_stay(-1); }
     llama_draft_shape_forget_fork(this);   // what is kept by this address: the next model may get it
     if (load_thr.joinable()) { load_thr.join(); }
     llama_dsplit_mirror_free_fork(*this);
@@ -3358,7 +3360,7 @@ void llama_model_dev_weights_out_fork(const llama_model & model, std::vector<lla
     if (check) { LLAMA_LOG_WARN("draft weights check: before: %d of %zu weights compared with the file, %d differ\n", n_cmp, out.size(), n_bad); }
 }
 // Something else needs the card: the weights of a loaded model go to RAM and their VRAM is free. The model stays loaded, llama_model_to_card_fork() brings them back over the link.
-// No context of the model may exist meanwhile. One place per weight: the RAM is taken here and given back when they return. false: no RAM for it, all is as it was
+// No context of the model may exist meanwhile. One place per weight: the RAM is taken here and goes back to the RAM pool when they return. false: no RAM for it, all is as it was
 size_t llama_moe_mem_available_fork();   // src/llama-moecache-fork.cpp
 LLAMA_API bool llama_model_to_ram_fork(const llama_model * model);   // declared where it is called, no header edit
 LLAMA_API bool llama_model_to_ram_fork(const llama_model * model) {
@@ -3431,7 +3433,12 @@ LLAMA_API bool llama_model_to_card_fork(const llama_model * model) {
         ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         for (const auto & [t, data] : home) { ggml_backend_tensor_set(t, data, 0, ggml_nbytes(t)); n += ggml_nbytes(t); }
         bufs.emplace_back(buf);
+        // they go to RAM again with the next picture: the pool keeps the block pinned
+        ggml_backend_dev_t dev = ggml_backend_buft_get_device(it->second.buft);
+        const auto stay = dev ? (void (*)(int)) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_cuda_pins_stay_fork") : nullptr;
+        if (stay) { im.pins_stay = stay; stay(1); }
         im.waits.erase(it);
+        if (stay) { stay(0); }
     }
     LLAMA_LOG_INFO("%s: %.0f MiB of weights came back from RAM, %.2f s\n", __func__, n / 1048576.0, (ggml_time_us() - t0) / 1e6);
     return true;

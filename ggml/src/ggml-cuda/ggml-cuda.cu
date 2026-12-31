@@ -3249,32 +3249,6 @@ static size_t ggml_backend_cuda_pins_pending_fork(void) {
     return n;
 }
 
-static void ggml_backend_cuda_host_buffer_free_registered(ggml_backend_buffer_t buffer) {
-    std::unique_ptr<ggml_cuda_reg_state> st;
-    {
-        std::lock_guard<std::mutex> lk(g_cuda_reg_mtx);
-        auto it = g_cuda_reg.find(buffer->context);
-        if (it != g_cuda_reg.end()) {
-            st = std::move(it->second);
-            g_cuda_reg.erase(it);
-        }
-        g_cuda_deferred.erase(std::remove_if(g_cuda_deferred.begin(), g_cuda_deferred.end(), [&](const ggml_cuda_deferred_buf & b) { return b.p == (char *) buffer->context; }), g_cuda_deferred.end());
-    }
-    if (st) {
-        if (st->th.joinable()) { st->th.join(); }
-        for (size_t off = 0; off < st->done; off += st->chunk) {
-            CUDA_CHECK(cudaHostUnregister(st->base + off));
-        }
-        if (st->fd >= 0) {
-            munmap(buffer->context, st->map_len);
-            close(st->fd);
-            if (!st->warm && !st->committed) { unlink(st->part.c_str()); } // a fill that never finished leaves nothing behind
-            return;
-        }
-    }
-    ggml_cuda_area_unmap(buffer->context);
-}
-
 // Memory numbers logged with every big pin (no root needed): free, available, free pages inside CMA page blocks, free 2 MiB blocks. A long-term pin
 // (cudaHostRegister) cannot leave a page in a CMA page block: the kernel migrates each such page first, which needs free memory outside CMA. This box
 // has 4485 CMA page blocks (8.8 GiB) with CmaTotal 0, so a buffer populated under pressure lands partly in them; "cma landed" below is how much.
@@ -3292,6 +3266,71 @@ static ggml_cuda_pin_mem ggml_cuda_pin_mem_now() {
     }
     return m;
 }
+
+// Pinned blocks of the RAM pool that nobody uses now: they stay pinned and the next buffer is lent one. A text model that waits in RAM while pictures are made took and
+// pinned the same 14.4 GiB for each picture, over 3 s of it
+static thread_local bool t_cuda_pins_stay = false;
+static std::map<void *, std::unique_ptr<ggml_cuda_reg_state>> g_cuda_idle;   // under g_cuda_reg_mtx
+static void ggml_cuda_reg_undo(ggml_cuda_reg_state & st) {
+    for (size_t off = 0; off < st.done; off += st.chunk) { CUDA_CHECK(cudaHostUnregister(st.base + off)); }
+}
+static void * ggml_cuda_idle_take(size_t size) {
+    std::lock_guard<std::mutex> lk(g_cuda_reg_mtx);
+    auto best = g_cuda_idle.end();
+    for (auto it = g_cuda_idle.begin(); it != g_cuda_idle.end(); ++it) {
+        const size_t n = it->second->size;
+        if (n >= size && n / 2 < size && (best == g_cuda_idle.end() || n < best->second->size)) { best = it; }   // the smallest that holds it, at least half used
+    }
+    if (best == g_cuda_idle.end()) { return nullptr; }
+    void * p = best->first;
+    GGML_LOG_WARN("ram pool: %.1f MiB lent from a block of %.1f MiB that is pinned already\n", size / 1048576.0, best->second->size / 1048576.0);
+    g_cuda_reg[p] = std::move(best->second);
+    g_cuda_idle.erase(best);
+    return p;
+}
+static void ggml_cuda_idle_drop() {
+    std::map<void *, std::unique_ptr<ggml_cuda_reg_state>> idle;
+    {
+        std::lock_guard<std::mutex> lk(g_cuda_reg_mtx);
+        idle.swap(g_cuda_idle);
+    }
+    for (auto & [p, st] : idle) { ggml_cuda_reg_undo(*st); ggml_cuda_area_unmap(p); }
+}
+// 1: what this thread frees stays pinned for the next buffer, 0: no more, -1: the idle blocks go back to the system
+static void ggml_backend_cuda_pins_stay_fork(int on) {
+    if (on < 0) { ggml_cuda_idle_drop(); } else { t_cuda_pins_stay = on > 0; }
+}
+
+static void ggml_backend_cuda_host_buffer_free_registered(ggml_backend_buffer_t buffer) {
+    std::unique_ptr<ggml_cuda_reg_state> st;
+    {
+        std::lock_guard<std::mutex> lk(g_cuda_reg_mtx);
+        auto it = g_cuda_reg.find(buffer->context);
+        if (it != g_cuda_reg.end()) {
+            st = std::move(it->second);
+            g_cuda_reg.erase(it);
+        }
+        g_cuda_deferred.erase(std::remove_if(g_cuda_deferred.begin(), g_cuda_deferred.end(), [&](const ggml_cuda_deferred_buf & b) { return b.p == (char *) buffer->context; }), g_cuda_deferred.end());
+    }
+    if (st) {
+        if (st->th.joinable()) { st->th.join(); }
+        // shortcut: free RAM is looked at here only, let the RAM pool take idle blocks back when another part of the program runs short later
+        if (t_cuda_pins_stay && st->fd < 0 && st->done >= st->size && ggml_cuda_pin_mem_now().avail_b > st->size) {
+            std::lock_guard<std::mutex> lk(g_cuda_reg_mtx);
+            g_cuda_idle[buffer->context] = std::move(st);
+            return;
+        }
+        ggml_cuda_reg_undo(*st);
+        if (st->fd >= 0) {
+            munmap(buffer->context, st->map_len);
+            close(st->fd);
+            if (!st->warm && !st->committed) { unlink(st->part.c_str()); } // a fill that never finished leaves nothing behind
+            return;
+        }
+    }
+    ggml_cuda_area_unmap(buffer->context);
+}
+
 
 // Registers the range: by default in one call here; with GGML_CUDA_REG_CHUNK_MB the first chunk here and the rest on a thread while the loader
 // reads (do not use: see below). Keeps the state for the free function and the cache hooks. release() gives the range back (munmap etc.) when the
@@ -3508,6 +3547,8 @@ static void * ggml_cuda_host_malloc_registered(size_t size) {
     if (size < (1ull << 30) || getenv("GGML_CUDA_NO_PINNED") != nullptr || getenv("GGML_CUDA_NO_REGISTERED") != nullptr || g_cuda_pin_gave_up) {   // NO_REGISTERED: plain cudaMallocHost (experiment)
         return nullptr;
     }
+    if (void * p = ggml_cuda_idle_take(size)) { return p; }
+    ggml_cuda_idle_drop();   // none fits: their RAM is for this one
     const int64_t t_start = ggml_time_us();
     const size_t  cma0    = ggml_cuda_pin_mem_now().cma_b;
     {
@@ -9036,6 +9077,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
         return (void *)ggml_backend_cuda_att_skip_fork;
     }
 #if defined(__linux__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)   // its definition's guard: the deferred pins exist on Linux CUDA only (the caller reads none)
+    if (strcmp(name, "ggml_backend_cuda_pins_stay_fork") == 0) {
+        return (void *)ggml_backend_cuda_pins_stay_fork;
+    }
     if (strcmp(name, "ggml_backend_cuda_pins_pending_fork") == 0) {
         return (void *)ggml_backend_cuda_pins_pending_fork;
     }
