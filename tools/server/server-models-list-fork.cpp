@@ -333,6 +333,20 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         }
         res.push_back(std::move(m));
     }
+    if (const auto net = object.find("flow_idol"); net != object.end()) {
+        listed_model m { TYPES[8], "Idol", "", net->second->path, "", net->second->size };
+        auto take = [&](const found_file * f) { if (f) { m.path += "," + f->path; m.size += f->size; } else { m.missing = "its other parts"; } };
+        for (const char * part : { "eye_large", "idol_points", "idol_splats" }) { const auto it = object.find(part); take(it == object.end() ? nullptr : it->second); }
+        const found_file * vae = nullptr; // the one of FLUX.2: beside it, or by its name
+        for (const auto & f : files) {
+            if (f.facts.kind != MTMD_FILE_VAE) { continue; }
+            if (f.folder == net->second->folder) { vae = &f; break; }
+            if (!vae && f.name.find("flux2-vae") != std::string::npos) { vae = &f; }
+        }
+        take(vae);
+        if (const auto it = object.find(object.count("cutter") ? "cutter" : "cutter_1"); it != object.end()) { take(it->second); }
+        res.push_back(std::move(m));
+    }
     for (const char * part : { "cutter", "cutter_1" }) { // they work by themselves too
         if (const auto it = object.find(part); it != object.end()) { res.push_back({ TYPES[9], part == std::string("cutter") ? "BiRefNet-V2" : "BiRefNet", "", it->second->path, "", it->second->size }); }
     }

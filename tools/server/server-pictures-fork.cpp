@@ -524,7 +524,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 };
                 const auto build = [&]() {
                     const bool cut = mtmd_gen_object_cuts_only(run.ctx.get());
-                    file  = cut ? media_new_name("picture-", ".png", media_words("cut out")) : media_new_name("object-", ".glb");
+                    file  = cut ? media_new_name("picture-", ".png", media_words("cut out")) : media_new_name("object-", mtmd_gen_object_ending(run.ctx.get()));
                     about = cut ? "without its background" : "seed " + std::to_string(run.o.seed);
                     error = object_file(run.ctx.get(), job->larger, params.media_path + file, run.o.seed, [&](const std::string & part) {
                         std::lock_guard<std::mutex> lock(mutex);

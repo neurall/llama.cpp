@@ -170,6 +170,17 @@ int main() {
             if (m.type == "3D objects") { assert(m.path == more[0].path && m.acronym == "trl2"); } // with the newer one
         }
         models_known_use({});
+        // a second 3D model beside it, whose picture encoder is a larger one of the same kind
+        one("idol/net.safetensors", { { "repo_layers.0.freqs_0", "4" }, { "pos_pe", "1,4,3" } });
+        one("idol/an-eye.safetensors", { { "embeddings.register_tokens", "1,4,4" }, { "layer.0.layer_scale1.lambda1", "4" }, { "layer.0.mlp.gate_proj.weight", "4,4" } });
+        one("idol/points.safetensors", { { "l_embedder.mlp.0.weight", "4,4" }, { "blocks.0.cross_attn.to_q.weight", "4,4" } });
+        const auto idol = [&] { for (const auto & m : models_find({ d + "/3d" })) { if (m.name == "Idol") { return m; } } return listed_model {}; };
+        assert(!idol().missing.empty());
+        one("idol/splats.safetensors", { { "points_offset_perturbation", "4,3" }, { "blocks.0.self_attn.to_qkv.weight", "4,4" }, { "blocks.0.cross_attn.to_q.weight", "4,4" } });
+        one("vae/flux2-vae.safetensors", { { "bn.running_mean", "4" }, { "encoder.conv_in.weight", "4,3,3,3" }, { "decoder.conv_in.weight", "4,4,3,3" }, { "decoder.post_quant_conv.weight", "4,4,1,1" } });
+        const std::string i = "," + d + "/3d/idol/";
+        assert(idol().missing.empty() && idol().path == d + "/3d/idol/net.safetensors" + i + "an-eye.safetensors" + i + "points.safetensors" + i + "splats.safetensors," + d + "/3d/vae/flux2-vae.safetensors," + d + "/3d/cut/model.safetensors");
+        for (const auto & m : models_find({ d + "/3d" })) { if (m.name == more[0].name) { assert(m.path == more[0].path); } } // TRELLIS keeps its own
         std::filesystem::remove_all(d + "/3d");
     }
     {   // music: its network with its sound decoder and its own text model, not the larger language model beside them

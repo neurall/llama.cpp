@@ -157,6 +157,39 @@ inline object_square object_cut(const unsigned char * rgba, int w, int h) {
     return res;
 }
 
+// the same as Idol reads it: with a border around the thing, and without the pixels at its rim, which have some of the background in them. margin: sides of the square in sides of the thing
+inline object_square object_cut_wide(const unsigned char * rgba, int w, int h, int side, float margin) {
+    std::vector<float> x((size_t) w * h * 4);
+    for (size_t i = 0; i < x.size(); i++) { x[i] = rgba[i] / 255.0f; }
+    const double scale = (double) side / std::min(w, h);
+    const int sw = std::max(1, (int) std::lround(w * scale)), sh = std::max(1, (int) std::lround(h * scale));
+    x = object_resize(x, w, h, 4, sw, sh);
+    std::vector<float> alpha((size_t) sw * sh, 1.0f);
+    int left = sw, top = sh, right = -1, bottom = -1;
+    for (int i = 0; i < sw * sh; i++) {
+        for (int py = std::max(0, i / sw - 1); py <= std::min(sh - 1, i / sw + 1); py++) {
+            for (int px = std::max(0, i % sw - 1); px <= std::min(sw - 1, i % sw + 1); px++) { alpha[i] = std::min(alpha[i], x[4 * ((size_t) py * sw + px) + 3]); }
+        }
+        if (alpha[i] >= 0.5f / 255.0f) {
+            left = std::min(left, i % sw); right  = std::max(right,  i % sw);
+            top  = std::min(top,  i / sw); bottom = std::max(bottom, i / sw);
+        }
+    }
+    object_square res;
+    if (right < 0) { return res; }
+    const double cx = (left + right) / 2.0, cy = (top + bottom) / 2.0, half = std::max({ right - left, bottom - top, 1 }) / 2.0 * margin;
+    const int x0 = (int) (cx - half), y0 = (int) (cy - half);
+    res.side = std::max(1, std::max((int) (cx + half) - x0, (int) (cy + half) - y0));
+    res.rgb.assign((size_t) res.side * res.side * 3, 0.0f);
+    for (size_t i = 0; i < res.rgb.size() / 3; i++) {
+        const int px = x0 + (int) (i % res.side), py = y0 + (int) (i / res.side);
+        if (px < 0 || py < 0 || px >= sw || py >= sh) { continue; }
+        const size_t at = (size_t) py * sw + px;
+        for (int c = 0; c < 3; c++) { res.rgb[3 * i + c] = x[4 * at + c] * alpha[at]; }
+    }
+    return res;
+}
+
 // the whole picture as a square, [3][side][side] in the measure of the networks that see
 inline std::vector<float> object_seen(const unsigned char * rgba, int w, int h, int side) {
     static constexpr float mean[] = { 0.485f, 0.456f, 0.406f }, std[] = { 0.229f, 0.224f, 0.225f };
