@@ -55,6 +55,7 @@ cutter::inputs_t cutter::inputs_of(const std::vector<float> & image) {
 
 ggml_tensor * cutter::linear(const std::string & name, ggml_tensor * x) const {
     x = ggml_mul_mat(ctx0, weight(name + ".weight"), x);
+    ggml_prec_set_acc(x, GGML_PREC_F32); // what the encoder saw goes up to some thousands: sums of it leave the range of half precision
     return has(name + ".bias") ? ggml_add(ctx0, x, weight(name + ".bias")) : x;
 }
 
@@ -208,18 +209,29 @@ ggml_cgraph * cutter::build() {
     return finish(out);
 }
 
-bool mtmd_gen_image_runner::has_cutter() const { return model.cbx_tensors.count(mtmd_tensor_name("v.gen.cutter.decoder.conv_out1.0.bias")) > 0; }
+static bool has_part(const std::map<std::string, ggml_tensor *> & tensors, const std::string & begin) {
+    const auto it = tensors.lower_bound(begin);
+    return it != tensors.end() && it->first.compare(0, begin.size(), begin) == 0;
+}
+
+bool mtmd_gen_image_runner::has_cutter() const { return has_part(model.cbx_tensors, "v.gen.cutter"); }
+
+bool mtmd_gen_image_runner::cuts_only() const { return has_cutter() && !has_part(model.cbx_tensors, "v.gen.flow_"); }
 
 bool mtmd_gen_image_runner::object_mask(const std::vector<float> & image, std::vector<float> & mask) {
-    const auto given = cutter::inputs_of(image);
-    inputs inp;
-    for (const auto & [name, v] : given.values) { inp.push_back({ name, { v.data(), v.size() * sizeof(float) } }); }
-    for (const auto & [name, v] : given.places) { inp.push_back({ name, { v.data(), v.size() * sizeof(int32_t) } }); }
-    return run_part(OBJECT_CUTTER, "all", [&]() {
-        auto g = std::make_unique<cutter>(weights);
-        set_lanes(*g);
-        ggml_cgraph * gf = g->build();
-        graph = std::move(g);
-        return gf;
-    }, inp, mask);
+    const auto by = [&](auto * which) {
+        using net = std::remove_pointer_t<decltype(which)>;
+        const auto given = net::inputs_of(image);
+        inputs inp;
+        for (const auto & [name, v] : given.values) { inp.push_back({ name, { v.data(), v.size() * sizeof(float) } }); }
+        for (const auto & [name, v] : given.places) { inp.push_back({ name, { v.data(), v.size() * sizeof(int32_t) } }); }
+        return run_part(OBJECT_CUTTER, "all", [&]() {
+            auto g = std::make_unique<net>(weights);
+            set_lanes(*g);
+            ggml_cgraph * gf = g->build();
+            graph = std::move(g);
+            return gf;
+        }, inp, mask);
+    };
+    return has_part(model.cbx_tensors, "v.gen.cutter_1.") ? by((mtmd_graph_birefnet_1 *) nullptr) : by((mtmd_graph_birefnet *) nullptr);
 }

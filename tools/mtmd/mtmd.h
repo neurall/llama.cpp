@@ -587,6 +587,7 @@ MTMD_API int32_t mtmd_gen_image_upscale(mtmd_context * ctx, int32_t width, int32
 
 // this model makes a 3D object from a picture
 MTMD_API bool mtmd_support_gen_object(const mtmd_context * ctx);
+MTMD_API bool mtmd_gen_object_cuts_only(const mtmd_context * ctx); // it only removes the background of a picture: mtmd_gen_object_cut
 // rgba: a picture of width * height * 4 bytes, out: the same with its background transparent, as the object is made of it. 0: done
 MTMD_API int32_t mtmd_gen_object_cut(mtmd_context * ctx, int32_t width, int32_t height, const unsigned char * rgba, unsigned char * out);
 // rgba: as above; without a background remover among the files the object in it stands on transparent or on one plain colour. path: the .glb file to write. said: before each part of the work, false stops. 0: done

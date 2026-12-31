@@ -18,13 +18,32 @@
 
 namespace fs = std::filesystem;
 
-static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or sound", "Speech", "Pictures and clips", "LoRA", "Larger pictures and clips", "Music", "Text, no chat", "3D objects" }; // Text, no chat: no template for a chat, a base model or one for embeddings
+static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or sound", "Speech", "Pictures and clips", "LoRA", "Larger pictures and clips", "Music", "Text, no chat", "3D objects", "Pictures without background" }; // Text, no chat: no template for a chat, a base model or one for embeddings
 
 static std::vector<named_model> g_known; // set once, before the first chat
+static std::map<std::string, std::string> g_alias;
 
 void models_known_use(std::vector<named_model> known) { g_known = std::move(known); }
 
-std::string models_known_name(const std::string & word) {
+void models_alias_use(const std::vector<std::string> & files) {
+    g_alias.clear();
+    for (const auto & file : files) {
+        for (const auto & e : models_ini_file(file)) {
+            for (size_t i = 0; e.acronym == "alias" && i < e.also.size(); i++) { g_alias.insert({ e.also[i], e.needs[i] }); } // the first file wins
+        }
+    }
+    for (auto it = g_alias.begin(); it != g_alias.end();) { it = g_alias.count(it->second) ? g_alias.erase(it) : std::next(it); } // one step, no circles
+}
+
+const std::map<std::string, std::string> & models_aliases() { return g_alias; }
+
+std::string models_alias(const std::string & word) {
+    const auto it = g_alias.find(word);
+    return it == g_alias.end() ? word : it->second;
+}
+
+std::string models_known_name(const std::string & said) {
+    const std::string word = models_alias(said);
     for (const auto & k : g_known) { if (std::find(k.also.begin(), k.also.end(), word) != k.also.end()) { return k.acronym; } }
     return word;
 }
@@ -304,13 +323,16 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
     if (object.count("flow_shape")) {
         listed_model m { TYPES[8], object["flow_shape"]->name };
         for (const auto & part : object_parts) {
-            const auto it = object.find(part);
+            const auto it = object.find(part == "cutter" && !object.count(part) ? "cutter_1" : part);
             if (it == object.end() && part == "cutter") { continue; } // the background is cut off by its colour then
             if (it == object.end()) { m.missing = "its other parts"; continue; }
             m.path += (m.path.empty() ? "" : ",") + it->second->path;
             m.size += it->second->size;
         }
         res.push_back(std::move(m));
+    }
+    for (const char * part : { "cutter", "cutter_1" }) { // they work by themselves too
+        if (const auto it = object.find(part); it != object.end()) { res.push_back({ TYPES[9], part == std::string("cutter") ? "BiRefNet-V2" : "BiRefNet", "", it->second->path, "", it->second->size }); }
     }
     for (const auto & f : files) {
         if (f.facts.kind == MTMD_FILE_UPSCALER) {
@@ -359,7 +381,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         if (std::any_of(res.begin(), res.end(), [&](const listed_model & m) { return m.acronym == k.acronym; })) { continue; }
         for (auto & m : res) {
             const std::string first = file_of(m.path.substr(0, m.path.find(',')));
-            if (m.acronym.empty() && m.missing.empty() && pictures(m.type) == pictures(k.type) && (m.type == TYPES[8]) == (k.type == TYPES[8]) && m.type != TYPES[4] && std::any_of(k.urls.begin(), k.urls.end(), [&](const std::string & u) { return file_of(u) == first; })) {
+            if (m.acronym.empty() && m.missing.empty() && pictures(m.type) == pictures(k.type) && (m.type == TYPES[8]) == (k.type == TYPES[8]) && (m.type == TYPES[9]) == (k.type == TYPES[9]) && m.type != TYPES[4] && std::any_of(k.urls.begin(), k.urls.end(), [&](const std::string & u) { return file_of(u) == first; })) {
                 m.acronym = k.acronym;
                 break;
             }
@@ -392,14 +414,19 @@ static std::vector<named_model> read_ini(const fs::path & file) {
         const std::string key = trimmed(line.substr(0, is));
         const auto values = string_split<std::string>(trimmed(line.substr(is + 1)), ',');
         const std::string value = trimmed(line.substr(is + 1));
+        if (res.back().acronym == "alias") { // rmb = brn2
+            if (key[0] != ';' && !value.empty()) { res.back().also.push_back(key); res.back().needs.push_back(value); }
+            continue;
+        }
         if (key == "; url" || key == "url") { res.back().urls = values; }
         if (key == "type")  { res.back().type = value; }
-        if (key == "also") { // short names have no spaces: both that and a comma stand between them
+        if (key == "also" || key == "needs") { // short names have no spaces: both that and a comma stand between them
             std::string names = value;
             std::replace(names.begin(), names.end(), ',', ' ');
             std::istringstream each(names);
-            res.back().also.clear();
-            for (std::string name; each >> name;) { res.back().also.push_back(name); }
+            auto & to = key == "also" ? res.back().also : res.back().needs;
+            to.clear();
+            for (std::string name; each >> name;) { to.push_back(name); }
         }
         if (key == "oai")   { res.back().oai = value; }
         if (key == "token") { res.back().token = value; }
@@ -412,10 +439,35 @@ static std::vector<named_model> read_ini(const fs::path & file) {
     return res;
 }
 
+std::vector<named_model> models_ini_file(const std::string & file) { return read_ini(fs::u8path(file)); }
+
 std::vector<named_model> models_ini_read(const std::string & folder) { return read_ini(fs::u8path(folder) / "models.ini"); }
 
+// the addresses of an entry and of all that it needs, each once
+static void add_needed(const std::vector<named_model> & all, const std::string & name, std::set<std::string> & seen, std::vector<std::string> & urls) {
+    if (!seen.insert(name).second) { return; }
+    for (const auto & e : all) {
+        if (e.acronym != name) { continue; }
+        for (const auto & url : e.urls) { if (std::find(urls.begin(), urls.end(), url) == urls.end()) { urls.push_back(url); } }
+        for (const auto & other : e.needs) { add_needed(all, models_alias(other), seen, urls); }
+    }
+}
+
+std::vector<std::string> models_needed(const std::string & file, const std::string & name) {
+    std::set<std::string> seen;
+    std::vector<std::string> urls;
+    add_needed(read_ini(fs::u8path(file)), name, seen, urls);
+    return urls;
+}
+
 std::vector<named_model> models_known(const std::string & file) {
-    auto res = read_ini(fs::u8path(file));
+    const auto all = read_ini(fs::u8path(file));
+    auto res = all;
+    for (auto & e : res) {
+        std::set<std::string> seen;
+        e.urls.clear();
+        add_needed(all, e.acronym, seen, e.urls);
+    }
     res.erase(std::remove_if(res.begin(), res.end(), [](const named_model & e) { return e.urls.empty() || (e.type != "Clips" && std::find(TYPES.begin(), TYPES.end(), e.type) == TYPES.end()); }), res.end());
     return res;
 }

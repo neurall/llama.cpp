@@ -640,7 +640,7 @@ new ResizeObserver(() => { if (!$('paint').hidden) redraw(); }).observe($('board
 
 // The microphone: what is said goes phrase by phrase to a model that writes speech down, the phrase so far twice a second. "Sparky, SD" loads a model and says so,
 // "go" as a sentence of its own sends the message
-const EAR = 'q3asr', RATE = 16000, letters = s => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const EAR = 'asr', RATE = 16000, letters = s => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 // the model that the first words name, by its short name or its title, and what follows
 function called(words, list) {
     const all = words.split(/\s+/).filter(Boolean);

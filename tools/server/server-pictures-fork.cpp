@@ -267,6 +267,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
     struct work {
         std::string prompt, id, url;
         std::vector<std::string> pictures; // it changes or starts from
+        std::vector<picture_box> boxes;    // what a background remover keeps of it, none: the main thing
         std::string larger;                // the picture or clip for an upscaler, a name made here or data:
         std::string mask, mask_file;       // --mask, and its file when one came with the request
         gen_image_options o;
@@ -303,6 +304,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         } else {
             job->prompt = picture_prompt_of(body);
         }
+        job->boxes  = json_value(body, "boxes", std::vector<picture_box>());
         job->o      = picture_options_of(body, g_defaults);
         job->mask   = json_value(body, "mask", std::string());
         const auto keep = [&](const std::string & url) {
@@ -492,14 +494,15 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                     if (error.empty() && preview) { beside = write_beside(params.media_path + file, n_frames); }
                 };
                 const auto build = [&]() {
-                    file  = media_new_name("object-", ".glb");
-                    about = "seed " + std::to_string(run.o.seed);
+                    const bool cut = mtmd_gen_object_cuts_only(run.ctx.get());
+                    file  = cut ? media_new_name("picture-", ".png", media_words("cut out")) : media_new_name("object-", ".glb");
+                    about = cut ? "without its background" : "seed " + std::to_string(run.o.seed);
                     error = object_file(run.ctx.get(), job->larger, params.media_path + file, run.o.seed, [&](const std::string & part) {
                         std::lock_guard<std::mutex> lock(mutex);
                         job->told += part + "\n";
                         changed.notify_all();
                         return !job->stop && !stopping.load();
-                    });
+                    }, job->boxes);
                 };
                 if (job->larger.empty()) { draw(); } else if (mtmd_support_gen_object(run.ctx.get())) { build(); } else { enlarge(); }
             } catch (const std::exception & e) {

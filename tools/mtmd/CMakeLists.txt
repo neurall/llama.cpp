@@ -121,6 +121,7 @@ add_library(mtmd
             models/kandinsky-imagesr.cpp
             models/trellis.cpp
             models/birefnet.cpp
+            models/birefnet-1.cpp
             models/flux.cpp
             models/ideogram.cpp
             models/z-image.cpp

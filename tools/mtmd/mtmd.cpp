@@ -3846,6 +3846,7 @@ bool mtmd_gen_image_upscale_how(mtmd_context * ctx, int32_t factor, float change
 }
 
 bool mtmd_support_gen_object(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->is_object(); }
+bool mtmd_gen_object_cuts_only(const mtmd_context * ctx) { return mtmd_support_gen_object(ctx) && ctx->gen_image->cuts_only(); }
 
 // rgba with what is background as transparent. A picture that has transparent parts says it itself, else a network tells it, without one its colour. false: stopped or failed
 static bool object_masked(mtmd_context * ctx, int width, int height, const unsigned char * rgba, std::vector<unsigned char> & out, bool (*said)(const char *, void *), void * user) {
@@ -3888,7 +3889,7 @@ int32_t mtmd_gen_object_cut(mtmd_context * ctx, int32_t width, int32_t height, c
 }
 
 int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const unsigned char * rgba, uint32_t seed, const char * path, bool (*said)(const char *, void *), void * user) try {
-    if (!mtmd_support_gen_object(ctx) || width <= 0 || height <= 0 || std::max(width, height) > 16384) {
+    if (!mtmd_support_gen_object(ctx) || mtmd_gen_object_cuts_only(ctx) || width <= 0 || height <= 0 || std::max(width, height) > 16384) {
         return 1;
     }
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);

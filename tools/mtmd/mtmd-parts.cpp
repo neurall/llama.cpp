@@ -405,6 +405,7 @@ static std::string object_part(const safetensors & file) {
     auto size = [&](const char * key, size_t i) { return file.tensors.contains(key) ? file.tensors.at(key).at("shape").at(i).get<int64_t>() : 0; };
     if (file.tensors.contains("embeddings.register_tokens") && file.tensors.contains("layer.0.layer_scale1.lambda1")) { return "eye"; }
     if (file.tensors.contains("bb.model.patch_embed.proj.weight") && file.tensors.contains("squeeze_module.0.conv_in.weight")) { return "cutter"; } // BiRefNet-V2
+    if (file.tensors.contains("bb.patch_embed.proj.weight") && file.tensors.contains("squeeze_module.0.conv_in.weight")) { return "cutter_1"; } // the first BiRefNet
     if (file.tensors.contains("middle_block.0.conv1.weight") && size("input_layer.weight", 1) == 8 && size("out_layer.2.weight", 0) == 1) { return "voxels_structure"; }
     if (file.tensors.contains("from_latent.weight") && file.tensors.contains("blocks.0.0.conv.weight")) { return size("output_layer.weight", 0) == 7 ? "voxels_shape" : "voxels_looks"; }
     if (!file.tensors.contains("blocks.0.self_attn.to_qkv.weight") || !file.tensors.contains("blocks.0.modulation")) { return ""; }
@@ -648,7 +649,7 @@ std::vector<uint8_t> mtmd_parts::made::bytes() const {
     if (how == AROUND) {
         const std::vector<float> was = std::move(data);
         data.resize(was.size());
-        const int64_t n_in = shape[1], n = 27;
+        const int64_t n_in = shape[1], n = (int64_t) data.size() / (shape[0] * n_in);
         for (int64_t o = 0; o < shape[0]; o++) {
             for (int64_t c = 0; c < n_in; c++) {
                 for (int64_t i = 0; i < n; i++) { data[(o * n + i) * n_in + c] = was[(o * n_in + c) * n + i]; }
@@ -1930,23 +1931,27 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
             { "flow_shape", "slat_flow_img2shape at 1024" }, { "flow_looks", "slat_flow_imgshape2tex at 1024" }, { "voxels_structure", "ss_dec_conv3d_16l8" }, { "voxels_shape", "shape_dec" }, { "voxels_looks", "tex_dec" } }) {
         if (files.count(part) == 0) { missing += (missing.empty() ? "" : ", ") + about; }
     }
-    if (!missing.empty()) { throw std::runtime_error("TRELLIS.2 is at least eight safetensors files, these are missing: " + missing); }
-    const auto q = files.at("flow_shape").tensors.at("blocks.0.self_attn.to_qkv.weight").at("shape").get<std::vector<int64_t>>();
-    const auto ffn = files.at("flow_shape").tensors.at("blocks.0.mlp.mlp.0.weight").at("shape").get<std::vector<int64_t>>();
+    if (files.count("cutter") > 0) { files.erase("cutter_1"); }
+    const bool alone = files.size() == 1 && files.begin()->first.rfind("cutter", 0) == 0; // BiRefNet by itself: pictures without their background
+    if (!missing.empty() && !alone) { throw std::runtime_error("TRELLIS.2 is at least eight safetensors files, these are missing: " + missing); }
+    const auto & widest = (alone ? files.begin()->second : files.at("flow_shape")).tensors;
+    const bool first_one = files.count("cutter_1") > 0;
+    const auto q   = widest.at(alone ? first_one ? "bb.layers.3.blocks.0.attn.qkv.weight" : "bb.model.blocks.0.attn.qkv.weight" : "blocks.0.self_attn.to_qkv.weight").at("shape").get<std::vector<int64_t>>();
+    const auto ffn = widest.at(alone ? first_one ? "bb.layers.3.blocks.0.mlp.fc1.weight" : "bb.model.blocks.0.mlp.fc1.weight"  : "blocks.0.mlp.mlp.0.weight").at("shape").get<std::vector<int64_t>>();
 
     mtmd_parts res;
     res.gguf.reset(gguf_init_empty());
     gguf_context * g = res.gguf.get();
     gguf_set_val_str (g, "general.architecture", "clip");
     gguf_set_val_str (g, "general.type", "mmproj");
-    gguf_set_val_str (g, "general.name", "TRELLIS.2");
+    gguf_set_val_str (g, "general.name", alone ? first_one ? "BiRefNet" : "BiRefNet-V2" : "TRELLIS.2");
     gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
     gguf_set_val_str (g, "clip.gen.image.projector_type", "trellis_2");
     gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-6f);
     gguf_set_val_u32 (g, "clip.gen.image.embedding_length",     (uint32_t) q.at(1));
     gguf_set_val_u32 (g, "clip.gen.image.feed_forward_length",  (uint32_t) ffn.at(0));
-    gguf_set_val_u32 (g, "clip.gen.image.block_count",          30);
-    gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", (uint32_t) (q.at(1) / 128));
+    gguf_set_val_u32 (g, "clip.gen.image.block_count",          alone ? 24 : 30);
+    gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", (uint32_t) (q.at(1) / (alone ? first_one ? 32 : 64 : 128)));
     gguf_set_val_u32 (g, "clip.gen.image.projection_dim",       (uint32_t) q.at(1));
 
     const auto & first = files.begin()->second;
@@ -1959,14 +1964,16 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
         for (const auto & [key, info] : file.tensors.items()) {
             if (part == "eye" && (key == "embeddings.mask_token" || key.rfind("norm.", 0) == 0)) { continue; } // it reads whole pictures, and what comes behind its last layer is another norm
             if (part == "cutter" && (key.find("_spvns.") != std::string::npos || key.find("gdt_convs_pred") != std::string::npos)) { continue; } // of its training
+            if (part == "cutter_1" && (info.at("dtype") == "I64" || key.find("_spvn_") != std::string::npos || key.find("gdt_convs_pred") != std::string::npos)) { continue; }
             mtmd_parts::made m = file.at(key);
             const std::string end = ".weight";
-            const bool kernel = part == "cutter" && m.shape.size() == 4 && m.shape[3] > 1 && key.find("patch_embed") == std::string::npos; // a convolution reads it as it is
+            const bool bent = part == "cutter_1" && key.find("regular_conv") != std::string::npos;
+            const bool kernel = m.shape.size() == 4 && (part == "cutter" ? m.shape[3] > 1 && key.find("patch_embed") == std::string::npos : part == "cutter_1" && !bent); // a convolution reads it as it is
             const bool matrix = m.shape.size() > 1 && key.size() > end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0;
             m.to = matrix ? GGML_TYPE_F16 : GGML_TYPE_F32;
             std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
             if (matrix && !kernel) { // all other kernels become matrices over what a voxel or a patch reads
-                if (part == "voxels_structure" && m.shape.size() == 5) { m.how = mtmd_parts::made::AROUND; }
+                if (bent || (part == "voxels_structure" && m.shape.size() == 5)) { m.how = mtmd_parts::made::AROUND; }
                 int64_t n_in = 1;
                 for (size_t i = 1; i < m.shape.size(); i++) { n_in *= m.shape[i]; }
                 ne = { n_in, m.shape[0] };

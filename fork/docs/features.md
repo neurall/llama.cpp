@@ -69,6 +69,8 @@ Short names are no words of any language, so no sentence begins with one. `mls` 
 | microphone | in the chat page, behind Enter: what you say is written into the message. "Sparky, stable diffusion" loads that model and says when it is ready, "go" sends. The model that listens (Qwen3-ASR 0.6B) is downloaded when it is not here. Browsers allow a microphone only at `https://` or `localhost` |
 | `sd` alone, then `a red fox` | the chat stays with this model until the next command |
 | `frm 45`, `frm` | shows one frame (the first is 1), or the frame that the last answer named |
+| `rmb`, `rmb. the red fox` | removes the background of the last picture (with BiRefNet-V2, 0.6 GB). It finds the main thing by itself; with words that thing stays, and a model that sees pictures finds it |
+| `[alias]` in `models.ini` | which model stands behind a task: `rmb = brn2`, `t3d = trl2`, `getmask = samb`, `asr = q3asr`, `llm = 35b`. Your own `[alias]` in the `models.ini` of your model folder wins and stays when the program is updated |
 | `getmask red fox`, `setmask red fox` | makes a mask of what is named in the last picture, and cuts it out: the rest gets transparent. A model that sees finds it; a box instead of a name (`getmask 10%,20%,60%,90%`) needs none. The cutting runs on the CPU in seconds; its model (0.4 GB) is loaded once |
 | `sau`, `aau` | puts the last sound of the chat on its last clip, or mixes it in. Makes a new clip; needs ffmpeg |
 | `@olmo how much is 1+1` | this message goes to another model |
@@ -114,7 +116,7 @@ The licences are the models' own. Read them before commercial use.
 - **From a picture:** `-i FILE` starts from a picture (`--strength`, default 0.75) and is the first frame of a Wan clip.
 - **3D objects:** `sparky -m FILES -i PICTURE -o OBJECT.glb`, in the chat `t3d.` after a picture. BiRefNet removes the background;
   `-o CUT.png` writes only the picture without it. A picture with transparent parts is taken as it is. Without the BiRefNet file the background is cut off by its colour:
-  take a strong one that the thing does not have, blue or green. The first use of `t3d` downloads 14.1 GB. Its picture encoder DINOv3
+  take a strong one that the thing does not have, blue or green. The first use of `t3d` downloads 14.3 GB. Its picture encoder DINOv3
   needs its licence accepted on huggingface.co and sparky started with `HF_TOKEN=hf_...`.
 - **Masks:** `--mask FILE` draws only the white part again; everything outside stays as it was.
 - **LoRAs:** `--lora A,B` mixes one or more LoRAs into the weights while they load. `--lora-scaled A:0.8,B:1` sets their strength.

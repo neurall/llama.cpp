@@ -822,6 +822,32 @@ protected:
     ggml_tensor * block(int level, int side, ggml_tensor * x) const;
 };
 
+// the first BiRefNet, the same with a Swin network that sees
+struct mtmd_graph_birefnet_1 : mtmd_gen_image_graph {
+    static constexpr int n_side = 1024; // of the picture that it sees
+
+    explicit mtmd_graph_birefnet_1(const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights) {}
+
+    struct inputs_t { std::map<std::string, std::vector<float>> values; std::map<std::string, std::vector<int32_t>> places; }; // by name
+    static inputs_t inputs_of(const std::vector<float> & image); // [3][n_side][n_side], normed as for the encoder of the 3D objects
+
+    // to "out" [n_side, n_side], 0 = background to 1
+    ggml_cgraph * build();
+
+protected:
+    std::map<std::string, ggml_tensor *> read; // inputs that several operations read
+    ggml_tensor * given(ggml_type type, const std::string & name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1);
+    ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * normed(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * folded(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * evened(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * sized(ggml_tensor * x, int64_t side) const;
+    ggml_tensor * layer(const std::string & name, ggml_tensor * x, int side, int n_head, bool moved);
+    void          see(ggml_tensor * image, ggml_tensor * seen[4]);
+    ggml_tensor * bent(const std::string & name, ggml_tensor * x);
+    ggml_tensor * block(const std::string & name, ggml_tensor * x);
+};
+
 // MAGI 2: clips with sound
 struct mtmd_graph_magi : mtmd_gen_image_graph {
     static constexpr double fps = 12.5;    // shortcut: it knows 25 frames a second too, with twice the rows
@@ -941,6 +967,7 @@ struct mtmd_gen_image_runner {
     bool is_h3_image() const { return is_h3() && model.cbx_tensors.count("v.gen.dit.adaln_t_table") > 0; } // a clip of one frame without sound
     bool is_ace()   const { return model.proj_type == PROJECTOR_TYPE_ACE_STEP; }
     bool is_stable_audio() const { return model.proj_type == PROJECTOR_TYPE_STABLE_AUDIO; }
+    bool cuts_only() const; // the background remover by itself, no 3D model
     bool is_object() const { return model.proj_type == PROJECTOR_TYPE_TRELLIS; } // no pictures: only make_object() runs
     bool is_magi()  const { return model.proj_type == PROJECTOR_TYPE_MAGI; }
     bool is_music() const { return is_ace() || is_stable_audio(); } // a clip of frames of one cell, each a row of its network

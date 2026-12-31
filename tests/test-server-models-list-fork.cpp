@@ -47,9 +47,16 @@ int main() {
     assert(models_ini_read(d).back().token == "sk-a=b,c" && models_ini_read(d).back().oai == "https://h/v1" && models_ini_read(d).back().model == "big");
     assert(!models_ini_drop(d, "muse") && models_ini_drop(d, "gpt") && !models_ini_drop(d, "gpt")); // only a remote one
     {   // names for models that are not here: the shipped list, and what is not whole in one
+        std::ofstream(d + "/own.ini") << "[alias]\nrmb = brn1\nx = y\ny = x\nmine = b\n";
+        models_alias_use({ d + "/none.ini", d + "/own.ini", KNOWN_MODELS_FILE });
+        assert(models_alias("rmb") == "brn1" && models_known_name("mine") == "b" && models_alias("asr") == "q3asr" && models_alias("fox") == "fox"); // the user's own wins
+        assert(models_aliases().count("x") + models_aliases().count("y") < 2);
+        models_alias_use({ KNOWN_MODELS_FILE });
         const auto known = models_known(KNOWN_MODELS_FILE);
         const auto has = [&](const char * name, size_t n, const char * type) { return std::any_of(known.begin(), known.end(), [&](const named_model & e) { return e.acronym == name && e.urls.size() == n && e.type.rfind(type, 0) == 0; }); };
-        assert(has("35b", 2, "Text") && has("sd", 1, "Pictures") && has("ltx23", 5, "Clips") && has("up2", 2, "Larger") && has("up4", 2, "Larger"));
+        assert(has("35b", 2, "Text") && has("sd", 1, "Pictures") && has("ltx23", 5, "Clips") && has("up2", 2, "Larger") && has("up4", 2, "Larger") && has("trl2", 9, "3D") && has("brn2", 1, "Pictures without") && has("brn1", 1, "Pictures without"));
+        assert(models_needed(KNOWN_MODELS_FILE, models_alias("getmask")).size() == 1 && !has("samb", 1, "") && !has("alias", 0, "")); // what a command alone uses
+        for (const auto & [task, model] : models_aliases()) { assert(!models_needed(KNOWN_MODELS_FILE, model).empty() && !models_needed(KNOWN_MODELS_FILE, model)[0].empty()); }
         for (const auto & e : known) { assert(!e.title.empty() && (e.acronym != "sd" || e.title == "Stable Diffusion 1.5")); } // it is said aloud
         std::set<std::string> names; // each name means one model
         for (const auto & e : known) { assert(names.insert(e.acronym).second); for (const auto & n : e.also) { assert(!n.empty() && n.find(' ') == std::string::npos && names.insert(n).second); } }
@@ -57,6 +64,10 @@ int main() {
         for (const auto & e : known) { for (const auto & url : e.urls) { assert(url.rfind("https://", 0) == 0 && (url.find(".gguf") == url.size() - 5 || url.find(".safetensors") == url.size() - 12)); } }
         std::ofstream(d + "/known.ini") << "[a]\nurl = https://h/a.gguf\ntype = Txt\n[b]\ntype = Text\n[c]\nurl = https://h/c.gguf\ntype = Text\n";
         assert(models_known(d + "/known.ini").size() == 1 && models_known(d + "/none.ini").empty());
+        std::ofstream(d + "/known.ini") << "[a]\nurl = https://h/a.gguf,https://h/v.gguf\nneeds = b c\ntype = Text\n[b]\nurl = https://h/v.gguf,https://h/b.gguf\nneeds = a\n[c]\nneeds = b\n";
+        const auto a = models_known(d + "/known.ini");
+        assert(a.size() == 1 && a[0].urls == (std::vector<std::string> { "https://h/a.gguf", "https://h/v.gguf", "https://h/b.gguf" })); // each file once, a circle ends
+        assert(models_needed(d + "/known.ini", "c").size() == 3 && models_needed(d + "/known.ini", "x").empty());
     }
     {   // a model that is here under its short name, whatever else begins like it
         models_known_use({ { "wan22", false, {}, { "https://h/wan-t.gguf" }, "Clips" }, { "wan22i", false, {}, { "https://h/wan-i.gguf" }, "Clips" }, { "35b", false, {}, { "https://h/qwen-35b-2bit.gguf" }, "Text" } });
@@ -117,7 +128,7 @@ int main() {
             d + "/3d/ss_dec/dec.safetensors" + c + "shape_dec.safetensors" + c + "tex_dec.safetensors");
         one("cut/model.safetensors", { { "bb.model.patch_embed.proj.weight", "4,3,4,4" }, { "squeeze_module.0.conv_in.weight", "4,4,3,3" } });
         const auto more = models_find({ d + "/3d" });
-        assert(more.size() == 1 && more[0].missing.empty() && more[0].path == here[0].path + "," + d + "/3d/cut/model.safetensors"); // a background remover belongs to it and may be missing
+        assert(more.size() == 2 && more[1].type == "Pictures without background" && more[1].path == d + "/3d/cut/model.safetensors" && more[1].missing.empty() && more[0].missing.empty() && more[0].path == here[0].path + "," + d + "/3d/cut/model.safetensors"); // a background remover belongs to it and may be missing
         std::filesystem::remove_all(d + "/3d");
     }
     {   // music: its network with its sound decoder and its own text model, not the larger language model beside them

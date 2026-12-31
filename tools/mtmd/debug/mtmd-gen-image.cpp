@@ -230,7 +230,7 @@ int llama_pictures(int argc, char ** argv) {
         const bool object = mtmd_support_gen_object(ctx.get());
         if (object && args[3].empty()) {
             const std::string name = args[2].substr(args[2].find_last_of("/\\") + 1);
-            args[3] = name.substr(0, name.size() - upscale_ending(name).size()) + ".glb";
+            args[3] = name.substr(0, name.size() - upscale_ending(name).size()) + (mtmd_gen_object_cuts_only(ctx.get()) ? "-cut.png" : ".glb");
         }
         const std::string error = object ? object_file(ctx.get(), args[2], args[3], o.seed == UINT32_MAX ? 42 : o.seed, [&](const std::string & part) {
             std::printf("%s, %.1f s\n", part.c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());

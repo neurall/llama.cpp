@@ -1,6 +1,7 @@
 #pragma once
 // fork: the model files of some folders, for a chat (mls): what each one is, its size and a short name that loads it (olm. text)
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -52,11 +53,18 @@ struct named_model {
     std::string type;                     // what it is, as in listed_model: only in the list of known models
     std::vector<std::string> also;        // more names for it: fl3 for flux3
     std::string oai, token, model;        // or a model of another server that speaks as OpenAI's: its address up to /v1, what it lets in, its name there
+    std::vector<std::string> needs;       // other entries of the list whose files it needs too
     std::string title;                    // for people: the comment above it up to its first comma
 };
 std::vector<named_model> models_ini_read(const std::string & folder);
+std::vector<named_model> models_ini_file(const std::string & file);
+std::vector<std::string> models_needed(const std::string & file, const std::string & name); // the addresses of this entry and of what it needs, also of one without a type
 std::vector<named_model> models_known(const std::string & file); // models.ini beside the program: names with addresses
 void models_known_use(std::vector<named_model> known);           // from now on a model that is here has the name it has in that list
+// [alias] in models.ini: the model behind the name of a task, rmb = brn2. The first of these files that has a name wins
+void models_alias_use(const std::vector<std::string> & files);
+const std::map<std::string, std::string> & models_aliases();
+std::string models_alias(const std::string & word); // rmb -> brn2, any other word stays
 std::string models_known_name(const std::string & word);          // fl3 -> flux3, any other word stays
 void models_ini_add(const std::string & folder, const named_model & entry);
 bool models_ini_drop(const std::string & folder, const std::string & acronym); // the entry of a remote model, false: there is none

@@ -4,6 +4,7 @@
 
 #include "gen-image-run-fork.h"
 
+#include <array>
 #include <csignal>
 
 #ifdef _WIN32
@@ -24,16 +25,41 @@ inline int upscale_portion(size_t bytes_of_frame) {
     return n < 31 ? 16 : (int) std::min<size_t>((n - 1) / 15, 16) * 15 + 1;
 }
 
-// a 3D object from a picture, as .png only the picture without its background. "": done, else what went wrong
-inline std::string object_file(mtmd_context * ctx, const std::string & in, const std::string & out, uint32_t seed, const std::function<bool(const std::string &)> & said) {
+using picture_box = std::array<double, 4>; // left, top, right, bottom in pixels
+
+// only what stands in these boxes stays: cut(w, h, rgba, out) sees each of them alone, with a tenth of its size around it. false: a cut failed
+inline bool cut_in_boxes(int w, int h, const unsigned char * rgba, const std::vector<picture_box> & boxes, unsigned char * out, const std::function<bool(int, int, const unsigned char *, unsigned char *)> & cut) {
+    std::copy(rgba, rgba + (size_t) w * h * 4, out);
+    for (size_t i = 0; i < (size_t) w * h; i++) { out[4 * i + 3] = 0; }
+    for (const auto & b : boxes) {
+        const double x = (b[2] - b[0]) / 10, y = (b[3] - b[1]) / 10;
+        const int x0 = std::clamp((int) (b[0] - x), 0, w - 1), y0 = std::clamp((int) (b[1] - y), 0, h - 1), n_x = std::clamp((int) (b[2] + x) + 1, x0 + 1, w) - x0, n_y = std::clamp((int) (b[3] + y) + 1, y0 + 1, h) - y0;
+        std::vector<unsigned char> part, made((size_t) n_x * n_y * 4);
+        for (int row = 0; row < n_y; row++) {
+            const unsigned char * from = rgba + ((size_t) (y0 + row) * w + x0) * 4;
+            part.insert(part.end(), from, from + (size_t) n_x * 4);
+        }
+        if (!cut(n_x, n_y, part.data(), made.data())) { return false; }
+        for (int i = 0; i < n_x * n_y; i++) {
+            unsigned char & a = out[((size_t) (y0 + i / n_x) * w + x0 + i % n_x) * 4 + 3];
+            a = std::max(a, made[(size_t) i * 4 + 3]);
+        }
+    }
+    return true;
+}
+
+// a 3D object from a picture, as .png only the picture without its background, of what stands in the boxes when there are any. "": done, else what went wrong
+inline std::string object_file(mtmd_context * ctx, const std::string & in, const std::string & out, uint32_t seed, const std::function<bool(const std::string &)> & said, const std::vector<picture_box> & boxes = {}) {
     int w = 0, h = 0;
     const std::unique_ptr<unsigned char, void (*)(void *)> rgba(mtmd_helper_picture_rgba(in.c_str(), &w, &h), std::free);
     if (!rgba) { return in + " cannot be read as a picture"; }
     if (upscale_ending(out) == ".png") {
         std::vector<unsigned char> cut((size_t) w * h * 4);
-        if (mtmd_gen_object_cut(ctx, w, h, rgba.get(), cut.data()) != 0) { return "the background was not cut off, the log says why"; }
+        const auto one = [&](int n_x, int n_y, const unsigned char * from, unsigned char * to) { return mtmd_gen_object_cut(ctx, n_x, n_y, from, to) == 0; };
+        if (boxes.empty() ? !one(w, h, rgba.get(), cut.data()) : !cut_in_boxes(w, h, rgba.get(), boxes, cut.data(), one)) { return "the background was not cut off, the log says why"; }
         return write_result(out, w, h, 1, 0, cut.data()) ? "" : "failed to write " + out;
     }
+    if (mtmd_gen_object_cuts_only(ctx)) { return "this model removes the background of a picture, its result is a .png"; }
     bool stopped = false;
     struct told { const std::function<bool(const std::string &)> & said; bool & stopped; } user { said, stopped };
     const int res = mtmd_gen_object(ctx, w, h, rgba.get(), seed, out.c_str(), [](const char * part, void * p) {
