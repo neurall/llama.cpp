@@ -434,8 +434,8 @@ function tell(now) {
 }
 setInterval(tell, 1000);
 // what is made, seen while its steps run. A picture, the frames of a clip one after the other, or the places of an object, which turns
-function live_view(to, enough) {
-    const box = document.createElement('div'), canvas = add(box, 'canvas'), at = add(box, 'span'), good = add(box, 'button', 'Good enough'), pen = canvas.getContext('2d');
+function live_view(to, enough, other) {
+    const box = document.createElement('div'), canvas = add(box, 'canvas'), at = add(box, 'span'), good = add(box, 'button', 'Good enough'), take = add(box, 'button', 'Other take'), pen = canvas.getContext('2d');
     box.className = 'live';
     canvas.setAttribute('role', 'img');
     canvas.setAttribute('aria-label', 'What it looks like so far');
@@ -452,10 +452,13 @@ function live_view(to, enough) {
         pen.putImageData(out, 0, 0);
     };
     good.onclick = () => { good.disabled = true; enough(); };
+    take.title = 'Drops this one and begins again with the same words and another seed';
+    take.onclick = other;
     return {
         show(now) {
             if (!box.isConnected) to.after(box);
             at.textContent = 'step ' + now.step + ' of ' + now.steps;
+            at.title = 'seed ' + now.seed;
             good.disabled = false;
             canvas.hidden = !now.n;
             if (!now.n) return;
@@ -477,17 +480,40 @@ function live_view(to, enough) {
     };
 }
 // true: a picture or clip came
-async function run(words, added = [], name = pick.value) {
+// The words stay in the input until the picture is done. Changed, they begin a new take as soon as the keys rest, with the same seed: only what was changed looks different
+let drawing = null, running = null, retaken = false, rest = 0; // drawing: { words, added, name, seed }
+const draws_for = name => /^(Pictures and|Clips)/.test(type_of(name));
+async function retake(other) { // other: with another seed
+    clearTimeout(rest);
+    if (!drawing || retaken) return;
+    const { added, seed, words: before } = drawing;
+    retaken = true;
+    stop.abort();
+    await running;
+    retaken = false;
+    let words = text.value.trim() || before; // what was typed meanwhile counts too
+    if (other) words = words.replace(/ *--seed +\d+/, '');
+    const name = meant();
+    if (other) choose(name, 'seed', '');
+    ask_for(words, added, name, other || seed === undefined || /--seed\b/.test(words) ? {} : { seed });
+}
+const tweaked = () => drawing && text.value.trim() && text.value.trim() !== drawing.words && draws_for(meant());
+async function ask_for(words, added, name, fields) {
+    const up = chosen_for(name);
+    running = run(words, added, name, fields);
+    if (await running && up.larger && draws_for(name)) running = run(up.larger + (up.times ? ' --scale ' + up.times : '') + '.', [], up.larger);
+}
+async function run(words, added = [], name = pick.value, fields = {}) {
     const all = said, as = id, asked = command(words), mine = { role: 'user', shown: words,
         content: added.length ? [{ type: 'text', text: asked }, ...added.map(url => ({ type: 'image_url', image_url: { url } }))] : asked };
     all.push(mine);
-    bubble(mine);
-    const place = add(chat, 'div', '…');
+    const asks = bubble(mine), place = add(chat, 'div', '…');
     down();
     const now_runs = stop = new AbortController();
     send.textContent = 'Stop';
     let answer = '', thought = '', wrong = '', phase = '', made = '';
-    const seen = live_view(place, () => ask('moe/enough', JSON.stringify({ id: made })));
+    if (draws_for(name)) { drawing = { words, added, name }; text.value ||= words; }
+    const seen = live_view(place, () => ask('moe/enough', JSON.stringify({ id: made })), () => retake(true));
     const fix = fixing ? 'Fix ' + fixing.size + ' · ' + [...fixing].at(-1).slice(0, 80) + ' · ' : '', bad = [];
     doing = null;
     tell({ what: fix + 'waiting for ' + (pick.value || 'the model') });
@@ -498,13 +524,14 @@ async function run(words, added = [], name = pick.value) {
         if (near) down();
     };
     try {
-        const got = await ask('v1/chat/completions', JSON.stringify({ ...settings_of(name), stream: true, teach: true, live: true, picked: pick.value, return_progress: true, messages: all.map(({ role, content }) => ({ role, content })) }), stop.signal);
+        const got = await ask('v1/chat/completions', JSON.stringify({ ...settings_of(name), ...fields, stream: true, teach: true, live: true, picked: pick.value, return_progress: true, messages: all.map(({ role, content }) => ({ role, content })) }), stop.signal);
         for await (const all of events(got)) {
             for (const data of all) {
                 const delta = data.choices?.[0]?.delta;
                 if (data.live && id === as) {
                     const near = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
                     made = data.id;
+                    if (drawing) drawing.seed = data.live.seed;
                     seen.show(data.live);
                     if (near) down();
                 }
@@ -532,9 +559,12 @@ async function run(words, added = [], name = pick.value) {
     } catch (e) { if (e.name !== 'AbortError') wrong = e.message; }
     load_end(now_runs);
     seen.end();
+    if (drawing && id === as && !retaken && text.value.trim() === drawing.words && !stop.signal.aborted) { text.value = ''; offer(); }
+    drawing = null;
     draw(true);
     if (answer) all.push({ role: 'assistant', content: answer });
     else { all.pop(); if (!wrong) place.textContent = 'Stopped.'; } // nothing came: the message is not part of the chat
+    if (retaken && !answer) { asks.remove(); place.remove(); }
     if (wrong) add(place, 'div', wrong).className = 'wrong';
     if (id !== as) return save(all, as, ''); // another chat was opened
     tell(null);
@@ -548,7 +578,7 @@ async function run(words, added = [], name = pick.value) {
 $('form').onsubmit = e => {
     fixing = null;
     e.preventDefault();
-    if (stop) return stop.abort();
+    if (stop) return tweaked() ? void retake() : stop.abort();
     let words = text.value.trim();
     const asks = /^\.?paint(?:$|\.(?:\s+|$))/i.exec(words); // the drawing opens, what follows the dot stays as the message
     if (asks) { text.value = words.slice(asks[0].length); return paint(true); }
@@ -556,8 +586,7 @@ $('form').onsubmit = e => {
         if (shapes.length) given.push(drawn());
         paint(false);
     }
-    if (words || given.length) { const added = given; const name = meant(), up = chosen_for(name); text.value = ''; given = []; preview(); used(words); offer(); settings();
-        run(words, added, name).then(made => { if (made && up.larger && /^(Pictures and|Clips)/.test(type_of(name))) run(up.larger + (up.times ? ' --scale ' + up.times : '') + '.', [], up.larger); }); }
+    if (words || given.length) { const added = given; const name = meant(); text.value = ''; given = []; preview(); used(words); offer(); settings(); ask_for(words, added, name, {}); }
 };
 
 function preview() {
@@ -654,7 +683,7 @@ function take(o) {
     if (blank) { text.setSelectionRange(blank.index, blank.index + blank[0].length); offered = []; offer(false); }
     text.focus();
 }
-text.oninput = () => { offer(); settings(); };
+text.oninput = () => { offer(); settings(); clearTimeout(rest); if (tweaked()) rest = setTimeout(retake, 700); };
 text.onblur = () => { offered = []; offer(false); };
 text.onkeydown = e => {
     if (e.isComposing || !offered.length) return typed_key(e);
@@ -767,7 +796,7 @@ async function settings(again) {
     } else if (type.startsWith('3D')) number('seed', 'seed', '', 0, 4294967294, 1, 'Empty: random').placeholder = 'random';
     if (Object.keys(mine).length) { const b = add(to, 'button', '↺'); b.title = 'Back to what the model does by itself'; b.onclick = () => { const all = load('sparky-set', {}); delete all[name]; keep('sparky-set', all); settings(true); }; }
 }
-const typed_key = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!stop) $('form').requestSubmit(); } };
+const typed_key = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!stop || tweaked()) $('form').requestSubmit(); } };
 pick.onchange = () => { keep('sparky-name', pick.value); settings(); text.focus(); };
 $('fresh').onclick = () => enter();
 $('list').onclick = () => { list(); $('chats').showModal(); };

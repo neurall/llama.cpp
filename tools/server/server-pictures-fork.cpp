@@ -411,7 +411,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         const std::function<bool(int, int, int, int, int, const unsigned char *)> looker = [&](int step, int n_steps, int w, int h, int n, const unsigned char * data) {
             std::lock_guard<std::mutex> lock(mutex);
             const size_t size = (size_t) n * (h > 0 ? (size_t) w * h * 3 : 6);
-            made_now->live = { {"step", step}, {"steps", n_steps}, {"width", w}, {"height", h}, {"n", n}, {"data", base64::encode((const char *) data, size)} };
+            made_now->live = { {"step", step}, {"steps", n_steps}, {"width", w}, {"height", h}, {"n", n}, {"seed", run.o.seed}, {"data", base64::encode((const char *) data, size)} };
             changed.notify_all();
             return !made_now->enough.exchange(false); // of an object only this part of the work ends
         };
