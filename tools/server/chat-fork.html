@@ -198,6 +198,17 @@ onmessage = async e => {
 draw.setAnimationLoop(() => { clock.update(); moves?.update(clock.getDelta()); hand.update(); draw.render(scene, eye); });
 parent.postMessage({ ready: true }, '*');
 <\/script></body></html>`;
+// text, code, text ... A ``` with a language inside of a block opens the next one: some models forget to close
+const blocks = words => {
+    const res = [''];
+    for (const line of words.split(/(?<=\n)/)) {
+        const fence = /^```(.*)/.exec(line);
+        if (!fence) res[res.length - 1] += line;
+        else if (res.length % 2 === 0 && fence[1].trim()) res.push('', '');
+        else res.push('');
+    }
+    return res;
+};
 const is_page = code => /^\s*<(!doctype html|html|head|body|script|style|canvas|div|title|meta)\b/i.test(code) && /<script[^>]*>\s*[^<\s]|<\/html>/i.test(code);
 function page(to, code, now) {
     play(to, code, now);
@@ -250,7 +261,7 @@ function show(to, words, ended, now) {
     start = ended && now;
     to.replaceChildren();
     if (ended && is_page(words)) return page(to, words, now);
-    words.split(/^```.*\n?/m).forEach((part, i) => {
+    blocks(words).forEach((part, i) => {
         if (i % 2) return ended && is_page(part) ? page(to, part, now) : add(to, 'pre', part);
         let table = null;
         for (const line of part.split(/(?<=\n)/)) {

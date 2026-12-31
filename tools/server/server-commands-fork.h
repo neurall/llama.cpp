@@ -462,7 +462,7 @@ inline std::vector<std::pair<std::string, std::string>> chat_commands_in(std::st
     for (const auto & raw : string_split<std::string>(said, '\n')) {
         const std::string line = string_strip(raw);
         if (!block && !code && line == "```") { block = true; opened.clear(); continue; }
-        if (block && line == "```") {
+        if (block && line.compare(0, 3, "```") == 0) { // one with a language opens the next block: some models forget to close
             std::string dotted;
             bool all = true;
             int  n   = 0; // one alone is an example
@@ -471,7 +471,7 @@ inline std::vector<std::pair<std::string, std::string>> chat_commands_in(std::st
             whole += all ? "\n" + dotted : "```\n" + opened + "```\n";
             loose = loose || all;
             block = false;
-            continue;
+            if (line == "```") { continue; }
         }
         if (!block && line.compare(0, 3, "```") == 0) { code = !code; }
         (block ? opened : whole) += (loose && !block && !code && begins(line) ? chat_dotted(line) : raw) + "\n";
