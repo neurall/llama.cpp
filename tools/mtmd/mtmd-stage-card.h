@@ -107,7 +107,8 @@ struct mtmd_ahead {
     ~mtmd_ahead();
 };
 // ram_free: what the weights may take; a larger file is not read ahead
-void mtmd_ahead_start(const std::string & path, size_t ram_free);
+// n_text: of the text encoder, whose weights wait in pinned RAM too between two pictures. The pool leaves room on the card for the page tables of both
+void mtmd_ahead_start(const std::string & path, size_t ram_free, size_t n_text);
 // frees what nobody took. A program calls it before it ends: later, at the end of the process, the card's runtime that gave the memory is gone
 void mtmd_ahead_drop();
 // the bytes that are taken already for this file

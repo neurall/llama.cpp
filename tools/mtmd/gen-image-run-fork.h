@@ -337,9 +337,10 @@ struct gen_image_run {
         // the weights of the picture model come into RAM while the text encoder and the pool start
             if (!o.use_cpu) {
             std::error_code ec;
-            const size_t ram = llama_get_memory_available(), taken = (size_t(4) << 30) + (text.empty() ? 0 : std::filesystem::file_size(std::filesystem::u8path(o.pool.empty() ? text : o.pool), ec));
+            const size_t n_text = text.empty() ? 0 : std::filesystem::file_size(std::filesystem::u8path(o.pool.empty() ? text : o.pool), ec);
+            const size_t ram = llama_get_memory_available(), taken = (size_t(4) << 30) + n_text;
             if (!ec && ram > taken) { // the margin of the system, and the text encoder in RAM
-                mtmd_ahead_start(media, ram - taken);
+                mtmd_ahead_start(media, ram - taken, n_text);
             }
         }
 
