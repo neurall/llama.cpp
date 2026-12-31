@@ -1097,6 +1097,7 @@ private:
         bool   one_card = false; // the split was given up
         std::function<ggml_cgraph * ()> pair; // both passes of a step at once, each with pair_rows rows and on a GPU of its own
         int    pair_rows = 0;
+        bool pair_apart = false; // each card computes a pass of its own, else half of the rows of one
         bool   alone    = false; // the weights of the other stages have to leave
     } stage;
 

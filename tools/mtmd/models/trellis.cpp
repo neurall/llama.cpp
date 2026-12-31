@@ -96,7 +96,7 @@ ggml_tensor * mtmd_graph_trellis::normed(const std::string & name, ggml_tensor *
 
 ggml_tensor * mtmd_graph_trellis::attention_of(ggml_context * ctx0, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) {
     static constexpr float small_v = 1.0f / 256.0f; // nothing norms the values: in the fine shape some are above 65504, the largest half precision number. What comes out grows with them, so it is scaled back
-    auto half = [&](ggml_tensor * x) { return ggml_permute(ctx0, ggml_cast(ctx0, x, GGML_TYPE_F16), 0, 2, 1, 3); };
+    auto half = [&](ggml_tensor * x) { return ggml_permute(ctx0, x->type == GGML_TYPE_F16 ? x : ggml_cast(ctx0, x, GGML_TYPE_F16), 0, 2, 1, 3); };
     ggml_tensor * out = ggml_flash_attn_ext(ctx0, ggml_permute(ctx0, q, 0, 2, 1, 3), half(k), half(ggml_scale(ctx0, v, small_v)), nullptr, 1.0f / std::sqrt((float) q->ne[0]), 0.0f, 0.0f);
     ggml_prec_set_acc(out, GGML_PREC_F32);
     return ggml_scale(ctx0, ggml_reshape_2d(ctx0, out, out->ne[0] * out->ne[1], q->ne[2]), 1.0f / small_v);
@@ -154,50 +154,87 @@ ggml_cgraph * mtmd_graph_trellis::build_eye(int n_side) {
 
 // shortcut: one GPU and all rows at once; lanes when it is worth dividing
 ggml_cgraph * mtmd_graph_trellis::build_velocity(const std::string & top, int n_rows, const std::vector<int> & n_seen) {
-    make_room(n_seen.size());
-    ggml_tensor * outs[2] = {};
+    // a lane: one of the passes, or, where one pass has several lanes, some of its rows. Those read the keys and values of all
+    const bool by_rows = n_seen.size() == 1;
+    const size_t n_lanes = by_rows ? std::max<size_t>(1, lanes.size()) : n_seen.size();
+    struct lane_t { ggml_tensor * x, * seen, * mod, * pos[3], * m, * q, * k, * v; };
+    std::vector<lane_t> ls(n_lanes);
+    make_room(n_lanes);
     lane_rows = n_rows;
-    for (size_t i_pass = 0; i_pass < n_seen.size(); i_pass++) { on_lane(i_pass, [&](int, int) {
+    const int dims[3] = { T3_AXIS, T3_AXIS, T3_AXIS };
+    struct given_t { ggml_tensor * x, * seen, * time, * pos[3]; };
+    auto given = [&](size_t i_pass) {
         const std::string of = i_pass == 0 ? "" : "_1";
-        ggml_tensor * x    = input(GGML_TYPE_F32, ("inp_latent" + of).c_str(), weight(top + "input_layer.weight")->ne[0], n_rows);
-        ggml_tensor * seen = input(GGML_TYPE_F32, ("inp_seen" + of).c_str(), weight(top + "blocks.0.cross_attn.to_kv.weight")->ne[0], n_seen[i_pass]);
-        ggml_tensor * time = input(GGML_TYPE_F32, ("inp_time" + of).c_str(), weight(top + "t_embedder.mlp.0.weight")->ne[0]);
-        ggml_tensor * pos[3];
-        const int dims[3] = { T3_AXIS, T3_AXIS, T3_AXIS };
-        for (int i = 0; i < 3; i++) { pos[i] = input(GGML_TYPE_I32, ("inp_pos_" + std::to_string(i) + of).c_str(), n_rows); }
-        x = linear(top + "input_layer", x);
-        ggml_set_name(x->src[0], (top + "begin").c_str()); // tells the graphs apart in a trace
-        const int64_t n_embd = x->ne[0];
-        ggml_tensor * mod = linear(top + "t_embedder.mlp.2", ggml_silu(ctx0, linear(top + "t_embedder.mlp.0", time)));
-        mod = linear(top + "adaLN_modulation.1", ggml_silu(ctx0, mod));
-        auto heads = [&](ggml_tensor * y, int i) { return ggml_view_3d(ctx0, y, T3_HEAD, n_embd / T3_HEAD, y->ne[1], T3_HEAD * y->nb[0], y->nb[1], i * n_embd * y->nb[0]); };
-        for (int il = 0; has(top + "blocks." + std::to_string(il) + ".modulation"); il++) {
-            if (n_layers > 0 && il >= n_layers) { break; }
-            const std::string name = top + "blocks." + std::to_string(il) + ".", self = name + "self_attn.", cross = name + "cross_attn.";
-            ggml_tensor * m = ggml_add(ctx0, mod, weight(name + "modulation")); // shift, scale and gate of the attention, then of the MLP
-            auto part  = [&](int i) { return ggml_view_1d(ctx0, m, n_embd, i * n_embd * m->nb[0]); };
-            auto moved = [&](ggml_tensor * y, int i) { return ggml_add(ctx0, ggml_mul(ctx0, y, ggml_scale_bias(ctx0, part(i + 1), 1.0f, 1.0f)), part(i)); };
-            auto of_one = [&](const std::string & norm, ggml_tensor * y) { return ggml_mul(ctx0, ggml_rms_norm(ctx0, y, 1e-12f), weight(norm + ".gamma")); };
-
-            ggml_tensor * h = linear(self + "to_qkv", moved(normed("", x, T3_EPS), 0));
-            h = attention(rope(of_one(self + "q_rms_norm", heads(h, 0)), pos, dims), rope(of_one(self + "k_rms_norm", heads(h, 1)), pos, dims), heads(h, 2));
-            x = ggml_add(ctx0, x, ggml_mul(ctx0, linear(self + "to_out", h), part(2)));
-
-            ggml_tensor * asks = linear(cross + "to_q", normed(name + "norm2", x, T3_EPS)), * reads = linear(cross + "to_kv", seen);
-            h = attention(of_one(cross + "q_rms_norm", heads(asks, 0)), of_one(cross + "k_rms_norm", heads(reads, 0)), heads(reads, 1));
-            x = ggml_add(ctx0, x, linear(cross + "to_out", h));
-
-            h = linear(name + "mlp.mlp.2", ggml_gelu(ctx0, linear(name + "mlp.mlp.0", moved(normed("", x, T3_EPS), 3))));
-            x = ggml_add(ctx0, x, ggml_mul(ctx0, h, part(5)));
+        given_t g;
+        g.x    = input(GGML_TYPE_F32, ("inp_latent" + of).c_str(), weight(top + "input_layer.weight")->ne[0], n_rows);
+        g.seen = input(GGML_TYPE_F32, ("inp_seen" + of).c_str(), weight(top + "blocks.0.cross_attn.to_kv.weight")->ne[0], n_seen[i_pass]);
+        g.time = input(GGML_TYPE_F32, ("inp_time" + of).c_str(), weight(top + "t_embedder.mlp.0.weight")->ne[0]);
+        for (int i = 0; i < 3; i++) { g.pos[i] = input(GGML_TYPE_I32, ("inp_pos_" + std::to_string(i) + of).c_str(), n_rows); }
+        return g;
+    };
+    given_t shared;
+    if (by_rows) { shared = given(0); }
+    for (size_t j = 0; j < n_lanes; j++) { on_lane(j, [&](int from, int to) {
+        given_t g = by_rows ? shared : given(j);
+        if (by_rows && n_lanes > 1) {
+            g.x = ggml_cont(ctx0, ggml_view_2d(ctx0, g.x, g.x->ne[0], to - from, g.x->nb[1], from * g.x->nb[1]));
+            for (auto & p : g.pos) { p = ggml_view_1d(ctx0, p, to - from, from * p->nb[0]); }
         }
-        outs[i_pass] = linear(top + "out_layer", normed("", x, T3_EPS_LAST));
+        lane_t & l = ls[j];
+        l.seen = g.seen;
+        std::copy_n(g.pos, 3, l.pos);
+        l.x = linear(top + "input_layer", g.x);
+        ggml_set_name(l.x->src[0], (top + "begin").c_str()); // tells the graphs apart in a trace
+        l.mod = linear(top + "t_embedder.mlp.2", ggml_silu(ctx0, linear(top + "t_embedder.mlp.0", g.time)));
+        l.mod = linear(top + "adaLN_modulation.1", ggml_silu(ctx0, l.mod));
     }); }
-    if (outs[1]) {
-        ggml_set_name(outs[1], "out_1");
-        ggml_set_output(outs[1]);
-        ggml_build_forward_expand(gf, outs[1]);
+    const int64_t n_embd = ls[0].x->ne[0];
+    auto heads  = [&](ggml_tensor * y, int i) { return ggml_view_3d(ctx0, y, T3_HEAD, n_embd / T3_HEAD, y->ne[1], T3_HEAD * y->nb[0], y->nb[1], i * n_embd * y->nb[0]); };
+    auto of_one = [&](const std::string & norm, ggml_tensor * y) { return ggml_mul(ctx0, ggml_rms_norm(ctx0, y, 1e-12f), weight(norm + ".gamma")); };
+    auto part   = [&](const lane_t & l, int i) { return ggml_view_1d(ctx0, l.m, n_embd, i * n_embd * l.m->nb[0]); };
+    auto moved  = [&](const lane_t & l, ggml_tensor * y, int i) { return ggml_add(ctx0, ggml_mul(ctx0, y, ggml_scale_bias(ctx0, part(l, i + 1), 1.0f, 1.0f)), part(l, i)); };
+    for (int il = 0; has(top + "blocks." + std::to_string(il) + ".modulation"); il++) {
+        if (n_layers > 0 && il >= n_layers) { break; }
+        const std::string name = top + "blocks." + std::to_string(il) + ".", self = name + "self_attn.", cross = name + "cross_attn.";
+        for (size_t j = 0; j < n_lanes; j++) { on_lane(j, [&](int, int) { // all cards compute this part before one reads what the others made
+            lane_t & l = ls[j];
+            l.m = ggml_add(ctx0, l.mod, weight(name + "modulation")); // shift, scale and gate of the attention, then of the MLP
+            ggml_tensor * h = linear(self + "to_qkv", moved(l, normed("", l.x, T3_EPS), 0));
+            l.q = rope(of_one(self + "q_rms_norm", heads(h, 0)), l.pos, dims);
+            l.k = ggml_cast(ctx0, rope(of_one(self + "k_rms_norm", heads(h, 1)), l.pos, dims), GGML_TYPE_F16);
+            l.v = ggml_cast(ctx0, heads(h, 2), GGML_TYPE_F16);
+            for (auto * t : { l.q, l.k, l.v }) { ggml_build_forward_expand(gf, t); }
+        }); }
+        for (size_t j = 0; j < n_lanes; j++) { on_lane(j, [&](int, int) {
+            lane_t & l = ls[j];
+            ggml_tensor * k = l.k, * v = l.v;
+            if (by_rows) {
+                k = ls[0].k;
+                v = ls[0].v;
+                for (size_t i = 1; i < n_lanes; i++) { k = ggml_concat(ctx0, k, ls[i].k, 2); v = ggml_concat(ctx0, v, ls[i].v, 2); }
+            }
+            ggml_tensor * h = attention(l.q, k, v);
+            l.x = ggml_add(ctx0, l.x, ggml_mul(ctx0, linear(self + "to_out", h), part(l, 2)));
+
+            ggml_tensor * asks = linear(cross + "to_q", normed(name + "norm2", l.x, T3_EPS)), * reads = linear(cross + "to_kv", l.seen);
+            h = attention(of_one(cross + "q_rms_norm", heads(asks, 0)), of_one(cross + "k_rms_norm", heads(reads, 0)), heads(reads, 1));
+            l.x = ggml_add(ctx0, l.x, linear(cross + "to_out", h));
+
+            h = linear(name + "mlp.mlp.2", ggml_gelu(ctx0, linear(name + "mlp.mlp.0", moved(l, normed("", l.x, T3_EPS), 3))));
+            l.x = ggml_add(ctx0, l.x, ggml_mul(ctx0, h, part(l, 5)));
+            ggml_build_forward_expand(gf, l.x);
+        }); }
     }
-    return finish(outs[0]);
+    for (size_t j = 0; j < n_lanes; j++) { on_lane(j, [&](int, int) { ls[j].x = linear(top + "out_layer", normed("", ls[j].x, T3_EPS_LAST)); }); }
+    if (!by_rows) {
+        ggml_set_name(ls[1].x, "out_1");
+        ggml_set_output(ls[1].x);
+        ggml_build_forward_expand(gf, ls[1].x);
+        return finish(ls[0].x);
+    }
+    ggml_tensor * out = ls[0].x;
+    on_lane(0, [&](int, int) { for (size_t i = 1; i < n_lanes; i++) { out = ggml_concat(ctx0, out, ls[i].x, 1); } });
+    return finish(out);
 }
 
 ggml_cgraph * mtmd_graph_trellis::build_structure() {
@@ -323,6 +360,7 @@ bool mtmd_gen_image_runner::object_flow(int part, const std::vector<voxel> & at,
     };
     const int n_seen = (int) (seen.size() / t3::n_seen_values);
     const auto both_graph = builds({ n_seen, 1 });
+    const bool two_passes = how.guidance != 1.0f;
     int i = 0; // the step: another way goes on where the last one had no room
     for (bool cpu : { false, true }) {
         running next;
@@ -331,8 +369,9 @@ bool mtmd_gen_image_runner::object_flow(int part, const std::vector<voxel> & at,
         next.choices   = { { true, false }, { false, false } };
         if (cpu) { next.choices = { { false, false, 1, true } }; }
         next.graphs    = { builds({ n_seen }) };
-        next.pair      = how.guidance != 1.0f && !cpu ? both_graph : std::function<ggml_cgraph * ()>();
+        next.pair      = cpu ? std::function<ggml_cgraph * ()>() : two_passes ? both_graph : next.graphs[0];
         next.pair_rows = (int) n;
+        next.pair_apart = two_passes;
         for (bool there = enter(std::move(next)); there; there = enter_smaller()) {
             bool no_room = false;
             for (; i < how.n_steps; i++) {
@@ -340,7 +379,7 @@ bool mtmd_gen_image_runner::object_flow(int part, const std::vector<voxel> & at,
                 const auto begun = std::chrono::steady_clock::now();
                 const auto time = t3::waves(t);
                 const auto rows = beside.empty() ? x : mtmd_gen_image_join(x, (int) (x.size() / n), beside, (int) (beside.size() / n));
-                const bool guided = how.guidance != 1.0f && t >= t3::guided_from, pair = (bool) lanes; // both cards run on when the guidance has ended: the first one takes as long alone
+                const bool guided = how.guidance != 1.0f && t >= t3::guided_from, pair = lanes && two_passes; // both cards run on when the guidance has ended: the first one takes as long alone
                 auto given = [&](const std::string & of, const std::vector<float> & picture) {
                     return inputs{ { "inp_latent" + of, raw_of(rows) }, { "inp_seen" + of, raw_of(picture) }, { "inp_time" + of, raw_of(time) }, { "inp_pos_0" + of, raw_of(pos[0]) }, { "inp_pos_1" + of, raw_of(pos[1]) }, { "inp_pos_2" + of, raw_of(pos[2]) } };
                 };
@@ -360,7 +399,7 @@ bool mtmd_gen_image_runner::object_flow(int part, const std::vector<voxel> & at,
                 if (guided) { v = t3::guided(x, t, v, without, how.guidance, how.rescale); }
                 if (!sound("velocity", v)) { leave(); return false; }
                 for (size_t j = 0; j < x.size(); j++) { x[j] -= (t - levels[i + 1]) * v[j]; }
-                LOG_INF("%s: step %d of %d, %zu voxels, %s, %.0f ms\n", __func__, i + 1, how.n_steps, n, pair ? "a pass on each GPU" : guided ? "two passes" : "one pass", ms_since(begun));
+                LOG_INF("%s: step %d of %d, %zu voxels, %s, %.0f ms\n", __func__, i + 1, how.n_steps, n, pair ? "a pass on each GPU" : lanes ? "one pass, half of it on each GPU" : guided ? "two passes" : "one pass", ms_since(begun));
             }
             if (!no_room) {
                 leave();
