@@ -66,6 +66,48 @@ inline std::vector<float> pano_resize(const std::vector<float> & in, int w, int 
     return res;
 }
 
+// to a smaller size: each pixel is the mean of all under it, those near its middle count more. Larger: as pano_resize
+inline std::vector<float> pano_shrunk(const std::vector<float> & in, int w, int h, int to_w, int to_h) {
+    struct reads { int from; std::vector<float> part; };
+    auto of = [](int n, int to) {
+        std::vector<reads> res(to);
+        const double scale = (double) n / to, wide = std::max(1.0, scale);
+        for (int i = 0; i < to; i++) {
+            const double middle = (i + 0.5) * scale;
+            const int from = std::max(0, (int) (middle - wide + 0.5)), end = std::min(n, (int) (middle + wide + 0.5));
+            double sum = 0.0;
+            std::vector<double> part;
+            for (int j = from; j < end; j++) { part.push_back(std::max(0.0, 1.0 - std::fabs(j + 0.5 - middle) / wide)); sum += part.back(); }
+            res[i].from = from;
+            for (double p : part) { res[i].part.push_back((float) (p / sum)); }
+        }
+        return res;
+    };
+    const auto across = of(w, to_w), down = of(h, to_h);
+    std::vector<float> low((size_t) to_w * h * 3, 0.0f), res((size_t) to_w * to_h * 3, 0.0f);
+    pano_rows(h, [&](int y) {
+        for (int x = 0; x < to_w; x++) {
+            for (size_t k = 0; k < across[x].part.size(); k++) { for (int c = 0; c < 3; c++) { low[((size_t) y * to_w + x) * 3 + c] += across[x].part[k] * in[((size_t) y * w + across[x].from + k) * 3 + c]; } }
+        }
+    });
+    pano_rows(to_h, [&](int y) {
+        for (size_t k = 0; k < down[y].part.size(); k++) { for (int i = 0; i < 3 * to_w; i++) { res[(size_t) y * to_w * 3 + i] += down[y].part[k] * low[(size_t) (down[y].from + k) * to_w * 3 + i]; } }
+    });
+    return res;
+}
+
+// a picture in patches as an encoder reads them: [patches][3][p][p], normed
+inline std::vector<float> pano_patches(const std::vector<float> & rgb, int w, int h, int n_across, int n_down, int p) {
+    static constexpr float mean[] = { 0.485f, 0.456f, 0.406f }, spread[] = { 0.229f, 0.224f, 0.225f };
+    const auto x = pano_shrunk(rgb, w, h, n_across * p, n_down * p);
+    std::vector<float> res(x.size());
+    for (size_t i = 0; i < res.size(); i++) {
+        const size_t patch = i / (3 * p * p), c = i / (p * p) % 3, row = i / p % p, col = i % p;
+        res[i] = (x[((patch / n_across * p + row) * n_across * p + patch % n_across * p + col) * 3 + c] - mean[c]) / spread[c];
+    }
+    return res;
+}
+
 //
 // views
 //
@@ -152,6 +194,39 @@ inline float pano_shift(const std::vector<std::array<float, 2>> & at, const std:
         if (done) { break; }
     }
     return (float) s;
+}
+
+// what the network made of a view: points [n][n][3] with x / z, y / z and log z, normals in the directions of the view, there: above 0 where a surface is, and the scale of all. side: of the view
+inline pano_seen pano_seen_of(std::vector<float> points, const std::vector<float> & normals, const std::vector<float> & there, int n, float scale, const pano_view & view, int side) {
+    pano_seen res;
+    res.side = side;
+    points = pano_resize(points, n, n, 3, side, side);
+    const auto turned = pano_resize(normals, n, n, 3, side, side), sure = pano_resize(there, n, n, 1, side, side);
+    static constexpr int n_some = 64;
+    std::vector<std::array<float, 2>> at;
+    std::vector<std::array<float, 3>> xyz;
+    auto place = [&](int x) { return (2 * x + 1.0f) / side - 1; };
+    for (int i = 0; i < n_some * n_some; i++) {
+        const int x = i % n_some * side / n_some, y = i / n_some * side / n_some;
+        const size_t j = (size_t) y * side + x;
+        if (sure[j] <= 0) { continue; }
+        const float z = std::exp(points[3 * j + 2]);
+        at.push_back({ place(x), place(y) });
+        xyz.push_back({ points[3 * j] * z, points[3 * j + 1] * z, z });
+    }
+    const float shift = pano_shift(at, xyz);
+    const size_t m = (size_t) side * side;
+    res.logs.assign(m, 0.0f);
+    res.valid.assign(m, 0);
+    res.normals.resize(m);
+    for (size_t i = 0; i < m; i++) {
+        const float z = std::exp(points[3 * i + 2]) + shift, x = place((int) (i % side)), y = place((int) (i / side));
+        res.valid[i] = sure[i] > 0 && z > 0;
+        if (res.valid[i]) { res.logs[i] = std::log(z * scale * std::sqrt(x * x + y * y + 1)); }
+        const float * k = &turned[3 * i];
+        res.normals[i] = pano_unit({ k[0] * view.right[0] + k[1] * view.down[0] + k[2] * view.ahead[0], k[0] * view.right[1] + k[1] * view.down[1] + k[2] * view.ahead[1], k[0] * view.right[2] + k[1] * view.down[2] + k[2] * view.ahead[2] });
+    }
+    return res;
 }
 
 //

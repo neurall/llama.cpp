@@ -858,7 +858,6 @@ protected:
     ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * normed(const std::string & name, ggml_tensor * x, float eps) const; // name empty: without weights
     ggml_tensor * attention(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const { return attention_of(ctx0, q, k, v); }
-private:
     ggml_tensor * around(const std::string & name, ggml_tensor * x, ggml_tensor * cells) const; // a 3 x 3 x 3 convolution over the voxels
 };
 
@@ -985,6 +984,40 @@ private:
     ggml_tensor * ended(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * layer(const std::string & name, ggml_tensor * x, ggml_tensor * latent, const window_inputs * windows) const; // windows: of its two attentions, or all rows see each other
     ggml_tensor * in_windows(const std::string & name, ggml_tensor * qkv, const window_inputs & in) const;
+};
+
+// MoGe-3: how far each pixel of a picture is
+struct mtmd_graph_moge : mtmd_graph_trellis {
+    static constexpr int n_patch_side = 14, n_rows_most = 3600;  // about this many patches is a picture cut into
+    static constexpr int n_levels = 5, n_seen_width = 1024;      // maps of 1, 2, 4, 8 and 16 pixels for a side of a patch, and as many levels of voxels
+
+    using mtmd_graph_trellis::mtmd_graph_trellis;
+
+    struct sizes { int w, h; };                                  // in patches
+    static sizes size_of(int w, int h);
+    static std::vector<float> plane(int w, int h, double aspect); // [2][h][w]: where the pixels lie, the corners are 1 from the middle
+
+    // the pixels as voxels, their third side is 256 times the logarithm of the distance. Two by two by two are one of the next level
+    struct voxel_levels {
+        struct level {
+            int n = 0;
+            std::vector<int32_t> reads;  // [n][27], as voxel_neighbours() has them
+            std::vector<int32_t> above;  // [n]: the row in the next level; in the last one the row of the picture
+            std::vector<int32_t> below;  // [8][n of the next level]: the rows here that are in it, n where there is none
+            std::vector<float>   part;   // [n of the next level]: 1 / so many are in it
+        } levels[n_levels];
+    };
+    static voxel_levels levels_of(const std::vector<float> & logs, int w, int h);
+
+    // "inp_patches" [3 * 14 * 14, w * h] and plane() of each level in "inp_plane_0" to "inp_plane_4" to "out": the maps x / z, y / z, log z, the three of the normals and the one that says where a
+    // surface is, each [16 * w, 16 * h], then the rows of the picture [n_seen_width, w * h] and the logarithm of the scale of all
+    ggml_cgraph * build_maps(sizes s);
+    // "inp_points" [3, pixels], "inp_seen" [n_seen_width + 2, n_seen], rows with their places, and voxel_levels in "inp_near_i", "inp_above_i", "inp_below_i", "inp_part_i" to "out" [1, pixels]: to add to log z
+    ggml_cgraph * build_exact(const voxel_levels & v, int n_seen);
+
+private:
+    ggml_tensor * edged(const std::string & name, ggml_tensor * x) const;
+    std::vector<ggml_tensor *> grown(const std::string & top, const std::vector<ggml_tensor *> & in) const;
 };
 
 // BiRefNet-V2: the mask of the thing in a picture
@@ -1194,6 +1227,7 @@ struct mtmd_gen_image_runner {
     bool make_object(const std::vector<float> patches[2], uint64_t seed, const std::function<bool(const char *)> & said, struct voxel_mesh & mesh, std::vector<float> & looks);
     bool is_idol() const;
     bool is_flito() const;
+    bool is_world() const; // makes a scene of a panorama, not a thing of a picture
     bool is_vecshape() const;
     bool is_direct3d() const; // it begins with VecShape's mesh
     bool is_direct3d_coloured() const; // its third network is there too
@@ -1204,6 +1238,8 @@ struct mtmd_gen_image_runner {
     // Direct3D, behind make_shape. patches: at 512 and at 1024 pixels a side
     bool make_finer(const std::vector<float> (& patches)[2], uint64_t seed, const std::function<bool(const char *)> & said, voxel_mesh & mesh);
     // FLiTo. patches: as mtmd_graph_flito::build_seen reads them
+    // rgb: [h][w][3], 0 to 1, a panorama
+    bool make_world(std::vector<float> rgb, int w, int h, const std::function<bool(const char *)> & said, struct splats_fork & splats);
     bool make_splats_lit(const std::vector<float> & patches, uint64_t seed, const std::function<bool(const char *)> & said, struct splats_fork & splats);
     // the same with a model that makes Gaussians. patches: with 1024 pixels a side; pixels: [3][1024][1024], -1 to 1
     bool make_splats(const std::vector<float> & patches, const std::vector<float> & pixels, uint64_t seed, const std::function<bool(const char *)> & said, struct splats_fork & splats);
@@ -1284,7 +1320,7 @@ struct mtmd_gen_image_runner {
         std::vector<std::vector<float>> & out);
 
 private:
-    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS, WORLD_DISTANCE }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {
@@ -1553,6 +1589,8 @@ private:
     // slot, 0 or 1. take: what it made of tile i, again when it began anew in a smaller way
     using tile_network = std::function<std::function<ggml_cgraph * ()>(int n_tiles)>;
     bool run_tiles(const std::string & shape, const tile_network & network, size_t n, const std::function<inputs(size_t i, int slot)> & give, const std::function<void(size_t i, const std::vector<float> & made)> & take, bool may_cpu, int part = NETWORK);
+    struct distances { int w = 0, h = 0; float scale = 1.0f; std::vector<float> points, normals, there; }; // [h][w][3], the third value of a point is a logarithm. there: above 0 where a surface is
+    bool see_distances(const std::vector<float> & rgb, int w, int h, int n_exact, distances & res);        // n_exact: rounds of the network that makes them exact
     bool run_part(int part, const std::string & shape, const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool may_cpu = true); // may_cpu: where no card has room
     // no_room: set when the pool holds something for the stage but has no room for the graph, which did not run then
     // more: other results of the graph, by name and with their size

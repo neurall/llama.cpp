@@ -9,6 +9,7 @@
 #include "mtmd-parts.h"
 #include "object-picture-fork.h"
 #include "voxel-mesh-fork.h"
+#include "panorama-fork.h"
 #include "../../common/splat-file-fork.h"
 #include "mtmd-picture-mask.h"
 #include "mtmd-split-plan.h"
@@ -3872,7 +3873,7 @@ void mtmd_gen_live(mtmd_context * ctx, mtmd_gen_live_callback callback, void * u
 }
 
 bool mtmd_support_gen_object(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->is_object(); }
-const char * mtmd_gen_object_ending(const mtmd_context * ctx) { return !mtmd_support_gen_object(ctx) ? "" : mtmd_gen_object_cuts_only(ctx) ? ".png" : ctx->gen_image->is_idol() || ctx->gen_image->is_flito() ? ".spz" : ".glb"; }
+const char * mtmd_gen_object_ending(const mtmd_context * ctx) { return !mtmd_support_gen_object(ctx) ? "" : mtmd_gen_object_cuts_only(ctx) ? ".png" : ctx->gen_image->is_idol() || ctx->gen_image->is_flito() || ctx->gen_image->is_world() ? ".spz" : ".glb"; }
 bool mtmd_gen_object_cuts_only(const mtmd_context * ctx) { return mtmd_support_gen_object(ctx) && ctx->gen_image->cuts_only(); }
 
 // rgba with what is background as transparent. A picture that has transparent parts says it itself, else a network tells it, without one its colour. false: stopped or failed
@@ -3921,8 +3922,6 @@ int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const
     }
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
     const gen_image_end end { *ctx->gen_image };
-    std::vector<unsigned char> masked;
-    if (!object_masked(ctx, width, height, rgba, masked, said, user)) { return 2; }
     static constexpr int side = 1024;
     const auto save = [&](const splats_fork & made) {
         const std::string data = splats_to_spz(made);
@@ -3932,6 +3931,18 @@ int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const
         return out ? 0 : 3;
     };
     const auto go_on = [&](const char * part) { return !said || said(part, user); };
+    if (ctx->gen_image->is_world()) {
+        if (std::fabs((double) width / height - 2.0) > 0.02 || width < 1024) {
+            LOG_ERR("%s: a scene is made of a panorama, a picture of all around that is twice as wide as high and at least 1024 pixels wide; this one has %d x %d\n", __func__, width, height);
+            return 2;
+        }
+        std::vector<float> rgb((size_t) width * height * 3);
+        for (size_t i = 0; i < rgb.size(); i++) { rgb[i] = rgba[i / 3 * 4 + i % 3] / 255.0f; }
+        splats_fork res;
+        return ctx->gen_image->make_world(std::move(rgb), width, height, go_on, res) ? save(res) : 2;
+    }
+    std::vector<unsigned char> masked;
+    if (!object_masked(ctx, width, height, rgba, masked, said, user)) { return 2; }
     if (ctx->gen_image->is_flito()) {
         using flito = mtmd_graph_flito;
         const auto cut = object_cut_centred(masked.data(), width, height, 0.8f);

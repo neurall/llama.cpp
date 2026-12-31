@@ -170,7 +170,7 @@ inline bool chat_is_rules(const std::string & word) { return word == "rules" || 
 // a model file by its path or address
 inline bool chat_is_file(const std::string & word) {
     const auto ends = [&](const std::string & e) { return word.size() > e.size() && word.compare(word.size() - e.size(), e.size(), e) == 0; };
-    return chat_is_url(word) || ((ends(".gguf") || ends(".safetensors") || ends(".pth")) && word.find_first_of("/\\") != std::string::npos);
+    return chat_is_url(word) || ((ends(".gguf") || ends(".safetensors") || ends(".pth") || ends(".ckpt") || ends(".pt")) && word.find_first_of("/\\") != std::string::npos);
 }
 
 // the server's own commands: no word of a language, so that no sentence begins with one
@@ -379,7 +379,7 @@ inline std::pair<std::string, std::string> chat_url_file(std::string url) {
     const size_t end = url.rfind('/');
     const std::string name = end == std::string::npos || end < url.find("://") + 3 ? "" : url.substr(end + 1);
     const auto ends = [&](const std::string & e) { return name.size() > e.size() && name.compare(name.size() - e.size(), e.size(), e) == 0; };
-    if ((!ends(".gguf") && !ends(".safetensors") && !ends(".pth")) || name[0] == '.' || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.+") != std::string::npos) {
+    if ((!ends(".gguf") && !ends(".safetensors") && !ends(".pth") && !ends(".ckpt") && !ends(".pt")) || name[0] == '.' || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.+") != std::string::npos) {
         throw std::invalid_argument(url + " is not the address of a .gguf, .safetensors or .pth file");
     }
     return { url, name };

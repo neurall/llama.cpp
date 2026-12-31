@@ -124,6 +124,7 @@ add_library(mtmd
             models/trellis.cpp
             models/idol.cpp
             models/flito.cpp
+            models/moge.cpp
             models/direct3d.cpp
             models/birefnet.cpp
             models/birefnet-1.cpp

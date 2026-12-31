@@ -1427,6 +1427,48 @@ static void test_direct3d(testing & t) {
     t.assert_true("beside them", cut.rgb[3] == 1.0f && cut.rgb[4] == 1.0f && cut.rgb[9] == 1.0f);
 }
 
+static void test_moge(testing & t) {
+    using moge = mtmd_graph_moge;
+    const auto a = moge::size_of(1024, 1024), b = moge::size_of(2048, 1024);
+    t.assert_true("patches", a.w == 60 && a.h == 60 && b.w == 85 && b.h == 42);
+    const auto p = moge::plane(4, 2, 2.0);
+    t.assert_true("plane", p.size() == 16 && std::fabs(p[0] + 0.75f * 2 / std::sqrt(5.0f)) < 1e-6f && p[0] == p[4] && p[0] == -p[3] && std::fabs(p[8] + 0.5f / std::sqrt(5.0f)) < 1e-6f && p[8] == p[11] && p[8] == -p[12]);
+
+    // a slope with a step: every level against a search over all voxels
+    static constexpr int w = 48, h = 32;
+    std::vector<float> logs(w * h);
+    for (int i = 0; i < w * h; i++) { logs[i] = (i % w) / 200.0f + (i / w > 20 ? 0.5f : 0.0f) - 1.0f; }
+    const auto v = moge::levels_of(logs, w, h);
+    int32_t least = 1 << 30;
+    for (float x : logs) { least = std::min(least, (int32_t) std::nearbyint(x * 256)); }
+    std::vector<voxel> at;
+    for (int i = 0; i < w * h; i++) { at.push_back({ i / w, i % w, (int32_t) std::nearbyint(logs[i] * 256) - least }); }
+    bool same = true;
+    for (int level = 0; level < moge::n_levels; level++) {
+        const auto & l = v.levels[level];
+        same = same && l.n == (int) at.size() && l.reads == voxel_neighbours(at);
+        if (level + 1 == moge::n_levels) {
+            for (size_t i = 0; i < at.size(); i++) { same = same && l.above[i] == at[i][0] * (w / 16) + at[i][1]; }
+            break;
+        }
+        const int m = v.levels[level + 1].n;
+        std::vector<voxel> next(m);
+        std::vector<int> count(m, 0);
+        for (size_t i = 0; i < at.size(); i++) { next[l.above[i]] = { at[i][0] / 2, at[i][1] / 2, at[i][2] / 2 }; count[l.above[i]]++; }
+        for (size_t i = 0; i < at.size(); i++) { same = same && next[l.above[i]] == voxel { at[i][0] / 2, at[i][1] / 2, at[i][2] / 2 }; }
+        for (int j = 0; j < m; j++) {
+            int n = 0;
+            for (int k = 0; k < 8; k++) { const int32_t i = l.below[(size_t) k * m + j]; if (i < l.n) { n++; same = same && l.above[i] == j; } }
+            same = same && n == count[j] && std::fabs(l.part[j] * n - 1) < 1e-6f;
+        }
+        auto sorted = next;
+        std::sort(sorted.begin(), sorted.end());
+        same = same && std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end();
+        at = next;
+    }
+    t.assert_true("voxels", same);
+}
+
 static void test_flito(testing & t) {
     using flito = mtmd_graph_flito;
     const auto alone = [](const std::string & other) {
@@ -4217,6 +4259,7 @@ int main(int argc, char ** argv) {
     t.test("separate files of MiniMax H3", test_separate_files_h3);
     t.test("Idol", test_idol);
     t.test("FLiTo", test_flito);
+    t.test("MoGe", test_moge);
     t.test("Direct3D", test_direct3d);
     t.test("names of any length", test_long_names);
     t.test("noise levels", test_sigmas);

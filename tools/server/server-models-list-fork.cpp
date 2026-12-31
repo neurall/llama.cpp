@@ -256,7 +256,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
             std::error_code e;
             const fs::path & p = it->path();
             const std::string end = lower(p.extension().u8string());
-            if ((end != ".gguf" && end != ".safetensors" && end != ".pth" && end != ".ckpt") || !it->is_regular_file(e)) { continue; }
+            if ((end != ".gguf" && end != ".safetensors" && end != ".pth" && end != ".ckpt" && end != ".pt") || !it->is_regular_file(e)) { continue; }
             const std::string real = fs::weakly_canonical(p, e).u8string();
             if (!seen.insert(real).second) { continue; }
             found_file f;
@@ -356,6 +356,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         }
         res.push_back(std::move(m));
     }
+    if (const auto net = object.find("moge"); net != object.end()) { res.push_back({ TYPES[8], "Mundus", "", net->second->path, "", net->second->size }); }
     if (const auto net = object.find("vec_flow"); net != object.end()) {
         listed_model m { TYPES[8], "VecShape", "", net->second->path, "", net->second->size };
         for (const char * part : { "vec_decoder", "vec_eye", object.count("cutter") ? "cutter" : "cutter_1" }) {

@@ -182,6 +182,8 @@ int main() {
         assert(idol().missing.empty() && idol().path == d + "/3d/idol/net.safetensors" + i + "an-eye.safetensors" + i + "points.safetensors" + i + "splats.safetensors," + d + "/3d/vae/flux2-vae.safetensors," + d + "/3d/cut/model.safetensors");
         for (const auto & m : models_find({ d + "/3d" })) { if (m.name == more[0].name) { assert(m.path == more[0].path); } } // TRELLIS keeps its own
         // a third one, which takes the decoder of rough shapes from TRELLIS
+        one("scene/net.safetensors", { { "refiner.bottleneck_stage.0.conv1.weight", "4,4" }, { "encoder.backbone.pos_embed", "1,4,4" } });
+        { bool there = false; for (const auto & m : models_find({ d + "/3d" })) { there |= m.name == "Mundus" && m.missing.empty(); } assert(there); }
         const auto flito = [&] { for (const auto & m : models_find({ d + "/3d" })) { if (m.name == "FLiTo") { return m; } } return listed_model {}; };
         one("flito/net.safetensors", { { "velocity_estimator_ema.module.pos_mtx", "4,4" } });
         one("flito/coarse.safetensors", { { "voxel_decoder.net.init_query", "4,4" } });
