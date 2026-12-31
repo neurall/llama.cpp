@@ -3331,7 +3331,9 @@ void mtmd_gen_image_runner::send_layer(magi_unit & u, int layer) {
             ggml_tensor * t = model.cbx_tensors.at(names[i]);
             GGML_ASSERT(ggml_nbytes(t) == ggml_nbytes(to[i]));
             if (ggml_backend_buffer_is_host(t->buffer)) {
-                ggml_backend_tensor_set(to[i], t->data, 0, ggml_nbytes(t));
+                // the link serves one copy after the other: the small ones of the layer that runs now wait for one piece at most
+                static constexpr size_t piece = (size_t) 32 << 20;
+                for (size_t at = 0, n = ggml_nbytes(t); at < n; at += piece) { ggml_backend_tensor_set(to[i], (const char *) t->data + at, at, std::min(piece, n - at)); }
             } else { // the stage laid it on the first card, beside the small ones of the other layers
                 ggml_backend_tensor_copy(t, to[i]);
             }
