@@ -2991,6 +2991,12 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
             return n;
         }
     }
+    if (node->op == GGML_OP_CONT) {   // fork: clamped gate times its sigmoid times the clamped value (gated-act-fork.cu)
+        extern int ggml_cuda_try_fuse_gated_act_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
+        if (const int n = ggml_cuda_try_fuse_gated_act_fork(*cuda_ctx, cgraph, i)) {
+            return n;
+        }
+    }
     if (node->op == GGML_OP_MUL_MAT) {   // fork: the shared expert's down matvec folded into the gated add kernel (gated-add-fork.cu)
         extern int ggml_cuda_try_fuse_gated_add_down_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i, bool no_events);
         if (const int n = ggml_cuda_try_fuse_gated_add_down_fork(*cuda_ctx, cgraph, i, cuda_ctx->stream_context().concurrent_events.empty())) {
@@ -4028,6 +4034,13 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
                 params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(keep[k]), cgraph->nodes[cm.last]);
             }
             i = cm.last;
+            continue;
+        }
+        extern int ggml_cuda_gated_act_keep_fork(const ggml_cgraph * cgraph, int i, const ggml_tensor ** keep);   // gated-act-fork.cu
+        const ggml_tensor * act = nullptr;
+        if (const int end = ggml_cuda_gated_act_keep_fork(cgraph, i, &act); end > 0) {
+            params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(act), cgraph->nodes[end]);
+            i = end;
             continue;
         }
         const ggml_tensor * keep[GGML_CUDA_MEDIA_BLOCK_KEEP_FORK];

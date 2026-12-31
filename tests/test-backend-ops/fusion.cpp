@@ -1752,6 +1752,23 @@ struct test_gated_add_fork : public test_case {
     }
 };
 
+// fork: the gated activation of MAGI 2's experts, gate and value behind each other in a row (CUDA: one kernel, gated-act-fork.cu). What it reads was computed
+// just before and nothing else reads it: its place could be given to the result
+struct test_gated_act_fork : public test_case {
+    const int64_t n, n_used, n_rows;
+    test_gated_act_fork(int64_t n = 2048, int64_t n_used = 8, int64_t n_rows = 64) : n(n), n_used(n_used), n_rows(n_rows) {}
+    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "GATED_ACT_FORK"; }
+    std::string vars() override { return VARS_TO_STR3(n, n_used, n_rows); }
+    bool run_whole_graph() override { return true; }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * x = ggml_scale(ctx, ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 2 * n, n_used, n_rows), 9.0f); // beyond the borders of both clamps
+        auto half = [&](int i) { return ggml_cont(ctx, ggml_view_3d(ctx, x, n, n_used, n_rows, x->nb[1], x->nb[2], i * n * x->nb[0])); };
+        ggml_tensor * gate = ggml_clamp(ctx, half(0), -INFINITY, 7.0f), * value = ggml_clamp(ctx, half(1), -7.0f, 7.0f);
+        gate = ggml_mul(ctx, gate, ggml_sigmoid(ctx, ggml_scale(ctx, gate, 1.702f)));
+        return ggml_scale(ctx, ggml_mul(ctx, gate, ggml_scale_bias(ctx, value, 1.0f, 1.0f)), 0.5f);
+    }
+};
+
 // fork: the shared expert's down matvec (Q8_0 [512, N], one token) feeding the gated add (CUDA: the down matvec runs inside the gated add kernel, gated-add-fork.cu)
 struct test_gated_add_down_fork : public test_case {
     const int64_t K, N, KD, E;   // the gate's K, the output rows N, the down matvec's K (512: 16 q8_0 blocks), E experts' weighted sum deferred (0: a plain base)
@@ -6319,6 +6336,9 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
     }
     for (int64_t nt : { 1, 2, 3, 4, 8 }) { test_cases.emplace_back(new test_gated_add_fork(2048, 2048, nt)); }
     test_cases.emplace_back(new test_gated_add_fork(100, 300, 2));
+    for (int64_t n : { 2048, 33 }) {
+        for (int64_t n_rows : { 1, 7, 64 }) { test_cases.emplace_back(new test_gated_act_fork(n, 8, n_rows)); }
+    }
     for (ggml_unary_op op : { GGML_UNARY_OP_SILU, GGML_UNARY_OP_GELU, GGML_UNARY_OP_TANH, GGML_UNARY_OP_RELU, GGML_UNARY_OP_SOFTPLUS }) {
         test_cases.emplace_back(new test_gated_add_fork(512, 1024, 2, 1, op, true));
     }
