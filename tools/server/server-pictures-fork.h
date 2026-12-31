@@ -4,6 +4,7 @@
 #include "server-http.h"
 #include "server-models.h"
 
+#include <array>
 #include <functional>
 
 // a picture model in -m: takes --steps and the other picture options out of the arguments, they are the defaults of the requests. false: one is wrong, told
@@ -16,6 +17,10 @@ std::string media_new_name(const char * start, const char * end, const std::stri
 // frames of a clip as pictures (frames_share), empty when ffmpeg is not there or cannot read it
 bool run_ffmpeg(const std::vector<std::string> & cmd, std::string & said); // any program: what it printed
 std::string media_with_sound(const std::string & clip, const std::string & sound, const std::string & to, bool mix); // mix: with the clip's own, half and half. "" or what went wrong
+// a mask of what stands in the boxes (pixels) of a picture, by the model that cuts out; and the picture with that mask as its transparency. "" or what went wrong
+std::pair<int, int> media_size(const std::string & picture); // of a file's bytes, 0 x 0: not a picture
+std::string media_mask(const std::string & model, const std::string & picture, const std::vector<std::array<double, 4>> & boxes, const std::string & to);
+std::string media_cut(const std::string & picture, const std::string & mask, const std::string & to);
 struct clip_frame; // server-picture-request-fork.h
 std::vector<clip_frame> media_frames(const std::string & clip, const std::string & spec);
 std::string media_url_fork(const common_params & params, const server_http_req & req);

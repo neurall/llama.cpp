@@ -223,6 +223,12 @@ int main() {
         assert(media_to_enlarge(b) == std::make_pair(std::string("clip-2-b.mp4"), true));
         b["messages"].push_back(said("user", json::array({ { {"type", "image_url"}, {"image_url", { {"url", "data:image/png;base64,AA"} }} } })));
         assert(media_to_enlarge(b) == std::make_pair(std::string("data:image/png;base64,AA"), false));
+        { // a mask is no picture to go on with; it is found by the words in its name
+            const std::string fox = "mask-red-fox-20261231-152200-0a1b2c3d.png", hat = "mask-hat-20261231-152201-0a1b2c3e.png";
+            json one = { {"messages", json::array({ { {"role", "assistant"}, {"content", "[picture-1-a.png](/media?file=picture-1-a.png)"} }, { {"role", "assistant"}, {"content", "[" + fox + "](/media?file=" + fox + ")"} }, { {"role", "assistant"}, {"content", "[" + hat + "](/media?file=" + hat + ")"} } })} };
+            assert(media_to_enlarge(one).first == "picture-1-a.png");
+            assert(media_last_mask(one, "") == hat && media_last_mask(one, media_words("the red fox")) == fox && media_last_mask(one, "red").empty() && media_last_mask(one, "cat").empty());
+        }
         b["messages"].push_back(said("user", ""));
         b["messages"].back()["media_fork"] = json::array({ json::array({ "video", "/x/clip.mkv" }), json::array({ "extract", "1" }) });
         assert(media_to_enlarge(b) == std::make_pair(std::string("/x/clip.mkv"), false));

@@ -67,6 +67,7 @@ Short names are no words of any language, so no sentence begins with one. `mls` 
 | `xtr 3. What changed?` | the first, middle and last frame of the last clip. `25%` is every fourth frame, `100%` all |
 | `paint` or `paint. Build this page` | in the chat page: a sheet for boxes, texts and free lines, with finger, pen or mouse. The next message takes the drawing along as a picture, and `paint` opens it again |
 | `frm 45`, `frm` | shows one frame (the first is 1), or the frame that the last answer named |
+| `getmask red fox`, `setmask red fox` | makes a mask of what is named in the last picture, and cuts it out: the rest gets transparent. A model that sees finds it; a box instead of a name (`getmask 10%,20%,60%,90%`) needs none. The cutting runs on the CPU in seconds; its model (0.4 GB) is loaded once |
 | `sau`, `aau` | puts the last sound of the chat on its last clip, or mixes it in. Makes a new clip; needs ffmpeg |
 | `@olmo how much is 1+1` | this message goes to another model |
 | `ask @olmo how much is 1+1` | the model of the chat gets olmo's answer and replies |

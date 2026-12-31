@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <array>
 #include <map>
 #include <regex>
 #include <string>
@@ -29,6 +30,7 @@ struct chat_commands {
     bool only = false; // the last message is nothing but a command: the server answers
     long long frame = 0;              // the last message asks to see this frame of the last clip
     std::vector<std::string> sound;   // the last message puts a sound on a clip: "set" or "append", and the names behind it
+    std::vector<std::string> mask;    // the last message cuts a thing out of the last picture: "getmask" or "setmask", and the name of the thing or its box
     std::vector<std::string> remote;  // the last message adds a model of another server or removes it: "add", address, token, name, model there; "remove", name
     std::string list;                 // "models", "loras", "stats" or "unload": what the last message asks of the server
     std::vector<std::string> folders; // that the chat named behind it, in all its messages
@@ -153,7 +155,7 @@ inline bool chat_is_file(const std::string & word) {
 inline const std::map<std::string, std::string> & chat_own_commands() {
     static const std::map<std::string, std::string> res = {
         { "mls", "models" }, { "lrs", "loras" }, { "sts", "stats" }, { "unl", "unload" }, { "rld", "reload" }, { "rls", "rules" }, { "xtr", "extract" }, { "frm", "frame" },
-        { "sau", "set audio" }, { "aau", "append audio" }, { "rma", "add oai" }, { "rmd", "remove" },
+        { "sau", "set audio" }, { "aau", "append audio" }, { "getmask", "getmask" }, { "setmask", "setmask" }, { "rma", "add oai" }, { "rmd", "remove" },
     };
     return res;
 }
@@ -423,6 +425,19 @@ struct chat_stream_more {
     }
 };
 
+// where a thing is, as a model that sees answers it: every "[left, top, right, bottom]" of thousandths of the picture. In pixels, a box without any size is none
+static constexpr const char * MASK_ASKS = "Find in this picture: %s. Answer with JSON alone, one entry for each that you find: [{\"bbox_2d\": [left, top, right, bottom]}]. The four numbers go from 0 to 1000, of the width and of the height of the picture. Nothing found: []";
+inline std::vector<std::array<double, 4>> mask_boxes(const std::string & said, int w, int h) {
+    static const std::regex four("\\[\\s*(-?[0-9.]+)\\s*,\\s*(-?[0-9.]+)\\s*,\\s*(-?[0-9.]+)\\s*,\\s*(-?[0-9.]+)\\s*\\]");
+    std::vector<std::array<double, 4>> res;
+    for (std::sregex_iterator it(said.begin(), said.end(), four), end; it != end; ++it) {
+        std::array<double, 4> box;
+        for (int i = 0; i < 4; i++) { box[i] = std::min(std::max(std::atof((*it)[i + 1].str().c_str()) / 1000, 0.0), 1.0) * (i % 2 ? h : w); }
+        if (box[2] - box[0] >= 1 && box[3] - box[1] >= 1) { res.push_back(box); }
+    }
+    return res;
+}
+
 // What a text model writes as a command, "sd. a red fox", in the order it stands there: { the line, why it is not done or "" }.
 // It is a line that begins with a short name, has its dot, and stands behind an empty line, another command or nothing: a sentence that happens to begin with such a name
 // is none. In a block of code it is an example, but for a block without a language that is nothing but two or more such lines: then a dot that was left out counts as there. A model says what it read somewhere, so it gets names and settings only: no file or folder, no address, no add and no
@@ -656,6 +671,7 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
             }
             std::string text = place && place->is_string() ? place->get<std::string>() : "", command;
             bool found = false, sound = false, prompt = false;
+            std::string cut;
             while (chat_command_of(text, command, sep, named, &prompt)) {
                 found = true;
                 try {
@@ -671,6 +687,15 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
                         words.erase(words.begin() + 1);
                         if (i + 1 == messages.size()) { res.sound = words; }
                         sound = true;
+                        continue;
+                    }
+                    if (words[0] == "getmask" || words[0] == "setmask") { // "getmask red fox" and "getmask. red fox"
+                        cut = words[0] == "getmask" ? "Make a mask of" : "Cut out";
+                        std::string thing = string_join(std::vector<std::string>(words.begin() + 1, words.end()), " ");
+                        if (thing.empty()) { thing = string_strip(std::exchange(text, "")); }
+                        if (thing.empty() && words[0] == "getmask") { throw std::invalid_argument("getmask takes the name of what is to be cut out, or a box"); }
+                        if (i + 1 == messages.size()) { res.mask = { words[0], thing }; }
+                        cut += " " + (thing.empty() ? "it" : thing) + ".";
                         continue;
                     }
                     if (chat_is_rules(words[0])) { // the rest is the model
@@ -724,6 +749,7 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
                 }
             }
             res.any = res.any || found;
+            if (!cut.empty() && text.empty()) { text = cut; }
             if (sound && text.empty()) { text = "Put the sound on the clip."; } // the models see the new clip below it
             if (found && text.empty() && res.state.media.empty() && (m["content"].is_string() || m["content"].size() == 1)) {
                 answered = true;

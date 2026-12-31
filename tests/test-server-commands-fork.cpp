@@ -144,6 +144,21 @@ int main() {
             chat_stream_more nothing { [](const std::string &) { return ""; } };
             assert(nothing.take(all.substr(0, cut), false) + nothing.take(all.substr(cut), true) == all);
         }
+        // a thing is cut out of the last picture: its name may stand on either side of the dot, of a model's command too
+        for (const char * text : { "getmask red fox", "getmask red fox.", "getmask. red fox" }) {
+            json b = chat({ {"user", text} });
+            const auto c = read(b, {}, "..");
+            assert(c.mask == (std::vector<std::string> { "getmask", "red fox" }) && !c.only && b["messages"][0]["content"] == "Make a mask of red fox.");
+        }
+        { json b = chat({ {"user", "getmask 10%,20%,60.5%,90%."} }); assert(read(b, {}, "..").mask[1] == "10%,20%,60.5%,90%"); }
+        { json b = chat({ {"user", "setmask"} }); assert(read(b, {}, "..").mask == (std::vector<std::string> { "setmask", "" })); }
+        { json b = chat({ {"user", "getmask"} }); bool told = false; try { read(b, {}, ".."); } catch (const std::exception &) { told = true; } assert(told); }
+        { json b = chat({ {"user", "getmask fox."}, {"assistant", "x"}, {"user", "Hello"} }); assert(read(b, {}, "..").mask.empty() && b["messages"].size() == 3); }
+        {
+            const auto two = mask_boxes("```json\n[{\"bbox_2d\": [100, 0, 500, 1000], \"label\": \"fox\"}, {\"bbox_2d\": [ 600.5, 200, 1200, 400 ]}, {\"bbox_2d\": [5, 5, 5, 5]}]", 800, 400);
+            assert(two.size() == 2 && two[0] == (std::array<double, 4> { 80, 0, 400, 400 }) && two[1][2] == 800 && two[1][3] == 160);
+            assert(mask_boxes("[]", 800, 400).empty() && mask_boxes("[1, 2, 3]", 800, 400).empty());
+        }
         // the last sound of the chat, or a named one, goes on its last clip
         for (const auto & [text, asks] : { std::pair { ".. set audio ..", std::vector<std::string> { "set" } }, std::pair { ".. append audio sound-1-a.wav clip-2-b.mp4 ..", std::vector<std::string> { "append", "sound-1-a.wav", "clip-2-b.mp4" } } }) {
             json b = chat({ {"user", text} });

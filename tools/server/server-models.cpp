@@ -1631,7 +1631,11 @@ static std::string chat_remote_change(const common_params & params, const std::v
     return res;
 }
 
-static server_http_res_ptr chat_commands_run(server_models & models, const std::string & program, const common_params & params, const server_http_req & req, json & body, std::function<std::string(const std::string &)> & more, chat_downloads & wanted) {
+// the model that cuts out, 375 MB. No other model of a list has this name
+static constexpr const char * MASK_FOLDER = "sam-vit-base", * MASK_ADDRESS = "https://huggingface.co/facebook/sam-vit-base/resolve/main/model.safetensors";
+
+static server_http_res_ptr chat_commands_run(server_models & models, const std::string & program, const common_params & params, const server_http_req & req, json & body, std::function<std::string(const std::string &)> & more, chat_downloads & wanted,
+        const std::function<std::string(const json &)> & ask) { // ask: what a model of this server answers to a request
     auto res = std::make_unique<server_http_res>();
     std::string name = json_value(body, "model", std::string());
     const std::string shown = name.empty() ? "sparky" : name;
@@ -1646,6 +1650,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
         cmd("--lora /models/pixel-art.safetensors") + " adds a LoRA, an address (https://...) does for both, " + cmd("rld") + " loads the model without LoRAs. " + cmd("--temp 0.2") + ", " + cmd("--seed 7") + ", " + cmd("-n 500") + " set how it answers.\n\n" +
         cmd("--image /pictures/a.png", "What is this?") + " gives a file to any model that reads it, " + "`--audio` and `--video` too. What a model made in this chat reaches the next model by itself: one that edits changes the last picture as you say, one that sees tells about it when a message says describe. " + cmd("xtr 1") + " gives it the first frame alone of the last clip, " + cmd("xtr 3") + " the first, middle and last, " + cmd("xtr 25%") + " every fourth; without it all frames. " + cmd("frm 45") + " shows one frame of it, " + cmd("frm") + " the one that the last answer names. Ask about frames right after a clip was made, and those that the answer names are shown below it.\n\n" +
         cmd("--mask 40%,5%,75%,40%", "a green hat") + " draws only this box of the last picture anew (left, top, right, bottom; pixels too), " + cmd("--mask name.png") + " the white parts of a picture. " + cmd("--mask auto", "remove the ball") + " lets an editing model change what it wants and puts everything else back exactly.\n\n" +
+        cmd("getmask NAME") + " makes a mask of what you name in the last picture, " + cmd("setmask NAME") + " cuts it out: the rest gets transparent.\n\n" +
         cmd("sau") + " puts the last sound of the chat on its last clip, " + cmd("aau") + " mixes it with the clip's own. Both make a new clip.\n\n" +
         cmd("mls") + " shows the models, " + cmd("lrs") + " the LoRAs, " + cmd("mls /models,/more") + " those of other folders. " + cmd("sts") + " tells the free memory and what is loaded, " + cmd("unl NAME") + " unloads it. `@NAME Hello` talks to another model, `ask @NAME how much is 1+1` lets the model of this chat ask it. " + cmd("rma https://api.example.com/v1 TOKEN NAME") + " adds a model of another server under a name. " + cmd("rls NAME", "make a picture book of three pages") + " tells a text model how it uses the others; the commands it writes run in their order, with names of models and settings only. The names there do for `-m` and `--lora`, several with spaces or commas between them: " + cmd("olmoe --temp 0.2", "Hello") + ".\n\n"
         "What a chat has set stays for that chat. A path with spaces stands in quotes.";
@@ -1753,6 +1758,67 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             const bool preview = clip_here && fs::copy_file(fs::u8path(params.media_path + gif(clip)), fs::u8path(params.media_path + gif(made)), ec);
             auto res = std::make_unique<server_http_res>(); // without CHAT_OWN: it is the last clip of the chat now
             chat_answer(*res, body, shown, media_answer(media_url_fork(params, req), made, preview));
+            return res;
+        }
+        if (!c.mask.empty()) {
+            const auto [file, file_here] = media_to_enlarge(body);
+            const char * kind = media_kind(file);
+            if (file.empty() || (kind && strcmp(kind, "image") != 0)) { throw std::invalid_argument("there is no picture in this chat to cut something out of"); }
+            const size_t inside = file.compare(0, 5, "data:") == 0 ? file.find(";base64,") : std::string::npos;
+            const std::string data = inside != std::string::npos ? base64::decode(file.substr(inside + 8)) : file_here ? media_read(params.media_path + file) : chat_media_allowed(file, local, readable) ? media_read(file) : "";
+            const auto [w, h] = media_size(data);
+            if (!w) { throw std::invalid_argument("the last picture of this chat cannot be read"); }
+            const std::string url = media_url_fork(params, req), thing = c.mask[1], words = media_words(thing);
+            const auto shows = [&](const std::string & kind_of, const std::string & made) { return "![" + kind_of + "](" + url + made + ")\n\n[" + made + "](" + url + made + ")"; };
+            auto res = std::make_unique<server_http_res>(); // without CHAT_OWN: what was cut out is the last picture of the chat now
+            if (c.mask[0] == "setmask") {
+                const std::string mask = media_last_mask(body, words);
+                if (mask.empty()) { throw std::invalid_argument("this chat has no mask" + (thing.empty() ? "" : " of " + thing) + " yet: `getmask " + (thing.empty() ? "NAME" : thing) + ".` makes it"); }
+                const std::string made = media_new_name("picture-", ".png", media_words("cut out " + (thing.empty() ? "" : thing)));
+                if (const auto wrong = media_cut(data, media_read(params.media_path + mask), params.media_path + made); !wrong.empty()) { throw std::invalid_argument(wrong); }
+                chat_answer(*res, body, shown, shows("picture", made));
+                return res;
+            }
+            const auto mine = model_folders_looked(params.models_dir, chat_download_folder());
+            std::string cutter;
+            for (const auto & folder : mine) {
+                const std::string at = (std::filesystem::u8path(folder) / MASK_FOLDER / "model.safetensors").u8string();
+                std::error_code ec;
+                if (std::filesystem::exists(std::filesystem::u8path(at), ec)) { cutter = at; break; }
+            }
+            if (cutter.empty()) {
+                if (open) { throw std::invalid_argument("the model that cuts out is not here, and this server is open to other computers, so a chat downloads nothing"); }
+                wanted.folder = mine[0];
+                wanted.files.push_back({ MASK_FOLDER, MASK_ADDRESS, (std::filesystem::u8path(mine[0]) / MASK_FOLDER / "model.safetensors").u8string() });
+                return nullptr;
+            }
+            std::vector<std::array<double, 4>> boxes;
+            static const std::regex four("[0-9.]+%?(,[0-9.]+%?){3}");
+            if (std::regex_match(thing, four)) {
+                const auto ends = string_split<std::string>(thing, ',');
+                std::array<double, 4> box;
+                for (int i = 0; i < 4; i++) { box[i] = std::atof(ends[i].c_str()) * (ends[i].back() == '%' ? (i % 2 ? h : w) / 100.0 : 1.0); }
+                boxes.push_back(box);
+            } else { // a model that sees finds it: one that is loaded before one that is not, then the smallest
+                std::vector<listed_model> seeing;
+                for (const auto & m : look()) { if (m.missing.empty() && m.type == "Text, reads pictures or sound") { seeing.push_back(m); } }
+                if (seeing.empty()) { throw std::invalid_argument("no model that sees pictures is here to find " + thing + ". A box needs none: `getmask 10%,20%,60%,90%.`"); }
+                const auto loaded = [&, all = models.get_all_meta()](const listed_model & m) {
+                    const std::string first = m.path.substr(0, m.path.find(','));
+                    return std::any_of(all.begin(), all.end(), [&](const server_model_meta & meta) { return meta.is_running() && meta.name.find(first) != std::string::npos; });
+                };
+                std::stable_sort(seeing.begin(), seeing.end(), [&](const listed_model & a, const listed_model & b) { const bool x = loaded(a), y = loaded(b); return x != y ? x : a.size < b.size; });
+                const std::string said = ask({ {"model", shown}, {"of_model", true}, {"stream", false}, {"temperature", 0}, {"max_tokens", 1024}, {"chat_template_kwargs", { {"enable_thinking", false} }}, {"messages", json::array({ { {"role", "user"}, {"content", json::array({
+                    { {"type", "text"}, {"text", seeing[0].acronym + ". " + string_format(MASK_ASKS, thing.c_str())} },
+                    { {"type", "image_url"}, {"image_url", { {"url", "data:image/any;base64," + base64::encode(data)} }} } })} } })} });
+                boxes = mask_boxes(said, w, h);
+                SRV_INF("%s finds %s: %s\n", seeing[0].acronym.c_str(), thing.c_str(), said.c_str());
+                if (boxes.empty()) { throw std::invalid_argument(seeing[0].acronym + " finds no " + thing + " in the picture. A box does it too: `getmask 10%,20%,60%,90%.`"); }
+                if (boxes.size() > 16) { boxes.resize(16); } // two seconds each
+            }
+            const std::string made = media_new_name("mask-", ".png", words);
+            if (const auto wrong = media_mask(cutter, data, boxes, params.media_path + made); !wrong.empty()) { throw std::invalid_argument(wrong); }
+            chat_answer(*res, body, shown, shows("mask", made));
             return res;
         }
         if (c.frame) { // no model is needed for it
@@ -3806,7 +3872,16 @@ void server_models_routes::init_routes() {
         }
         std::function<std::string(const std::string & said)> more;
         chat_downloads wanted;
-        auto res = chat_commands_run(models, models.bin_path, params, req, body, more, wanted);
+        const auto ask = [this, &req](const json & asks) {
+            server_http_req one = req;
+            one.body = safe_json_to_str(asks);
+            auto got = post_chat_fork(one);
+            const std::string all = chat_all_of(*got);
+            got->on_complete();
+            if (got->status != 200) { throw std::invalid_argument(chat_refusal("the model", got->status, all)); }
+            return json_value(json_value(json::parse(all).at("choices").at(0), "message", json::object()), "content", std::string());
+        };
+        auto res = chat_commands_run(models, models.bin_path, params, req, body, more, wanted, ask);
         if (!wanted.files.empty()) {
             return chat_download(wanted, body, shown, req.should_stop, [this, asked = req] { return post_chat_fork(asked); });
         }
