@@ -3915,3 +3915,5 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
         return true;
     });
 }
+
+template void mtmd_gen_image_runner::set_lanes(mtmd_graph_trellis & g) const; // models/trellis.cpp builds these

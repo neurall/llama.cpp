@@ -268,7 +268,7 @@ ggml_cgraph * mtmd_graph_trellis::build_level(const std::string & top, int level
 static double ms_since(std::chrono::steady_clock::time_point t) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); }
 
 template <typename T>
-static std::pair<const void *, size_t> bytes_of(const std::vector<T> & v) { return { v.data(), v.size() * sizeof(T) }; }
+static std::pair<const void *, size_t> raw_of(const std::vector<T> & v) { return { v.data(), v.size() * sizeof(T) }; }
 
 bool mtmd_gen_image_runner::object_see(const std::vector<float> & patches, int n_side, std::vector<float> & seen) {
     std::vector<float> cos, sin;
@@ -279,7 +279,7 @@ bool mtmd_gen_image_runner::object_see(const std::vector<float> & patches, int n
         ggml_cgraph * gf = g->build_eye(n_side);
         graph = std::move(g);
         return gf;
-    }, { { "inp_patches", bytes_of(patches) }, { "inp_cos", bytes_of(cos) }, { "inp_sin", bytes_of(sin) } }, seen);
+    }, { { "inp_patches", raw_of(patches) }, { "inp_cos", raw_of(cos) }, { "inp_sin", raw_of(sin) } }, seen);
 }
 
 // beside: of each voxel, values that the network reads behind the noisy ones, or empty
@@ -303,7 +303,7 @@ bool mtmd_gen_image_runner::object_flow(int part, const std::vector<voxel> & at,
                 ggml_cgraph * gf = g->build_velocity(top, (int) n, n_seen);
                 graph = std::move(g);
                 return gf;
-            }, { { "inp_latent", bytes_of(both) }, { "inp_seen", bytes_of(rows) }, { "inp_time", bytes_of(time) }, { "inp_pos_0", bytes_of(pos[0]) }, { "inp_pos_1", bytes_of(pos[1]) }, { "inp_pos_2", bytes_of(pos[2]) } }, v);
+            }, { { "inp_latent", raw_of(both) }, { "inp_seen", raw_of(rows) }, { "inp_time", raw_of(time) }, { "inp_pos_0", raw_of(pos[0]) }, { "inp_pos_1", raw_of(pos[1]) }, { "inp_pos_2", raw_of(pos[2]) } }, v);
         };
         std::vector<float> v, without;
         if (!velocity(seen, v)) { return false; }
@@ -336,7 +336,7 @@ bool mtmd_gen_image_runner::object_places(const std::vector<float> & latent, std
         ggml_cgraph * gf = g->build_structure();
         graph = std::move(g);
         return gf;
-    }, { { "inp_latent", bytes_of(latent) }, { "inp_near_0", bytes_of(near[0]) }, { "inp_near_1", bytes_of(near[1]) }, { "inp_near_2", bytes_of(near[2]) } }, full)) {
+    }, { { "inp_latent", raw_of(latent) }, { "inp_near_0", raw_of(near[0]) }, { "inp_near_1", raw_of(near[1]) }, { "inp_near_2", raw_of(near[2]) } }, full)) {
         return false;
     }
     at.clear();
@@ -361,7 +361,7 @@ bool mtmd_gen_image_runner::object_decode(int part, std::vector<voxel> & at, std
             ggml_cgraph * gf = g->build_level(top, level, (int64_t) n, places_only);
             graph = std::move(g);
             return gf;
-        }, { { "inp_near", bytes_of(near) }, { "inp_latent", bytes_of(x) } }, made)) {
+        }, { { "inp_near", raw_of(near) }, { "inp_latent", raw_of(x) } }, made)) {
             return false;
         }
         if (last) {
