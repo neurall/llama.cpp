@@ -72,7 +72,7 @@ splats_fork mtmd_graph_idol::splats_of(const std::vector<float> & points, const 
     splats_fork res;
     res.n = points.size() / 3 * n_each;
     auto soft = [](float x) { return x > 20.0f ? x : std::log1p(std::exp(x)); }; // softplus
-    static const float size_at = std::log(std::expm1(0.004f)), opacity_at = std::log(0.1f / 0.9f), r = std::sqrt(0.5f);
+    static const float size_at = std::log(std::expm1(0.004f)), opacity_at = std::log(0.1f / 0.9f);
     for (size_t i = 0; i < res.n; i++) {
         const float * all = &made[i / n_each * n_each * n_values_each], * point = &points[i / n_each * 3];
         const size_t k = i % n_each;
@@ -80,12 +80,12 @@ splats_fork mtmd_graph_idol::splats_of(const std::vector<float> & points, const 
         const float reach = 0.75f * soft(all[n_each * 14 + k]);
         float p[3];
         for (int c = 0; c < 3; c++) { p[c] = point[c] + std::tanh(place[c]) * reach - 0.5f; }
-        for (float v : { p[0], p[2], -p[1] }) { res.places.push_back(v); } // up is y in a .spz, here it is z
+        for (float v : { p[1], p[2], p[0] }) { res.places.push_back(v); } // up is y in a .spz and the front looks along z, here they are z and x
         for (int c = 0; c < 3; c++) { res.colours.push_back(colour[c]); }
         for (int c = 0; c < 3; c++) { const float s = soft(size[c] + size_at); res.sizes.push_back(0.5f * std::log(s * s + 0.0009f * 0.0009f)); }
         res.opacity.push_back(all[n_each * 13 + k] + opacity_at);
         const float w = 0.1f * turn[0] + 1.0f, x = 0.1f * turn[1], y = 0.1f * turn[2], z = 0.1f * turn[3], len = std::max(1e-12f, std::sqrt(w * w + x * x + y * y + z * z));
-        for (float v : { w + x, x - w, y + z, z - y }) { res.turns.push_back(r * v / len); } // the same quarter turn about x
+        for (float v : { w + x + y + z, x - w - z + y, y - w + z - x, z - w - y + x }) { res.turns.push_back(0.5f * v / len); } // the same change of the axes
     }
     return res;
 }

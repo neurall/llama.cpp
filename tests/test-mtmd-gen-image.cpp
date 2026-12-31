@@ -1322,7 +1322,12 @@ static void test_idol(testing & t) {
     t.assert_true("moved by what the network says", std::fabs(s.places[3 * 5 + 1] - 0.25f - 0.75f * std::log(2.0f)) < 1e-5f && s.places[3 * 5] == 0.0f);
     t.assert_true("size", std::fabs(std::exp(s.sizes[0]) - std::sqrt(0.004 * 0.004 + 0.0009 * 0.0009)) < 1e-6);
     t.assert_true("how solid", std::fabs(1.0f / (1.0f + std::exp(-s.opacity[0])) - 0.1f) < 1e-6f);
-    t.assert_true("turned with the axes", std::fabs(s.turns[0] - std::sqrt(0.5f)) < 1e-6f && std::fabs(s.turns[1] + std::sqrt(0.5f)) < 1e-6f && s.turns[2] == 0.0f && s.turns[3] == 0.0f);
+    t.assert_true("turned with the axes", s.turns[0] == 0.5f && s.turns[1] == -0.5f && s.turns[2] == -0.5f && s.turns[3] == -0.5f);
+    // a turned Gaussian keeps its axes: its own first axis, turned and then moved to the file's axes, is what the file's turn makes of it
+    made[32 * 9] = 2.0f; made[32 * 9 + 1] = 3.0f; made[32 * 9 + 2] = -4.0f; made[32 * 9 + 3] = 5.0f; // = 1.2, 0.3, -0.4, 0.5 before it is normed
+    const auto first = [](float w, float x, float y, float z) { const float n = w*w + x*x + y*y + z*z; return std::vector<float> { (w*w + x*x - y*y - z*z) / n, 2 * (x*y + w*z) / n, 2 * (x*z - w*y) / n }; };
+    const auto here = first(1.2f, 0.3f, -0.4f, 0.5f), q = mtmd_graph_idol::splats_of({ 0.5f, 0.5f, 0.75f }, made).turns, there = first(q[0], q[1], q[2], q[3]);
+    t.assert_true("a turned one too", std::fabs(there[0] - here[1]) < 1e-5f && std::fabs(there[1] - here[2]) < 1e-5f && std::fabs(there[2] - here[0]) < 1e-5f);
 }
 
 struct small_lora { std::string name; int64_t n_in, n_out; float down, up, alpha; const char * end_down, * end_up; };
