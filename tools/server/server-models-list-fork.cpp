@@ -81,13 +81,17 @@ static file_facts read_facts(const std::string & path) {
         return res;
     }
     if (res.kind == MTMD_FILE_NETWORK) {
+        bool table = false, sound = false; // MiniMax H3 image has a table of times and no sound
         for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()) && !res.whole; i++) {
             const std::string name = gguf_get_tensor_name(gguf.get(), i);
+            table = table || holds(name, "adaln_t_table");
+            sound = sound || holds(name, "audio_patch_proj.weight");
             res.whole = holds(name, "first_stage_model.");
             res.makes_music = res.makes_music || name == "decoder.proj_in.1.weight" || name == "dit.memory_tokens"; // ACE-Step, Stable Audio
             res.own_text = res.own_text || name == "dit.memory_tokens";
             for (const char * of : { "patch_embedding.weight", "patchify_proj.weight", "video_patch_proj.weight" }) { res.makes_clips = res.makes_clips || (holds(name, of) && !holds(name, "audio_")); } // Wan, LTX, MiniMax H3
         }
+        res.makes_clips = res.makes_clips && (!table || sound);
         return res;
     }
     const auto number = [&](const std::string & key) -> long long {

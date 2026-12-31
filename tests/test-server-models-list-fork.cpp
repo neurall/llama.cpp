@@ -112,6 +112,26 @@ int main() {
         assert(models_text_here(there, "net.gguf").empty() && models_text_here(there, "ext.gguf").empty());
         std::filesystem::remove_all(d + "/music");
     }
+    {   // MiniMax H3 makes clips, its picture model has the same layers but a table of times and no sound
+        std::filesystem::create_directories(d + "/h3");
+        const auto type_of = [&](const std::string & name, std::initializer_list<const char *> tensors) -> std::string {
+            gguf_context * g = gguf_init_empty();
+            ggml_context * ctx = ggml_init({ 4096, nullptr, false });
+            for (const char * t : tensors) {
+                ggml_tensor * x = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 2);
+                ggml_set_name(x, t);
+                gguf_add_tensor(g, x);
+            }
+            assert(gguf_write_to_file(g, (d + "/h3/" + name).c_str(), false));
+            gguf_free(g);
+            ggml_free(ctx);
+            for (const auto & m : models_find({ d + "/h3" })) { if (m.path.find(name) != std::string::npos) { return m.clips ? "Clips" : "Pictures"; } }
+            return "";
+        };
+        assert(type_of("clip-net.gguf", { "video_patch_proj.weight", "audio_patch_proj.weight", "adaln_t_table" }) == "Clips");
+        assert(type_of("picture-net.gguf", { "adaln_t_table", "video_patch_proj.weight" }) == "Pictures");
+        std::filesystem::remove_all(d + "/h3");
+    }
     {   // a voice: the width its sound file tells is the one of the voice encoder, not of the model it belongs to
         std::filesystem::create_directories(d + "/voice");
         gguf_context * g = gguf_init_empty();
