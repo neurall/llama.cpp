@@ -82,6 +82,12 @@ pre { background: var(--box); padding: .7rem; border-radius: .5rem; overflow-x: 
 code { font-family: ui-monospace, monospace; font-size: .9em; background: var(--box); border-radius: .25rem; }
 table { border-collapse: collapse; margin: .4rem 0; white-space: normal; }
 td, th { border: 1px solid var(--line); padding: .15rem .5rem; text-align: left; }
+.grid table { table-layout: fixed; width: 100%; }
+.grid td { vertical-align: top; overflow-wrap: anywhere; }
+.both { display: block; position: relative; width: fit-content; max-width: 100%; }
+.both > .was { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; margin: 0; opacity: 0; pointer-events: none; }
+.both > video.was { clip-path: inset(0 0 3.5rem); } /* the controls below stay in sight */
+.both:hover > .was, .both:focus-visible > .was { opacity: 1; }
 a { color: var(--mark); }
 details { color: var(--dim); }
 nav { position: fixed; top: .2rem; right: 1.1rem; z-index: 1; }
@@ -347,7 +353,7 @@ function show(to, words, ended, now) {
     blocks(words).forEach((part, i) => {
         if (i % 2) return ended && is_page(part) ? page(to, part, now) : add(to, 'pre', part);
         let table = null;
-        for (const line of part.split(/(?<=\n)/)) {
+        for (const line of part.replace(/^\u2063/, '').split(/(?<=\n)/)) {
             if (!/^\|.*\|\s*$/.test(line)) { table = null; inline(to, line.replace(/^#+ (.*)/, '**$1**')); continue; }
             if (/^[|\s:-]+$/.test(line)) continue;
             const row = add(table ??= add(to, 'table'), 'tr');
@@ -357,7 +363,34 @@ function show(to, words, ended, now) {
 }
 
 const pictures = m => Array.isArray(m.content) ? m.content.filter(p => p.image_url).map(p => p.image_url.url) : [];
-const bubble = m => { const e = add(chat, 'div'); e.className = m.role; if (m.role === 'user') { e.textContent = m.shown ?? m.content; for (const url of pictures(m)) add(e, 'img').src = url; } else show(e, m.content, true); return e; };
+// what an upscaler made larger: the last picture or clip above the message at this place
+function original(all, at) {
+    while (at-- > 0) {
+        const m = all[at], given = pictures(m), text = Array.isArray(m.content) ? m.content[0].text : m.content;
+        const made = [...text.matchAll(/\(([^()\s]*media\?file=(?!mask)[^()\s]+\.(?:png|jpe?g|webp|mp4|webm))\)/g)].at(-1);
+        if (given.length || made) return given.at(-1) || made[1];
+    }
+}
+// under the pointer a result shows how it was before
+function before_after(to, was) {
+    if (!was) return;
+    const clip = /^data:video|\.(mp4|webm)$/.test(was);
+    for (const now of to.querySelectorAll(clip ? 'video' : 'img')) {
+        const both = document.createElement('span'), e = document.createElement(clip ? 'video' : 'img');
+        both.className = 'both';
+        now.replaceWith(both);
+        both.append(now, e);
+        both.tabIndex = 0;
+        both.title = 'Before';
+        e.className = 'was';
+        e.src = was;
+        if (!clip) { e.alt = 'before'; continue; }
+        e.muted = true;
+        const same = () => { e.currentTime = now.currentTime; if (now.paused) e.pause(); else e.play().catch(() => {}); };
+        both.onpointerenter = now.onplay = now.onpause = now.onseeked = same;
+    }
+}
+const bubble = (m, at) => { const e = add(chat, 'div'); e.className = m.role; if (m.grid) e.classList.add('grid'); if (m.role === 'user') { e.textContent = m.shown ?? m.content; for (const url of pictures(m)) add(e, 'img').src = url; } else show(e, m.content, true); if (m.larger) before_after(e, original(said, at)); return e; };
 const down = () => { chat.scrollTop = chat.scrollHeight; };
 // Every chat has its own entry, sparky-chats lists them, the last one used first. A browser keeps about 5 MB: a chat that does not fit is kept without the pictures that were added
 const past = () => load('sparky-chats', []);
@@ -559,8 +592,38 @@ const agreed = [], agree = limits => new Promise(done => { // yes or no to the l
     box.onclose = () => done(box.returnValue === 'yes');
     box.showModal();
 });
-async function run(words, added = [], name = pick.value, fields = {}) {
-    const all = said, as = id, asked = command(words), mine = { role: 'user', shown: words,
+// "hat svr2 supir --scale 4": the names and what stands behind them, when each one makes a picture larger
+function compared(words) {
+    const [, some, options = ''] = /^\.?((?:@?\w[\w-]*[\s,]+)+@?\w[\w-]*)((?:\s+--?[a-z][\w-]*(?:\s+[\w.]*\w)?)*)\.?$/i.exec(words) || [], all = new Set(some?.toLowerCase().split(/[\s,]+/));
+    return all.size > 1 && [...all].every(n => type_of(n).startsWith('Larger')) ? { all: [...all], options } : null;
+}
+// each of them makes the same picture larger, then all results become one answer, side by side
+async function compare(words, { all: ups, options }, added) {
+    const all = said, as = id, since = all.length, first = chat.children.length, cells = [];
+    for (const name of ups) {
+        const at = all.length;
+        running = run(name + options + '.', added, name, {}, since);
+        const made = await running, answer = all.length > at + 1 ? all.at(-1).content : '';
+        if (id !== as) return;
+        if (!made && !answer) break; // stopped
+        cells.push('**' + name + '** ' + answer.replace(/\u2063/g, '').replace(/\s*\n\s*/g, ' ').replace(/\|/g, '/'));
+    }
+    if (cells.length < 2) return;
+    all.splice(since);
+    while (chat.children.length > first) chat.lastChild.remove();
+    const wide = cells.length < 4 ? cells.length : Math.ceil(Math.sqrt(cells.length));
+    let grid = '';
+    for (let i = 0; i < cells.length; i += wide) grid += '| ' + cells.slice(i, i + wide).join(' | ') + ' |\n';
+    all.push({ role: 'user', shown: words, content: added.length ? [{ type: 'text', text: ups[0] + '.' }, ...added.map(url => ({ type: 'image_url', image_url: { url } }))] : ups[0] + '.' }); // to the server one name is a command, several are parts of one model
+    told = '';
+    all.push({ role: 'assistant', content: '\u2063' + grid, larger: true, grid: true });
+    all.slice(since).forEach((m, i) => bubble(m, since + i));
+    down();
+    save();
+}
+// since: what was said from there on is not sent
+async function run(words, added = [], name = pick.value, fields = {}, since = said.length) {
+    const all = said, as = id, asked = command(words), who = told, mine = { role: 'user', shown: words,
         content: added.length ? [{ type: 'text', text: asked }, ...added.map(url => ({ type: 'image_url', image_url: { url } }))] : asked };
     all.push(mine);
     const asks = bubble(mine), place = add(chat, 'div', '…');
@@ -580,7 +643,7 @@ async function run(words, added = [], name = pick.value, fields = {}) {
         if (near) down();
     };
     try {
-        const got = await ask('v1/chat/completions', JSON.stringify({ ...settings_of(name), ...fields, stream: true, teach: true, live: true, picked: pick.value, agreed, return_progress: true, messages: all.map(({ role, content }) => ({ role, content })) }), stop.signal);
+        const got = await ask('v1/chat/completions', JSON.stringify({ ...settings_of(name), ...fields, stream: true, teach: true, live: true, picked: pick.value, agreed, return_progress: true, messages: [...all.slice(0, since), mine].map(({ role, content }) => ({ role, content })) }), stop.signal);
         for await (const all of events(got)) {
             for (const data of all) {
                 const delta = data.choices?.[0]?.delta;
@@ -624,10 +687,12 @@ async function run(words, added = [], name = pick.value, fields = {}) {
         asks.remove();
         place.remove();
         told = ''; // the server took no name yet
-        return run(words, added, name, fields);
+        return run(words, added, name, fields, since);
     }
     draw(true);
-    if (answer) all.push({ role: 'assistant', content: answer });
+    const larger = type_of(who).startsWith('Larger') && !/--(image|video)/.test(words);
+    if (larger) before_after(place, original(all.slice(0, since).concat(mine), since + 1));
+    if (answer) all.push({ role: 'assistant', content: answer, ...(larger && { larger }) });
     else { all.pop(); if (!wrong) place.textContent = 'Stopped.'; } // nothing came: the message is not part of the chat
     if (retaken && !answer) { asks.remove(); place.remove(); }
     if (wrong) add(place, 'div', wrong).className = 'wrong';
@@ -651,7 +716,7 @@ $('form').onsubmit = e => {
         if (shapes.length) given.push(drawn());
         paint(false);
     }
-    if (words || given.length) { const added = given; const name = meant(); text.value = ''; given = []; preview(); used(words); offer(); settings(); ask_for(words, added, name, {}); }
+    if (words || given.length) { const added = given; const name = meant(); text.value = ''; given = []; preview(); used(words); offer(); settings(); const ups = compared(words); if (ups) compare(words, ups, added); else ask_for(words, added, name, {}); }
 };
 
 function preview() {
@@ -765,7 +830,7 @@ const chosen_for = name => load('sparky-set', {})[name] || {};
 const upscalers = () => models.filter(m => m.type.startsWith('Larger'));
 const type_of = name => models.find(m => m.name === name)?.type || '';
 // the model that the message is for: the name in front of it, else the one that is picked
-function meant() { const m = /^\s*\.?(@?[\w-]+)(?:\s[^\n]*?)?\.(?=\s|$)/.exec(text.value)?.[1].toLowerCase(); return names.includes(m) ? m : pick.value; }
+function meant() { const m = /^\s*\.?(@?[\w-]+)(?:(?:\s[^\n]*?)?\.(?=\s|$)|(?:\s+-[^\n]*)?\s*$)/.exec(text.value)?.[1].toLowerCase(); return names.includes(m) ? m : pick.value; }
 function choose(name, key, value) {
     const all = load('sparky-set', {}), mine = all[name] ??= {};
     if (value === '' || value === undefined) delete mine[key]; else mine[key] = value;
