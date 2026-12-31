@@ -734,7 +734,7 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
     }
     for (const auto & [name, data] : inp) {
         ggml_tensor * t = ggml_graph_get_tensor(gf, name.c_str());
-        GGML_ASSERT(t != nullptr && ggml_nbytes(t) == data.second);
+        if (!t || ggml_nbytes(t) != data.second) { GGML_ABORT("input %s: %zu bytes given, the network has %zu", name.c_str(), data.second, t ? ggml_nbytes(t) : 0); }
         if (name == "inp_text" && text_lies && text_lies == text_now && as == placed_as) {
             continue; // of an earlier step
         }
@@ -3863,7 +3863,7 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
         }
         if (is_h3()) {
             mtmd_gen_image_h3_sound_in(latents, n_sound, time);
-            inp.push_back({ "inp_time_next", { there[1], sizeof(there[1]) } });
+            if (model.cbx_tensors.count("v.gen.dit.endpoint_time_embedder.proj_in.weight")) { inp.push_back({ "inp_time_next", { there[1], sizeof(there[1]) } }); }
             fine.assign(places.size() / 3 * 4, 0);
             std::transform(places.begin(), places.end(), fine.begin(), [](float x) { return (int32_t) std::lround(x * mtmd_gen_image_h3_fine); });
             inp.push_back({ "inp_pos",       bytes_of(fine) });
