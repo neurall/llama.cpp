@@ -233,9 +233,9 @@ bool mtmd_gen_image_runner::make_scene(const std::vector<float> & rgb, int w, in
     if (!said("looking at the picture")) { return false; }
     for (int square = 0; square < 2; square++) {
         const int n = square ? n_low : across;
-        const auto small = object_resize(rgb, w, h, 3, n * grog3d::n_patch_side, ph);
+        const auto scaled = object_resize(rgb, w, h, 3, n * grog3d::n_patch_side, ph);
         if (square && !model.cbx_tensors.count("v.gen.flow_looks.input_layer.weight")) { break; }
-        if (!object_see(pano_patches(small, n * grog3d::n_patch_side, ph, n, n_low, grog3d::n_patch_side), n, n_low, seen[square])) { return false; }
+        if (!object_see(pano_patches(scaled, n * grog3d::n_patch_side, ph, n, n_low, grog3d::n_patch_side), n, n_low, seen[square])) { return false; }
     }
     uint32_t draw = 0;
     auto flow = [&](int part, const std::vector<voxel> & at, int n_side, const std::vector<float> & rows, const std::vector<float> & beside, const object_steps & how, std::vector<float> & x) {

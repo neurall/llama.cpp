@@ -283,8 +283,8 @@ bool mtmd_gen_image_runner::make_world(std::vector<float> rgb, int w, int h, con
     distances d;
     for (int i = 0; i < 2; i++) {
         const int sw = std::min(2048, w), sh = sw / 2;
-        const auto small = pano_resize(i ? pano_turned(rgb, w, h, 3, false) : rgb, w, h, 3, sw, sh);
-        if (!see_distances(small, sw, sh, 0, d)) { return false; }
+        const auto scaled = pano_resize(i ? pano_turned(rgb, w, h, 3, false) : rgb, w, h, 3, sw, sh);
+        if (!see_distances(scaled, sw, sh, 0, d)) { return false; }
         for (float & x : d.there) { x = 1 / (1 + std::exp(-x)); }
         sure[i] = pano_resize(d.there, d.w, d.h, 1, w, h);
     }
