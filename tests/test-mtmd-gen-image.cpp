@@ -2210,11 +2210,14 @@ static void test_stable_audio(testing & t) {
         matrix(name + "self_attn.to_qkv", 128, 640, false); matrix(name + "self_attn.to_out", 128, 128, false);
         matrix(name + "ff.proj", 128, 192, true); matrix(name + "ff.out", 96, 128, true);
     }
-    for (auto & [name, x] : w.weights) { // the rows look at some more than at others
-        if (name.find("q_norm.gamma") != std::string::npos || name.find("k_norm.gamma") != std::string::npos) {
-            for (int64_t i = 0; i < ggml_nelements(x); i++) { ((float *) x->data)[i] *= 30.0f; }
-        }
+    std::mt19937 random(1); // waves as weights are of rank 2: nearly nothing of the input would pass
+    auto draw = [&]() { return (float) random() / (float) random.max() * 2.0f - 1.0f; };
+    for (auto & [name, x] : w.weights) {
+        const float scale = x->ne[1] > 1 ? 2.0f / std::sqrt((float) x->ne[0]) : 1.0f;
+        for (int64_t i = 0; i < ggml_nelements(x); i++) { ((float *) x->data)[i] = scale * draw(); }
     }
+    std::vector<float> latent(256 * 9);
+    for (float & v : latent) { v = draw(); }
     mtmd_model model;
     auto run = [&](int from, int to) {
         sa g(model, w.weights);
@@ -2223,7 +2226,7 @@ static void test_stable_audio(testing & t) {
         ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
         ggml_gallocr_alloc_graph(alloc.get(), gf);
         ggml_tensor * x = ggml_graph_get_tensor(gf, "inp_latent"), * pos = ggml_graph_get_tensor(gf, "inp_pos"), * m = ggml_graph_get_tensor(gf, "inp_mask");
-        for (int64_t i = 0; i < ggml_nelements(x); i++) { ((float *) x->data)[i] = std::sin(0.37f * (i + 256 * from)); }
+        std::memcpy(x->data, latent.data() + 256 * from, ggml_nbytes(x));
         for (int64_t i = 0; i < ggml_nelements(pos); i++) { ((int32_t *) pos->data)[i] = (int32_t) i; }
         const auto mask = sa::near_rows(to - from);
         t.assert_equal("the mask has the size of the graph", ggml_nbytes(m), mask.size() * sizeof(mask[0]));

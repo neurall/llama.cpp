@@ -3498,7 +3498,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         return 1;
     }
     if (params->n_frames < 1 || !(is_video ? runner.frames_ok(params->n_frames) : params->n_frames == 1) || (!is_video && params->n_frames != 1)) {
-        LOG_ERR("%s: %d frames: %s\n", __func__, params->n_frames, is_video ? ("a video of this model has " + (runner.is_h3() ? "17 * n + 5" : std::to_string(runner.n_time) + " * n + 1") + " frames").c_str() : "this model makes single pictures");
+        LOG_ERR("%s: %d frames: %s\n", __func__, params->n_frames, runner.is_music() ? ("the sounds of this model are not longer than " + std::to_string(runner.is_ace() ? (int) (mtmd_graph_ace::n_rows_most / mtmd_graph_ace::rows_a_second) : mtmd_graph_stable_audio::n_seconds_most) + " seconds").c_str() : is_video ? ("a video of this model has " + (runner.is_h3() ? "17 * n + 5" : std::to_string(runner.n_time) + " * n + 1") + " frames").c_str() : "this model makes single pictures");
         return 1;
     }
     const bool guided = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f;
