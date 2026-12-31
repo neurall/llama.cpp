@@ -84,7 +84,13 @@ ggml_cgraph * mtmd_graph_h3::build_text(int n_tokens) {
     ggml_tensor * out = nullptr;
     lane_rows = n_tokens;
     on_lane(0, [&](int, int) {
-        ggml_tensor * x = linear("condition_proj", input(GGML_TYPE_F32, "inp_text", weight("text.condition_proj.weight")->ne[0], n_tokens));
+        // summed in 32 bits, unlike the other products: a text encoder's first row holds values above 16000, and the product passes the 65504 that 16 bits can hold
+        ggml_tensor * w = weight("text.condition_proj.weight");
+        ggml_tensor * x = ggml_mul_mat(ctx0, w, input(GGML_TYPE_F32, "inp_text", w->ne[0], n_tokens));
+        ggml_prec_set_acc(x, GGML_PREC_F32);
+        if (has("text.condition_proj.bias")) {
+            x = ggml_add(ctx0, x, weight("text.condition_proj.bias"));
+        }
         for (int il = 0; has("text.token_refiner.blocks." + std::to_string(il) + ".norm1.weight"); il++) {
             const std::string name = "token_refiner.blocks." + std::to_string(il);
             const auto h = heads(name + ".attn", normed(name + ".norm1", x));
