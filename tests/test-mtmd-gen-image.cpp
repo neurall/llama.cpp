@@ -2465,6 +2465,17 @@ static void test_separate_files_h3(testing & t) {
     }
 }
 
+static void test_read_beside_a_move(testing & t) {
+    ggml_context_ptr ctx(ggml_init({ 1 << 16, nullptr, true }));
+    ggml_tensor * w = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 8, 4);
+    char in_ram[128], on_card[128];
+    w->data = in_ram;
+    std::vector<std::pair<ggml_tensor *, size_t>> places = { { w, 7 } };
+    const auto own = mtmd_tensors_of_their_own(places);
+    w->data = on_card; // another thread takes the weight to the card
+    t.assert_true("the read still writes to the RAM", places[0].first->data == in_ram && places[0].second == 7 && ggml_nbytes(places[0].first) == ggml_nbytes(w));
+}
+
 int main(int argc, char ** argv) {
     testing t(std::cout);
     if (argc > 1) {
@@ -2512,6 +2523,7 @@ int main(int argc, char ** argv) {
     t.test("names of tensors", test_tensor_names);
     t.test("the frames, sound and places of MiniMax H3", test_h3);
     t.test("the MiniMax H3 network in pieces", test_h3_network_in_pieces);
+    t.test("a read beside a move", test_read_beside_a_move);
     t.test("the sound decoder of MiniMax H3", test_h3_sound);
     t.test("the picture decoder of MiniMax H3", test_h3_pictures);
     t.test("the noise of Stable Diffusion", test_sd_levels);

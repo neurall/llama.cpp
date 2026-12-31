@@ -4902,7 +4902,8 @@ struct mtmd_model_loader {
                 if (!dev) {
                     dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
                 }
-                model.reading = std::async(std::launch::async, [parts = parts, places = std::move(places), dev, total_data_size] {
+                const auto for_read = mtmd_tensors_of_their_own(places); // the timing of the cards takes those of the model to a card while the read goes on
+                model.reading = std::async(std::launch::async, [parts = parts, for_read, places = std::move(places), dev, total_data_size] {
                     const int64_t t0 = ggml_time_us();
                     parts->read(places, dev);
                     LOG_INF("load_tensors: %.1f MiB of weights read in %.2f s\n", total_data_size / 1048576.0, (ggml_time_us() - t0) * 1e-6);
