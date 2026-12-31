@@ -269,6 +269,11 @@ int main() {
         assert(licences_of(table, { "/m/hy/Hy4.1-flash-GSQ.gguf", "/m/hy/Hy4.1-flash-GSQ-2.gguf" }).size() == 1);
         for (const auto & l : table) { assert(!l.name.empty() && l.url.rfind("https://", 0) == 0); }
         for (const auto & e : models_known(KNOWN_MODELS_FILE)) { // no model of the shipped list is without one
+            // nor one that makes pictures, clips or songs without what the chat page shows of it before it is downloaded. YuE 2 sings word by word and has no steps
+            if (e.type == "Pictures and clips" || e.type == "Clips" || e.type.rfind("Larger", 0) == 0 || (e.type == "Music" && e.acronym != "yu2")) {
+                const char * has = e.type.rfind("Larger", 0) == 0 ? "\"scales\":[" : "\"steps\":";
+                if (e.usual.empty() || e.usual.front() != '{' || e.usual.back() != '}' || e.usual.find(has) == std::string::npos) { printf("no usual settings: %s\n", e.acronym.c_str()); assert(false); }
+            }
             for (const auto & url : e.urls) { if (line(url).empty()) { printf("no licence: %s %s\n", e.acronym.c_str(), url.c_str()); assert(false); } }
         }
         assert(licence_repo(hf + "a/b/resolve/main/c.gguf") == "a/b" && licence_repo("https://h/a/b/resolve/main/c").empty());

@@ -852,7 +852,7 @@ async function settings(again) {
     const set = (l, key, value, usual) => { choose(name, key, String(value) === String(usual ?? '') ? '' : value); l.classList.toggle('own', key in chosen_for(name)); };
     const number = (words, key, usual, min, max, step, title) => {
         const l = label(words, key, title), i = add(l, 'input');
-        Object.assign(i, { type: 'number', min, max, step, value: mine[key] ?? usual ?? '', placeholder: 'auto' });
+        Object.assign(i, { type: 'number', min, max, step, value: mine[key] ?? (usual && Math.round(usual * 100) / 100) ?? '', placeholder: 'auto' });
         i.onchange = () => { if (i.value !== '' && !i.checkValidity() && !i.validity.stepMismatch) i.value = Math.min(max, Math.max(min, +i.value)); set(l, key, i.value === '' ? '' : +i.value, usual); };
         return i;
     };
