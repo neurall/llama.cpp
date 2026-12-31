@@ -304,7 +304,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         } else {
             job->prompt = picture_prompt_of(body);
         }
-        job->boxes  = json_value(body, "boxes", std::vector<picture_box>());
+        for (const auto & b : json_value(body, "boxes", json::array())) { job->boxes.push_back({ b.at(0).get<double>(), b.at(1).get<double>(), b.at(2).get<double>(), b.at(3).get<double>() }); }
         job->o      = picture_options_of(body, g_defaults);
         job->mask   = json_value(body, "mask", std::string());
         const auto keep = [&](const std::string & url) {

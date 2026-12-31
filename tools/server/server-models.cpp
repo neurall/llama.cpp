@@ -2011,7 +2011,9 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                         const std::string data = look_at(file, made_here);
                         const auto [w, h] = media_size(data);
                         if (!w) { throw std::invalid_argument("the last picture of this chat cannot be read"); }
-                        body["boxes"] = find_boxes(thing, data, w, h, "`getmask 10%,20%,60%,90%.`");
+                        json boxes = json::array();
+                        for (const auto & b : find_boxes(thing, data, w, h, "`getmask 10%,20%,60%,90%.`")) { boxes.push_back(json::array({ b[0], b[1], b[2], b[3] })); }
+                        body["boxes"] = boxes;
                     }
                     if (!file.empty() && !made_here && file.compare(0, 5, "data:") != 0) {
                         // shortcut: the whole file goes to the model in the request, a clip of some GB would need its path there
