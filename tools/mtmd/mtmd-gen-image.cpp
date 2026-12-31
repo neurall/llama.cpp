@@ -2583,7 +2583,35 @@ bool mtmd_gen_image_runner::enter_plan(int n_before) {
     return false;
 }
 
+bool mtmd_gen_image_runner::enter_pair() {
+    const auto build = std::exchange(stage.pair, nullptr); // asked once
+    const char * o = llama_moe_get_opt("media-split");
+    if (!build || (o && atoi(o) == 0) || !card.layered() || home) {
+        return false;
+    }
+    leave();
+    cards = std::make_unique<mtmd_cards>(backends.backend);
+    if (cards->all.size() < 2) {
+        return false;
+    }
+    card.close(); // its room goes back to the pool of the GPU
+    weights = model.cbx_tensors;
+    lanes   = std::make_unique<mtmd_lane_cards>(std::vector<ggml_backend_t>(cards->all.begin(), cards->all.begin() + 2), backends.backend_cpu);
+    lanes->apart   = true;
+    lanes->borders = { stage.pair_rows, 2 * stage.pair_rows };
+    lanes->set_weights(weights, mtmd_gen_image_parts()[stage.part].prefixes, card.ahead);
+    if (lanes->measure(build, /* whole */ true) && lanes->lay(build)) {
+        LOG_INF("%s: DECISION media_split: %s: each of two GPUs computes a pass of a step\n", __func__, mtmd_gen_image_parts()[stage.part].name);
+        return true;
+    }
+    leave();
+    return false;
+}
+
 bool mtmd_gen_image_runner::enter_choice() {
+    if (enter_pair()) {
+        return true;
+    }
     if (enter_plan()) {
         return true;
     }
