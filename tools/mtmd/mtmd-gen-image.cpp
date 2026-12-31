@@ -2925,11 +2925,12 @@ mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of_video(int n_token
             c.units = (int) n;
             with.push_back(c);
         }
-        // both GPUs share a layer: half of the computing and half of the sending each. Layers in turn need all of the computing, so they come next. --moe media-split: 1 only the first, 3 only the second
+        // both GPUs share a layer: half of the computing and half of the sending each. Layers in turn need all of the computing, so they come next. --moe media-split: 1 only the first, 3 only the second, 4 neither: small pieces
         // That is the order until plan_units() has timed the cards
         const char * o = llama_moe_get_opt("media-split");
         const int hand = o ? atoi(o) : -1;
-        if (hand == 3 || hand == 0) { /* no shared ones */ } else if (least == 1 && large.size() > 1 && card.layered()) {
+        if (hand == 4) { with.clear(); }
+        if (hand == 3 || hand == 0 || hand == 4) { /* no shared ones */ } else if (least == 1 && large.size() > 1 && card.layered()) {
             std::vector<choice> shared;
             for (size_t n = std::min(large.size(), llama_layer_pool_room_fork(dev) / magi_bytes(dev, 0, 2)); n >= 2; n--) {
                 choice c = { true, true };
@@ -3534,9 +3535,26 @@ mtmd_gen_image_runner::magi_unit & mtmd_gen_image_runner::unit_with(int layer) {
     return u;
 }
 
-void mtmd_gen_image_runner::verify_layer(const magi_unit & u, int layer) const {
+static bool magi_verifies() {
     const char * o = llama_moe_get_opt("verify");
-    if (!o || atoi(o) == 0 || model.rolling.count(layer)) { return; } // shortcut: the place in RAM of a layer that takes turns may hold the next one already
+    return o && atoi(o) != 0;
+}
+
+// --moe verify=1: what a layer gives, as numbers to compare with those of another run or strategy: the first line that differs names the layer
+static void magi_tell(int layer, const float * rows, size_t n) {
+    uint64_t sum = 14695981039346656037ull;
+    double   all = 0.0;
+    for (size_t i = 0; i < n; i++) {
+        uint32_t bits;
+        std::memcpy(&bits, rows + i, sizeof(bits));
+        sum = (sum ^ bits) * 1099511628211ull;
+        all += (double) rows[i] * rows[i];
+    }
+    LOG_INF("%s: behind layer %d: %zu values, sum %016llx, middle size %.9g\n", __func__, layer, n, (unsigned long long) sum, std::sqrt(all / n));
+}
+
+void mtmd_gen_image_runner::verify_layer(const magi_unit & u, int layer) const {
+    if (!magi_verifies() || model.rolling.count(layer)) { return; } // shortcut: the place in RAM of a layer that takes turns may hold the next one already
     size_t n = 0, wrong = 0;
     for (size_t part = 0; part < u.on.size(); part++) {
         const auto names = magi_names(layer, part, u.on.size());
@@ -3625,6 +3643,8 @@ bool mtmd_gen_image_runner::velocity_magi(const std::vector<float> & x, const st
         }
         std::vector<int> alone = with_units ? magi_large() : std::vector<int>();
         for (auto it = model.rolling.begin(); !with_units && it != model.rolling.end(); ++it) { alone.push_back(it->first); }
+        const bool tells = magi_verifies();
+        if (tells && !with_units) { alone = magi_large(); } // each in a graph of its own, as with units
         const auto parts = magi_parts(alone);
         const size_t n_rows = (size_t) mtmd_graph_magi::n_streams * model.hparams.n_embd * (n_clip + h3.n_sound_steps + h3.n_text) * sizeof(float);
         if (with_units && (!units->rows || ggml_backend_buffer_get_size(units->rows.get()) < n_rows)) {
@@ -3665,6 +3685,15 @@ bool mtmd_gen_image_runner::velocity_magi(const std::vector<float> & x, const st
                     no_room = true;
                     return false;
                 }
+                if (tells) {
+                    std::vector<float> all(n_rows / sizeof(float));
+                    float * to = all.data();
+                    for (ggml_tensor * t : units->rows_here) {
+                        ggml_backend_tensor_get(t, to, 0, ggml_nbytes(t));
+                        to += ggml_nelements(t);
+                    }
+                    magi_tell(first, all.data(), all.size());
+                }
                 continue;
             }
             if (on_cards) { from_cards(); }
@@ -3688,6 +3717,7 @@ bool mtmd_gen_image_runner::velocity_magi(const std::vector<float> & x, const st
                     return false;
                 }
                 in_buffer = true;
+                if (tells) { magi_tell(first, (const float *) ggml_backend_buffer_get_base(units->rows.get()), n_rows / sizeof(float)); }
                 continue;
             }
             in_buffer = false;
@@ -3698,6 +3728,7 @@ bool mtmd_gen_image_runner::velocity_magi(const std::vector<float> & x, const st
                     std::to_string(n_clip) + " cells, layers " + std::to_string(first) + " to " + std::to_string(last) + " of " + std::to_string(n_layers))) {
                 return false;
             }
+            if (tells) { magi_tell(last - 1, to_rows.data(), to_rows.size()); }
             if (turn && model.rolling.size() > 1) { // in the last one: the first one for the next step
                 const auto next = std::next(model.rolling.find(first));
                 roll_begin(next == model.rolling.end() ? model.rolling.begin()->first : next->first);
