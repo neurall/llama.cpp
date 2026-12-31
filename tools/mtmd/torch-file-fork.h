@@ -18,6 +18,14 @@
 
 namespace torch_file {
 
+// what a file calls a type, what a safetensors file calls it, and its bytes
+inline const std::map<std::string, std::pair<std::string, uint64_t>> & types() {
+    static const std::map<std::string, std::pair<std::string, uint64_t>> res = { { "torch FloatStorage", { "F32", 4 } }, { "torch HalfStorage", { "F16", 2 } }, { "torch BFloat16Storage", { "BF16", 2 } },
+        { "torch DoubleStorage", { "F64", 8 } }, { "torch LongStorage", { "I64", 8 } }, { "torch IntStorage", { "I32", 4 } }, { "torch ByteStorage", { "U8", 1 } }, { "torch CharStorage", { "I8", 1 } },
+        { "torch BoolStorage", { "BOOL", 1 } }, { "torch ComplexFloatStorage", { "C64", 8 } } };
+    return res;
+}
+
 struct value;
 using ref = std::shared_ptr<value>;
 struct value {
@@ -113,11 +121,9 @@ inline ref run(const std::string & code) {
             case 'Q':  {                                                  // ("storage", its type, its entry, the device, numbers)
                 const ref given = pop();
                 const auto & of = expect(given, value::LIST).items;
-                static const std::map<std::string, const char *> types = { { "torch FloatStorage", "F32" }, { "torch HalfStorage", "F16" }, { "torch BFloat16Storage", "BF16" }, { "torch DoubleStorage", "F64" },
-                    { "torch LongStorage", "I64" }, { "torch IntStorage", "I32" }, { "torch ByteStorage", "U8" }, { "torch CharStorage", "I8" }, { "torch BoolStorage", "BOOL" }, { "torch ComplexFloatStorage", "C64" } };
-                if (of.size() < 5 || types.count(expect(of[1], value::NAME).text) == 0) { throw std::runtime_error("a tensor has an unknown type"); }
+                if (of.size() < 5 || types().count(expect(of[1], value::NAME).text) == 0) { throw std::runtime_error("a tensor has an unknown type"); }
                 ref v = make(value::STORAGE);
-                v->dtype = types.at(of[1]->text);
+                v->dtype = types().at(of[1]->text).first;
                 v->text  = expect(of[2], value::TEXT).text;
                 stack.push_back(v);
             } break;
@@ -212,7 +218,8 @@ inline std::map<std::string, entry> entries(std::ifstream & f, uint64_t size) {
 
 // the same list as in a safetensors file, places from the start of the file
 inline nlohmann::json tensors(std::ifstream & f, uint64_t size) {
-    static const std::map<std::string, uint64_t> widths = { { "F64", 8 }, { "I64", 8 }, { "F32", 4 }, { "I32", 4 }, { "F16", 2 }, { "BF16", 2 }, { "I8", 1 }, { "U8", 1 }, { "BOOL", 1 } };
+    std::map<std::string, uint64_t> widths;
+    for (const auto & [name, type] : types()) { widths.insert(type); }
     const auto files = entries(f, size);
     std::string top, code;
     for (const auto & [name, e] : files) {
