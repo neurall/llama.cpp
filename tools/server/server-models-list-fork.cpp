@@ -256,7 +256,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
             std::error_code e;
             const fs::path & p = it->path();
             const std::string end = lower(p.extension().u8string());
-            if ((end != ".gguf" && end != ".safetensors" && end != ".pth") || !it->is_regular_file(e)) { continue; }
+            if ((end != ".gguf" && end != ".safetensors" && end != ".pth" && end != ".ckpt") || !it->is_regular_file(e)) { continue; }
             const std::string real = fs::weakly_canonical(p, e).u8string();
             if (!seen.insert(real).second) { continue; }
             found_file f;
@@ -345,6 +345,15 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         }
         take(vae);
         if (const auto it = object.find(object.count("cutter") ? "cutter" : "cutter_1"); it != object.end()) { take(it->second); }
+        res.push_back(std::move(m));
+    }
+    if (const auto net = object.find("flito"); net != object.end()) {
+        listed_model m { TYPES[8], "FLiTo", "", net->second->path, "", net->second->size };
+        for (const char * part : { "flito_coarse", "eye_2", "voxels_structure", object.count("cutter") ? "cutter" : "cutter_1" }) {
+            const auto it = object.find(part);
+            if (it != object.end()) { m.path += "," + it->second->path; m.size += it->second->size; }
+            else if (part != std::string("cutter_1")) { m.missing = "its other parts"; }
+        }
         res.push_back(std::move(m));
     }
     for (const char * part : { "cutter", "cutter_1" }) { // they work by themselves too

@@ -459,7 +459,7 @@ bool mtmd_gen_image_runner::show_object(int step, int n_steps, int part, const s
     return live(step, n_steps, side, 0, (int) (out.size() / 6), out.data());
 }
 
-bool mtmd_gen_image_runner::object_places(const std::vector<float> & latent, std::vector<voxel> & at) {
+bool mtmd_gen_image_runner::object_places(const std::vector<float> & latent, std::vector<voxel> & at, bool fine) {
     std::vector<voxel> grid[3];
     std::vector<int32_t> cells[3];
     static constexpr int n = t3::n_coarse;
@@ -487,7 +487,7 @@ bool mtmd_gen_image_runner::object_places(const std::vector<float> & latent, std
     learn("trellis-places", latent, t3::n_coarse_values, taken, 1);
     at.clear();
     for (size_t i = 0; i < full.size(); i++) { if (full[i] > 0.0f) { at.push_back(grid[2][i]); } }
-    at = voxel_coarse(std::move(at), 4 * n, 2 * n);
+    if (!fine) { at = voxel_coarse(std::move(at), 4 * n, 2 * n); }
     return true;
 }
 

@@ -896,6 +896,52 @@ private:
     ggml_tensor * point_rows(const std::string & top, int n) const;
 };
 
+// FLiTo: the Gaussians of the thing in a picture, with colours that change with the direction one looks from. One step of its network makes the latent
+struct mtmd_graph_flito : mtmd_graph_trellis {
+    static constexpr int n_side = 518, n_patch_side = 14, n_patch_values = 4;                           // of the picture: a side and one of a patch in pixels, red, green, blue and alpha
+    static constexpr int n_patches = (n_side / n_patch_side) * (n_side / n_patch_side), n_front = 5;    // rows of the picture, and those of the encoder in front of them
+    static constexpr int n_rows = 8192, n_values = 32;                                                  // of the latent
+    static constexpr int n_seen_rows = n_front + n_patches, n_seen_width = 5120;
+    static constexpr int n_each = 64, n_shape_values = 10, n_colour_values = 49;                        // Gaussians of a cell, and the values of one
+    static constexpr int n_grid = 64;                                                                   // cells a side, the thing lies in -1 to 1
+
+    using mtmd_graph_trellis::mtmd_graph_trellis;
+
+    // cells that see each other stand together in a window. Windows of about the same size make a piece and are filled up to its largest one
+    struct windows {
+        struct piece { int n_most, n_windows; };
+        std::vector<piece>   pieces;
+        std::vector<int32_t> reads;     // the rows of all windows, n where there is none
+        std::vector<float>   mask;      // 0, or far below 0 where there is none
+        std::vector<int32_t> back;      // where each row went
+    };
+    static windows windows_of(const std::vector<float> & places, float moved); // places: [n][3], moved: in windows
+
+    static std::vector<float> place_waves(const std::vector<float> & places, int n_speeds, float fastest); // [n][3 + 6 * n_speeds]. fastest: the logarithm to 2
+    static std::vector<float> coarse_waves();                                                              // of the 16^3 cells that the first decoder fills
+    static std::vector<float> time_waves(float from, float to);                                            // of the step: its begin, its end and its length
+    static struct splats_fork splats_of(const std::vector<float> & places, const std::vector<float> & made);
+
+    // "inp_patches" [n_patch_values * 14 * 14, n_patches] to "out" [n_seen_width, n_seen_rows]
+    ggml_cgraph * build_seen();
+    // "inp_latent" [n_values, n_rows], "inp_seen" and time_waves() in "inp_time" to "out" [n_values, n_rows]
+    ggml_cgraph * build_velocity();
+    // "inp_latent" and coarse_waves() in "inp_waves" to "out" [n_coarse_values, 16^3], the latent of mtmd_graph_trellis::build_structure, z first
+    ggml_cgraph * build_coarse();
+    // "inp_latent", place_waves() in "inp_waves", and the windows of even and odd layers in "inp_reads_0", "inp_mask_0", "inp_back_0", .._1 to "out" [n_each * (n_shape_values + n_colour_values), n]
+    ggml_cgraph * build_splats(int n, const windows (& w)[2]);
+
+private:
+    struct window_inputs { const windows * w = nullptr; ggml_tensor * reads = nullptr, * mask = nullptr, * back = nullptr; };
+    ggml_tensor * of_one(const std::string & name, ggml_tensor * x, float eps) const;
+    ggml_tensor * part(ggml_tensor * x, int64_t width, int i) const;        // the i-th piece of all rows
+    ggml_tensor * heads(ggml_tensor * x, int64_t n_head) const;
+    ggml_tensor * mlp(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * ended(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * layer(const std::string & name, ggml_tensor * x, ggml_tensor * latent, const window_inputs * windows) const; // windows: of its two attentions, or all rows see each other
+    ggml_tensor * in_windows(const std::string & name, ggml_tensor * qkv, const window_inputs & in) const;
+};
+
 // BiRefNet-V2: the mask of the thing in a picture
 struct mtmd_graph_birefnet : mtmd_gen_image_graph {
     static constexpr int n_side = 1024, n_patches = 64; // of the picture that it sees, in pixels and in patches of its encoder
@@ -1101,6 +1147,9 @@ struct mtmd_gen_image_runner {
     bool object_mask(const std::vector<float> & image, std::vector<float> & mask); // mtmd_graph_birefnet
     bool make_object(const std::vector<float> patches[2], uint64_t seed, const std::function<bool(const char *)> & said, struct voxel_mesh & mesh, std::vector<float> & looks);
     bool is_idol() const;
+    bool is_flito() const;
+    // FLiTo. patches: as mtmd_graph_flito::build_seen reads them
+    bool make_splats_lit(const std::vector<float> & patches, uint64_t seed, const std::function<bool(const char *)> & said, struct splats_fork & splats);
     // the same with a model that makes Gaussians. patches: with 1024 pixels a side; pixels: [3][1024][1024], -1 to 1
     bool make_splats(const std::vector<float> & patches, const std::vector<float> & pixels, uint64_t seed, const std::function<bool(const char *)> & said, struct splats_fork & splats);
     float upscale_change = 0.5f;
@@ -1180,7 +1229,7 @@ struct mtmd_gen_image_runner {
         std::vector<std::vector<float>> & out);
 
 private:
-    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {
@@ -1439,7 +1488,7 @@ private:
     bool object_walk(const object_net & net, const object_steps & how, std::vector<float> & x);
     bool object_see(const std::vector<float> & patches, int n_side, std::vector<float> & seen);
     bool object_flow(int part, const voxels & at, const std::vector<float> & seen, const std::vector<float> & beside, const object_steps & how, std::vector<float> & x);
-    bool object_places(const std::vector<float> & latent, voxels & at);
+    bool object_places(const std::vector<float> & latent, voxels & at, bool fine = false); // fine: 64 places a side, else 32
     bool object_decode(int part, voxels & at, std::vector<float> x, std::vector<std::vector<float>> & splits, std::vector<float> * out);
     // a network over n tiles that know nothing of each other, on two GPUs two at once. network: of 1 or 2 tiles. give: the inputs of tile i, whose values stay until the next call for this
     // slot, 0 or 1. take: what it made of tile i, again when it began anew in a smaller way

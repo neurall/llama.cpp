@@ -123,6 +123,7 @@ add_library(mtmd
             models/seedvr2.cpp
             models/trellis.cpp
             models/idol.cpp
+            models/flito.cpp
             models/birefnet.cpp
             models/birefnet-1.cpp
             models/flux.cpp

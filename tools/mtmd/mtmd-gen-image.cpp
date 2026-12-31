@@ -600,6 +600,10 @@ const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
         { "network of the thing",   2, { "v.gen.flow_idol." } },
         { "decoder of the points",  1, { "v.gen.idol_points." } },
         { "decoder of the Gaussians", 1, { "v.gen.idol_splats." } },
+        { "picture encoder of FLiTo", 1, { "v.gen.flito_eye." } },
+        { "network of FLiTo",       1, { "v.gen.flito_flow." } },
+        { "rough decoder of FLiTo", 1, { "v.gen.flito_coarse." } },
+        { "Gaussian decoder of FLiTo", 1, { "v.gen.flito_splats." } },
     };
     return parts;
 }
@@ -4463,5 +4467,6 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
 
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_trellis & g) const; // models/trellis.cpp builds these
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_idol & g) const;
+template void mtmd_gen_image_runner::set_lanes(mtmd_graph_flito & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_birefnet & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_birefnet_1 & g) const;

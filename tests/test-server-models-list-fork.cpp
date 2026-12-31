@@ -181,6 +181,14 @@ int main() {
         const std::string i = "," + d + "/3d/idol/";
         assert(idol().missing.empty() && idol().path == d + "/3d/idol/net.safetensors" + i + "an-eye.safetensors" + i + "points.safetensors" + i + "splats.safetensors," + d + "/3d/vae/flux2-vae.safetensors," + d + "/3d/cut/model.safetensors");
         for (const auto & m : models_find({ d + "/3d" })) { if (m.name == more[0].name) { assert(m.path == more[0].path); } } // TRELLIS keeps its own
+        // a third one, which takes the decoder of rough shapes from TRELLIS
+        const auto flito = [&] { for (const auto & m : models_find({ d + "/3d" })) { if (m.name == "FLiTo") { return m; } } return listed_model {}; };
+        one("flito/net.safetensors", { { "velocity_estimator_ema.module.pos_mtx", "4,4" } });
+        one("flito/coarse.safetensors", { { "voxel_decoder.net.init_query", "4,4" } });
+        assert(!flito().missing.empty());
+        one("flito/an-eye.safetensors", { { "embeddings.register_tokens", "1,4,4" }, { "encoder.layer.0.layer_scale1.lambda1", "4" } });
+        assert(flito().missing.empty() && flito().path.find("/flito/net.safetensors," + d + "/3d/flito/coarse.safetensors," + d + "/3d/flito/an-eye.safetensors,") != std::string::npos && flito().path.find("/3d/cut/model.safetensors") != std::string::npos);
+        for (const auto & m : models_find({ d + "/3d" })) { if (m.name == more[0].name) { assert(m.path == more[0].path); } }
         std::filesystem::remove_all(d + "/3d");
     }
     {   // music: its network with its sound decoder and its own text model, not the larger language model beside them

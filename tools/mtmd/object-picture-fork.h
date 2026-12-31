@@ -200,17 +200,46 @@ inline std::vector<float> object_seen(const unsigned char * rgba, int w, int h, 
     return res;
 }
 
-// [(side / 16)^2][3][16][16], as the kernel of the first layer lies
-inline std::vector<float> object_patches(const object_square & cut, int side) {
+// the same as FLiTo reads it: the middle of the picture stays the middle, so the direction of the view does. Red, green, blue and alpha of each pixel. fill: sides of the thing in sides of the square
+inline object_square object_cut_centred(const unsigned char * rgba, int w, int h, float fill) {
+    int left = w, top = h, right = -1, bottom = -1;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            if (rgba[4 * ((size_t) y * w + x) + 3] <= 0.8f * 255.0f) { continue; }
+            left = std::min(left, x); right  = std::max(right,  x);
+            top  = std::min(top,  y); bottom = std::max(bottom, y);
+        }
+    }
+    object_square res;
+    if (right < 0) { return res; }
+    const double cx = w / 2.0, cy = h / 2.0, side = 2.0 * std::max({ std::fabs(right - cx), std::fabs(left - cx), std::fabs(bottom - cy), std::fabs(top - cy), 0.5 });
+    res.side = std::max(1, (int) (side / fill));
+    const int x0 = (int) (cx - res.side / 2.0), y0 = (int) (cy - res.side / 2.0);
+    res.rgb.assign((size_t) res.side * res.side * 4, 0.0f);
+    for (int y = std::max(0, -y0); y < res.side && y0 + y < h; y++) {
+        for (int x = std::max(0, -x0); x < res.side && x0 + x < w; x++) {
+            const unsigned char * p = &rgba[4 * ((size_t) (y0 + y) * w + x0 + x)];
+            float * to = &res.rgb[4 * ((size_t) y * res.side + x)];
+            to[3] = p[3] / 255.0f;
+            for (int c = 0; c < 3; c++) { to[c] = p[c] / 255.0f * to[3]; }
+        }
+    }
+    return res;
+}
+
+// [(side / p)^2][n_values][p][p], as the kernel of the first layer lies. n_values: of a pixel, the fourth stays as it is
+inline std::vector<float> object_patches(const object_square & cut, int side, int p = 16, int n_values = 3) {
     static constexpr float mean[] = { 0.485f, 0.456f, 0.406f }, std[] = { 0.229f, 0.224f, 0.225f };
-    static constexpr int p = 16;
-    const auto x = object_resize(cut.rgb, cut.side, cut.side, 3, side, side);
+    const auto x = object_resize(cut.rgb, cut.side, cut.side, n_values, side, side);
     std::vector<float> res;
     res.reserve(x.size());
     for (int i = 0; i < side / p * (side / p); i++) {
         const int top = i / (side / p) * p, left = i % (side / p) * p;
-        for (int c = 0; c < 3; c++) {
-            for (int k = 0; k < p * p; k++) { res.push_back((x[3 * ((size_t) (top + k / p) * side + left + k % p) + c] - mean[c]) / std[c]); }
+        for (int c = 0; c < n_values; c++) {
+            for (int k = 0; k < p * p; k++) {
+                const float v = x[n_values * ((size_t) (top + k / p) * side + left + k % p) + c];
+                res.push_back(c < 3 ? (v - mean[c]) / std[c] : v);
+            }
         }
     }
     return res;

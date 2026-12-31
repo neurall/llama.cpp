@@ -1330,6 +1330,51 @@ static void test_idol(testing & t) {
     t.assert_true("a turned one too", std::fabs(there[0] - here[1]) < 1e-5f && std::fabs(there[1] - here[2]) < 1e-5f && std::fabs(there[2] - here[0]) < 1e-5f);
 }
 
+static void test_flito(testing & t) {
+    using flito = mtmd_graph_flito;
+    // every row lies in one window, comes back from where it was put, and windows of a piece are filled up with rows that count for nothing
+    std::vector<float> places;
+    for (int i = 0; i < 300; i++) { for (int c = 0; c < 3; c++) { places.push_back(((i * (c == 0 ? 7 : c == 1 ? 13 : 29)) % 64 + 0.5f) / 32.0f - 1.0f); } }
+    for (int i = 0; i < 40; i++) { for (float v : { 0.01f, 0.02f, 0.03f }) { places.push_back(v); } } // a full window
+    for (float moved : { 0.0f, 0.5f }) {
+        const auto w = flito::windows_of(places, moved);
+        size_t n = 0, filled = 0;
+        bool own = true, same = true;
+        for (const auto & p : w.pieces) {
+            for (int k = 0; k < p.n_windows; k++) {
+                std::vector<int> at;
+                for (int i = 0; i < p.n_most; i++, n++) {
+                    const int row = w.reads[n];
+                    own = own && (row == 340 ? w.mask[n] < -1e20f : w.mask[n] == 0.0f && w.back[row] == (int) n);
+                    if (row == 340) { continue; }
+                    filled++;
+                    std::vector<int> cell;
+                    for (int c = 0; c < 3; c++) { cell.push_back((int) std::floor(places[3 * row + c] / 0.25f + moved)); }
+                    same = same && (at.empty() || at == cell);
+                    at = cell;
+                }
+            }
+        }
+        t.assert_true("windows hold every row once", n == w.reads.size() && filled == 340 && own);
+        t.assert_true("a window is one cell of space", same);
+    }
+    const auto w = flito::place_waves({ 0.5f, 0.0f, -1.0f }, 32, 12.0f);
+    t.assert_true("waves", w.size() == 195 && w[0] == 0.5f && w[2] == -1.0f && std::fabs(w[3] - std::sin(0.5f)) < 1e-6f && w[35] == 0.0f && std::fabs(w[67] + std::sin(1.0f)) < 1e-6f && std::fabs(w[99] - std::cos(0.5f)) < 1e-6f && w[131] == 1.0f);
+    const auto k = flito::time_waves(0.0f, 1.0f);
+    t.assert_true("waves of a step", k.size() == 768 && k[0] == 1.0f && k[128] == 0.0f && std::fabs(k[256] - std::cos(1.0f)) < 1e-6f && std::fabs(k[640] - std::sin(1.0f)) < 1e-6f);
+
+    // zeros from the network: Gaussians in the middle of their cell. One is turned, one cannot be seen
+    std::vector<float> made(64 * 59, 0.0f);
+    made[3 + 3] = 2.0f;                 // the first one: w alone, which is the last of the four
+    made[640 + 49] = -20.0f;            // the second one
+    made[640 + 1] = 0.25f; made[640 + 4] = 0.75f;
+    const auto s = flito::splats_of({ 0.25f, 0.5f, -0.75f }, made);
+    t.assert_true("one of 64 is not seen", s.n == 63 && s.places.size() == 189 && s.sh.size() == 63 * 45);
+    t.assert_true("place, colour and what changes with the view", s.places[0] == 0.25f && s.places[2] == -0.75f && s.colours[0] == 0.25f && s.sh[0] == 0.75f);
+    t.assert_true("w stands first", s.turns[0] == 1.0f && s.turns[1] == 0.0f);
+    t.assert_true("size", std::fabs(std::exp(s.sizes[0]) - std::sqrt(0.005 * 0.005 + 0.001 * 0.001)) < 1e-6);
+}
+
 struct small_lora { std::string name; int64_t n_in, n_out; float down, up, alpha; const char * end_down, * end_up; };
 static bool write_lora(const std::string & path, const std::vector<small_lora> & weights) {
     std::string header;
@@ -4064,6 +4109,7 @@ int main(int argc, char ** argv) {
     t.test("separate files of LTX", test_separate_files_ltx);
     t.test("separate files of MiniMax H3", test_separate_files_h3);
     t.test("Idol", test_idol);
+    t.test("FLiTo", test_flito);
     t.test("names of any length", test_long_names);
     t.test("noise levels", test_sigmas);
     t.test("sequence layout", test_layout);
