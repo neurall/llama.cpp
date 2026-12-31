@@ -267,19 +267,33 @@ ggml_cgraph * mtmd_graph_trellis::build_level(const std::string & top, int level
 
 static double ms_since(std::chrono::steady_clock::time_point t) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); }
 
+// the numbers of a stage in the log. false: some are no numbers
+static bool sound(const char * what, const std::vector<float> & x) {
+    double sum = 0.0, squares = 0.0;
+    size_t n_bad = 0;
+    for (float v : x) {
+        if (std::isfinite(v)) { sum += v; squares += (double) v * v; } else { n_bad++; }
+    }
+    const double n = std::max<size_t>(1, x.size() - n_bad);
+    LOG_INF("%s: %s: %zu values, mean %.4f, spread %.4f\n", __func__, what, x.size(), sum / n, std::sqrt(std::max(0.0, squares / n - sum / n * (sum / n))));
+    if (n_bad > 0) { LOG_ERR("%s: %s: %zu of %zu values are no numbers\n", __func__, what, n_bad, x.size()); }
+    return n_bad == 0;
+}
+
 template <typename T>
 static std::pair<const void *, size_t> raw_of(const std::vector<T> & v) { return { v.data(), v.size() * sizeof(T) }; }
 
 bool mtmd_gen_image_runner::object_see(const std::vector<float> & patches, int n_side, std::vector<float> & seen) {
     std::vector<float> cos, sin;
     t3::eye_places(n_side, cos, sin);
-    return run_part(OBJECT_EYE, std::to_string(n_side) + " patches a side", [&]() {
+    const bool ok = run_part(OBJECT_EYE, std::to_string(n_side) + " patches a side", [&]() {
         auto g = std::make_unique<t3>(weights);
         set_lanes(*g);
         ggml_cgraph * gf = g->build_eye(n_side);
         graph = std::move(g);
         return gf;
     }, { { "inp_patches", raw_of(patches) }, { "inp_cos", raw_of(cos) }, { "inp_sin", raw_of(sin) } }, seen);
+    return ok && sound("the encoded picture", seen);
 }
 
 // beside: of each voxel, values that the network reads behind the noisy ones, or empty
@@ -311,6 +325,7 @@ bool mtmd_gen_image_runner::object_flow(int part, const std::vector<voxel> & at,
             if (!velocity(nothing, without)) { return false; }
             v = t3::guided(x, t, v, without, how.guidance, how.rescale);
         }
+        if (!sound("velocity", v)) { return false; }
         for (size_t j = 0; j < x.size(); j++) { x[j] -= (t - levels[i + 1]) * v[j]; }
         LOG_INF("%s: step %d of %d, %zu voxels, %s, %.0f ms\n", __func__, i + 1, how.n_steps, n, without.empty() ? "one pass" : "two passes", ms_since(begun));
     }
@@ -339,6 +354,7 @@ bool mtmd_gen_image_runner::object_places(const std::vector<float> & latent, std
     }, { { "inp_latent", raw_of(latent) }, { "inp_near_0", raw_of(cells[0]) }, { "inp_near_1", raw_of(cells[1]) }, { "inp_near_2", raw_of(cells[2]) } }, full)) {
         return false;
     }
+    if (!sound("places", full)) { return false; }
     at.clear();
     for (size_t i = 0; i < full.size(); i++) { if (full[i] > 0.0f) { at.push_back(grid[2][i]); } }
     at = voxel_coarse(std::move(at), 4 * n, 2 * n);
@@ -364,6 +380,7 @@ bool mtmd_gen_image_runner::object_decode(int part, std::vector<voxel> & at, std
         }, { { "inp_near", raw_of(cells) }, { "inp_latent", raw_of(x) } }, made)) {
             return false;
         }
+        if (!sound(top.c_str(), made)) { return false; }
         if (last) {
             *out = std::move(made);
             return true;
@@ -374,7 +391,8 @@ bool mtmd_gen_image_runner::object_decode(int part, std::vector<voxel> & at, std
             for (size_t i = 0; i < n; i++) { std::copy_n(made.begin() + i * n_each, 8, splits.back().begin() + 8 * i); }
         }
         const auto split = voxel_halves(at, splits[level]);
-        if (split.at.empty()) { return false; }
+        LOG_INF("%s: %s level %d: %zu voxels become %zu\n", __func__, top.c_str(), level, n, split.at.size());
+        if (split.at.empty()) { LOG_ERR("%s: no voxel is left\n", __func__); return false; }
         at = split.at;
         if (places_only) { return true; }
         // shortcut: the rows of the halves are picked in RAM; on the card when these copies count
