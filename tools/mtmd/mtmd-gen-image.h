@@ -1321,7 +1321,7 @@ private:
     // The start needs no whole step: short networks load the kernels and tell how long one takes
     bool step(size_t n_passes, const std::function<bool(size_t from, size_t to, bool & no_room)> & run);
     std::unique_ptr<mtmd_graph_vae> make_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) const;
-    bool vae_by_cells = true; // several GPUs can share it
+    bool vae_by_cells = false; // several GPUs can share it: only where its graphs know lanes, upscalers have others
     ggml_cgraph * build_vae(bool encode, int width, int height, int n_frames, bool first, int n_ahead);
     // a graph of the text stage, on the card or else on the CPU
     bool run_text(const std::string & shape, const std::function<ggml_cgraph * ()> & build, const std::vector<std::pair<std::string, std::pair<const void *, size_t>>> & inp, std::vector<float> & rows);
