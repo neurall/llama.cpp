@@ -7,6 +7,7 @@
 <link rel="icon" href="data:,">
 <style>
 :root { color-scheme: dark; --back: #14161a; --box: #1f232a; --line: #333944; --text: #e4e6ea; --dim: #8d95a3; --mark: #f5a524; }
+:root[data-light] { color-scheme: light; --back: #fff; --box: #f0f1f4; --line: #cdd2da; --text: #1b1e24; --dim: #5d6574; --mark: #a35f00; }
 * { box-sizing: border-box; }
 body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: var(--back); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
 main { flex: 1; overflow-y: auto; padding: 1rem; }
@@ -18,7 +19,7 @@ textarea, select, button { font: inherit; color: inherit; background: var(--box)
 textarea { flex: 1; min-width: 0; resize: none; field-sizing: content; max-height: 40dvh; }
 select { max-width: 8rem; }
 button { cursor: pointer; }
-#send { background: var(--mark); border-color: var(--mark); color: #14161a; }
+#send { background: var(--mark); border-color: var(--mark); color: var(--back); }
 :focus-visible { outline: 2px solid var(--mark); outline-offset: 1px; }
 img, video { display: block; max-width: 100%; max-height: 70dvh; border-radius: .5rem; margin: .3rem 0; }
 audio { display: block; width: 100%; margin: .3rem 0; }
@@ -28,9 +29,13 @@ table { border-collapse: collapse; margin: .4rem 0; white-space: normal; }
 td, th { border: 1px solid var(--line); padding: .15rem .5rem; text-align: left; }
 a { color: var(--mark); }
 details { color: var(--dim); }
+nav { position: fixed; top: .2rem; left: .2rem; z-index: 1; }
+nav button { background: none; border: 0; padding: .2rem .35rem; font-size: .8rem; line-height: 1; color: var(--text); opacity: .35; }
+nav button:hover, nav button:focus-visible { opacity: 1; }
 </style>
 </head>
 <body>
+<nav><button id="light" title="Dark or light" aria-label="Dark or light">◐</button></nav>
 <main id="chat" aria-live="polite"></main>
 <form id="form">
 <button type="button" id="fresh" title="New chat" aria-label="New chat">+</button>
@@ -161,6 +166,10 @@ $('form').onsubmit = e => {
 text.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!stop) $('form').requestSubmit(); } };
 pick.onchange = () => { keep('sparky-name', pick.value); text.focus(); };
 $('fresh').onclick = () => { if (stop) stop.abort(); said = []; told = ''; chat.replaceChildren(); save(); text.focus(); };
+
+const light = on => { document.documentElement.toggleAttribute('data-light', on); keep('sparky-light', on); };
+light(load('sparky-light', false));
+$('light').onclick = () => light(!document.documentElement.hasAttribute('data-light'));
 
 said.forEach(bubble);
 down();
