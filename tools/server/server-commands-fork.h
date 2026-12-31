@@ -174,7 +174,8 @@ inline int chat_line_command(std::string & text, std::string & command, const st
     const size_t start = text.find_first_not_of(" \t\r\n");
     if (start == std::string::npos) { return 0; }
     const size_t line = std::min(text.find('\n', start), text.size());
-    const auto exact = [&](const std::string & w) { return named && named(w + "."); };
+    const auto small = [](std::string w) { for (char & c : w) { c = (char) std::tolower((unsigned char) c); } return w; }; // a phone begins a line with a capital
+    const auto exact = [&](const std::string & w) { return named && named(small(w) + "."); };
     size_t end = line, word = start;
     bool option = false; // the names stand in front of the options
     char quote = 0;
@@ -189,15 +190,14 @@ inline int chat_line_command(std::string & text, std::string & command, const st
         if (next == '.') { continue; }
         const std::string before = text.substr(word, i - word);
         const bool number = before.find_first_not_of("0123456789.,%-") == std::string::npos;
-        if (strchr(" \t\r", next) || (number && !std::isdigit((unsigned char) next)) || (!option && (exact(before) || (word == start && chat_own_commands().count(before))))) { end = i; break; }
+        if (strchr(" \t\r", next) || (number && !std::isdigit((unsigned char) next)) || (!option && (exact(before) || (word == start && chat_own_commands().count(small(before)))))) { end = i; break; }
     }
     const bool dot = end < line;
     std::vector<std::string> words;
     std::string found = text.substr(start, end - start);
     try { words = chat_words(found); } catch (const std::exception &) { return 0; }
     if (words.empty() || words[0].empty()) { return 0; }
-    std::string first = words[0];
-    if (!chat_is_file(first)) { for (char & c : first) { c = (char) std::tolower((unsigned char) c); } }
+    const std::string first = chat_is_file(words[0]) ? words[0] : small(words[0]);
     if (const auto own = chat_own_commands().find(first); own != chat_own_commands().end()) {
         found = (first == "frm" && words.size() == 1 ? "s" : own->second) + found.substr(first.size());
     } else if (words[0][0] == '-') { // nothing but options, each with its value

@@ -442,6 +442,13 @@ std::string models_new_name(std::vector<listed_model> there, const std::string &
     return there.back().acronym;
 }
 
+// a name as people write it: sd-xl
+static std::string brief(const std::string & name) {
+    std::string s = lower(name);
+    string_replace_all(s, "stable-diffusion", "sd");
+    return s;
+}
+
 std::string models_place(const std::string & folder, const std::vector<named_model> & known, const std::string & url, const std::string & file) {
     std::set<std::string> taken;
     for (const auto & k : known) {
@@ -462,7 +469,7 @@ void models_name(std::vector<listed_model> & models) {
     const auto shorts = [](const std::string & name) {
         std::string letters, number;
         std::vector<std::string> numbers;
-        std::string s = lower(name);
+        const std::string s = brief(name);
         for (size_t i = 0; i <= s.size(); i++) {
             const char c = i < s.size() ? s[i] : '-';
             if (std::isdigit((unsigned char) c)) { number += c; continue; }
@@ -517,7 +524,10 @@ std::vector<listed_model> models_meant(const std::vector<listed_model> & models,
         if ((m.type == TYPES[4]) != loras) { continue; }
         if (!loras && known(w) && known(m.acronym) && m.acronym.rfind(w, 0) == 0) { continue; } // wan22 is not wan22i: it is loaded from the web
         if (m.acronym == w || lower(m.name) == w) { return { m }; }
-        if (m.acronym.rfind(w, 0) == 0 || lower(m.name).rfind(w, 0) == 0) { begins.push_back(m); }
+        std::string joined = brief(m.name);
+        const bool begin = joined.rfind(w, 0) == 0;
+        joined.erase(std::remove(joined.begin(), joined.end(), '-'), joined.end()); // sdxl
+        if (begin || m.acronym.rfind(w, 0) == 0 || lower(m.name).rfind(w, 0) == 0 || joined.rfind(w, 0) == 0) { begins.push_back(m); }
         else if (w.size() > 2 && holds(lower(m.name), w.c_str()))         { inside.push_back(m); }
     }
     return begins.empty() ? inside : begins;

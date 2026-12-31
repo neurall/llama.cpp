@@ -1555,8 +1555,7 @@ static std::string chat_rules_here(const std::vector<listed_model> & there) {
 // a dot behind the word, "sd.": the whole short name is meant, no part of a name. An older name (also = in models.ini) counts when it has a digit: "ace" and "ming" are words
 static int chat_named(const std::string & word, const std::vector<listed_model> & there, const std::vector<named_model> & remotes) {
     if (word.size() > 1 && word.back() == '.') {
-        std::string name = word.substr(0, word.size() - 1);
-        for (char & c : name) { c = (char) std::tolower((unsigned char) c); }
+        const std::string name = word.substr(0, word.size() - 1);
         for (const auto & m : there) { if (m.acronym == name) { return m.type == "LoRA" ? 2 : 1; } }
         const std::string known = chat_known(name).first;
         return !known.empty() && (known == name || name.find_first_of("0123456789") != std::string::npos) ? 1 : 0;
