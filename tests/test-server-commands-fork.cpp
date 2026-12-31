@@ -384,5 +384,24 @@ int main() {
         }
         assert(cli_file_for({ "a.png", "b.png", "c.wav" }, "x/fox.png") == "b.png" && cli_file_for({ "a.png" }, "fox.mp4").empty() && cli_file_for({ "a.png" }, "fox").empty());
     }
+    {   // what a model or a person writes never makes the search for commands fail: each text of up to 5 of these pieces, where no word, some words or every word is a name
+        const std::vector<std::string> pieces = { "sd", "\"", "'", ". ", ".", " ", "\n\n", "Hi", "--seed", "-n 7", "mls", "https://e.org/a.gguf", ",", "\\" };
+        const std::vector<std::function<int(const std::string &)>> names = { nullptr, [](const std::string & w) { return w == "sd" || w == "sd."; }, [](const std::string & w) { return !w.empty() && w.back() == '.'; } };
+        size_t n = 1;
+        for (int k = 0; k < 5; k++) { n *= pieces.size(); }
+        for (size_t i = 0; i < n; i++) {
+            std::string text;
+            for (size_t k = 0, v = i; k < 5; k++, v /= pieces.size()) { text += pieces[v % pieces.size()]; }
+            for (const auto & named : names) {
+                try {
+                    if (named) { chat_without_commands(text, chat_commands_in(text, named)); }
+                    std::string rest = text, command;
+                    for (bool prompt = false; chat_command_of(rest, command, "..", named, &prompt);) { chat_words(command); }
+                } catch (const std::exception & e) { printf("'%s' fails: %s\n", text.c_str(), e.what()); return 1; }
+            }
+        }
+        std::string text = "\"Hello\" said Tom. He left.", command;
+        assert(chat_line_command(text, command, names[2]) == 0 && text == "\"Hello\" said Tom. He left.");
+    }
     printf("ok\n");
 }

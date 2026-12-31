@@ -197,6 +197,7 @@ inline int chat_line_command(std::string & text, std::string & command, const st
     std::string found = text.substr(start, end - start);
     try { words = chat_words(found); } catch (const std::exception &) { return 0; }
     if (words.empty() || words[0].empty()) { return 0; }
+    if (!chat_is_file(words[0]) && found.compare(0, words[0].size(), words[0]) != 0) { return 0; } // a name has no quotes: "Hello" said Tom.
     const std::string first = chat_is_file(words[0]) ? words[0] : lowered(words[0]);
     if (const auto own = chat_own_commands().find(first); own != chat_own_commands().end()) {
         found = (first == "frm" && words.size() == 1 ? "s" : own->second) + found.substr(first.size());

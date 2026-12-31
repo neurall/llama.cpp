@@ -88,3 +88,10 @@ picture,"MiniMax H3, with sound",one GPU,"864x480, 56 frames, 6",s,29.93,27.88,1
 picture,"MiniMax H3, with sound",two GPUs,"864x480, 56 frames, 6",s,29.93,19.17,1.56,b20544,stable-diffusion.cpp 1352
 picture,"Wan 2.2 14B, text to clip",one GPU,"832x480, 33 frames, 4 with guidance",s,72.77,59.8,1.22,b20544,stable-diffusion.cpp 1352
 picture,"Wan 2.2 14B, text to clip",two GPUs,"832x480, 33 frames, 4 with guidance",s,72.77,30.41,2.39,b20544,stable-diffusion.cpp 1352
+picture,Z-Image Turbo,one GPU,"1024x1024, 8",s,6.65,6.52,1.02,b20625,stable-diffusion.cpp 1352
+picture,Z-Image Turbo,two GPUs,"1024x1024, 8",s,6.65,4.12,1.61,b20625,stable-diffusion.cpp 1352
+picture,MOSS-Image SFT,one GPU,"1024x1024, 20",s,28.45,27.04,1.05,b20625,stable-diffusion.cpp 1352
+picture,MOSS-Image SFT,two GPUs,"1024x1024, 20",s,28.45,13.44,2.12,b20628,stable-diffusion.cpp 1352
+picture,Stable Diffusion 1.5 LCM,one GPU,"512x512, 4",s,0.45,0.26,1.73,b20628,stable-diffusion.cpp 1352
+picture,SD Turbo,one GPU,"512x512, 4",s,0.45,0.28,1.61,b20628,stable-diffusion.cpp 1352
+picture,SDXL Lightning,one GPU,"1024x1024, 4",s,1.65,1.23,1.34,b20628,stable-diffusion.cpp 1352
