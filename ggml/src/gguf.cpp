@@ -556,7 +556,7 @@ static struct gguf_context * gguf_init_from_safetensors(FILE * file, uint64_t n_
         info.name   = name;
         ctx->info.push_back(info);
     }
-    if (!h.ok) {
+    if (!h.ok && name.size() < GGML_MAX_NAME) { // longer names: a picture model, and somebody who only asks whether this is a text model
         GGML_LOG_ERROR("%s: this safetensors file cannot be read (at '%s')\n", __func__, name.c_str());
     }
     if (!h.ok || (params.ctx != nullptr && !gguf_make_tensors(ctx, params.ctx))) {
