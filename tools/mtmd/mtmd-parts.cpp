@@ -494,6 +494,8 @@ mtmd_file_kind mtmd_file_kind_of(const std::string & path) {
 
 int mtmd_upscaler_scale(const std::string & path) { return scale_of(safetensors(path)); }
 
+bool mtmd_upscaler_alone(const std::string & path) { return safetensors(path).tensors.contains(HAT_FIRST); }
+
 static std::vector<std::string> split_list(const std::string & list) {
     std::error_code ec;
     if (std::filesystem::exists(std::filesystem::u8path(list), ec)) {

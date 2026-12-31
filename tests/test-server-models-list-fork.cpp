@@ -97,6 +97,23 @@ int main() {
             assert(m.type == "Larger pictures and clips" && m.missing.empty() && m.path == d + "/up/net" + scale + ".safetensors," + d + "/up/a-decoder" + scale + ".safetensors");
         }
         std::filesystem::remove_all(d + "/up");
+
+        // HAT is one file; what SUPIR needs too lies in another folder, and the list of known models says which file that is
+        std::filesystem::create_directories(d + "/up/other");
+        write("hat.safetensors", R"({"layers.0.residual_group.overlap_attn.relative_position_bias_table":{"dtype":"F32","shape":[1,1],"data_offsets":[0,0]}})");
+        write("supir.safetensors", R"({"model.control_model.input_hint_block.0.weight":{"dtype":"F32","shape":[1,1],"data_offsets":[0,0]}})");
+        const auto found = [&](const std::string & name) { for (const auto & m : models_find({ d + "/up" })) { if (m.name == name) { return m; } } return listed_model {}; };
+        assert(found("hat").missing.empty() && found("hat").path == d + "/up/hat.safetensors" && !found("supir").missing.empty());
+        named_model known;
+        known.acronym = "spr";
+        known.type    = "Larger pictures and clips";
+        known.urls    = { "https://h/supir.safetensors", "https://h/xl.safetensors" };
+        models_known_use({ known });
+        assert(found("supir").missing == "xl.safetensors" && found("supir").acronym != "spr");
+        write("other/xl.safetensors", R"({"model.diffusion_model.input_blocks.0.0.weight":{"dtype":"F32","shape":[1,1],"data_offsets":[0,0]}})");
+        assert(found("supir").missing.empty() && found("supir").acronym == "spr" && found("supir").path == d + "/up/supir.safetensors," + d + "/up/other/xl.safetensors");
+        models_known_use({});
+        std::filesystem::remove_all(d + "/up");
     }
     {   // a 3D model: eight files in folders of their own, two of them told apart by their name alone, and one of a kind that it does not need
         const auto one = [&](const std::string & name, const std::vector<std::pair<std::string, std::string>> & tensors) {

@@ -91,6 +91,7 @@ static file_facts read_facts(const std::string & path) {
     file_facts res;
     res.kind = mtmd_file_kind_of(path);
     if (res.kind == MTMD_FILE_UPSCALER || res.kind == MTMD_FILE_VAE) { res.scale = mtmd_upscaler_scale(path); }
+    if (res.kind == MTMD_FILE_UPSCALER) { res.whole = mtmd_upscaler_alone(path); }
     if (res.kind != MTMD_FILE_TEXT && res.kind != MTMD_FILE_PACKED && res.kind != MTMD_FILE_NETWORK) {
         return res;
     }
@@ -336,14 +337,26 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
     }
     for (const auto & f : files) {
         if (f.facts.kind == MTMD_FILE_UPSCALER) {
-            listed_model m { TYPES[5], f.name, "", f.path, "its decoder", f.size };
+            listed_model m { TYPES[5], f.name, "", f.path, f.facts.whole ? "" : "its decoder", f.size };
             for (const auto & x : files) {
-                if (x.folder == f.folder && x.facts.kind == MTMD_FILE_VAE && x.facts.scale == f.facts.scale) {
+                if (!f.facts.whole && x.folder == f.folder && x.facts.kind == MTMD_FILE_VAE && x.facts.scale == f.facts.scale) {
                     m.path += "," + x.path;
                     m.size += x.size;
                     m.missing.clear();
                     break;
                 }
+            }
+            for (const auto & k : g_known) { // the list says which other files it needs, SUPIR a whole Stable Diffusion XL: they may lie in another folder
+                const auto name_of = [](const std::string & url) { return url.substr(url.find_last_of("/\\") + 1); };
+                if (m.missing.empty() || k.urls.empty() || name_of(k.urls[0]) != name_of(f.path)) { continue; }
+                std::vector<const found_file *> others;
+                for (size_t i = 1; i < k.urls.size(); i++) {
+                    const auto it = std::find_if(files.begin(), files.end(), [&](const found_file & x) { return name_of(x.path) == name_of(k.urls[i]); });
+                    if (it != files.end()) { others.push_back(&*it); } else { m.missing = name_of(k.urls[i]); }
+                }
+                if (others.size() + 1 < k.urls.size()) { continue; }
+                for (const auto * x : others) { m.path += "," + x->path; m.size += x->size; }
+                m.missing.clear();
             }
             res.push_back(std::move(m));
         } else if (f.facts.kind == MTMD_FILE_LORA) {
