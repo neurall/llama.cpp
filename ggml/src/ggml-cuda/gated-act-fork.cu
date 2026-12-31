@@ -8,6 +8,7 @@
 #include "common-math.cuh"
 #include "ew-epi-fork.cuh"   // ggml_det_sigmoid, the sigmoid of the single kernels
 #include "fusion.cuh"
+#include "graph.cuh"
 #include "ggml-impl.h"
 
 #include <cstdlib>
@@ -59,7 +60,7 @@ int ggml_cuda_gated_act_keep_fork(const ggml_cgraph * cgraph, int i, const ggml_
 int ggml_cuda_try_fuse_gated_act_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
     static const bool on = !getenv("GGML_CUDA_GATED_ACT") || atoi(getenv("GGML_CUDA_GATED_ACT")) != 0;
     int idx[9];
-    if (!on || !gact_match(cgraph, i, idx)) { return 0; }
+    if (!on || !ctx.stream_context().concurrent_events.empty() || !gact_match(cgraph, i, idx)) { return 0; }   // nodes on several streams at once: one launch would join them
     const ggml_tensor * gate = cgraph->nodes[idx[0]]->src[0], * value = cgraph->nodes[idx[5]]->src[0], * dst = cgraph->nodes[idx[8]];
     if (ggml_cuda_tensors_overlap(gate->view_src, dst)) { return 0; }   // the graph was placed without graph_optimize: the single kernels
     gact_prog P;
