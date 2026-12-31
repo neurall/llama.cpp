@@ -293,7 +293,7 @@ int main() {
         auto [c2, m2] = taught(chat({ {"user", ".. rules @olmo --temp 0.5 .."}, {"assistant", std::string(CHAT_OWN) + "Ready"}, {"user", "a book"} })); // the rules wait for the first text
         assert(c2.state.fields["temperature"] == 0.5 && m2.size() == 1 && m2[0]["content"] == "RULES\n\na book");
         auto [c3, m3] = taught(chat({ {"user", "hi"}, {"assistant", "x"}, {"user", ".. rules .. a book"} }));
-        assert(!c3.state.model.count("-m") && m3[2]["content"] == "RULES\n\na book" && in(".. rules @olmo .. x") == "[.. rules @olmo .. x|no]");
+        assert(!c3.state.model.count("-m") && m3[2]["content"] == "RULES\n\na book" && in("rls @olmo. x") == "[rls @olmo. x|no]");
         assert(!taught(chat({ {"user", ".. teach the kids .. x"} })).first.any && !taught(chat({ {"user", ".. rules of chess .. x"} })).first.any);
         assert(taught(chat({ {"user", ".. teach rules @olmo .. a book"} })).second == taught(chat({ {"user", ".. rules @olmo .. a book"} })).second); // its first form stays
         const auto distant = [](const std::string & w) { return w == "far" ? 3 : w == "olmo" ? 1 : 0; };
