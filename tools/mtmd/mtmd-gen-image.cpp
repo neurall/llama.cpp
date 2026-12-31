@@ -1648,6 +1648,7 @@ bool mtmd_gen_image_runner::enter_smaller() {
 
 void mtmd_gen_image_runner::leave() {
     unplace();
+    if (units && units->load.valid()) { units->load.wait(); } // it reads `units`
     units.reset(); // a layer may be on its way to a place that goes now
     units_here.clear();
     if (lanes) {
@@ -2450,6 +2451,7 @@ void mtmd_gen_image_runner::plan_units() {
     }
     LOG_INF("%s: DECISION media_split: %s\n", __func__, job_say(job, plan, now).c_str());
     const bool shared = job.ways[plan.way].name == MTMD_LAYERS_SHARED;
+    layer_seconds = plan.taken().seconds / large.size();
     std::stable_partition(stage.choices.begin(), stage.choices.end(), [&](const choice & c) { return c.units > 0 && c.shared == shared; });
     if (!all_steps) { // the end of the steps tells the planner what they took
         claim_job = job.name, claim_way = job.ways[plan.way].name, claim_size = job.size;
@@ -3396,7 +3398,11 @@ void mtmd_gen_image_runner::open_units(int n_clip) {
     }
     // shortcut: with a single place in all nothing lands ahead, on a computer whose second card is too small for a layer
     const size_t second = u->cards.size() > 1 ? units_here.size() : 1;
-    u->land = u->all.size() > second ? std::vector<size_t>{ 0, second } : std::vector<size_t>{ 0 };
+    // on the cards in turn: then the next one can land on a card that computes nothing
+    for (size_t i = 0; i < std::max(second, u->all.size() - second); i++) {
+        if (i < second) { u->land.push_back(i); }
+        if (second + i < u->all.size()) { u->land.push_back(second + i); }
+    }
     units = std::move(u);
     fill_units(large);
 }
@@ -3406,6 +3412,17 @@ void mtmd_gen_image_runner::fill_units(const std::vector<int> & large) {
     auto & u = units;
     std::vector<int> turns;
     for (const auto & [layer, tensors] : model.rolling) { turns.push_back(layer); }
+    mtmd_layer_cost costs;
+    for (size_t part = 0; part < u->all[0].on.size(); part++) { // over all links at once
+        ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(u->all[0].on[part].second[0]->buffer));
+        costs.send = std::max(costs.send, magi_bytes(dev, part, u->all[0].on.size()) / std::max(1e9, llama_link_gbs_fork(dev) * 1e9));
+    }
+    costs.read    = read_seconds;
+    costs.compute = layer_seconds;
+    const size_t n_land = layer_seconds > 0.0 ? mtmd_land_places(large, turns, u->all.size(), costs) : std::min<size_t>(2, u->all.size());
+    u->land.resize(n_land); // of all places
+    LOG_INF("%s: DECISION media_ahead: %zu of %zu places are for layers on their way (a layer is sent in %.0f ms, read in %.0f, computed in %.0f%s)\n", __func__, n_land, u->all.size(), costs.send * 1e3,
+            costs.read * 1e3, costs.compute * 1e3, layer_seconds > 0.0 ? "" : ": not timed");
     const auto fixed = mtmd_layers_fixed(large, turns, u->all.size() >= large.size() ? large.size() : u->all.size() - u->land.size());
     if (fixed.size() == large.size()) { u->land.clear(); }
     std::copy_if(large.begin(), large.end(), std::back_inserter(u->order), [&](int il) { return std::find(fixed.begin(), fixed.end(), il) == fixed.end(); });
@@ -3430,7 +3447,7 @@ void mtmd_gen_image_runner::fill_units(const std::vector<int> & large) {
         }
     }
     const size_t n_read = std::count_if(units->order.begin(), units->order.end(), [&](int il) { return model.rolling.count(il) > 0; });
-    LOG_INF("%s: %zu of %zu large layers stay on %zu cards, the others land in %zu places, one ahead\n", __func__, fixed.size(), large.size(), units->cards.size(), units->land.size());
+    LOG_INF("%s: %zu of %zu large layers stay on %zu cards, the others land in %zu places\n", __func__, fixed.size(), large.size(), units->cards.size(), units->land.size());
     if (n_read > 1) { LOG_WRN("%s: SLOW: %zu layers have no room in RAM or on a card, they are read from the drive in every step\n", __func__, n_read); }
 }
 
@@ -3492,7 +3509,7 @@ bool mtmd_gen_image_runner::open_shared(int n_clip) {
     second.buf.reset(ggml_backend_alloc_ctx_tensors(second.ctx.get(), two[1]));
     if (!second.buf) { return false; }
     ggml_backend_buffer_set_usage(second.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-    u->land = { 0, 1 };
+    for (size_t i = 0; i < places; i++) { u->land.push_back(i); }
     units = std::move(u);
     fill_units(large);
     return true;
@@ -3511,28 +3528,33 @@ bool mtmd_gen_image_runner::compute_shared(magi_unit & u, int n_clip, int layer,
 }
 
 mtmd_gen_image_runner::magi_unit & mtmd_gen_image_runner::unit_with(int layer) {
-    for (auto & u : units->all) {
-        if (u.layer == layer && units->coming != layer) { return u; }
+    auto & u = *units;
+    // the layers that belong in the landing places now: this one if it lands, and those that follow it. After the last one come the first ones of the next step
+    std::vector<int> wanted;
+    const size_t n = u.order.size(), first = std::lower_bound(u.order.begin(), u.order.end(), layer) - u.order.begin();
+    for (size_t i = 0; i < std::min(n, u.land.size()); i++) { wanted.push_back(u.order[(first + i) % n]); }
+    auto is_wanted = [&](int il) { return std::find(wanted.begin(), wanted.end(), il) != wanted.end(); };
+    for (int il : wanted) {
+        if (std::any_of(u.land.begin(), u.land.end(), [&](size_t i) { return u.all[i].layer == il; })) { continue; }
+        // a layer that is not wanted has computed: the cards were waited for
+        magi_unit & to = u.all[*std::find_if(u.land.begin(), u.land.end(), [&](size_t i) { return !is_wanted(u.all[i].layer); })];
+        to.layer = il;
+        to.ready = u.load = std::async(std::launch::async, [this, &to, il, before = u.load] {
+            if (before.valid()) { before.wait(); }
+            send_layer(to, il);
+        }).share();
     }
-    if (units->load.valid()) { units->load.get(); }
-    magi_unit & u = units->all[units->land[units->next]];
-    if (units->coming != layer) { // the first one, or a step that ended early
-        u.layer = -1;
-        send_layer(u, layer);
-        u.layer = layer;
-    }
-    units->coming = -1;
-    if (units->land.size() > 1) {
-        units->next = 1 - units->next;
-        const auto it = std::next(std::find(units->order.begin(), units->order.end(), layer));
-        const int next = it == units->order.end() ? units->order[0] : *it; // after the last one the first one of the next step
-        magi_unit & to = units->all[units->land[units->next]];
-        if (next != layer && to.layer != next) {
-            to.layer = units->coming = next;
-            units->load = std::async(std::launch::async, [this, &to, next] { send_layer(to, next); });
+    magi_unit & res = *std::find_if(u.all.begin(), u.all.end(), [&](const magi_unit & x) { return x.layer == layer; });
+    if (res.ready.valid()) {
+        try {
+            res.ready.get();
+        } catch (...) {
+            res.layer = -1;
+            throw;
         }
+        res.ready = {};
     }
-    return u;
+    return res;
 }
 
 static bool magi_verifies() {
@@ -3603,7 +3625,11 @@ void mtmd_gen_image_runner::roll_begin(int layer) {
     if (rolled == layer) { return; }
     if (rolling.valid()) { rolling.get(); }
     rolled  = layer;
-    rolling = std::async(std::launch::async, [this, layer, dev = ggml_backend_get_device(backends.backend)] { model.parts->read(model.rolling.at(layer), dev); });
+    rolling = std::async(std::launch::async, [this, layer, dev = ggml_backend_get_device(backends.backend)] {
+        const int64_t t0 = ggml_time_us();
+        model.parts->read(model.rolling.at(layer), dev);
+        read_seconds = (ggml_time_us() - t0) / 1e6;
+    });
 }
 
 void mtmd_gen_image_runner::roll_wait(int layer) {

@@ -2477,6 +2477,19 @@ static void test_layers_rolling(testing & t) {
     t.assert_true("all fit in RAM: any", mtmd_layers_fixed(layers, {}, 3).size() == 3 && apart_by(mtmd_layers_fixed(layers, {}, 3)) >= 10);
     t.assert_true("room for every layer", mtmd_layers_fixed(layers, some, 40) == layers);
     t.assert_true("none stays", mtmd_layers_fixed(layers, some, 0).empty());
+
+    // how many layers load ahead. All alike: sending hides behind computing with one ahead, or never
+    const std::vector<mtmd_layer_cost> alike(36, { 0.15, 0.0, 0.25 }), slow(36, { 0.3, 0.0, 0.25 });
+    auto near = [](double a, double b) { return std::abs(a - b) < 1e-6; };
+    t.assert_true("one place: nothing hides", near(mtmd_step_seconds(alike, 1), 36 * 0.4));
+    t.assert_true("one ahead: computing alone", near(mtmd_step_seconds(alike, 2), 36 * 0.25) && near(mtmd_step_seconds(alike, 4), 36 * 0.25));
+    t.assert_true("the link is slower: it decides, however many are ahead", near(mtmd_step_seconds(slow, 2), 36 * 0.3) && near(mtmd_step_seconds(slow, 4), 36 * 0.3));
+    std::vector<mtmd_layer_cost> uneven; // a short one behind each long one: one ahead waits, two ahead do not
+    for (int i = 0; i < 18; i++) { uneven.push_back({ 0.2, 0.0, 0.35 }); uneven.push_back({ 0.2, 0.0, 0.1 }); }
+    t.assert_true("uneven layers: more ahead helps", mtmd_step_seconds(uneven, 2) > 1.1 * 18 * 0.45 && near(mtmd_step_seconds(uneven, 3), 18 * 0.45));
+    t.assert_equal("even layers: two places, the others keep layers", 2, (int) mtmd_land_places(layers, some, 4, { 0.15, 2.2, 0.25 }));
+    t.assert_equal("the link is slower: a layer that stays is worth more than one ahead", 2, (int) mtmd_land_places(layers, {}, 6, { 0.3, 0.0, 0.25 }));
+    t.assert_equal("one place in all", 1, (int) mtmd_land_places(layers, {}, 1, { 0.3, 0.0, 0.25 }));
 }
 
 // The published formulas of MAGI 2, one row and one value after the other. All matrices lie as [outputs][inputs]

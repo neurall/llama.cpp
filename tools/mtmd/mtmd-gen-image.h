@@ -11,6 +11,7 @@
 #include "mtmd-lane-card.h"
 #include "mtmd-subcontext.h"
 
+#include <atomic>
 #include <cstdint>
 #include <array>
 #include <functional>
@@ -1131,7 +1132,7 @@ private:
     // The large layers of MAGI 2, all alike, are sent whole and ahead. Places on the cards hold one each: two are landing places, on two cards when there are two, and while the layer in one
     // computes the next one lands in the other. The layers in the places left over stay there. A few matrices ahead hid little: an expert takes longer to come than to compute, attention does not
     // Two GPUs can also share each layer (mtmd_graph_magi::here): then a place has a part on each card, and both parts land at the same time
-    struct magi_unit { std::vector<std::pair<size_t, std::vector<ggml_tensor *>>> on; int layer = -1; };
+    struct magi_unit { std::vector<std::pair<size_t, std::vector<ggml_tensor *>>> on; int layer = -1; std::shared_future<void> ready; }; // ready: set when the layer is on its way
     struct magi_card {
         std::unique_ptr<mtmd_backends> own; // nullptr: the first card, its places are the stage's kept part
         mtmd_backends *         backends = nullptr;
@@ -1141,17 +1142,18 @@ private:
     struct magi_units {
         std::vector<magi_card> cards;
         std::vector<magi_unit> all;
-        std::vector<size_t>    land;  // one or two of them
+        std::vector<size_t>    land;  // those of `all` where layers land
         std::vector<int>       order; // the layers that land
-        size_t next = 0;              // of `land`
-        int    coming = -1;           // the layer on its way to land[next]
         std::unique_ptr<mtmd_cards>      shared_cards;
         std::unique_ptr<mtmd_lane_cards> shared; // set: the cards share each layer
         std::vector<ggml_tensor *> rows_here;    // of each of these cards, its rows
         ggml_backend_buffer_ptr rows; // between two layers, a card reads and writes it over the whole link
-        std::future<void> load;       // the last member: it ends before its places go
+        std::shared_future<void> load; // the last one on its way, they come one after the other
+        ~magi_units() { if (load.valid()) { load.wait(); } } // before the places go
     };
     std::unique_ptr<magi_units> units;
+    double layer_seconds = 0.0;             // of computing a large layer the way that plan_units() took, 0: not timed
+    std::atomic<double> read_seconds { 0.0 }; // of the last layer read from the drive
     std::vector<std::vector<ggml_tensor *>> units_here; // of the first card
     std::vector<int> magi_large() const;
     ggml_tensor * rows_first = nullptr; // rows_here of the first card

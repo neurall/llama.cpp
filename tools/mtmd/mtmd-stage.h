@@ -185,6 +185,56 @@ static inline std::vector<int> mtmd_layers_fixed(const std::vector<int> & large,
     return res;
 }
 
+// seconds of a layer: sent over the link, read from the drive into the one place in RAM, computed. A layer that stays on the cards has only the last
+struct mtmd_layer_cost { double send = 0.0, read = 0.0, compute = 0.0; };
+
+// Seconds of a step when the layers that are sent land in n_land places, in their order: one layer is sent at a time, into a place whose layer has computed; it is read while others are sent, from when
+// the one read before it has left RAM. The steps follow each other, so the end of one hides sends of the next: the third of three is told
+static inline double mtmd_step_seconds(const std::vector<mtmd_layer_cost> & layers, size_t n_land) {
+    std::vector<double> done; // when each layer that landed had computed
+    double now = 0.0, link = 0.0, ram = 0.0, before = 0.0;
+    for (int step = 0; step < 3; step++) {
+        before = now;
+        for (const auto & l : layers) {
+            if (l.send > 0.0) {
+                const double place = done.size() < n_land ? 0.0 : done[done.size() - n_land];
+                link = std::max({ link, place, l.read > 0.0 ? ram + l.read : 0.0 }) + l.send;
+                if (l.read > 0.0) { ram = link; }
+                now = std::max(now, link);
+            }
+            now += l.compute;
+            if (l.send > 0.0) { done.push_back(now); }
+        }
+    }
+    return now - before;
+}
+
+// How many of n_places are landing places. More of them hide a layer that takes longer to come than the one before it computes, but each is a layer less that stays on the cards: one more is sent, and
+// perhaps read from the drive, in every step. costs: of a layer that is sent; read counts only for those that take turns in RAM. As few as reach the shortest step within 1 %
+static inline size_t mtmd_land_places(const std::vector<int> & large, const std::vector<int> & turns, size_t n_places, const mtmd_layer_cost & costs) {
+    const size_t least = std::min<size_t>(2, n_places);
+    size_t best = least;
+    double t_best = 0.0;
+    for (size_t n = least; n <= std::min(n_places, large.size()); n++) {
+        const auto fixed = mtmd_layers_fixed(large, turns, n_places - n);
+        auto in = [](const std::vector<int> & v, int il) { return std::find(v.begin(), v.end(), il) != v.end(); };
+        const size_t n_turns = std::count_if(turns.begin(), turns.end(), [&](int il) { return !in(fixed, il); });
+        std::vector<mtmd_layer_cost> layers;
+        for (int il : large) {
+            mtmd_layer_cost c = costs;
+            if (in(fixed, il)) { c.send = 0.0; }
+            if (c.send == 0.0 || n_turns < 2 || !in(turns, il)) { c.read = 0.0; }
+            layers.push_back(c);
+        }
+        const double t = mtmd_step_seconds(layers, n);
+        if (n == least || t < 0.99 * t_best) {
+            best   = n;
+            t_best = t;
+        }
+    }
+    return best;
+}
+
 // the memory of a card as the manager sees it: places are taken behind each other and given back in the opposite order
 struct mtmd_stage_memory {
     virtual ~mtmd_stage_memory() = default;
