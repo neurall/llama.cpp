@@ -94,7 +94,7 @@ ggml_tensor * mtmd_graph_trellis::normed(const std::string & name, ggml_tensor *
     return name.empty() ? x : ggml_add(ctx0, ggml_mul(ctx0, x, weight(name + ".weight")), weight(name + ".bias"));
 }
 
-ggml_tensor * mtmd_graph_trellis::attention(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const {
+ggml_tensor * mtmd_graph_trellis::attention_of(ggml_context * ctx0, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) {
     static constexpr float small_v = 1.0f / 256.0f; // nothing norms the values: in the fine shape some are above 65504, the largest half precision number. What comes out grows with them, so it is scaled back
     auto half = [&](ggml_tensor * x) { return ggml_permute(ctx0, ggml_cast(ctx0, x, GGML_TYPE_F16), 0, 2, 1, 3); };
     ggml_tensor * out = ggml_flash_attn_ext(ctx0, ggml_permute(ctx0, q, 0, 2, 1, 3), half(k), half(ggml_scale(ctx0, v, small_v)), nullptr, 1.0f / std::sqrt((float) q->ne[0]), 0.0f, 0.0f);

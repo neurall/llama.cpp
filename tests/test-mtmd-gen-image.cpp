@@ -1210,40 +1210,37 @@ static void test_separate_files_object(testing & t) {
     bool right = v.size() == 162;
     for (int out = 0; right && out < 2; out++) { for (int k = 0; k < 27; k++) { for (int in = 0; in < 3; in++) { right = right && v[(out * 27 + k) * 3 + in] == (float) ((out * 3 + in) * 27 + k); } } }
     t.assert_true("its values lie neighbour by neighbour", right);
-    t.assert_true("no background remover", !has("v.gen.cutter.bb.patch_embed.proj.weight"));
-    const std::string bent = "decoder.decoder_block1.dec_att.aspp_deforms.1.atrous_conv.regular_conv.weight";
-    one("cut", { { "bb.patch_embed.proj.weight", { 2, 3, 4, 4 } }, { "squeeze_module.0.conv_in.weight", { 2, 3, 3, 3 } }, { bent, { 2, 3, 3, 3 } }, { "decoder.gdt_convs_pred_4.0.weight", { 1, 16, 1, 1 } } });
+    t.assert_true("no background remover", !has("v.gen.cutter.bb.model.patch_embed.proj.weight"));
+    one("cut", { { "bb.model.patch_embed.proj.weight", { 2, 3, 4, 4 } }, { "squeeze_module.0.conv_in.weight", { 2, 3, 3, 3 } }, { "decoder.pyramid_necks.0.conv.weight", { 2, 3, 1, 1 } }, { "decoder.or_module.stages.0.gdt_convs_pred.0.weight", { 1, 16, 1, 1 } } });
     {
         const mtmd_parts more = mtmd_parts_open(list + "," + files.back());
         auto of = [&](const std::string & name) { return ggml_get_tensor(more.meta.get(), mtmd_tensor_name("v.gen.cutter." + name).c_str()); };
-        const ggml_tensor * k = of("squeeze_module.0.conv_in.weight"), * b = of(bent);
+        const ggml_tensor * k = of("squeeze_module.0.conv_in.weight"), * m = of("decoder.pyramid_necks.0.conv.weight"), * p = of("bb.model.patch_embed.proj.weight");
         t.assert_true("its kernels stay kernels", k && k->ne[0] == 3 && k->ne[1] == 3 && k->ne[2] == 3 && k->ne[3] == 2 && k->type == GGML_TYPE_F16);
-        t.assert_true("a kernel that is bent at each pixel is a matrix", b && b->ne[0] == 27 && b->ne[1] == 2);
-        t.assert_true("what only its training reads stays out", !of("decoder.gdt_convs_pred_4.0.weight"));
-        const auto y = values_of(more, mtmd_tensor_name("v.gen.cutter." + bent));
-        bool lies = y.size() == 54;
-        for (int out = 0; lies && out < 2; out++) { for (int p = 0; p < 9; p++) { for (int in = 0; in < 3; in++) { lies = lies && y[(out * 9 + p) * 3 + in] == (float) ((out * 3 + in) * 9 + p); } } }
-        t.assert_true("point by point", lies);
+        t.assert_true("one that reads a single cell is a matrix, and that of the patches too", m && m->ne[0] == 3 && m->ne[1] == 2 && p && p->ne[0] == 48 && p->ne[1] == 2);
+        t.assert_true("what only its training reads stays out", !of("decoder.or_module.stages.0.gdt_convs_pred.0.weight"));
     }
-    {   // windows: each cell goes into one window and comes back from there, moved or not; two cells see each other only where they are neighbours in the picture
-        const auto in = mtmd_graph_birefnet::inputs_of(std::vector<float>(3 * 1024 * 1024));
-        bool back = true, seen = true;
-        for (int side : { 256, 128, 64, 32, 16 }) {
-            for (const char * way : { "_", "_moved_" }) {
-                const auto & reads = in.places.at("inp_reads" + (way + std::to_string(side))), & places = in.places.at("inp_back" + (way + std::to_string(side)));
-                back = back && places.size() == (size_t) side * side;
-                for (int i = 0; back && i < side * side; i++) { back = reads[places[i]] == i; }
-            }
-            const auto & reads = in.places.at("inp_reads_moved_" + std::to_string(side));
-            const auto & mask = in.values.at("inp_mask_" + std::to_string(side));
-            for (size_t i = 0; seen && i < mask.size(); i++) {
-                const int q = reads[i / 144], k = reads[i / (144 * 144) * 144 + i % 144];
-                if (q == side * side || k == side * side) { continue; }
-                seen = (mask[i] == 0.0f) == (std::abs(q / side - k / side) < 12 && std::abs(q % side - k % side) < 12);
+    {   // the picture as each level reads it: with a border, mirrored at the edge. And cells come back from their windows
+        static constexpr int n = mtmd_graph_birefnet::n_side;
+        std::vector<float> image((size_t) 3 * n * n);
+        for (size_t i = 0; i < image.size(); i++) { image[i] = (float) i; }
+        const auto x = mtmd_graph_birefnet::patches_of(image, 128); // 8 pixels and 1 more on each side
+        t.assert_equal("values of a cell", (size_t) 300 * 128 * 128, x.size());
+        t.assert_true("mirrored corner", x[0] == (float) (n + 1) && x[11] == 0.0f && x[1] == (float) n);
+        const size_t cell = 300 * (2 * 128 + 5);
+        t.assert_true("inside", x[cell + 11] == (float) (16 * n + 40) && x[cell] == (float) (15 * n + 39) && x[cell + 211] == (float) (2 * n * n + 16 * n + 40));
+        const auto in = mtmd_graph_birefnet::inputs_of(image);
+        bool back = true, together = true;
+        for (int side : { 32, 64, 128, 256 }) {
+            const auto & reads = in.places.at("inp_reads_" + std::to_string(side)), & places = in.places.at("inp_back_" + std::to_string(side));
+            for (int i = 0; i < side * side; i++) {
+                back = back && reads[places[i]] == i;
+                const int first = reads[i / 256 * 256];
+                together = together && reads[i] / side / 16 == first / side / 16 && reads[i] % side / 16 == first % side / 16;
             }
         }
         t.assert_true("cells come back from their windows", back);
-        t.assert_true("cells of both ends of the picture do not see each other", seen);
+        t.assert_true("a window holds 16 x 16 cells side by side", together);
     }
     for (const auto & f : files) { std::remove(f.c_str()); }
 

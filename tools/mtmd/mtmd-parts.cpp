@@ -404,7 +404,7 @@ static int scale_of(const safetensors & file) {
 static std::string object_part(const safetensors & file) {
     auto size = [&](const char * key, size_t i) { return file.tensors.contains(key) ? file.tensors.at(key).at("shape").at(i).get<int64_t>() : 0; };
     if (file.tensors.contains("embeddings.register_tokens") && file.tensors.contains("layer.0.layer_scale1.lambda1")) { return "eye"; }
-    if (file.tensors.contains("bb.patch_embed.proj.weight") && file.tensors.contains("squeeze_module.0.conv_in.weight")) { return "cutter"; } // BiRefNet
+    if (file.tensors.contains("bb.model.patch_embed.proj.weight") && file.tensors.contains("squeeze_module.0.conv_in.weight")) { return "cutter"; } // BiRefNet-V2
     if (file.tensors.contains("middle_block.0.conv1.weight") && size("input_layer.weight", 1) == 8 && size("out_layer.2.weight", 0) == 1) { return "voxels_structure"; }
     if (file.tensors.contains("from_latent.weight") && file.tensors.contains("blocks.0.0.conv.weight")) { return size("output_layer.weight", 0) == 7 ? "voxels_shape" : "voxels_looks"; }
     if (!file.tensors.contains("blocks.0.self_attn.to_qkv.weight") || !file.tensors.contains("blocks.0.modulation")) { return ""; }
@@ -648,7 +648,7 @@ std::vector<uint8_t> mtmd_parts::made::bytes() const {
     if (how == AROUND) {
         const std::vector<float> was = std::move(data);
         data.resize(was.size());
-        const int64_t n_in = shape[1], n = (int64_t) data.size() / (shape[0] * n_in);
+        const int64_t n_in = shape[1], n = 27;
         for (int64_t o = 0; o < shape[0]; o++) {
             for (int64_t c = 0; c < n_in; c++) {
                 for (int64_t i = 0; i < n; i++) { data[(o * n + i) * n_in + c] = was[(o * n_in + c) * n + i]; }
@@ -1958,16 +1958,15 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
     for (const auto & [part, file] : files) {
         for (const auto & [key, info] : file.tensors.items()) {
             if (part == "eye" && (key == "embeddings.mask_token" || key.rfind("norm.", 0) == 0)) { continue; } // it reads whole pictures, and what comes behind its last layer is another norm
-            if (part == "cutter" && (info.at("dtype") == "I64" || key.find("_spvn_") != std::string::npos || key.find("gdt_convs_pred") != std::string::npos)) { continue; } // of its training
+            if (part == "cutter" && (key.find("_spvns.") != std::string::npos || key.find("gdt_convs_pred") != std::string::npos)) { continue; } // of its training
             mtmd_parts::made m = file.at(key);
             const std::string end = ".weight";
-            const bool bent = part == "cutter" && key.find("regular_conv") != std::string::npos;
-            const bool kernel = part == "cutter" && m.shape.size() == 4 && !bent; // a convolution reads it as it is
+            const bool kernel = part == "cutter" && m.shape.size() == 4 && m.shape[3] > 1 && key.find("patch_embed") == std::string::npos; // a convolution reads it as it is
             const bool matrix = m.shape.size() > 1 && key.size() > end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0;
             m.to = matrix ? GGML_TYPE_F16 : GGML_TYPE_F32;
             std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
             if (matrix && !kernel) { // all other kernels become matrices over what a voxel or a patch reads
-                if (bent || (part == "voxels_structure" && m.shape.size() == 5)) { m.how = mtmd_parts::made::AROUND; }
+                if (part == "voxels_structure" && m.shape.size() == 5) { m.how = mtmd_parts::made::AROUND; }
                 int64_t n_in = 1;
                 for (size_t i = 1; i < m.shape.size(); i++) { n_in *= m.shape[i]; }
                 ne = { n_in, m.shape[0] };

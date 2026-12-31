@@ -778,6 +778,7 @@ struct mtmd_graph_trellis : mtmd_gen_image_graph {
     // the velocity with guidance; rescale: how much of the spread of the result with the picture alone it gets back
     static std::vector<float> guided(const std::vector<float> & x, float t, const std::vector<float> & with, const std::vector<float> & without, float guidance, float rescale);
     static int level_values(int level);
+    static ggml_tensor * attention_of(ggml_context * ctx0, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v); // [head, heads, rows]
 
     // "inp_patches" [3 * 16 * 16, n_side * n_side] (colour, row, column) and eye_places() to "out" [n_seen_values, 5 + n_side * n_side]
     ggml_cgraph * build_eye(int n_side);
@@ -791,34 +792,34 @@ struct mtmd_graph_trellis : mtmd_gen_image_graph {
 private:
     ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * normed(const std::string & name, ggml_tensor * x, float eps) const; // name empty: without weights
-    ggml_tensor * attention(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const; // [head, heads, rows]
+    ggml_tensor * attention(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const { return attention_of(ctx0, q, k, v); }
     ggml_tensor * around(const std::string & name, ggml_tensor * x, ggml_tensor * cells) const; // a 3 x 3 x 3 convolution over the voxels
 };
 
-// BiRefNet: the mask of the thing in a picture
+// BiRefNet-V2: the mask of the thing in a picture
 struct mtmd_graph_birefnet : mtmd_gen_image_graph {
-    static constexpr int n_side = 1024; // of the picture that it sees
+    static constexpr int n_side = 1024, n_patches = 64; // of the picture that it sees, in pixels and in patches of its encoder
 
     explicit mtmd_graph_birefnet(const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights) {}
 
     struct inputs_t { std::map<std::string, std::vector<float>> values; std::map<std::string, std::vector<int32_t>> places; }; // by name
     static inputs_t inputs_of(const std::vector<float> & image); // [3][n_side][n_side], normed as for the encoder of the 3D objects
+    static std::vector<float> patches_of(const std::vector<float> & image, int side);
 
-    // to "out" [n_side, n_side], 0 = background to 1
+    // to "out" [1, n_side * n_side], 0 = background to 1
     ggml_cgraph * build();
 
 protected:
-    std::map<std::string, ggml_tensor *> read; // inputs that several operations read
-    ggml_tensor * given(ggml_type type, const std::string & name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1);
     ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
-    ggml_tensor * normed(const std::string & name, ggml_tensor * x) const;
-    ggml_tensor * folded(const std::string & name, ggml_tensor * x) const;
-    ggml_tensor * evened(const std::string & name, ggml_tensor * x) const;
-    ggml_tensor * sized(ggml_tensor * x, int64_t side) const;
-    ggml_tensor * layer(const std::string & name, ggml_tensor * x, int side, int n_head, bool moved);
-    void          see(ggml_tensor * image, ggml_tensor * seen[4]);
-    ggml_tensor * bent(const std::string & name, ggml_tensor * x);
-    ggml_tensor * block(const std::string & name, ggml_tensor * x);
+    ggml_tensor * normed(const std::string & name, ggml_tensor * x, float eps) const;
+    ggml_tensor * sized(ggml_tensor * x, int from, int to) const;
+    // a convolution over side x side cells that keeps the size. apart: how far apart the cells are that a kernel reads, small: scales what it reads and is taken back behind it
+    ggml_tensor * folded(const std::string & name, ggml_tensor * x, int side, int apart = 1, float small = 1.0f) const;
+    void          see(ggml_tensor * seen[4]);
+    ggml_tensor * squeezed(ggml_tensor * x) const;
+    ggml_tensor * picture(int level, int side) const;
+    ggml_tensor * let_through(int level, int side, ggml_tensor * known, ggml_tensor * x) const;
+    ggml_tensor * block(int level, int side, ggml_tensor * x) const;
 };
 
 // MAGI 2: clips with sound

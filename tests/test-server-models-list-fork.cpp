@@ -115,7 +115,7 @@ int main() {
         const std::string c = "," + d + "/3d/ckpts/";
         assert(here.size() == 1 && here[0].missing.empty() && here[0].path == d + "/3d/eye/model.safetensors" + c + "ss_flow.safetensors" + c + "shape_512.safetensors" + c + "shape_1024.safetensors" + c + "tex_1024.safetensors," +
             d + "/3d/ss_dec/dec.safetensors" + c + "shape_dec.safetensors" + c + "tex_dec.safetensors");
-        one("cut/model.safetensors", { { "bb.patch_embed.proj.weight", "4,3,4,4" }, { "squeeze_module.0.conv_in.weight", "4,4,3,3" } });
+        one("cut/model.safetensors", { { "bb.model.patch_embed.proj.weight", "4,3,4,4" }, { "squeeze_module.0.conv_in.weight", "4,4,3,3" } });
         const auto more = models_find({ d + "/3d" });
         assert(more.size() == 1 && more[0].missing.empty() && more[0].path == here[0].path + "," + d + "/3d/cut/model.safetensors"); // a background remover belongs to it and may be missing
         std::filesystem::remove_all(d + "/3d");
