@@ -593,6 +593,22 @@ inline json * chat_last_text(json & body) {
     return nullptr;
 }
 
+// "sd" alone in a message keeps the chat with that model: its short name while no later message of the user holds a command, "" = none
+inline std::string chat_stays_with(const json & body, const std::function<int(const std::string &)> & named) {
+    const auto messages = json_value(body, "messages", json::array());
+    for (size_t i = messages.size(); i-- > 0;) {
+        if (json_value(messages[i], "role", std::string()) != "user") { continue; }
+        json one = { {"messages", json::array({ messages[i] })} };
+        const json * at = chat_last_text(one);
+        std::string text = at ? at->get<std::string>() : "", command;
+        if (!chat_line_command(text, command, named)) { continue; }
+        const auto words = chat_words(command);
+        const bool alone = i + 1 < messages.size() && text.empty() && words.size() == 1 && !chat_is_file(words[0]) && named(words[0]) == 1;
+        return alone ? words[0] : "";
+    }
+    return "";
+}
+
 // What a text model is told by rls NAME.: which command it writes for what. text: rules.ini, a plain file that anyone may change, with .. for the separator
 // and {models} for the lines with the names of the models. "describe" and "frame" may not stand in it: they load a projector or ask for a part of a clip (chat_looks, chat_frames_asked)
 inline std::string chat_rules(std::string text, const std::string & sep, const std::string & models) {

@@ -1565,14 +1565,17 @@ static int chat_named(const std::string & word, const std::vector<listed_model> 
 }
 
 // a message from the command line with the rules for the text model that answers it. Named none: 35b, without that one the largest text model that the cards and the RAM hold, and when none is here 35b from the web
-static std::string chat_taught_here(const common_params & params, const std::string & text) {
+// body: the chat it belongs to. One that stays with a model that is none of text goes there as it is
+static std::string chat_taught_here(const common_params & params, const std::string & text, const json & body = json::object()) {
     const auto there = models_find(model_folders_looked(params.models_dir, chat_download_folder()));
     const auto is_text = [&](const std::string & word) {
         const auto meant = models_meant(there, word, false);
         if (meant.empty()) { for (const auto & e : chat_known_models()) { if (e.acronym == models_known_name(word)) { return e.type.rfind("Text", 0) == 0; } } }
         return !meant.empty() ? meant[0].type.rfind("Text", 0) == 0 : !chat_is_url(word) && mtmd_models_make(word) == MTMD_MAKES_TEXT;
     };
-    std::string name = !models_meant(there, "35b", false).empty() && is_text("35b") ? "35b" : "";
+    const std::string stays = chat_stays_with(body, [&](const std::string & w) { return chat_named(w, there, chat_remotes(params)); });
+    if (!stays.empty() && !is_text(stays)) { return text; }
+    std::string name = !stays.empty() ? stays : !models_meant(there, "35b", false).empty() && is_text("35b") ? "35b" : "";
     if (name.empty()) {
         double room = common_ram_fork().second;
         for (const auto & card : chat_memory_now({}, get_server_exec_path().string()).cards) { room += card.all * 1024 * 1024 * 1024; }
@@ -3855,7 +3858,7 @@ void server_models_routes::init_routes() {
         if (json_value(body, "teach", false)) { // from the command line
             server_http_req one = req;
             body.erase("teach");
-            if (json * text = chat_last_text(body)) { *text = chat_taught_here(params, text->get<std::string>()); }
+            if (json * text = chat_last_text(body)) { *text = chat_taught_here(params, text->get<std::string>(), body); }
             one.body = safe_json_to_str(body);
             return post_chat_fork(one);
         }
