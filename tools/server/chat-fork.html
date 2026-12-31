@@ -344,7 +344,12 @@ async function ask(url, body, signal) {
 // a name that is typed goes before the one that is picked, and is picked from then on. The server keeps the model of a chat, so a name is sent when it changes
 function command(words) {
     const [typed, ...more] = words.toLowerCase().split('\n')[0].split(/\.| -/)[0].trim().split(/ +/);
-    if (names.includes(typed) && more.every(w => loras.includes(w))) { pick.value = told = typed; keep('sparky-name', typed); return words; }
+    if (names.includes(typed) && more.every(w => loras.includes(w))) {
+        told = typed;
+        // one that only works on the last picture is not picked: the next words are for the model before it
+        if (!/^(Larger|3D|Pictures without)/.test(models.find(m => m.name === typed)?.type)) { pick.value = typed; keep('sparky-name', typed); }
+        return words;
+    }
     const name = pick.value;
     if (!name) return words;
     if (name[0] === '@') return name + ' ' + words;
@@ -426,7 +431,7 @@ async function run(words, added = []) {
         if (near) down();
     };
     try {
-        const got = await ask('v1/chat/completions', JSON.stringify({ stream: true, teach: true, return_progress: true, messages: all.map(({ role, content }) => ({ role, content })) }), stop.signal);
+        const got = await ask('v1/chat/completions', JSON.stringify({ stream: true, teach: true, picked: pick.value, return_progress: true, messages: all.map(({ role, content }) => ({ role, content })) }), stop.signal);
         for await (const all of events(got)) {
             for (const data of all) {
                 const delta = data.choices?.[0]?.delta;

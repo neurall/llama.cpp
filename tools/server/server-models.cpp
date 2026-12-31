@@ -1580,7 +1580,8 @@ static std::string chat_taught_here(const common_params & params, const std::str
         if (meant.empty()) { for (const auto & e : chat_known_models()) { if (e.acronym == models_known_name(word)) { return e.type.rfind("Text", 0) == 0; } } }
         return !meant.empty() ? meant[0].type.rfind("Text", 0) == 0 : !chat_is_url(word) && mtmd_models_make(word) == MTMD_MAKES_TEXT;
     };
-    const std::string stays = chat_stays_with(body, [&](const std::string & w) { return chat_named(w, there, chat_remotes(params)); });
+    const std::string picked = json_value(body, "picked", std::string()); // what a page shows as its model answers, whatever the chat says
+    const std::string stays = !picked.empty() ? picked : chat_stays_with(body, [&](const std::string & w) { return chat_named(w, there, chat_remotes(params)); });
     if (!stays.empty() && !is_text(stays)) { return text; }
     const std::string first = models_alias("llm");
     std::string name = !stays.empty() ? stays : !models_meant(there, first, false).empty() && is_text(first) ? first : "";
@@ -3896,6 +3897,7 @@ void server_models_routes::init_routes() {
             server_http_req one = req;
             body.erase("teach");
             if (json * text = chat_last_text(body)) { *text = chat_taught_here(params, text->get<std::string>(), body); }
+            body.erase("picked");
             one.body = safe_json_to_str(body);
             return post_chat_fork(one);
         }
