@@ -2655,6 +2655,11 @@ bool mtmd_gen_image_runner::enter_choice() {
                 prefixes[NETWORK_HIGH].clear();
                 prefixes[ENCODER].clear();
             }
+            if (stage.part == TEXT && !home) {
+                // the network comes next, its own stage lays it out: with two GPUs it went to the first one for the rows of the text and then once more for both
+                prefixes[NETWORK].clear();
+                prefixes[NETWORK_HIGH].clear();
+            }
             bool laid = card.lay(model, prefixes, stage.part, stage.graphs_of(c), whole);
             while (!laid && smaller(n_chunks + 1)) { // it takes more beside the weights than it was measured with
                 laid = card.lay(model, prefixes, stage.part, stage.graphs_of(c), whole);
