@@ -84,6 +84,37 @@ int main() {
         assert((s.at == std::vector<voxel>{ { 3, 4, 6 }, { 2, 5, 7 }, { 0, 0, 1 } }));
         assert((s.from == std::vector<int32_t>{ 1, 6, 12 }));
     }
+    {   // slices: each voxel is the own one of one slice, and all that a chain of reach neighbour reads needs is in it
+        std::vector<voxel> at;
+        for (int x = 0; x < 40; x++) { for (int y = 0; y < 9; y++) { for (int z = 0; z < 9; z++) { if ((x * 7 + y * 5 + z * 3) % 4) { at.push_back({ z, x, y }); } } } }
+        const int reach = 3;
+        auto spread = [&](const std::vector<voxel> & at, std::vector<double> v) {
+            const auto cells = voxel_neighbours(at);
+            for (int k = 0; k < reach; k++) {
+                v.push_back(0.0);
+                std::vector<double> next(at.size());
+                for (size_t i = 0; i < at.size(); i++) { for (int c = 0; c < 27; c++) { next[i] += (c + 1) * v[cells[27 * i + c]]; } }
+                v = next;
+            }
+            return v;
+        };
+        std::vector<double> x(at.size());
+        for (size_t i = 0; i < x.size(); i++) { x[i] = (double) (i * 31 % 17); }
+        const auto whole = spread(at, x);
+        for (int n : { 1, 2, 5, 64 }) {
+            const auto slices = voxel_slices(at, n, reach);
+            assert(slices.size() == (size_t) std::min(n, 40));
+            std::vector<int> seen(at.size());
+            for (const auto & s : slices) {
+                std::vector<voxel> at_s;
+                std::vector<double> x_s;
+                for (int32_t r : s.rows) { at_s.push_back(at[r]); x_s.push_back(x[r]); }
+                const auto part = spread(at_s, x_s);
+                for (size_t i = 0; i < s.n_own; i++) { seen[s.rows[i]]++; assert(part[i] == whole[s.rows[i]]); }
+            }
+            for (int k : seen) { assert(k == 1); }
+        }
+    }
     assert((voxel_coarse({ { 511, 0, 8 }, { 7, 7, 7 }, { 0, 0, 0 } }, 512, 64) == std::vector<voxel>{ { 0, 0, 0 }, { 63, 0, 1 } }));
     assert((voxel_coarse({ { 1, 2, 3 } }, 64, 64) == std::vector<voxel>{ { 1, 2, 3 } }));
 

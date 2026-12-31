@@ -408,19 +408,59 @@ bool mtmd_gen_image_runner::object_decode(int part, std::vector<voxel> & at, std
     for (int level = 0; level < t3::n_levels; level++) {
         const bool last = level + 1 == t3::n_levels, places_only = !out && level + 2 == t3::n_levels;
         const auto t0 = std::chrono::steady_clock::now();
-        const auto cells = voxel_neighbours(at);
-        const double ms_cells = ms_since(t0);
-        const size_t n = at.size();
+        const size_t n = at.size(), n_in = x.size() / n;
+        int reach = 2; // a voxel reads its neighbours: once a block, once before and once behind them
+        while (model.cbx_tensors.count(mtmd_gen_image_parts()[part].prefixes[0] + "blocks." + std::to_string(level) + "." + std::to_string(reach - 2) + ".norm.weight")) { reach++; }
         std::vector<float> made;
-        if (!run_part(part, "level " + std::to_string(level) + ", " + std::to_string(n) + " voxels" + (places_only ? ", their halves alone" : ""), [&]() {
-            auto g = std::make_unique<t3>(weights);
-            set_lanes(*g);
-            ggml_cgraph * gf = g->build_level(top, level, (int64_t) n, places_only);
-            graph = std::move(g);
-            return gf;
-        }, { { "inp_near", raw_of(cells) }, { "inp_latent", raw_of(x) } }, made)) {
-            return false;
+        double ms_cells = 0.0;
+        int n_slices = 0;
+        auto run = [&](const std::vector<voxel> & at, const std::vector<float> & x, std::vector<float> & made, bool may_cpu) {
+            const auto t = std::chrono::steady_clock::now();
+            const auto cells = voxel_neighbours(at);
+            ms_cells += ms_since(t);
+            return run_part(part, "level " + std::to_string(level) + ", " + std::to_string(at.size()) + " voxels" + (places_only ? ", their halves alone" : ""), [&]() {
+                auto g = std::make_unique<t3>(weights);
+                set_lanes(*g);
+                ggml_cgraph * gf = g->build_level(top, level, (int64_t) at.size(), places_only);
+                graph = std::move(g);
+                return gf;
+            }, { { "inp_near", raw_of(cells) }, { "inp_latent", raw_of(x) } }, made, may_cpu);
+        };
+        // where the whole has no room on the card, slices of it, each with the voxels around it that it reads: the same numbers
+        bool ok = false;
+        size_t n_most = 0;
+        for (int want = 1; !ok; want *= 2) {
+            const auto slices = voxel_slices(at, want, reach);
+            if (want > 1 && slices[0].rows.size() * 4 > n_most * 3) { break; } // more slices are hardly smaller
+            n_most   = slices[0].rows.size();
+            n_slices = (int) slices.size();
+            if (n_slices == 1) {
+                ok = run(at, x, made, false);
+                continue;
+            }
+            for (const auto & s : slices) {
+                std::vector<voxel> at_s(s.rows.size());
+                std::vector<float> x_s(s.rows.size() * n_in), made_s;
+                voxel_threads(s.rows.size(), [&](size_t from, size_t to) {
+                    for (size_t i = from; i < to; i++) {
+                        at_s[i] = at[s.rows[i]];
+                        std::copy_n(x.data() + s.rows[i] * n_in, n_in, x_s.data() + i * n_in);
+                    }
+                });
+                ok = run(at_s, x_s, made_s, false);
+                if (!ok) { break; }
+                const size_t n_out = made_s.size() / s.rows.size();
+                made.resize(n * n_out);
+                voxel_threads(s.n_own, [&](size_t from, size_t to) {
+                    for (size_t i = from; i < to; i++) { std::copy_n(made_s.data() + i * n_out, n_out, made.data() + s.rows[i] * n_out); }
+                });
+            }
         }
+        if (!ok) {
+            n_slices = 1;
+            if (!run(at, x, made, true)) { return false; }
+        }
+        if (n_slices > 1) { LOG_INF("%s: %s level %d: %d slices, the largest of %zu voxels\n", __func__, top.c_str(), level, n_slices, n_most); }
         const double ms_run = ms_since(t0) - ms_cells;
         if (!sound(top.c_str(), made)) { return false; }
         if (last) {

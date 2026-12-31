@@ -1182,8 +1182,9 @@ bool mtmd_gen_image_runner::decode_sound(const std::vector<float> & x, std::vect
     return true;
 }
 
-bool mtmd_gen_image_runner::run_part(int part, const std::string & shape, const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & rows) {
+bool mtmd_gen_image_runner::run_part(int part, const std::string & shape, const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & rows, bool may_cpu) {
     for (bool cpu : { false, true }) {
+        if (cpu && !may_cpu) { break; }
         running next;
         next.part    = part;
         next.shape   = shape;
@@ -1201,6 +1202,7 @@ bool mtmd_gen_image_runner::run_part(int part, const std::string & shape, const 
             }
         }
     }
+    leave();
     return false;
 }
 

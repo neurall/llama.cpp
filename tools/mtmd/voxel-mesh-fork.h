@@ -70,6 +70,40 @@ inline std::vector<int32_t> voxel_neighbours(const std::vector<voxel> & at) {
     return res;
 }
 
+// the voxels cut along their longest side into about n_slices of the same size, the largest first. behind the own rows of a slice stand those that reach voxels around it read
+struct voxel_slice {
+    std::vector<int32_t> rows;
+    size_t n_own = 0;
+};
+inline std::vector<voxel_slice> voxel_slices(const std::vector<voxel> & at, int n_slices, int reach) {
+    voxel lo = at.at(0), hi = lo;
+    for (const auto & v : at) {
+        for (int c = 0; c < 3; c++) { lo[c] = std::min(lo[c], v[c]); hi[c] = std::max(hi[c], v[c]); }
+    }
+    int c = 0;
+    for (int i = 1; i < 3; i++) { if (hi[i] - lo[i] > hi[c] - lo[c]) { c = i; } }
+    std::vector<size_t> planes(hi[c] - lo[c] + 1);
+    for (const auto & v : at) { planes[v[c] - lo[c]]++; }
+    std::vector<voxel_slice> res;
+    size_t n = 0;
+    int from = lo[c];
+    for (int p = lo[c]; p <= hi[c]; p++) {
+        n += planes[p - lo[c]];
+        if (p < hi[c] && n * n_slices < at.size() * (res.size() + 1)) { continue; }
+        voxel_slice s;
+        for (size_t i = 0; i < at.size(); i++) { if (at[i][c] >= from && at[i][c] <= p) { s.rows.push_back((int32_t) i); } }
+        s.n_own = s.rows.size();
+        for (size_t i = 0; i < at.size(); i++) {
+            const int d = at[i][c] < from ? from - at[i][c] : at[i][c] - p;
+            if (d > 0 && d <= reach) { s.rows.push_back((int32_t) i); }
+        }
+        if (s.n_own > 0) { res.push_back(std::move(s)); }
+        from = p + 1;
+    }
+    std::sort(res.begin(), res.end(), [](const auto & a, const auto & b) { return a.rows.size() > b.rows.size(); });
+    return res;
+}
+
 // each voxel becomes those of its 8 halves whose value is above 0: their places, and for each the part of the row before that it takes (8 parts a row)
 struct voxel_split {
     std::vector<voxel>   at;
