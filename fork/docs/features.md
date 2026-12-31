@@ -6,7 +6,7 @@ What `sparky` can do and how to use it. Every switch with its default is in [for
 - [One program](#one-program)
 - [Commands in a chat](#commands-in-a-chat)
 - [Pictures and clips](#pictures-and-clips)
-- [Speech](#speech)
+- [Speech, music and sounds](#speech-music-and-sounds)
 - [A context that sizes itself](#a-context-that-sizes-itself)
 - [Several users at once](#several-users-at-once)
 - [Stored prompts](#stored-prompts)
@@ -88,8 +88,13 @@ sparky -m network,text-encoder,vae --port 9931 --media-path /pictures
 |---|---|
 | FLUX.2 klein, FLUX.3 klein, Krea 2 | pictures |
 | Stable Diffusion 1.5, 2.1, XL | pictures |
+| Z-Image Turbo, MOSS-Image SFT, Ideogram 4.6 | pictures |
+| Ming-Image 0.2 Design | pictures, also with a transparent background |
+| RelayVSR | pictures and clips 2 or 4 times larger |
+| Kandinsky ImageSR 2.0 | pictures 2 or 4 times larger, with `--scale 2` or `--scale 4` |
 | Wan 2.2 14B | clips from text or from a picture |
 | LTX 2.3, LTX 2.5 | clips with sound, when the sound decoder is among the files |
+| MAGI 2 | clips with sound; needs 256 GB of RAM and is slow |
 
 The licences are the models' own. Read them before commercial use.
 
@@ -108,13 +113,31 @@ The licences are the models' own. Read them before commercial use.
 
 All options of the command line: `sparky -m FILES --help`, and [fork-knobs.md](fork-knobs.md#pictures-clips-and-speech).
 
-## Speech
+## Speech, music and sounds
 
 ```sh
 sparky -m Kokoro-82M-F32.gguf,mmproj-Kokoro-82M-F16.gguf -p "Hello" -o hello.wav
 ```
 
 On the server: `/v1/audio/speech` makes speech from text, `/v1/audio/transcriptions` makes text from speech, with a model that can do it.
+
+| model | short name | makes |
+|---|---|---|
+| Qwen3-TTS 1.7B | `q3tts` | speech in ten languages |
+| Chatterbox | `cbox` | speech in 23 languages |
+| ACE-Step 1.5 | `ace` | music and songs from a description and words, up to 10 minutes |
+| YuE 2 | `yue` | songs with words |
+| Stable Audio 3 | `sa3` | music and sounds, up to 384 s |
+
+In a chat:
+
+```
+.. q3tts .. Good morning, the train leaves at nine.
+.. sa3 --seconds 20 .. rain on a tin roof, distant thunder
+```
+
+- **A voice to copy:** `--audio FILE` gives it to Qwen3-TTS or Chatterbox. It stays for the next messages.
+- **Length:** `--seconds N` for ACE-Step, YuE 2 and Stable Audio 3. YuE 2 does not plan for it: the song is cut there.
 
 ## A context that sizes itself
 
