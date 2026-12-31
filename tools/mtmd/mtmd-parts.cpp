@@ -1343,6 +1343,18 @@ static void add_vision(mtmd_parts & parts, const std::string & path) {
     parts.size = at + size;
 }
 
+// MiniMax H3: the file of its picture VAE has no statistics of the latent, the one of its clip VAE has these, rounded
+static const std::vector<float> h3_latent_mean = {
+        0.858090341f, -0.960659146f, 1.066164017f, -0.509032547f, -0.272758186f, -1.367541432f, -0.255325496f, -0.269075543f,
+        -0.537684083f, -0.046409730f, 0.665737033f, 0.196901277f, -0.546060801f, -0.403534204f, -0.236830249f, 0.259284526f,
+        -0.301339447f, 0.211341992f, -1.120684862f, 0.358193338f, -0.042251438f, 0.260482997f, 0.228640929f, 0.705603182f,
+};
+static const std::vector<float> h3_latent_std = {
+        1.222377419f, 1.276726365f, 1.683177471f, 1.754945517f, 1.563621640f, 2.194143534f, 0.965313792f, 1.056988597f,
+        0.841948926f, 0.772995293f, 1.895593762f, 0.946841836f, 0.799680948f, 0.449889004f, 0.719739974f, 0.693629324f,
+        2.961095095f, 2.769419909f, 3.049618483f, 2.108805418f, 3.276226282f, 3.162735701f, 2.281681299f, 2.612784386f,
+};
+
 // Ideogram 4.6 makes its pictures in the latent of FLUX.2 with statistics of its own, which stand in no file
 static const std::vector<float> ideogram_latent_mean = {
         0.01984364f, 0.02583857f, 0.01924137f, 0.02578168f, 0.10149707f, 0.10190072f, 0.07652984f, 0.07993659f,
@@ -2272,6 +2284,14 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
             throw std::runtime_error(vaes[0] + " is not the VAE of FLUX.2: it has no statistics of the latent");
         }
         known("latent_std", is_ideogram ? ideogram_latent_std : std_flux);
+        return res;
+    }
+    if (is_h3 && (is_h3_image != (res.offsets.count("v.gen.vae.latent_mean") == 0))) {
+        throw std::runtime_error(vaes[0] + (is_h3_image ? " is the VAE for clips, MiniMax H3 image needs its own" : " is the VAE for pictures, MiniMax H3 needs the one for clips"));
+    }
+    if (is_h3_image) {
+        known("latent_mean", h3_latent_mean);
+        known("latent_std",  h3_latent_std);
         return res;
     }
     if (is_ltx || is_h3) { // its file has them too
