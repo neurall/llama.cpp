@@ -74,6 +74,7 @@ ggml_cgraph * mtmd_graph_sd::build_velocity(int n_text, int width, int height, i
     ggml_tensor * inp_latent = input(GGML_TYPE_F32, "inp_latent", weight("dit.input_blocks.0.0.weight")->ne[2], (int64_t) width * height * n_passes);
     ggml_tensor * inp_text   = input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, (int64_t) n_text * n_passes);
     ggml_tensor * inp_time   = input(GGML_TYPE_F32, "inp_time", 1);
+    ggml_tensor * inp_seen   = has("dit.control.hint.0.weight") ? input(GGML_TYPE_F32, "inp_seen", inp_latent->ne[0], (int64_t) width * height) : nullptr; // all passes see the same picture
     std::vector<ggml_tensor *> outs;
     for (size_t j = 0; j < n_lanes; j++) {
         on_lane(j, [&](int from, int to) {
@@ -81,7 +82,7 @@ ggml_cgraph * mtmd_graph_sd::build_velocity(int n_text, int width, int height, i
             const int first = from / rows, n = n_lanes == 1 ? n_passes : to / rows - first;
             if (n > 0) {
                 auto part = [&](ggml_tensor * x, int64_t of_pass) { return n == n_passes ? x : ggml_view_2d(ctx0, x, x->ne[0], n * of_pass, x->nb[1], first * of_pass * x->nb[1]); };
-                outs.push_back(velocity(part(inp_latent, (int64_t) width * height), part(inp_text, n_text), inp_time, n_text, width, height, n));
+                outs.push_back(velocity(part(inp_latent, (int64_t) width * height), part(inp_text, n_text), inp_time, inp_seen, n_text, width, height, n));
                 ggml_build_forward_expand(gf, outs.back());
             }
         });
@@ -95,13 +96,28 @@ ggml_cgraph * mtmd_graph_sd::build_velocity(int n_text, int width, int height, i
     return finish(out);
 }
 
-ggml_tensor * mtmd_graph_sd::velocity(ggml_tensor * inp_latent, ggml_tensor * inp_text, ggml_tensor * inp_time, int n_text, int width, int height, int n_passes) {
+// SUPIR: skip, a picture of the way down, corrected by what the control network saw there, behind x
+ggml_tensor * mtmd_graph_sd::join(ggml_tensor * x, ggml_tensor * skip, ggml_tensor * seen, const std::string & name) const {
+    if (has(name + ".attn.to_q.weight")) { // reads all of it
+        auto cells = [&](ggml_tensor * t) { return ggml_cont(ctx0, ggml_permute(ctx0, ggml_reshape_3d(ctx0, t, t->ne[0] * t->ne[1], t->ne[2], t->ne[3]), 1, 0, 2, 3)); };
+        ggml_tensor * y = attention(cells(norm(x, name + ".norm1", 1e-5f)), cells(norm(seen, name + ".norm2", 1e-5f)), name + ".attn", (int) x->ne[2] / 64);
+        return ggml_add(ctx0, x, ggml_reshape_4d(ctx0, ggml_cont(ctx0, ggml_permute(ctx0, y, 1, 0, 2, 3)), x->ne[0], x->ne[1], x->ne[2], x->ne[3]));
+    }
+    skip = ggml_add(ctx0, skip, conv(seen, name + ".zero_conv", 1, 0));
+    x = x ? ggml_concat(ctx0, x, skip, 2) : skip;
+    ggml_tensor * shared = ggml_silu(ctx0, conv(seen, name + ".mlp_shared.0"));
+    x = norm(x, name + ".param_free_norm", 1e-5f);
+    return ggml_add(ctx0, ggml_add(ctx0, x, ggml_mul(ctx0, x, conv(shared, name + ".zero_mul"))), conv(shared, name + ".zero_add"));
+}
+
+ggml_tensor * mtmd_graph_sd::velocity(ggml_tensor * inp_latent, ggml_tensor * inp_text, ggml_tensor * inp_time, ggml_tensor * inp_seen, int n_text, int width, int height, int n_passes) {
     const int64_t n_embd_text = model.hparams.projection_dim;
 
     auto embedded = [&](ggml_tensor * x, const std::string & name) {
         return linear(ggml_silu(ctx0, linear(x, name + ".0")), name + ".2");
     };
-    ggml_tensor * time = embedded(ggml_timestep_embedding(ctx0, inp_time, (int) weight("dit.time_embed.0.weight")->ne[0], 10000), "dit.time_embed");
+    ggml_tensor * angles = ggml_timestep_embedding(ctx0, inp_time, (int) weight("dit.time_embed.0.weight")->ne[0], 10000);
+    ggml_tensor * time = embedded(angles, "dit.time_embed"), * time_seen = inp_seen ? embedded(angles, "dit.control.time_embed") : nullptr; // of the control network
     // the last rows of the text of XL are one vector: what the whole prompt means, and the sizes of the picture
     const int64_t n_vector = has("dit.label_emb.0.0.weight") ? weight("dit.label_emb.0.0.weight")->ne[0] : 0;
     const int64_t n_rows   = n_text - (n_vector + n_embd_text - 1) / n_embd_text;
@@ -109,44 +125,67 @@ ggml_tensor * mtmd_graph_sd::velocity(ggml_tensor * inp_latent, ggml_tensor * in
     if (n_vector > 0) {
         ggml_tensor * vector = ggml_view_2d(ctx0, text, n_vector, n_passes, text->nb[2], n_rows * text->nb[1]);
         time = ggml_add(ctx0, embedded(vector, "dit.label_emb.0"), time);
+        time_seen = inp_seen ? ggml_silu(ctx0, ggml_add(ctx0, embedded(vector, "dit.control.label_emb.0"), time_seen)) : nullptr;
         text = ggml_view_3d(ctx0, text, n_embd_text, n_rows, n_passes, text->nb[1], text->nb[2], 0);
     }
     time = ggml_silu(ctx0, time);
 
     ggml_tensor * x = ggml_reshape_4d(ctx0, inp_latent, inp_latent->ne[0], width, height, n_passes);
     x = ggml_cont(ctx0, ggml_permute(ctx0, x, 2, 0, 1, 3));
-    std::vector<ggml_tensor *> kept; // of the way down, for the way up
-    for (int i = 0; ; i++) {
-        const std::string name = "dit.input_blocks." + std::to_string(i);
-        if (has(name + ".0.weight")) {
-            x = conv(x, name + ".0");
-        } else if (has(name + ".0.op.weight")) {
-            x = conv(x, name + ".0.op", 2);
-        } else if (has(name + ".0.in_layers.2.weight")) {
-            x = resnet(x, time, name + ".0");
-        } else {
-            break;
+    auto down = [&](const std::string & top, ggml_tensor * time, ggml_tensor * hint) { // the way down, for the way up, then the middle
+        std::vector<ggml_tensor *> kept;
+        ggml_tensor * y = x;
+        for (int i = 0; ; i++) {
+            const std::string name = top + "input_blocks." + std::to_string(i);
+            if (has(name + ".0.weight")) {
+                y = conv(y, name + ".0");
+                y = hint ? ggml_add(ctx0, y, hint) : y;
+            } else if (has(name + ".0.op.weight")) {
+                y = conv(y, name + ".0.op", 2);
+            } else if (has(name + ".0.in_layers.2.weight")) {
+                y = resnet(y, time, name + ".0");
+            } else {
+                break;
+            }
+            if (has(name + ".1.norm.weight")) {
+                y = transformer(y, text, name + ".1");
+            }
+            kept.push_back(y);
         }
-        if (has(name + ".1.norm.weight")) {
-            x = transformer(x, text, name + ".1");
-        }
-        kept.push_back(x);
+        y = resnet(y, time, top + "middle_block.0");
+        y = transformer(y, text, top + "middle_block.1");
+        kept.push_back(resnet(y, time, top + "middle_block.2"));
+        return kept;
+    };
+    std::vector<ggml_tensor *> seen;
+    int i_join = -1;
+    if (inp_seen) {
+        ggml_tensor * hint = ggml_cont(ctx0, ggml_permute(ctx0, ggml_reshape_3d(ctx0, inp_seen, inp_seen->ne[0], width, height), 2, 0, 1, 3));
+        seen = down("dit.control.", time_seen, conv(hint, "dit.control.hint.0"));
+        while (has("dit.join." + std::to_string(i_join + 1) + ".zero_conv.weight") || has("dit.join." + std::to_string(i_join + 1) + ".attn.to_q.weight")) { i_join++; }
     }
-    x = resnet(x, time, "dit.middle_block.0");
-    x = transformer(x, text, "dit.middle_block.1");
-    x = resnet(x, time, "dit.middle_block.2");
+    auto joined = [&](ggml_tensor * x, ggml_tensor * skip) { return join(x, skip, seen.back(), "dit.join." + std::to_string(i_join--)); };
+    std::vector<ggml_tensor *> kept = down("dit.", time, nullptr);
+    x = kept.back();
+    kept.pop_back();
+    if (inp_seen) {
+        x = joined(nullptr, x);
+        seen.pop_back();
+    }
     for (int i = 0; !kept.empty(); i++) {
         const std::string name = "dit.output_blocks." + std::to_string(i);
-        x = resnet(ggml_concat(ctx0, x, kept.back(), 2), time, name + ".0");
+        x = resnet(inp_seen ? joined(x, kept.back()) : ggml_concat(ctx0, x, kept.back(), 2), time, name + ".0");
         kept.pop_back();
         if (has(name + ".1.norm.weight")) {
             x = transformer(x, text, name + ".1");
         }
         for (const char * at : { ".1.conv", ".2.conv" }) {
             if (has(name + at + ".weight")) {
+                x = inp_seen ? joined(x, nullptr) : x;
                 x = conv(ggml_upscale(ctx0, x, 2, GGML_SCALE_MODE_NEAREST), name + at);
             }
         }
+        if (inp_seen) { seen.pop_back(); }
     }
     x = conv(ggml_silu(ctx0, norm(x, "dit.out.0", 1e-5f)), "dit.out.2");
     x = ggml_cont(ctx0, ggml_permute(ctx0, x, 1, 2, 0, 3)); // [channels, width, height, passes]

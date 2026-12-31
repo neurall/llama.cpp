@@ -160,6 +160,7 @@ struct mtmd_gen_image_sd_level {
     float time;  // of the 1000 levels of the training, the network reads it
 };
 mtmd_gen_image_sd_level mtmd_gen_image_sd_level_of(float s);
+float mtmd_gen_image_sd_sigma(int level); // of the training, 0 to 999
 // what the network gives for its input x, the noise or its own velocity, to our velocity noise - picture
 void mtmd_gen_image_sd_velocity(const mtmd_gen_image_sd_level & level, bool v_prediction, const std::vector<float> & x, std::vector<float> & out);
 
@@ -317,6 +318,8 @@ private:
 // shortcut: one GPU, its norms read all cells of the picture; share their sums between the GPUs when large pictures come
 struct mtmd_graph_flux_vae : mtmd_graph_vae {
     using mtmd_graph_vae::mtmd_graph_vae;
+
+    std::string encoder = "vae.encoder"; // SUPIR has a second one
 
     int  n_channels()  const override;
     int  n_colors()    const override { return 3; }
@@ -557,7 +560,8 @@ struct mtmd_graph_sd : mtmd_gen_image_graph {
     ggml_tensor * attention(ggml_tensor * x, ggml_tensor * from, const std::string & name, int n_head) const;
 
 private:
-    ggml_tensor * velocity(ggml_tensor * inp_latent, ggml_tensor * inp_text, ggml_tensor * inp_time, int n_text, int width, int height, int n_passes);
+    ggml_tensor * velocity(ggml_tensor * inp_latent, ggml_tensor * inp_text, ggml_tensor * inp_time, ggml_tensor * inp_seen, int n_text, int width, int height, int n_passes);
+    ggml_tensor * join(ggml_tensor * x, ggml_tensor * skip, ggml_tensor * seen, const std::string & name) const;
     ggml_tensor * norm(ggml_tensor * x, const std::string & name, float eps) const;
     ggml_tensor * layer_norm(ggml_tensor * x, const std::string & name) const;
     ggml_tensor * linear(ggml_tensor * x, const std::string & name) const;
@@ -1039,8 +1043,9 @@ struct mtmd_gen_image_runner {
     bool is_kandinsky_sr() const { return model.proj_type == PROJECTOR_TYPE_KANDINSKY_SR; }
     bool is_seedvr2() const { return model.proj_type == PROJECTOR_TYPE_SEEDVR2; }
     bool is_hat() const { return model.proj_type == PROJECTOR_TYPE_HAT; }
-    bool is_upscaler() const { return model.proj_type == PROJECTOR_TYPE_RELAY_VSR || is_kandinsky_sr() || is_seedvr2() || is_hat(); }
-    int  upscale() const { return is_kandinsky_sr() || is_seedvr2() ? upscale_to : is_hat() ? (model.cbx_tensors.count("v.gen.dit.upsample.2.weight") ? 4 : 2) : is_upscaler() ? (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.lq_proj_in.conv1.weight")->ne[2] / 3.0) / 4.0) : 1; } // how many times larger its pictures are
+    bool is_upscaler() const { return model.proj_type == PROJECTOR_TYPE_RELAY_VSR || is_kandinsky_sr() || is_seedvr2() || is_hat() || is_supir(); }
+    bool is_supir() const { return is_sd() && model.cbx_tensors.count("v.gen.dit.control.hint.0.weight") > 0; } // the network of Stable Diffusion XL, which sees the picture to make larger
+    int  upscale() const { return is_kandinsky_sr() || is_seedvr2() || is_supir() ? upscale_to : is_hat() ? (model.cbx_tensors.count("v.gen.dit.upsample.2.weight") ? 4 : 2) : is_upscaler() ? (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.lq_proj_in.conv1.weight")->ne[2] / 3.0) / 4.0) : 1; } // how many times larger its pictures are
     // rgba: n_frames pictures of width * height * 4 bytes, out: the same frames, each side upscale() times as long
     bool upscale(const uint8_t * rgba, int width, int height, int n_frames, uint64_t seed, uint8_t * out);
     // how the next pictures are made larger. factor 0: as the model does by itself, change: how much is drawn anew, 0 to 1, below 0: as published. false: it does not do that factor
@@ -1054,6 +1059,9 @@ struct mtmd_gen_image_runner {
     float upscale_change = 0.5f;
     bool upscale_tiles(const uint8_t * rgba, int width, int height, int n_frames, uint8_t * out);
     bool upscale_restored(const uint8_t * rgba, int width, int height, int n_frames, uint64_t seed, uint8_t * out); // SeedVR2
+    bool upscale_drawn(const uint8_t * rgba, int width, int height, int n_frames, uint64_t seed, uint8_t * out); // SUPIR
+    std::vector<float> seen;    // SUPIR: the latent of the picture, which each step reads
+    bool sees_noise = false;    // SUPIR: the encoder for a poor picture
     bool upscale_plainly(const uint8_t * rgba, int width, int height, int n_frames, uint8_t * out); // HAT
     bool is_sd()    const { return model.proj_type == PROJECTOR_TYPE_STABLE_DIFFUSION; }
     bool text_changes() const { return is_flux() || is_krea() || is_ideogram() || is_z_image() || is_moss_image() || is_sd(); } // its rows see the noise level, nothing of them is alike in two steps

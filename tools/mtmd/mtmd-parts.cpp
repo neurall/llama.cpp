@@ -399,7 +399,7 @@ static constexpr const char * ACE_FIRST = "decoder.proj_in.1.weight", * ACE_SOUN
 static constexpr const char * MING_TEXT_FIRST = "proj_directvlm.1.weight";
 static constexpr const char * SA_FIRST = "dit.memory_tokens", * SA_TEXT_FIRST = "te.embed.weight", * SA_SOUND_FIRST = "ae.running_std", * SA_REST_FIRST = "te.padding_embedding", * SA_WORDS = "sa3-tokenizer"; // of Stable Audio 3
 static constexpr const char * MAGI_FIRST = "pre_adapter.video_embedder.weight";
-static constexpr const char * UPSCALER_FIRST = "lq_proj_in.conv1.weight", * KANDINSKY_SR_FIRST = "visual_transformer_blocks.0.xattn_bias_table", * HAT_FIRST = "layers.0.residual_group.overlap_attn.relative_position_bias_table", * SEEDVR2_FIRST = "blocks.0.mlp.vid.proj_in_gate.weight";
+static constexpr const char * UPSCALER_FIRST = "lq_proj_in.conv1.weight", * KANDINSKY_SR_FIRST = "visual_transformer_blocks.0.xattn_bias_table", * HAT_FIRST = "layers.0.residual_group.overlap_attn.relative_position_bias_table", * SEEDVR2_FIRST = "blocks.0.mlp.vid.proj_in_gate.weight", * SUPIR_FIRST = "model.control_model.input_hint_block.0.weight";
 
 static int scale_of(const safetensors & file) {
     if (file.tensors.contains(UPSCALER_FIRST)) {
@@ -444,7 +444,7 @@ static part_kind kind_of(const std::string & entry) {
                 return PART_LORA;
             }
         }
-        if (file.tensors.contains(UPSCALER_FIRST) || file.tensors.contains(KANDINSKY_SR_FIRST) || file.tensors.contains(HAT_FIRST) || file.tensors.contains(SEEDVR2_FIRST)) {
+        if (file.tensors.contains(UPSCALER_FIRST) || file.tensors.contains(KANDINSKY_SR_FIRST) || file.tensors.contains(HAT_FIRST) || file.tensors.contains(SEEDVR2_FIRST) || file.tensors.contains(SUPIR_FIRST)) {
             return PART_UPSCALER;
         }
         if (!object_part(file).empty()) {
@@ -1035,7 +1035,8 @@ static std::vector<network> open_networks(std::vector<std::string> paths) {
 }
 
 // Stable Diffusion comes as one file with its network, its VAE and its text encoders. It has no settings, its weights show which model it is
-static mtmd_parts open_stable_diffusion(const std::string & path) {
+// supir: the control network of SUPIR and the encoder for poor pictures, on top of XL
+static mtmd_parts open_stable_diffusion(const std::string & path, const safetensors * supir = nullptr) {
     const network net(path);
     mtmd_parts res;
     res.size  = file_size(path);
@@ -1070,7 +1071,7 @@ static mtmd_parts open_stable_diffusion(const std::string & path) {
     gguf_set_val_u32 (g, "clip.gen.image.sampling.size",         n_embd_text == 2048 && !turbo ? 1024 : velocity ? 768 : 512);
     gguf_set_val_bool(g, "clip.gen.image.sampling.v_prediction", velocity);
 
-    res.meta.reset(ggml_init({ ggml_tensor_overhead() * (net.tensors.size() + 2), nullptr, true }));
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * (net.tensors.size() + 2 + (supir ? supir->tensors.size() + 2 : 0)), nullptr, true }));
     auto add = [&](const std::string & full, ggml_type type, const std::vector<int64_t> & ne, size_t offset) {
         const std::string name = mtmd_tensor_name(full);
         if (name != full) { res.full[name] = full; }
@@ -1130,6 +1131,31 @@ static mtmd_parts open_stable_diffusion(const std::string & path) {
         mtmd_parts::made m;
         m.values = std::vector<float>(4, value);
         convert(std::string("v.gen.vae.") + name, { 4 }, std::move(m));
+    }
+    if (!supir) { return res; }
+    if (n_embd_text != 2048) { throw std::runtime_error(path + " is not Stable Diffusion XL, which SUPIR needs"); }
+    gguf_set_val_str(g, "general.name", "SUPIR");
+    static const std::vector<std::pair<std::string, std::string>> tops = {
+        { "model.control_model.input_hint_block.", "v.gen.dit.control.hint." }, { "model.control_model.", "v.gen.dit.control." }, { "model.diffusion_model.project_modules.", "v.gen.dit.join." },
+        { "first_stage_model.denoise_encoder.", "v.gen.vae.encoder.noisy." },
+    };
+    for (const auto & [key, info] : supir->tensors.items()) {
+        const auto top = std::find_if(tops.begin(), tops.end(), [&k = key](const auto & t) { return k.rfind(t.first, 0) == 0; });
+        if (top == tops.end() || key == "model.control_model.mask_LQ") { continue; } // that one is of its training
+        mtmd_parts::made m = supir->at(key);
+        m.to = m.shape.size() > 1 ? GGML_TYPE_F16 : GGML_TYPE_F32;
+        const std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
+        convert(replaced(top->second + key.substr(top->first.size()), ".transformer_blocks.", ".t."), ne, std::move(m));
+    }
+    for (const char * end : { "weight", "bias" }) { // both encoders share it
+        const ggml_tensor * t = net.tensors.at(std::string("first_stage_model.quant_conv.") + end);
+        mtmd_parts::made m;
+        m.path  = path;
+        m.from  = net.offsets.at(std::string("first_stage_model.quant_conv.") + end);
+        m.type  = t->type;
+        m.shape = { ggml_nelements(t) };
+        m.to    = ggml_n_dims(t) > 1 ? GGML_TYPE_F16 : GGML_TYPE_F32;
+        convert(std::string("v.gen.vae.encoder.noisy.quant_conv.") + end, std::vector<int64_t>(t->ne, t->ne + (m.to == GGML_TYPE_F16 ? 4 : 1)), std::move(m));
     }
     return res;
 }
@@ -1463,6 +1489,7 @@ mtmd_model_defaults mtmd_models_defaults(const std::string & list) {
     const std::string kind = text("projector_type");
     if (mtmd_models_upscale(list)) {
         res.makes = "larger";
+        if (kind == "stable_diffusion") { res.scales = { 2, 4 }; return res; } // SUPIR
         for (const auto & path : split_list(list)) {
             const safetensors file(path);
             if (kind == "kandinsky_sr" || kind == "seedvr2") { res.scales = { 2, 4 }; }
@@ -2178,9 +2205,10 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
             if (net.tensors.contains(HAT_FIRST)) { return open_hat(net); }
         }
         if (paths.size() != 2) {
-            throw std::runtime_error("an upscaler has two files, its network and its decoder: -m network.safetensors,decoder.safetensors");
+            throw std::runtime_error("an upscaler has two files, its network and its decoder: -m network.safetensors,decoder.safetensors. SUPIR has its own and Stable Diffusion XL");
         }
         const bool turned = kind_of(paths[0]) != PART_UPSCALER;
+        if (const safetensors net(paths[turned]); net.tensors.contains(SUPIR_FIRST)) { return open_stable_diffusion(paths[!turned], &net); }
         const safetensors net(paths[turned]), vae(paths[!turned]);
         return net.tensors.contains(KANDINSKY_SR_FIRST) ? open_kandinsky_sr(net, vae) : net.tensors.contains(SEEDVR2_FIRST) ? open_seedvr2(net, vae) : open_upscaler(net, vae);
     }

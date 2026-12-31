@@ -51,9 +51,30 @@ inline std::vector<upscale_reach> upscale_reaches(int size, int scale, bool cubi
     return res;
 }
 
-inline std::vector<float> upscale_plain(const std::vector<float> & in, int w, int h, int scale, bool cubic) {
-    const auto xs = upscale_reaches(w, scale, cubic), ys = upscale_reaches(h, scale, cubic);
-    const int W = w * scale, H = h * scale;
+// to any size, over four pixels, or over four pixels of the smaller picture when it gets smaller
+inline std::vector<upscale_reach> upscale_reaches_to(int size, int to) {
+    const double a = -0.75, step = (double) size / to, wide = std::max(1.0, step);
+    std::vector<upscale_reach> res(to);
+    for (int i = 0; i < to; i++) {
+        const double at = (i + 0.5) * step - 0.5;
+        const int from = (int) std::floor(at - 2.0 * wide) + 1, end = (int) std::ceil(at + 2.0 * wide); // behind the last one
+        auto & r = res[i];
+        r.first = std::clamp(from, 0, size - 1);
+        r.weights.assign(std::clamp(end - 1, 0, size - 1) - r.first + 1, 0.0f);
+        double sum = 0.0;
+        std::vector<double> parts;
+        for (int k = from; k < end; k++) {
+            const double d = std::fabs(at - k) / wide;
+            parts.push_back(d <= 1.0 ? ((a + 2.0) * d - (a + 3.0)) * d * d + 1.0 : d < 2.0 ? (((d - 5.0) * d + 8.0) * d - 4.0) * a : 0.0);
+            sum += parts.back();
+        }
+        for (int k = from; k < end; k++) { r.weights[std::clamp(k, 0, size - 1) - r.first] += (float) (parts[k - from] / sum); }
+    }
+    return res;
+}
+
+inline std::vector<float> upscale_by(const std::vector<float> & in, int w, int h, const std::vector<upscale_reach> & xs, const std::vector<upscale_reach> & ys) {
+    const int W = (int) xs.size(), H = (int) ys.size();
     std::vector<float> rows((size_t) W * h * 3), res((size_t) W * H * 3);
     for (int y = 0; y < 3 * h; y++) {
         for (int x = 0; x < W; x++) {
@@ -76,6 +97,40 @@ inline std::vector<float> upscale_plain(const std::vector<float> & in, int w, in
         }
     }
     return res;
+}
+
+inline std::vector<float> upscale_plain(const std::vector<float> & in, int w, int h, int scale, bool cubic) {
+    return upscale_by(in, w, h, upscale_reaches(w, scale, cubic), upscale_reaches(h, scale, cubic));
+}
+inline std::vector<float> upscale_to_size(const std::vector<float> & in, int w, int h, int W, int H) {
+    return upscale_by(in, w, h, upscale_reaches_to(w, W), upscale_reaches_to(h, H));
+}
+
+// what is wider than 32 pixels: five times a blur over 3 pixels that lie 1, 2, 4, 8 and 16 apart
+inline std::vector<float> upscale_broad(std::vector<float> in, int w, int h) {
+    std::vector<float> out(in.size());
+    for (int far = 1; far <= 16; far *= 2) {
+        for (const bool down : { false, true }) {
+            for (size_t c = 0; c < in.size() / ((size_t) w * h); c++) {
+                const float * from = in.data() + c * w * h;
+                float *       to   = out.data() + c * w * h;
+                for (int y = 0; y < h; y++) {
+                    const float * row = from + (size_t) y * w, * above = from + (size_t) std::max(0, y - far) * w, * below = from + (size_t) std::min(h - 1, y + far) * w;
+                    for (int x = 0; x < w; x++) {
+                        to[(size_t) y * w + x] = 0.5f * row[x] + 0.25f * (down ? above[x] + below[x] : row[std::max(0, x - far)] + row[std::min(w - 1, x + far)]);
+                    }
+                }
+            }
+            in.swap(out);
+        }
+    }
+    return in;
+}
+
+// a drawn picture gets the broad colours of the one that it was drawn from
+inline void upscale_recolour(std::vector<float> & drawn, const std::vector<float> & like, int w, int h) {
+    const auto off = upscale_broad(drawn, w, h), right = upscale_broad(like, w, h);
+    for (size_t i = 0; i < drawn.size(); i++) { drawn[i] += right[i] - off[i]; }
 }
 
 // what the network reads of the small picture: squares of 4 * scale pixels as the values of a cell, [cells x, cells y, values]

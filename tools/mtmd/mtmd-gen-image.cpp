@@ -610,7 +610,7 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
     for (ggml_backend_t b : backends.ptrs) {
         mtmd_no_recording(b);
     }
-    if (is_upscaler()) { // no picture from noise and text: only upscale() runs
+    if (is_upscaler() && !is_supir()) { // no picture from noise and text: only upscale() runs
         n_channels = is_kandinsky_sr() || is_seedvr2() ? 16 : 48;
         n_colors = 3;
         n_vae_patch = n_patch = 1;
@@ -877,7 +877,7 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
     running next;
     next.part  = encode ? ENCODER : DECODER;
     next.cells = std::max(width, height) / n_downscale;
-    next.shape = std::to_string(width) + " x " + std::to_string(height) + ", " + std::to_string(groups.back()) + (groups.size() > 1 ? " in each group" : " alone");
+    next.shape = std::to_string(width) + " x " + std::to_string(height) + ", " + std::to_string(groups.back()) + (groups.size() > 1 ? " in each group" : " alone") + (sees_noise ? ", poor" : "");
     next.graphs.push_back(group(0));
     const auto angles = is_h3() ? mtmd_gen_image_h3_angles(width / n_downscale, height / n_downscale, groups[0], !is_h3_image()) : std::vector<float>();
     if (groups.size() > 1 && !is_h3() && !is_kandinsky_sr()) { // their groups know nothing of each other
@@ -1252,6 +1252,9 @@ bool mtmd_gen_image_runner::upscale(const uint8_t * rgba, int width, int height,
     if (is_hat()) {
         return upscale_plainly(rgba, width, height, n_frames, out);
     }
+    if (is_supir()) {
+        return upscale_drawn(rgba, width, height, n_frames, seed, out);
+    }
     const int scale = upscale(), side = 16 / scale, n_values = 48; // side: pixels of the small picture along a cell of the latent
     const int pw = upscale_padded(width, scale), ph = upscale_padded(height, scale), w = pw / side, h = ph / side;
     const size_t n_cells = (size_t) w * h, n_in = (size_t) width * height * 4, n_out = n_in * scale * scale;
@@ -1451,7 +1454,7 @@ bool mtmd_gen_image_runner::upscale(const uint8_t * rgba, int width, int height,
 }
 
 bool mtmd_gen_image_runner::upscale_how(int factor, float change) {
-    if (!is_kandinsky_sr() && !is_seedvr2()) {
+    if (!is_kandinsky_sr() && !is_seedvr2() && !is_supir()) {
         return factor == 0 || factor == upscale();
     }
     if (factor != 0 && factor != 2 && factor != 4) { // shortcut: it can draw a picture anew in its own size too, add 1 when that is asked for
@@ -1503,6 +1506,14 @@ bool mtmd_gen_image_runner::run_tiles(const std::string & shape, const tile_netw
     return false;
 }
 
+// red, then green, then blue, -1 to 1
+static std::vector<float> planes_of(const uint8_t * rgba, int width, int height) {
+    const size_t n = (size_t) width * height;
+    std::vector<float> res(3 * n);
+    for (size_t i = 0; i < res.size(); i++) { res[i] = rgba[i % n * 4 + i / n] / 127.5f - 1.0f; }
+    return res;
+}
+
 bool mtmd_gen_image_runner::upscale_restored(const uint8_t * rgba, int width, int height, int n_frames, uint64_t seed, uint8_t * out) {
     static constexpr int unit = 16, n_channel = 16, n_mark = 2 * n_channel + 1; // pixels of a token along a side, values of a cell: noise, picture, mark
     const int scale = upscale(), W = width * scale, H = height * scale, pw = GGML_PAD(W, unit), ph = GGML_PAD(H, unit), w = pw / unit, h = ph / unit;
@@ -1539,9 +1550,8 @@ bool mtmd_gen_image_runner::upscale_restored(const uint8_t * rgba, int width, in
             std::vector<float> pixels(n_plane * 3 * side);
             for (int i = 0; i < side; i++) {
                 const uint8_t * frame = rgba + (size_t) std::min(from[r] + i, n_frames - 1) * width * height * 4;
-                std::vector<float> small((size_t) width * height * 3);
-                for (size_t k = 0; k < small.size(); k++) { small[k] = frame[k % ((size_t) width * height) * 4 + k / ((size_t) width * height)] / 127.5f - 1.0f; }
-                const auto large = scale == 1 ? small : upscale_plain(small, width, height, scale, /* cubic */ true);
+                const auto given = planes_of(frame, width, height);
+                const auto large = upscale_plain(given, width, height, scale, /* cubic */ true);
                 for (size_t k = 0; k < n_plane * 3; k++) { // behind the edges the last pixel goes on
                     const size_t x = std::min<size_t>(k % pw, W - 1), y = std::min<size_t>(k / pw % ph, H - 1);
                     pixels[(size_t) i * n_plane * 3 + k] = std::clamp(large[(k / n_plane * H + y) * W + x], -1.0f, 1.0f);
@@ -1603,6 +1613,9 @@ bool mtmd_gen_image_runner::upscale_restored(const uint8_t * rgba, int width, in
                 }
             }
             for (int i = from[r]; i < (r + 1 < from.size() ? from[r + 1] : n_frames); i++) {
+                auto like = upscale_plain(planes_of(rgba + (size_t) i * width * height * 4, width, height), width, height, scale, /* cubic */ true);
+                for (float & v : like) { v = 0.5f * (v + 1.0f); }
+                upscale_recolour(open[i], like, W, H);
                 uint8_t * to = out + (size_t) i * n_pixel * 4;
                 for (size_t k = 0; k < n_pixel; k++) {
                     for (int c = 0; c < 3; c++) { to[k * 4 + c] = (uint8_t) std::lround(std::clamp(open[i][c * n_pixel + k], 0.0f, 1.0f) * 255.0f); }
@@ -1616,6 +1629,83 @@ bool mtmd_gen_image_runner::upscale_restored(const uint8_t * rgba, int width, in
         return true;
     }
     return false;
+}
+
+bool mtmd_gen_image_runner::upscale_drawn(const uint8_t * rgba, int width, int height, int n_frames, uint64_t seed, uint8_t * out) {
+    // all of its authors: the words, the steps and how they are guided
+    static const std::string wanted = "Cinematic, High Contrast, highly detailed, taken using a Canon EOS R camera, hyper detailed photo - realistic maximum detail, 32k, Color Grading, ultra HD, extreme meticulous detailing, "
+        "skin pore detailing, hyper sharpness, perfect without deformations.";
+    static const std::string unwanted = "painting, oil painting, illustration, drawing, art, sketch, oil painting, cartoon, CG Style, 3D render, unreal engine, blurring, dirty, messy, worst quality, low quality, frames, watermark, "
+        "signature, jpeg artifacts, deformed, lowres, over-smooth";
+    static constexpr int   n_drawn = 50, least = 1024; // steps; pixels of the shorter side that it draws well
+    static constexpr float most = 14.6146f, guided = 7.5f, guided_first = 4.0f, churn = 5.0f / n_drawn, churn_noise = 1.003f, held = 4.0f, held_until = 0.05f; // most: the strongest noise
+    const int    scale = upscale(), W = width * scale, H = height * scale;
+    const double more  = std::max(1.0, (double) least / std::min(W, H));
+    const int    pw = std::max(64, (int) std::lround(W * more / 64) * 64), ph = std::max(64, (int) std::lround(H * more / 64) * 64), w = pw / n_downscale, h = ph / n_downscale;
+    auto seconds = []() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    std::vector<float> texts[2];
+    if (!encode_text(wanted, false, least, least, texts[0]) || !encode_text(unwanted, true, least, least, texts[1])) { return false; }
+    GGML_ASSERT(texts[0].size() == texts[1].size());
+    const int  n_rows = (int) (texts[0].size() / model.hparams.projection_dim);
+    const auto layout = layout_of(std::vector<int32_t>(n_rows, 0), { { h, w } });
+    struct forget { mtmd_gen_image_runner & r; ~forget() { r.seen.clear(); r.sees_noise = false; } } at_end { *this };
+
+    for (int f = 0; f < n_frames; f++) {
+        const double begun = seconds();
+        const auto given = planes_of(rgba + (size_t) f * width * height * 4, width, height);
+        auto pixels = upscale_to_size(given, width, height, pw, ph);
+        for (float & v : pixels) { v = std::clamp(v, -1.0f, 1.0f); }
+        std::vector<float> plain, centre; // the picture without its flaws, and its latent
+        sees_noise = true;
+        const bool cleaned = run_vae(true, pw, ph, { 1 }, pixels, seen);
+        sees_noise = false;
+        if (!cleaned || !run_vae(false, pw, ph, { 1 }, seen, plain) || !run_vae(true, pw, ph, { 1 }, plain, centre)) { return false; }
+        const double encoded = seconds();
+
+        std::vector<float> levels;
+        for (int i = 0; i < n_drawn; i++) { levels.push_back(mtmd_gen_image_sd_sigma(999 * (n_drawn - i) / n_drawn)); }
+        levels.push_back(0.0f);
+        uint32_t n_draws = 0;
+        auto noise = [&]() { return mtmd_gen_image_pack(mtmd_gen_image_philox(seed + f, seen.size(), n_draws++), n_channels); };
+        std::vector<float> x = noise(), read(x.size()), clean(x.size());
+        for (float & v : x) { v *= std::sqrt(1.0f + levels[0] * levels[0]); }
+        n_steps = n_drawn;
+        begin_steps({ &layout, &layout }, { n_rows, n_rows });
+        std::vector<std::vector<float>> v;
+        for (int i = 0; i < n_drawn; i++) {
+            const float now = levels[i], raised = now * (1.0f + churn), next = levels[i + 1];
+            const auto fresh = noise();
+            for (size_t k = 0; k < x.size(); k++) { x[k] += fresh[k] * churn_noise * std::sqrt(raised * raised - now * now); }
+            // the network knows its 1000 levels alone
+            const float level = mtmd_gen_image_sd_sigma((int) std::lround(mtmd_gen_image_sd_level_of(raised / (1.0f + raised)).time)), s = level / (1.0f + level);
+            for (size_t k = 0; k < x.size(); k++) { read[k] = x[k] / (1.0f + level); }
+            if (!velocity(read, { texts[0].data(), texts[1].data() }, s, v)) { return false; }
+            const float strength = guided + (guided_first - guided) * raised / most, back = next > held_until ? std::pow(now / most, held) : 0.0f;
+            for (size_t k = 0; k < x.size(); k++) {
+                clean[k] = read[k] - s * (v[1][k] + strength * (v[0][k] - v[1][k]));
+                clean[k] -= back * (clean[k] - centre[k]);
+                x[k] += (x[k] - clean[k]) / raised * (next - raised);
+            }
+            if (live && i + 1 < n_drawn && !show_picture(i + 1, n_drawn, clean, w, h, 1)) { x = clean; break; }
+        }
+        const double drew = seconds();
+        std::vector<float> made;
+        if (!run_vae(false, pw, ph, { 1 }, x, made)) { return false; }
+        if (!std::all_of(made.begin(), made.end(), [](float v) { return std::isfinite(v); })) {
+            LOG_ERR("%s: the decoded picture holds a value that is not a number\n", __func__);
+            return false;
+        }
+        upscale_recolour(made, plain, pw, ph);
+        made = upscale_to_size(made, pw, ph, W, H);
+        uint8_t * to = out + (size_t) f * W * H * 4;
+        const size_t n = (size_t) W * H;
+        for (size_t i = 0; i < n; i++) {
+            for (int c = 0; c < 3; c++) { to[i * 4 + c] = (uint8_t) std::lround((std::clamp(made[c * n + i], -1.0f, 1.0f) + 1.0f) * 127.5f); }
+            to[i * 4 + 3] = 255;
+        }
+        LOG_INF("%s: %d x %d, %d times larger, drawn as %d x %d: encoder %.2f s, %d steps %.2f s, decoder %.2f s\n", __func__, width, height, scale, pw, ph, encoded - begun, n_drawn, drew - encoded, seconds() - drew);
+    }
+    return true;
 }
 
 bool mtmd_gen_image_runner::upscale_plainly(const uint8_t * rgba, int width, int height, int n_frames, uint8_t * out) {
@@ -3126,7 +3216,9 @@ void mtmd_gen_image_runner::read_to_ram(const std::string & prefix) {
 
 std::unique_ptr<mtmd_graph_vae> mtmd_gen_image_runner::make_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) const {
     if (is_flux() || is_ideogram() || (is_z_image() && !is_ming()) || is_moss_image() || is_kandinsky_sr() || is_sd()) {
-        return std::make_unique<mtmd_graph_flux_vae>(weights);
+        auto g = std::make_unique<mtmd_graph_flux_vae>(weights);
+        if (sees_noise) { g->encoder = "vae.encoder.noisy"; }
+        return g;
     }
     if (is_seedvr2()) {
         return std::make_unique<mtmd_graph_seedvr2_vae>(weights, history);
@@ -3557,6 +3649,7 @@ bool mtmd_gen_image_runner::run_passes(size_t from, size_t to, const std::vector
         base += layout.n_tokens() - first;
     }
     inputs inp = { { "inp_latent", bytes_of(latents) }, { "inp_time", { times, (is_sd() ? 1 : is_flux3() ? 3 : 2) * sizeof(float) } } };
+    if (!seen.empty()) { inp.push_back({ "inp_seen", bytes_of(seen) }); }
     for (int i = 0; i < (is_sd() ? 0 : is_krea() ? 2 : 3); i++) { // the text of Krea has no places
         inp.push_back({ "inp_pos_" + std::to_string(i), bytes_of(pos[i]) });
     }

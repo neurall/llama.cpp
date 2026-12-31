@@ -102,6 +102,26 @@ int main() {
             }
         }
     }
+    {   // any size: an even picture stays even, a slope stays a slope, twice as large is what upscale_plain gives
+        const int w = 40, h = 24;
+        std::vector<float> slope((size_t) w * h * 3);
+        for (size_t i = 0; i < slope.size(); i++) { slope[i] = (float) (i % w); }
+        for (const auto & [W, H] : { std::pair<int, int>{ 80, 48 }, { 100, 64 }, { 20, 12 }, { 13, 7 }, { 40, 24 } }) {
+            for (float v : upscale_to_size(std::vector<float>(slope.size(), 0.3f), w, h, W, H)) { assert(std::fabs(v - 0.3f) < 1e-5f); }
+            const auto got = upscale_to_size(slope, w, h, W, H);
+            assert(got.size() == (size_t) W * H * 3);
+            for (int x = W / 4; x < W - W / 4; x++) { assert(std::fabs(got[(size_t) W * (H / 2) + x] - ((x + 0.5f) * w / W - 0.5f)) < 0.15f); }
+        }
+        const auto same = upscale_plain(slope, w, h, 2, true), other = upscale_to_size(slope, w, h, 2 * w, 2 * h);
+        for (size_t i = 0; i < same.size(); i++) { assert(std::fabs(same[i] - other[i]) < 1e-3f); }
+    }
+    {   // colours: a drift over the whole picture goes, a fine pattern stays
+        const int w = 96, h = 64;
+        std::vector<float> like((size_t) w * h * 3, 0.2f), drawn = like;
+        for (size_t i = 0; i < drawn.size(); i++) { drawn[i] += 0.1f + (i % 2 ? 0.05f : -0.05f); }
+        upscale_recolour(drawn, like, w, h);
+        for (size_t i = 0; i < drawn.size(); i++) { const size_t x = i % w; if (x > 0 && x < (size_t) w - 1) { assert(std::fabs(drawn[i] - 0.2f - (i % 2 ? 0.05f : -0.05f)) < 0.01f); } }
+    }
     assert(upscale_level(2, 0.5f) == 0.15f && upscale_level(4, 0.5f) == 0.244f && upscale_level(4, 0.0f) == 0.17f && upscale_level(2, 1.0f) == 0.30f);
     printf("ok\n");
 }

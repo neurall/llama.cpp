@@ -409,18 +409,18 @@ ggml_tensor * mtmd_graph_flux_vae::middle(ggml_tensor * x, const std::string & n
 
 ggml_cgraph * mtmd_graph_flux_vae::build_encode(int width, int height, int n_frames, bool first, int) {
     GGML_ASSERT(n_frames == 1 && first && lanes.empty());
-    const int n_down = n_levels("vae.encoder.down") - 1;
-    ggml_tensor * x = conv(input(GGML_TYPE_F32, "inp_pixels", width, height, 3), "vae.encoder.conv_in");
+    const int n_down = n_levels(encoder + ".down") - 1;
+    ggml_tensor * x = conv(input(GGML_TYPE_F32, "inp_pixels", width, height, 3), encoder + ".conv_in");
     for (int i = 0; i <= n_down; i++) {
-        const std::string name = "vae.encoder.down." + std::to_string(i);
+        const std::string name = encoder + ".down." + std::to_string(i);
         x = resnet(resnet(x, name + ".block.0"), name + ".block.1");
         if (i < n_down) {
             x = conv(ggml_pad(ctx0, x, 1, 1, 0, 0), name + ".downsample.conv", 2, 0);
         }
     }
-    x = middle(x, "vae.encoder.mid");
-    x = conv(ggml_silu(ctx0, norm(x, "vae.encoder.norm_out")), "vae.encoder.conv_out");
-    x = has("vae.encoder.quant_conv.weight") ? conv(x, "vae.encoder.quant_conv", 1, 0) : x; // FLUX.1 has none
+    x = middle(x, encoder + ".mid");
+    x = conv(ggml_silu(ctx0, norm(x, encoder + ".norm_out")), encoder + ".conv_out");
+    x = has(encoder + ".quant_conv.weight") ? conv(x, encoder + ".quant_conv", 1, 0) : x; // FLUX.1 has none
     // the first half of the channels is the mean of the latent, the second half its variance. The 2 x 2 cells of a token follow each other in each channel
     if (side() == 1) {
         const int64_t w = x->ne[0], h = x->ne[1], c = n_channels();

@@ -48,6 +48,8 @@ static double sd_log_sigma(double level) {
     return v[i] + (level - i) * (v[i + 1] - v[i]);
 }
 
+float mtmd_gen_image_sd_sigma(int level) { return (float) std::exp(sd_log_sigmas().at(level)); }
+
 mtmd_gen_image_sd_level mtmd_gen_image_sd_level_of(float s) {
     const auto & v = sd_log_sigmas();
     const double log_sigma = std::min(v.back(), std::max(v.front(), std::log((double) s / std::max(1e-9, 1.0 - s)))); // the network knows no more and no less noise
