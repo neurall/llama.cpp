@@ -18,7 +18,7 @@
 
 namespace fs = std::filesystem;
 
-static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or sound", "Speech", "Pictures and clips", "LoRA", "Larger pictures and clips", "Music" };
+static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or sound", "Speech", "Pictures and clips", "LoRA", "Larger pictures and clips", "Music", "Text, no chat" }; // the last: no template for a chat, a base model or one for embeddings
 
 static std::vector<named_model> g_known; // set once, before the first chat
 
@@ -307,7 +307,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
             res.push_back({ TYPES[4], f.name, "", f.path, "", f.size });
         } else if (f.facts.kind == MTMD_FILE_TEXT && !parts.count(f.path)) {
             const found_file * eyes = eyes_of(f, files);
-            listed_model m { eyes ? eyes->facts.speaks && !f.facts.chats ? TYPES[eyes->facts.makes_music ? 6 : 2] : TYPES[1] : TYPES[0], f.name, "", f.path, "", f.size };
+            listed_model m { eyes ? eyes->facts.speaks && !f.facts.chats ? TYPES[eyes->facts.makes_music ? 6 : 2] : TYPES[1] : TYPES[f.facts.chats ? 0 : 7], f.name, "", f.path, "", f.size };
             if (eyes) {
                 m.path += "," + eyes->path;
                 m.size += eyes->size;

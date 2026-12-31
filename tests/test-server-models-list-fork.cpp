@@ -105,6 +105,7 @@ int main() {
         const auto music = [&] { for (const auto & m : models_find({ d + "/music" })) { if (m.type == "Music") { return m; } } return listed_model {}; };
         assert(music().missing == "its text encoder");
         write("text.gguf", "qwen3", 1024, "token_embd.weight");
+        for (const auto & m : models_find({ d + "/music" })) { assert(m.type != "Text"); } // one for embeddings has no template for a chat: no chat is sent to it
         assert(music().missing.empty() && music().path.find("sound.gguf") != std::string::npos && music().path.find("text.gguf") != std::string::npos && music().path.find("language") == std::string::npos);
         // another model that reads the same text model takes it from here, a network of that name is none
         const auto there = models_find({ d + "/music" });
