@@ -37,10 +37,19 @@ static ggml_tensor * h3_attention(ggml_context * ctx0, ggml_tensor * q, ggml_ten
 // many matrices of the pruned model are the product of two narrow ones
 ggml_tensor * mtmd_graph_h3::linear(const std::string & name, ggml_tensor * x) const {
     const std::string full = h3_name(name);
+    // what is added to the rows: one channel of the first word grows with every layer, past what a sum in half precision holds (65504)
+    const auto ends = [&](const char * e) { const std::string t = e; return name.size() > t.size() && name.compare(name.size() - t.size(), t.size(), t) == 0; };
+    const bool wide = ends(".mlp.fc2") || ends(".attn.out_proj");
+    const auto times = [&](ggml_tensor * w, ggml_tensor * y) {
+        if (!wide) { return product(w, y); }
+        y = ggml_mul_mat(ctx0, w, y);
+        ggml_prec_set_acc(y, GGML_PREC_F32);
+        return y;
+    };
     if (has(full + ".down.weight")) {
-        return product(weight(full + ".up.weight"), product(weight(full + ".down.weight"), x));
+        return times(weight(full + ".up.weight"), times(weight(full + ".down.weight"), x));
     }
-    x = product(weight(full + ".weight"), x);
+    x = times(weight(full + ".weight"), x);
     return has(full + ".bias") ? ggml_add(ctx0, x, weight(full + ".bias")) : x;
 }
 
