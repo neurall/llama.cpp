@@ -419,6 +419,16 @@ int main() {
         const auto c = chat_commands_of(b, {}, "..", named, [] { return std::string("RULES"); });
         assert(c.state.model.at("-m") == "35b" && b["messages"][0]["content"] == "RULES\n\ndraw a fox");
     }
+    {   // what a name alone made stays in the chat: the next one goes on with it. The server's own answers do not
+        const auto made = [](const char * file) { return media_answer(std::string("http://127.0.0.1:1") + MEDIA_PAGE, file); };
+        const auto names = [](const std::string & w) { return w == "up2" || w == "rmb" ? 1 : 0; };
+        json b = chat({ {"user", "a fox"}, {"assistant", made("picture-1.png")}, {"user", "rmb."}, {"assistant", made("picture-2.png")}, {"user", "up2."}, {"assistant", made("picture-3.png")}, {"user", "up2."} });
+        const auto c = chat_commands_of(b, {}, "..", names);
+        assert(c.only && b["messages"].size() == 6 && b["messages"][3]["content"] == made("picture-2.png") && b["messages"][5]["content"] == made("picture-3.png"));
+        b = chat({ {"user", "a fox"}, {"assistant", made("picture-1.png")}, {"user", "up2."}, {"assistant", (std::string(CHAT_OWN) + "up2 answers now").c_str()}, {"user", "a cat"} });
+        chat_commands_of(b, {}, "..", names);
+        assert(b["messages"].size() == 3);
+    }
     {   // its options and what the terminal shows of the answer
         const auto of = [](std::vector<const char *> args) { args.insert(args.begin(), "sparky"); return cli_message_of((int) args.size(), args.data()); };
         assert(!of({ "-m", "a.gguf", "-p", "x" }).on && !of({ "--server-base", "http://x", "-p", "x" }).on && !of({ "-o", "x" }).on && !of({ "-p" }).on);

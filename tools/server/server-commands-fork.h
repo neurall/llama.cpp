@@ -784,6 +784,7 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
             res.any = res.any || found;
             if (!cut.empty() && text.empty()) { text = cut; }
             if (sound && text.empty()) { text = "Put the sound on the clip."; } // the models see the new clip below it
+            if (found && text.empty() && !own && reply.find(MEDIA_PAGE) != std::string::npos) { text = "Go on with the last one."; } // "up2." alone made something: that is the last picture of the chat now
             if (found && text.empty() && res.state.media.empty() && (m["content"].is_string() || m["content"].size() == 1)) {
                 answered = true;
                 res.only = i + 1 == messages.size();
