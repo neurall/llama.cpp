@@ -1412,14 +1412,14 @@ static mtmd_parts open_upscaler(const safetensors & net, const safetensors & vae
 // Kandinsky ImageSR 2.0: its network and the VAE of FLUX.1, both safetensors
 static mtmd_parts open_kandinsky_sr(const safetensors & net, const safetensors & vae) {
     const std::string first = "visual_transformer_blocks.0.", table = first + "visual_modulation_table";
-    const auto config = nlohmann::json::parse(net.about.value("config", "{}"), nullptr, false);
+    const auto config = nlohmann::json::parse(net.about.value("config", net.about.value("kandinsky-imagesr.transformer_config", "{}")), nullptr, false); // of the 2.7B and of the 4B file
     const auto levels = config.is_object() ? config.value("baked_timesteps", std::vector<float>()) : std::vector<float>();
     auto shape = [](const safetensors & file, const std::string & key) {
         return file.tensors.contains(key) ? file.tensors.at(key).at("shape").get<std::vector<int64_t>>() : std::vector<int64_t>();
     };
     const auto q = shape(net, first + "self_attention.to_query.weight"), ffn = shape(net, first + "feed_forward.in_layer.weight"), tables = shape(net, table);
     if (q.size() != 2 || ffn.size() != 2 || q[0] % 128 != 0 || levels.empty() || tables != std::vector<int64_t>{ (int64_t) levels.size(), 6 * q[1] }) {
-        throw std::runtime_error(net.path + ": of Kandinsky ImageSR only files with a table for each noise level are supported"); // shortcut: the first release computes them, and int8 files are turned
+        throw std::runtime_error(net.path + ": of Kandinsky ImageSR only files with a table for each noise level are supported"); // shortcut: the first release computes them
     }
     if (shape(vae, "decoder.conv_in.weight") != std::vector<int64_t>{ 512, 16, 3, 3 } || !vae.tensors.contains("encoder.conv_in.weight")) {
         throw std::runtime_error(vae.path + " is not the VAE of FLUX.1, which Kandinsky ImageSR needs");
@@ -1456,11 +1456,14 @@ static mtmd_parts open_kandinsky_sr(const safetensors & net, const safetensors &
     };
     for (const auto * file : { &net, &vae }) {
         for (const auto & [key, info] : file->tensors.items()) {
-            const std::string blocks = "visual_transformer_blocks.", end = ".weight";
+            const std::string blocks = "visual_transformer_blocks.";
+            auto ends = [&](const std::string & end) { return key.size() > end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0; };
+            if (ends(".weight_scale") || ends(".comfy_quant")) {
+                continue; // read with its matrix
+            }
             const std::string name = file == &vae ? "v.gen.vae." + key : "v.gen.dit." + (key.rfind(blocks, 0) == 0 ? "blocks." + key.substr(blocks.size()) : key);
             mtmd_parts::made m = file->at(key);
-            const bool matrix = m.shape.size() > 1 && key.size() > end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0;
-            m.to = matrix ? GGML_TYPE_F16 : GGML_TYPE_F32;
+            m.to = m.type == GGML_TYPE_I8 ? GGML_TYPE_Q8_0 : m.shape.size() > 1 && ends(".weight") ? GGML_TYPE_F16 : GGML_TYPE_F32;
             const std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
             convert(name, ne, std::move(m));
         }
