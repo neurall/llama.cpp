@@ -3485,6 +3485,89 @@ static void test_flux_vae(testing & t) {
     }
 }
 
+// values far beyond half precision between two convolutions, which read theirs in it: HAT drew a plain grey picture
+static void test_hat_large_values(testing & t) {
+    static constexpr int n_embd = 4, n_head = 2, side = 2 * mtmd_graph_hat::window, W = mtmd_graph_hat::window;
+    small_network net(0, 0, 0, false);
+    auto conv = [&](const std::string & name, int k, int n_in, int n_out, float scale) {
+        ggml_tensor * w = ggml_new_tensor_4d(net.ctx.get(), GGML_TYPE_F16, k, k, n_in, n_out), * b = ggml_new_tensor_1d(net.ctx.get(), GGML_TYPE_F32, n_out);
+        ggml_set_zero(w);
+        ggml_set_zero(b);
+        for (int i = 0; i < std::max(n_in, n_out); i++) {
+            ((ggml_fp16_t *) w->data)[(size_t) (i % n_out * n_in + i % n_in) * k * k + k * k / 2] = ggml_fp32_to_fp16(scale);
+        }
+        net.weights["v.gen.dit." + name + ".weight"] = w;
+        net.weights["v.gen.dit." + name + ".bias"]   = b;
+    };
+    auto both = [&](const std::string & name, int n_in, int n_out = 0) { // a matrix, or a norm
+        if (n_out) { net.add(name + ".weight", n_in, n_out); } else { net.add(name + ".weight", n_in); }
+        net.add(name + ".bias", n_out ? n_out : n_in);
+    };
+    net.add("mean", 3);
+    conv("conv_first", 3, 3, n_embd, 3e4f);
+    both("patch_embed.norm", n_embd);
+    const std::string group = "layers.0.", block = group + "residual_group.blocks.0", wide = group + "residual_group.overlap_attn";
+    for (const auto & name : { block, wide }) {
+        const bool is_wide = name == wide;
+        const int across = W + (is_wide ? W * 3 / 2 : W) - 1;
+        both(name + ".norm1", n_embd);
+        both(name + ".norm2", n_embd);
+        both(name + (is_wide ? ".qkv" : ".attn.qkv"), n_embd, 3 * n_embd);
+        both(name + (is_wide ? ".proj" : ".attn.proj"), n_embd, n_embd);
+        both(name + ".mlp.fc1", n_embd, 2 * n_embd);
+        both(name + ".mlp.fc2", 2 * n_embd, n_embd);
+        net.add(name + (is_wide ? "" : ".attn") + ".relative_position_bias_table", n_head, across * across);
+    }
+    conv(block + ".conv_block.cab.0", 3, n_embd, n_embd, 1.0f);
+    conv(block + ".conv_block.cab.2", 3, n_embd, n_embd, 1.0f);
+    conv(block + ".conv_block.cab.3.attention.1", 1, n_embd, n_embd, 1.0f);
+    conv(block + ".conv_block.cab.3.attention.3", 1, n_embd, n_embd, 1.0f);
+    conv(group + "conv", 3, n_embd, n_embd, 1.0f);
+    both("norm", n_embd);
+    conv("conv_after_body", 3, n_embd, n_embd, 1.0f);
+    conv("conv_before_upsample.0", 3, n_embd, n_embd, 30.0f); // 9e5 for a white pixel
+    conv("upsample.0", 3, n_embd, 4 * n_embd, 1.0f);
+    conv("conv_last", 3, n_embd, 3, 1e-6f);
+
+    mtmd_graph_hat g(net.weights);
+    ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+    ggml_cgraph * gf = g.build(side, side);
+    ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
+    ggml_gallocr_alloc_graph(alloc.get(), gf);
+    auto give = [&](const char * name, const auto & values) {
+        ggml_tensor * to = ggml_graph_get_tensor(gf, name);
+        if (!to) { return; } // one block: none of the moved windows
+        GGML_ASSERT(ggml_nbytes(to) == values.size() * sizeof(values[0]));
+        ggml_backend_tensor_set(to, values.data(), 0, ggml_nbytes(to));
+    };
+    const auto at = mtmd_graph_hat::places_of(side, side);
+    std::vector<float> image((size_t) side * side * 3);
+    for (size_t i = 0; i < image.size(); i++) { image[i] = i % side < side / 2 ? 0.1f : 1.0f; } // dark on the left, white on the right
+    give("inp_image", image);
+    give("inp_reads_0", at.reads[0]); give("inp_reads_1", at.reads[1]); give("inp_back_0", at.back[0]); give("inp_back_1", at.back[1]);
+    give("inp_reads_wide", at.reads_wide); give("inp_beside", at.beside); give("inp_beside_wide", at.beside_wide); give("inp_mask", at.mask);
+    ggml_backend_graph_compute(backend.get(), gf);
+    ggml_tensor * out = ggml_graph_get_tensor(gf, "out");
+    std::vector<float> got(ggml_nelements(out));
+    ggml_backend_tensor_get(out, got.data(), 0, ggml_nbytes(out));
+    t.assert_equal("a picture twice as large", (size_t) 4 * image.size(), got.size());
+    t.assert_true("every value is a number", std::all_of(got.begin(), got.end(), [](float x) { return std::isfinite(x); }));
+    const float dark = got[side * 2 * side + side / 2], white = got[side * 2 * side + side * 3 / 2];
+    t.assert_true("white stays lighter than dark: " + std::to_string(white) + ", " + std::to_string(dark), white > dark + 0.1f);
+}
+
+// kernels over time lie in the file by frame: what counts or measures them must not ask for the whole one
+static void test_seedvr2_vae_sizes(testing & t) {
+    small_flux_vae vae;
+    mtmd_gen_image_weights by_frame;
+    for (const auto & [name, w] : vae.weights) {
+        if (w->ne[0] != 3 || w->ne[1] != 3) { by_frame[name] = w; continue; }
+        for (const char * k : { ".0", ".1", ".2" }) { by_frame[name + k] = w; }
+    }
+    const mtmd_graph_seedvr2_vae sizes(by_frame);
+    t.assert_equal("pixels per cell", 2, sizes.n_downscale());
+}
+
 // Stable Diffusion: a U with two sizes, transformers in both, and the vector of XL
 struct small_sd : small_network {
     static constexpr int n_text = 7, n_embd_text = 64, n_vector = 100, w = 6, h = 4; // the vector takes two rows
@@ -3991,6 +4074,8 @@ int main(int argc, char ** argv) {
     t.test("separate files of ACE-Step", test_separate_files_ace);
     t.test("the texts of ACE-Step", test_ace_texts);
     t.test("the ACE-Step network on several GPUs", test_ace_network_on_gpus);
+    t.test("HAT with values beyond half precision", test_hat_large_values);
+    t.test("the sizes of the SeedVR2 VAE", test_seedvr2_vae_sizes);
     t.test("the sound decoder of ACE-Step", test_ace_sound);
     t.test("published NVFP4 numbers", test_nvfp4_tiles);
     t.test("Stable Audio 3", test_stable_audio);

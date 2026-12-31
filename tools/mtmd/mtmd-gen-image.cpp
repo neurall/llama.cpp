@@ -2398,6 +2398,14 @@ static std::map<std::string, ggml_tensor *> one_layer_of(const std::map<std::str
 std::vector<double> mtmd_gen_image_runner::time_network(const std::vector<size_t> & gpus) {
     const std::string & prefix = mtmd_gen_image_parts()[stage.part].prefixes[0];
     const int n = (int) gpus.size(), rows = stage.tokens[0].first;
+    auto one_by_one = [&]() {
+        std::vector<double> each;
+        for (size_t j : gpus) {
+            each.push_back(time_network({ j })[0]);
+        }
+        return each;
+    };
+    if (n > 1 && stage.one_pass) { return one_by_one(); }
     std::vector<ggml_backend_t> on;
     for (size_t j : gpus) {
         on.push_back(cards->all[j]);
@@ -2429,11 +2437,7 @@ std::vector<double> mtmd_gen_image_runner::time_network(const std::vector<size_t
     n_chunks = 1;
     lanes.reset();
     if (n > 1 && (res.empty() || *std::min_element(res.begin(), res.end()) <= 0.0)) { // one of them cannot, or they have no stamps: one after the other
-        res.clear();
-        for (size_t j : gpus) {
-            res.push_back(time_network({ j })[0]);
-        }
-        return res;
+        return one_by_one();
     }
     if (res.empty()) {
         LOG_WRN("%s: %s cannot run a step\n", __func__, ggml_backend_name(on[0]));
@@ -3554,6 +3558,7 @@ mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of_video(int n_token
         next.tokens.emplace_back(n_tokens + (is_h3() ? h3.n_text : 0), 0);
     }
     next.copies = [=](int n) { return build_network_video(n_tokens, n_given, n); };
+    next.one_pass = is_ace() || is_stable_audio();
     if (n_passes > 1) {
         next.together.push_back([=]() { return build_network_video(n_tokens, n_given, n_passes); }); // several GPUs share all rows: with a pass on each GPU nothing goes between them
     }

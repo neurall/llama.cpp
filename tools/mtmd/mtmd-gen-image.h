@@ -1163,6 +1163,7 @@ private:
         std::vector<std::function<ggml_cgraph * ()>> with_units;
         const std::vector<std::function<ggml_cgraph * ()>> & graphs_of(const choice & c) const { return c.units > 0 ? with_units : c.together ? together : graphs; }
         std::function<ggml_cgraph * (int n)> copies; // the first pass n times in one graph: one for each GPU, to time them at once
+        bool one_pass = false; // its graph cannot hold a pass more than once: each GPU is timed alone
         std::vector<std::pair<int, int>> tokens; // of each graph of the network: all, and those of them that a step need not compute again when they are kept
         int least = 1;     // pieces of the network's rows: the pool refused fewer
         int cells = 0;     // latent cells of the longer side of the picture, for the decoder
