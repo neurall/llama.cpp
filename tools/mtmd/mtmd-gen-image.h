@@ -762,6 +762,9 @@ struct mtmd_graph_ace : mtmd_gen_image_graph {
 private:
     ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * normed(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * heads(const std::string & name, const char * proj, ggml_tensor * x) const;
+    std::pair<ggml_tensor *, ggml_tensor *> keys(const std::string & name, ggml_tensor * from, ggml_tensor * pos) const;
+    ggml_tensor * read(const std::string & name, ggml_tensor * x, ggml_tensor * k, ggml_tensor * v, ggml_tensor * pos, ggml_tensor * mask) const;
     ggml_tensor * attention(const std::string & name, ggml_tensor * x, ggml_tensor * from, ggml_tensor * pos, ggml_tensor * mask) const;
     ggml_tensor * mlp(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * encoder(const std::string & name, ggml_tensor * x, ggml_tensor * pos, ggml_tensor * mask) const;

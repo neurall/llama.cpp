@@ -2984,8 +2984,8 @@ bool mtmd_gen_image_runner::enter_plan(int n_before) {
         plan_units();
         return false; // its GPUs share the layers by themselves
     }
-    if (is_music()) {
-        return false; // shortcut: music on one GPU, see mtmd_graph_ace::build_velocity
+    if (is_music() && !(is_ace() && stage.part == NETWORK)) {
+        return false; // shortcut: the sound decoders and Stable Audio run on one GPU
     }
     if (!cells && stage.tokens.empty()) {
         return false; // the small network that turns rows of text into rows of a video network (LTX, MiniMax H3): it takes milliseconds
