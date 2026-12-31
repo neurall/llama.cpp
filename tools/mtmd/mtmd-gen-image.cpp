@@ -1262,11 +1262,11 @@ bool mtmd_gen_image_runner::upscale(const uint8_t * rgba, int width, int height,
                 for (int v = 0; v < n_values; v++) {
                     std::copy_n(noise.begin() + ((size_t) v * n_keys + k) * n_cells, n_cells, cells.begin() + v * n_cells);
                 }
-                const auto x = upscale_tokens(cells, w, h, n_values, false), small = upscale_squares(input_of(first + (k == 0 ? 0 : n - 1)), pw, ph, scale);
+                const auto x = upscale_tokens(cells, w, h, n_values, false), low_res = upscale_squares(input_of(first + (k == 0 ? 0 : n - 1)), pw, ph, scale);
                 const auto times = mtmd_graph_relay_vsr::times_of(k);
                 const upscale_inputs at(windows, w / 2, h / 2, mtmd_graph_relay_vsr::planes_of_network((int) times.size()), times);
                 const float time = 1000.0f;
-                inputs inp = { { "inp_latent", bytes_of(x) }, { "inp_small", bytes_of(small) }, { "inp_time", { &time, sizeof(time) } } };
+                inputs inp = { { "inp_latent", bytes_of(x) }, { "inp_small", bytes_of(low_res) }, { "inp_time", { &time, sizeof(time) } } };
                 at.add_to(inp);
                 if (!compute(network(k), inp, result, no_room)) {
                     return false;

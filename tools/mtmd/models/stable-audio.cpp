@@ -129,10 +129,10 @@ ggml_cgraph * mtmd_graph_stable_audio::build_text(int n_tokens) {
             ggml_tensor * h = normed(name + "attn_norm.weight", x, eps);
             auto of = [&](const char * proj) { return heads(linear(name + proj, h), 0, n_embd); };
             auto turn = [&](ggml_tensor * y) { return ggml_permute(ctx0, ggml_rope_ext(ctx0, y, pos, nullptr, SA_HEAD, GGML_ROPE_TYPE_NEOX, 0, SA_ROPE, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f), 0, 2, 1, 3); };
-            ggml_tensor * near = ggml_mul_mat(ctx0, turn(of("k")), turn(of("q"))); // all rows read all: the padding is left out
-            near = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, near, 1.0f / (most * std::sqrt((float) SA_HEAD)))), most);
+            ggml_tensor * likeness = ggml_mul_mat(ctx0, turn(of("k")), turn(of("q"))); // all rows read all: the padding is left out
+            likeness = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, likeness, 1.0f / (most * std::sqrt((float) SA_HEAD)))), most);
             ggml_tensor * v = ggml_cont(ctx0, ggml_permute(ctx0, of("v"), 1, 2, 0, 3));
-            h = ggml_mul_mat(ctx0, v, ggml_soft_max(ctx0, near));
+            h = ggml_mul_mat(ctx0, v, ggml_soft_max(ctx0, likeness));
             h = ggml_cont_2d(ctx0, ggml_permute(ctx0, h, 0, 2, 1, 3), n_embd, n_tokens);
             x = ggml_add(ctx0, x, normed(name + "attn_post_norm.weight", linear(name + "o", h), eps));
             h = normed(name + "ffn_norm.weight", x, eps);

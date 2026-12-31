@@ -55,9 +55,9 @@ inline std::string upscale_file(mtmd_context * ctx, const std::string & in, cons
     const std::string out = name(video != nullptr);
     if (!video) {
         const int w = (int) bmp.nx(), h = (int) bmp.ny();
-        std::vector<unsigned char> small((size_t) w * h * 4), large(small.size() * k * k);
-        with_alpha(bmp.ptr.get(), small.data());
-        if (mtmd_gen_image_upscale(ctx, w, h, 1, seed, small.data(), large.data()) != 0) {
+        std::vector<unsigned char> low_res((size_t) w * h * 4), large(low_res.size() * k * k);
+        with_alpha(bmp.ptr.get(), low_res.data());
+        if (mtmd_gen_image_upscale(ctx, w, h, 1, seed, low_res.data(), large.data()) != 0) {
             return "the picture could not be made larger, the log says why";
         }
         said(1, 1);
@@ -87,19 +87,19 @@ inline std::string upscale_file(mtmd_context * ctx, const std::string & in, cons
 #ifdef _WIN32
     _setmode(_fileno(to), _O_BINARY);
 #endif
-    std::vector<unsigned char> small, large(n_large * n_portion);
+    std::vector<unsigned char> low_res, large(n_large * n_portion);
     std::string error;
-    int n_done = 0, n_now = 0; // frames that are written, and in `small`
+    int n_done = 0, n_now = 0; // frames that are written, and in `low_res`
     bool more = true;
     for (uint32_t i = 0; more && error.empty(); i++) {
-        small.resize(n_small * n_portion);
+        low_res.resize(n_small * n_portion);
         while (n_now < n_portion && more) {
             mtmd_bitmap * frame = nullptr;
             char * text = nullptr;
             more = mtmd_helper_video_read_next(video.get(), &frame, &text) == 0;
             std::free(text);
             if (frame) {
-                with_alpha(frame, small.data() + n_now++ * n_small);
+                with_alpha(frame, low_res.data() + n_now++ * n_small);
                 mtmd_bitmap_free(frame);
             }
         }
@@ -107,13 +107,13 @@ inline std::string upscale_file(mtmd_context * ctx, const std::string & in, cons
         if (n_now <= skip) {
             break;
         }
-        if (mtmd_gen_image_upscale(ctx, w, h, n_now, seed + i, small.data(), large.data()) != 0) {
+        if (mtmd_gen_image_upscale(ctx, w, h, n_now, seed + i, low_res.data(), large.data()) != 0) {
             error = "the clip could not be made larger, the log says why";
         } else if (std::fwrite(large.data() + skip * n_large, n_large, n_now - skip, to) != (size_t) (n_now - skip)) {
             error = "ffmpeg stopped";
         } else {
             n_done += n_now - skip;
-            std::memmove(small.data(), small.data() + (n_now - 1) * n_small, n_small);
+            std::memmove(low_res.data(), low_res.data() + (n_now - 1) * n_small, n_small);
             n_now = 1;
             if (!said(n_done, info.n_frames > 0 ? std::max(n_done, info.n_frames) : -1)) { // a picture that starts behind the sound gives a few more
                 error = "stopped";

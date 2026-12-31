@@ -119,11 +119,11 @@ ggml_cgraph * mtmd_graph_relay_vsr::build_network(int i_frame, bool keeps) {
     set_inputs(planes_of_network(planes));
 
     ggml_tensor * x     = linear(dit + "patch_embedding", input(GGML_TYPE_F32, "inp_latent", weight(dit + "patch_embedding.weight")->ne[0], n));
-    ggml_tensor * small = input(GGML_TYPE_F32, "inp_small", 2 * w, 2 * h, weight(dit + "lq_proj_in.conv1.weight")->ne[2]);
-    small = ggml_silu(ctx0, rms(dit + "lq_proj_in.norm1", rows_of_cells(ctx0, conv(small, dit + "lq_proj_in.conv1", 1, 0)), eps));
-    small = ggml_reshape_3d(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, small)), 2 * w, 2 * h, small->ne[0]);
-    small = ggml_silu(ctx0, rms(dit + "lq_proj_in.norm2", rows_of_cells(ctx0, conv(small, dit + "lq_proj_in.conv2", 2, 1)), eps));
-    x = ggml_add(ctx0, x, linear(dit + "lq_proj_in.linear", small));
+    ggml_tensor * low_res = input(GGML_TYPE_F32, "inp_small", 2 * w, 2 * h, weight(dit + "lq_proj_in.conv1.weight")->ne[2]);
+    low_res = ggml_silu(ctx0, rms(dit + "lq_proj_in.norm1", rows_of_cells(ctx0, conv(low_res, dit + "lq_proj_in.conv1", 1, 0)), eps));
+    low_res = ggml_reshape_3d(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, low_res)), 2 * w, 2 * h, low_res->ne[0]);
+    low_res = ggml_silu(ctx0, rms(dit + "lq_proj_in.norm2", rows_of_cells(ctx0, conv(low_res, dit + "lq_proj_in.conv2", 2, 1)), eps));
+    x = ggml_add(ctx0, x, linear(dit + "lq_proj_in.linear", low_res));
 
     const int64_t n_embd = x->ne[0];
     ggml_tensor * time = ggml_timestep_embedding(ctx0, input(GGML_TYPE_F32, "inp_time", 1), (int) weight(dit + "time_embedding.0.weight")->ne[0], 10000);
