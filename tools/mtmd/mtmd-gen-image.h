@@ -1200,7 +1200,7 @@ private:
     // no_room: set when the pool holds something for the stage but has no room for the graph, which did not run then
     // more: other results of the graph, by name and with their size
     bool compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room, const std::string & as = "",
-                 std::vector<std::pair<std::string, std::vector<float>>> * more = nullptr);
+                 std::vector<std::pair<std::string, std::vector<float>>> * more = nullptr, void * out_at = nullptr); // out_at: "out" goes there, not into the vector
 
     // a pass of the network; with --moe stepreuse its middle layers are left out when they would hardly add anything else than in the last step that computed them
     // key: of the pass in each step; n_rows: of its tokens; again: false when the pass also writes what later steps read

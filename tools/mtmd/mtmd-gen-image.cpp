@@ -623,8 +623,9 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
 }
 
 bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room,
-        const std::string & as, std::vector<std::pair<std::string, std::vector<float>>> * more) {
+        const std::string & as, std::vector<std::pair<std::string, std::vector<float>>> * more, void * out_at) {
     no_room = false;
+    GGML_ASSERT(!out_at || (!split && !lanes));
     auto read_more = [&](ggml_cgraph * gf) {
         for (size_t i = 0; more && i < more->size(); i++) {
             auto & [name, v] = (*more)[i];
@@ -728,8 +729,8 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
         return false;
     }
     ggml_tensor * t = ggml_graph_get_tensor(gf, "out");
-    out.resize(ggml_nelements(t));
-    ggml_backend_tensor_get(t, out.data(), 0, ggml_nbytes(t));
+    if (!out_at) { out.resize(ggml_nelements(t)); }
+    ggml_backend_tensor_get(t, out_at ? out_at : out.data(), 0, ggml_nbytes(t));
     read_more(gf);
     if (keep) {
         placed_as = as;
@@ -3746,15 +3747,17 @@ bool mtmd_gen_image_runner::velocity_magi(const std::vector<float> & x, const st
                 if (tells) { magi_tell(first, (const float *) ggml_backend_buffer_get_base(units->rows.get()), n_rows / sizeof(float)); }
                 continue;
             }
-            in_buffer = false;
+            // with units the rows stay in pinned RAM: a card copies from there several times faster
+            float * rows_at = with_units && i + 1 < parts.size() ? (float *) ggml_backend_buffer_get_base(units->rows.get()) : nullptr;
             const bool turn = !with_units && model.rolling.count(first) > 0;
             if (turn) { roll_wait(first); }
             std::vector<float> & to_rows = i + 1 < parts.size() ? magi_rows : out[0];
             if (!compute([&, first = first, last = last]() { return build_magi(n_clip, first, last); }, inp, to_rows, no_room,
-                    std::to_string(n_clip) + " cells, layers " + std::to_string(first) + " to " + std::to_string(last) + " of " + std::to_string(n_layers))) {
+                    std::to_string(n_clip) + " cells, layers " + std::to_string(first) + " to " + std::to_string(last) + " of " + std::to_string(n_layers), nullptr, rows_at)) {
                 return false;
             }
-            if (tells) { magi_tell(last - 1, to_rows.data(), to_rows.size()); }
+            in_buffer = rows_at != nullptr;
+            if (tells) { magi_tell(last - 1, rows_at ? rows_at : to_rows.data(), rows_at ? n_rows / sizeof(float) : to_rows.size()); }
             if (turn && model.rolling.size() > 1) { // in the last one: the first one for the next step
                 const auto next = std::next(model.rolling.find(first));
                 roll_begin(next == model.rolling.end() ? model.rolling.begin()->first : next->first);
