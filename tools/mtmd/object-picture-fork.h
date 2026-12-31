@@ -63,9 +63,22 @@ inline object_square object_cut(const unsigned char * rgba, int w, int h) {
             std::nth_element(edge[c].begin(), edge[c].begin() + edge[c].size() / 2, edge[c].end());
             middle[c] = edge[c][edge[c].size() / 2];
         }
+        // a coloured background is followed through its shades and shadows: what has its hue, and enough of it. Grey has no hue, there only the distance counts
+        const float grey = (middle[0] + middle[1] + middle[2]) / 3.0f;
+        float strength = 0.0f; // squared
+        for (int c = 0; c < 3; c++) { strength += (middle[c] - grey) * (middle[c] - grey); }
+        auto same_hue = [&](const unsigned char * p) {
+            if (strength < 40 * 40) { return false; } // suspect: below it noise makes the hue
+            const float g = (p[0] + p[1] + p[2]) / 3.0f;
+            float along = 0.0f, all = 0.0f;
+            for (int c = 0; c < 3; c++) { along += (p[c] - g) * (middle[c] - grey); all += (p[c] - g) * (p[c] - g); }
+            return along >= 0.4f * strength && along >= 0.9f * std::sqrt(all * strength); // suspect: a shadow of 0.4 of the light, 26 degrees of hue
+        };
         std::vector<size_t> next;
         auto take = [&](size_t i) {
-            for (int c = 0; c < 3; c++) { if (std::abs(rgba[4 * i + c] - middle[c]) > 24) { return; } } // suspect: how far a plain background strays, for its shadows and for JPEG
+            bool close = true;
+            for (int c = 0; c < 3; c++) { close = close && std::abs(rgba[4 * i + c] - middle[c]) <= 24; } // suspect: how far a plain background strays, for its shadows and for JPEG
+            if (!close && !same_hue(rgba + 4 * i)) { return; }
             if (x[4 * i + 3] != 0.0f) { x[4 * i + 3] = 0.0f; next.push_back(i); }
         };
         each_edge(take);

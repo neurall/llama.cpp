@@ -40,6 +40,20 @@ static void picture() {
         const auto p = object_patches(cut, 32);
         assert(p.size() == 4 * 768 && std::fabs(p[256] - (0.0f - 0.456f) / 0.224f) < 1e-3f); // the corner is black, its green lies behind 256 values of red
     }
+    {   // a blue background that gets lighter downwards, with a dark shadow at the foot of the thing, which is red with a white half
+        const int w = 100, h = 80;
+        std::vector<unsigned char> rgba;
+        for (int i = 0; i < w * h; i++) {
+            const int x = i % w, y = i / w;
+            const bool box = x >= 30 && x < 50 && y >= 20 && y < 60, shadow = !box && y >= 55 && y < 65 && x >= 20 && x < 70;
+            const float light = shadow ? 0.5f : 1.0f;
+            const int back[] = { 70 + y, 190 + y / 3, 255 };
+            for (int c = 0; c < 3; c++) { rgba.push_back((unsigned char) (box ? (c == 0 || y < 40 ? 230 : 10) : light * back[c])); }
+            rgba.push_back(255);
+        }
+        const auto cut = object_cut(rgba.data(), w, h);
+        assert(cut.side == 39); // the box alone
+    }
     const std::vector<unsigned char> empty(4 * 16 * 16, 255);
     assert(object_cut(empty.data(), 16, 16).side == 0);
     const auto same = object_resize(std::vector<float>(30 * 20 * 3, 0.5f), 30, 20, 3, 77, 9);
