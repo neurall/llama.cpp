@@ -6,6 +6,7 @@ Older measurements, newest first. The short table is in the [README](../../READM
 at which the prompt is read, *decode* (`t/s`, `o/s`) the speed at which the answer is written, both in tokens per second. `b12345` is a build number. **12k/1k** means a prompt of about 12 thousand tokens and an answer of about one thousand. `-` is not
 measured. A number in the column of answers links to the stored answers of the two runs.
 
+- [Layer offload and draft fixes](#layer-offload-and-draft-fixes-b20502-to-b20559)
 - [Draft models and copying](#draft-models-and-copying)
 - [Threadripper PRO, two RTX 3090 on full links](#threadripper-pro-two-rtx-3090-on-full-links)
 - [Release b16046](#release-b16046)
@@ -21,6 +22,47 @@ measured. A number in the column of answers links to the stored answers of the t
 
 <a id="quality"></a>
 **Quality.** The program computes the same model as llama.cpp: [perplexity.md](perplexity.md).
+
+## Layer offload and draft fixes (b20502 to b20559)
+
+### Layer offload on small cards
+
+Prompts of about 13,000 tokens, answers of 256 tokens, copying and drafts off. "Without" is the same build with the new part switched off (`--moe dense-pool=0`), unless the row names stock.
+
+| model, card | prompt i/s: without → with | answer o/s: without → with |
+|---|---|---|
+| Muse Glimmer 30B, RTX 4060 laptop 8 GB, against stock | 269 → **447 (1.65x)** | 3.1 → 3.1 |
+| Muse Glimmer 30B, RTX 4060 laptop 8 GB | 315 → **447 (1.4x)** | 3.1 → 3.1 |
+| Qwen3.8 27B, 8 GB † | 669 → **1097 (1.6x)** | 8.7 → 9.0 |
+| Muse Glimmer 30B, 8 GB † | 714 → **1076 (1.5x)** | 11.0 → 10.5 |
+| Ternary Bonsai 2.5 27B, 4 GB † | 881 → **1160 (1.3x)** | 9.7 → 9.8 |
+| Muse Glimmer 30B, 12 GB † | 953 → **1180 (1.2x)** | about equal |
+
+† A 24 GB RTX 3090 at 280 W held to that size.
+
+### Fixed: Ternary-Bonsai's draft was slower than no draft
+
+Its weight type has a kernel that computes a few tokens at once for almost the price of one, and our code did not use it for three multiplications per layer. One RTX 3090, 13.7k-token prompt, 256-token answer:
+
+| Ternary-Bonsai-2.5-27B | prompt i/s | answer o/s |
+|---|---|---|
+| no draft | 1376 | 76.1 |
+| MTP draft, before this fix | 1333 | 63.4 |
+| MTP draft, with this fix | 1337 | 99.6 and 103.1 |
+
+### Draft models: what was wrong, and the speed it brought back
+
+2 x RTX 3090 at 280 W each, a 3k-token prompt: explain a source file, then repeat it with comments. One run each. "Before" is b19694 or, where marked †, a development build made after it.
+
+| what was wrong | model | before | now | recovered |
+|---|---|---|---|---|
+| Every rejected draft made the model compute the round twice | Qwen3-Next 80B, answer | 116.6 o/s | **214.6 o/s** | **+84 %** |
+| The same, with copying on | Qwen3-Next 80B, answer | 176.0 o/s | **278.5 o/s** | **+58 %** |
+| Both cards stood still between two prompt passes when a draft was in use (173 ms in request 1, 125 ms in request 2) | NemoChonk Nano 95B, prompt, request 1 | 1691 i/s † | **1886 i/s** | **+12 %** |
+| | NemoChonk Nano 95B, prompt, request 2 | 1843 i/s † | **2002 i/s** | **+9 %** |
+| A draft that was tested and dropped still slowed the first prompt | MiMo V2.6 Flash, prompt | 843 i/s † | **934 i/s** (930 without a draft) | **+11 %**, all of it |
+| A draft that was winning got unloaded after the second request | MiMo V2.6 Flash, answer | draft lost | draft stays | rule fixed, covered by a unit test |
+| A prompt longer than the context was cut on models that run without the expert cache | Muse Glimmer 1.5 on 8 GB | 12.7k prompt cut to 3k tokens | the whole prompt is read, the context grows with the request | right answer |
 
 ## Draft models and copying
 
