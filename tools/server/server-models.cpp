@@ -1654,7 +1654,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
     // the files behind a short name, the text itself when it is a file or a name that is known
     const auto files_of = [&](const std::string & word, bool loras) {
         std::error_code ec;
-        if (word == "none" || word.find_first_of("/\\,") != std::string::npos || std::filesystem::exists(std::filesystem::u8path(word), ec)) { return word; }
+        if (word == "none" || word.find_first_of("/\\,") != std::string::npos || std::filesystem::is_regular_file(std::filesystem::u8path(word), ec)) { return word; }
         const auto known = loras ? std::nullopt : models.get_meta(word);
         if (known.has_value() && known->source != SERVER_MODEL_SOURCE_MODELS_DIR) { return word; } // from a folder it has one file, below stand all that belong together
         const auto meant = models_meant(look(), word, loras);
