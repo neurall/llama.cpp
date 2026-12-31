@@ -163,7 +163,7 @@ std::unique_ptr<llm_graph_context> llama_model_qwen35::build_arch_graph(const ll
         return std::make_unique<graph_mtp>(params);
     }
     // fork: with weight copies on a second card the expert version builds the graph: the same layers, and the one place that cuts a pass into token ranges (ds_plan)
-    if (!cls_out && llama_dsplit_ready_fork(*this)) {
+    if (!cls_out && llama_dsplit_ready_fork(*this) && !params.cparams.embeddings_layer_inp[hparams.n_layer()]) {
         return std::make_unique<llama_model_qwen35moe::graph>(params);
     }
     return std::make_unique<graph>(params);
@@ -188,6 +188,7 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
     ggml_tensor * inp_out_ids = build_inp_out_ids();
 
     // MTP/NextN layers are loaded as extra decoder blocks but not executed in the main pass.
+    const bool all_rows = cparams.embeddings_layer_inp[n_layer]; // fork: what comes out behind the last norm, of every token
     for (int il = 0; il < n_layer; ++il) {
         res->t_layer_inp[il] = inpL;
 
@@ -198,7 +199,7 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
 
         ggml_build_forward_expand(gf, cur);
 
-        const bool crop_last = il == n_layer - 1 && crop_before_nextn(inp_out_ids);
+        const bool crop_last = il == n_layer - 1 && !all_rows && crop_before_nextn(inp_out_ids);
 
         // Determine layer type and build appropriate attention mechanism
         if (hparams.is_recr(il)) {
@@ -248,7 +249,11 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
     cb(cur, "h_nextn", -1);
     res->t_h_nextn = cur;
 
-    if (crop_after_nextn(inp_out_ids)) {
+    if (all_rows) {
+        res->t_layer_inp[n_layer] = cur;
+    }
+
+    if (crop_after_nextn(inp_out_ids) || (all_rows && inp_out_ids)) {
         cur = ggml_get_rows(ctx0, cur, inp_out_ids);
     }
 

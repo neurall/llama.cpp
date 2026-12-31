@@ -170,8 +170,9 @@ struct layers_recipe {
 const layers_recipe & recipe_of(const mtmd_context * ctx) {
     const int n_layers = mtmd_gen_image_reads_layers(ctx);
     static const layers_recipe z_image = { "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n", true, false, 0, { 35 }, "Z-Image reads Qwen3 4B", 1, -1, false, 32 };
+    static const layers_recipe moss = { "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n<think>\n", true, false, 0, { 32 }, "MOSS-Image reads Qwen3.5 9B", 1, -1, true };
     if (n_layers == 1 && !mtmd_support_gen_video(ctx)) {
-        return z_image;
+        return mtmd_gen_image_n_embd(ctx) == 4096 ? moss : z_image; // the width of their text models
     }
     static const layers_recipe flux = { "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", true, false, 512, { 9, 18, 27 }, "FLUX.2 klein 4B reads Qwen3 4B" };
     static const layers_recipe krea = {
@@ -294,7 +295,7 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
     }
     if (input->n_images > 0 && (is_video || n_layers > 0 || own_text || !mtmd_support_vision(ctx))) {
         LOG_ERR("%s: %s\n", __func__, is_video ? "a video model cannot edit pictures, it takes a first frame" :
-                                       n_layers > 0 || own_text ? "editing pictures with FLUX.2, Krea 2, Ideogram, Z-Image and Stable Diffusion is not supported yet, it takes a picture to start from" : "editing a picture needs a vision encoder in the mmproj");
+                                       n_layers > 0 || own_text ? "editing pictures with FLUX.2, Krea 2, Ideogram, Z-Image, MOSS-Image and Stable Diffusion is not supported yet, it takes a picture to start from" : "editing a picture needs a vision encoder in the mmproj");
         return 1;
     }
     std::vector<mtmd::bitmap> images;

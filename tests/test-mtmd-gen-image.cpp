@@ -1020,6 +1020,29 @@ static void test_separate_files_z_image(testing & t) {
     for (const auto & path : { net, base, vae }) { std::remove(path.c_str()); }
 }
 
+static void test_separate_files_moss_image(testing & t) {
+    const std::string net = "test-mtmd-parts-moss-image.gguf", vae = "test-mtmd-parts-moss-image.safetensors";
+    std::vector<small_tensor> tensors = {
+        { "video_head_modulation.weight", { 256, 512 } }, { "video_embedder.weight", { 128, 256 }, GGML_TYPE_BF16 }, { "video_embedder.bias", { 256 }, GGML_TYPE_BF16 }, { "text_embedder.proj.weight", { 40, 256 } },
+        { "rope.bands", { 16 } }, { "layers.0.q_norm.weight", { 128 } }, { "layers.0.proj.ffn_down.weight", { 96, 256 } }, { "layers.1.proj.ffn_down.weight", { 96, 256 } }, { "layers.0.proj.qkv.weight", { 256, 768 }, GGML_TYPE_Q8_0 },
+    };
+    t.assert_true("files written", write_gguf(net, "", tensors, 0.0f) && write_safetensors(vae,
+        R"({"bn.running_mean":{"dtype":"F32","shape":[128],"data_offsets":[0,512]},"bn.running_var":{"dtype":"F32","shape":[128],"data_offsets":[512,1024]}})", std::vector<float>(256, 4.0f)));
+    t.assert_true("its file is a network, not a text model", mtmd_file_kind_of(net) == MTMD_FILE_NETWORK);
+    const auto parts = mtmd_parts_open(net + "," + vae);
+    auto key = [&](const char * name) { return gguf_find_key(parts.gguf.get(), name); };
+    t.assert_equal("kind", std::string("moss_image"), std::string(gguf_get_val_str(parts.gguf.get(), key("clip.gen.image.projector_type"))));
+    t.assert_equal("heads", 2u, gguf_get_val_u32(parts.gguf.get(), key("clip.gen.image.attention.head_count")));
+    t.assert_equal("layers", 2u, gguf_get_val_u32(parts.gguf.get(), key("clip.gen.image.block_count")));
+    t.assert_equal("width of the text", 40u, gguf_get_val_u32(parts.gguf.get(), key("clip.gen.image.projection_dim")));
+    const ggml_tensor * added = ggml_get_tensor(parts.meta.get(), "v.gen.dit.video_embedder.bias");
+    t.assert_true("what is added to the rows is exact", added && added->type == GGML_TYPE_F32);
+    t.assert_true("its table of angles stays in the file", ggml_get_tensor(parts.meta.get(), "v.gen.dit.rope.bands") == nullptr);
+    tensors.pop_back();
+    t.assert_true("a file with its matrices apart is refused", write_gguf(net, "", tensors, 0.0f) && parts_refused(net + "," + vae));
+    for (const auto & path : { net, vae }) { std::remove(path.c_str()); }
+}
+
 // the files of a model as they are published: names of the two networks, and a small Wan model written here
 // LoRAs of rank 2 for the matrices of outs x ins values: file, names with a trailing dot, sizes, alpha (0: none), up and down all of one value each
 struct small_lora { std::string name; int64_t n_in, n_out; float down, up, alpha; const char * end_down, * end_up; };
@@ -1716,6 +1739,50 @@ struct small_z_image : small_network {
     }
 };
 
+struct small_moss_image : small_network {
+    int n_text, n_image;
+
+    small_moss_image(int n_embd, int n_ff, int n_layer, int n_text, int n_image) : small_network(n_embd, n_embd / 128, n_layer, false), n_text(n_text), n_image(n_image) {
+        model.hparams.projection_dim = 8;
+        auto linear = [&](const std::string & name, int n_in, int n_out) { add(name + ".weight", n_in, n_out); add(name + ".bias", n_out); };
+        linear("video_embedder", 16, n_embd);
+        linear("text_embedder.proj", 8, n_embd);
+        linear("time_embedding.0", 256, n_embd);
+        linear("time_embedding.2", n_embd, n_embd);
+        linear("shared_block_modulation", n_embd, 6 * n_embd);
+        linear("video_head_modulation", n_embd, 2 * n_embd);
+        add("final_norm_video.weight", n_embd);
+        add("final_linear_video.weight", n_embd, 16);
+        auto norms = [&](const std::string & name) {
+            for (const char * norm : { ".norm1", ".norm2" })   { add(name + norm + ".weight", n_embd); }
+            for (const char * norm : { ".q_norm", ".k_norm" }) { add(name + norm + ".weight", 128); }
+        };
+        for (int i = 0; i < 2; i++) {
+            const std::string name = "text_embedder.blocks." + std::to_string(i);
+            norms(name);
+            linear(name + ".qkv", n_embd, 3 * n_embd);
+            linear(name + ".proj", n_embd, n_embd);
+            linear(name + ".ffn_up", n_embd, n_ff);
+            linear(name + ".ffn_gate", n_embd, n_ff);
+            linear(name + ".ffn_down", n_ff, n_embd);
+        }
+        for (int il = 0; il < n_layer; il++) {
+            const std::string name = "layers." + std::to_string(il);
+            norms(name);
+            add(name + ".proj.qkv.weight", n_embd, 3 * n_embd);
+            add(name + ".proj.o.weight", n_embd, n_embd);
+            add(name + ".proj.ffn_up_gate.weight", n_embd, 2 * n_ff);
+            add(name + ".proj.ffn_down.weight", n_ff, n_embd);
+        }
+    }
+    std::vector<float> run(int n_chunks, int from = 0, int to = 1, const std::vector<int> & borders = {}, int first_pass = -1) {
+        mtmd_graph_moss_image g(model, weights);
+        g.n_chunks = n_chunks;
+        g.first_pass = first_pass < 0 ? from : first_pass;
+        return compute(g, [&] { return g.build_velocity(n_text, n_image, to - from); }, from, to, borders);
+    }
+};
+
 // MiniMax H3: 96 values of a token, of the sound 32. The first layer has whole matrices, the others the product of two narrow ones
 struct small_h3 : small_network {
     int n_text, n_given, n_sound, n_clip;
@@ -2216,6 +2283,25 @@ static void test_z_image_network_in_pieces(testing & t) {
     t.assert_true("places of the text", layout.pos[0][0] == 1 && layout.pos[0][31] == 32 && layout.pos[1][31] == 0 && layout.pos[2][31] == 0);
     t.assert_true("places of the picture", layout.pos[0][67] == 33 && layout.pos[1][67] == 2 && layout.pos[2][67] == 11);
     t.assert_true("places of its padding", layout.pos[0][68] == 0 && layout.pos[1][68] == 0 && layout.pos[2][95] == 0);
+}
+
+static void test_moss_image_network_in_pieces(testing & t) {
+    small_moss_image w(256, 96, 24, 12, 20);
+    const auto first = w.run(1), second = w.run(1, 1, 2);
+    t.assert_equal("values: the picture alone", (size_t) 16 * 20, first.size());
+    t.assert_true("the passes differ", first != second);
+    t.assert_true("the pass without the prompt leaves a layer out", second != w.run(1, 1, 2, {}, 0));
+    for (int n : { 2, 4, 16 }) {
+        w.same(t, "in " + std::to_string(n) + " pieces", first, w.run(n));
+    }
+    auto both = first;
+    both.insert(both.end(), second.begin(), second.end());
+    for (const auto & borders : std::vector<std::vector<int>>{ {}, { 32, 64 }, { 12, 64 }, { 20, 64 } }) {
+        w.same(t, "two passes, " + std::to_string(borders.size()) + " GPUs", both, w.run(1, 0, 2, borders));
+    }
+    const auto layout = mtmd_gen_image_layout_moss_image(3, 2, 5);
+    t.assert_true("places of the text", layout.n_prefix == 3 && layout.n_tokens() == 13 && layout.pos[0][2] == 4 && layout.pos[1][2] == 0 && layout.pos[2][2] == 0);
+    t.assert_true("places of the picture: around its middle, in halves", layout.pos[0][3] == 6 && layout.pos[1][3] == -1 && layout.pos[2][3] == -4 && layout.pos[0][12] == 6 && layout.pos[1][12] == 1 && layout.pos[2][12] == 4);
 }
 
 // the noise levels that the published scheduler gives: a mean of 1.25 at 1024 tokens, a width of 2.25
@@ -2804,7 +2890,9 @@ int main(int argc, char ** argv) {
     t.test("separate files of Ideogram", test_separate_files_ideogram);
     t.test("the Ideogram network in pieces", test_ideogram_network_in_pieces);
     t.test("separate files of Z-Image", test_separate_files_z_image);
+    t.test("separate files of MOSS-Image", test_separate_files_moss_image);
     t.test("the Z-Image network in pieces", test_z_image_network_in_pieces);
+    t.test("the MOSS-Image network in pieces", test_moss_image_network_in_pieces);
     t.test("the noise levels of Ideogram", test_ideogram_schedule);
     t.test("the FLUX.3 network in pieces", test_flux3_network_in_pieces);
     t.test("the FLUX.2 VAE", test_flux_vae);

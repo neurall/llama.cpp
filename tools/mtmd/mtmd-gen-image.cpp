@@ -103,6 +103,18 @@ mtmd_gen_image_layout mtmd_gen_image_layout_z_image(int n_text, int rows, int co
     return res;
 }
 
+mtmd_gen_image_layout mtmd_gen_image_layout_moss_image(int n_text, int rows, int cols) {
+    mtmd_gen_image_layout res;
+    res.n_prefix = n_text;
+    for (int i = 0; i < n_text + rows * cols; i++) {
+        const int cell = i - n_text;
+        res.pos[0].push_back(2 * std::min(i, n_text));
+        res.pos[1].push_back(cell < 0 ? 0 : 2 * (cell / cols) - (rows - 1));
+        res.pos[2].push_back(cell < 0 ? 0 : 2 * (cell % cols) - (cols - 1));
+    }
+    return res;
+}
+
 mtmd_gen_image_layout mtmd_gen_image_layout_build(const std::vector<int32_t> & slots, const std::vector<std::pair<int, int>> & sizes) {
     mtmd_gen_image_layout res;
     const int n_text = (int) slots.size();
@@ -2377,7 +2389,7 @@ void mtmd_gen_image_runner::read_to_ram(const std::string & prefix) {
 //
 
 std::unique_ptr<mtmd_graph_vae> mtmd_gen_image_runner::make_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) const {
-    if (is_flux() || is_ideogram() || is_z_image() || is_sd()) {
+    if (is_flux() || is_ideogram() || is_z_image() || is_moss_image() || is_sd()) {
         return std::make_unique<mtmd_graph_flux_vae>(weights);
     }
     if (is_ltx()) {
@@ -2394,9 +2406,9 @@ mtmd_gen_image_layout mtmd_gen_image_runner::layout_of(const std::vector<int32_t
         return mtmd_gen_image_layout_build(slots, sizes);
     }
     if (sizes.size() > 1) {
-        throw std::runtime_error("pictures to edit are not supported with FLUX.2, Krea 2, Ideogram, Z-Image and Stable Diffusion yet"); // shortcut: the model can; give each its index as first position when it is asked for
+        throw std::runtime_error("pictures to edit are not supported with FLUX.2, Krea 2, Ideogram, Z-Image, MOSS-Image and Stable Diffusion yet"); // shortcut: the model can; give each its index as first position when it is asked for
     }
-    auto res = (is_ideogram() ? mtmd_gen_image_layout_ideogram : is_z_image() ? mtmd_gen_image_layout_z_image : mtmd_gen_image_layout_flux)((int) slots.size(), sizes[0].first, sizes[0].second);
+    auto res = (is_ideogram() ? mtmd_gen_image_layout_ideogram : is_z_image() ? mtmd_gen_image_layout_z_image : is_moss_image() ? mtmd_gen_image_layout_moss_image : mtmd_gen_image_layout_flux)((int) slots.size(), sizes[0].first, sizes[0].second);
     res.cols = sizes[0].second;
     if (is_flux3()) {
         for (int & place : res.pos[2]) { place *= 2; } // all positions count in halves
@@ -2454,6 +2466,11 @@ ggml_cgraph * mtmd_gen_image_runner::build_network(const std::vector<size_t> & w
     }
     if (is_z_image()) {
         return of_text_and_image(std::make_unique<mtmd_graph_z_image>(model, weights));
+    }
+    if (is_moss_image()) {
+        auto g = std::make_unique<mtmd_graph_moss_image>(model, weights);
+        g->first_pass = (int) which[0];
+        return of_text_and_image(std::move(g));
     }
     if (is_krea()) {
         return of_text_and_image(std::make_unique<mtmd_graph_krea>(model, weights));

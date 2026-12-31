@@ -1574,7 +1574,8 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     const bool is_krea = net.tensors.count("txtfusion.projector.weight") > 0;
     const bool is_ideogram = net.tensors.count("embed_image_indicator.weight") > 0;
     const bool is_z_image = net.tensors.count("cap_pad_token") > 0;
-    const bool is_flux_vae = is_flux || is_ideogram;
+    const bool is_moss_image = net.tensors.count("video_head_modulation.weight") > 0;
+    const bool is_flux_vae = is_flux || is_ideogram || is_moss_image;
     const bool is_ltx  = net.tensors.count("patchify_proj.weight") > 0;
     const bool is_h3   = net.tensors.count("video_patch_proj.weight") > 0;
     if (is_ltx != (to_rows.size() == 1)) {
@@ -1594,6 +1595,9 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     if (is_z_image && (net.tensors.count("layers.0.attention.qkv.weight") == 0 || net.tensors.count("x_embedder.weight") == 0)) {
         throw std::runtime_error(net.path + ": of the Z-Image files only those with one matrix for queries, keys and values are supported");
     }
+    if (is_moss_image && (net.tensors.count("layers.0.proj.qkv.weight") == 0 || net.tensors.count("video_embedder.weight") == 0)) {
+        throw std::runtime_error(net.path + ": of the MOSS-Image files only those with one matrix for queries, keys and values are supported");
+    }
     if (is_h3 && (net.tensors.count("hyperflow_sigmas") == 0 || net.tensors.count("token_refiner.final_norm.weight") == 0)) {
         throw std::runtime_error(net.path + ": of the MiniMax H3 models only the distilled HyperFlow Flash is supported");
     }
@@ -1604,11 +1608,11 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     auto set = [&](const char * key, int64_t value) { gguf_set_val_u32(g, key, (uint32_t) value); };
     gguf_set_val_str (g, "general.architecture", "clip");
     gguf_set_val_str (g, "general.type", "mmproj");
-    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : is_flux3 ? "FLUX.3 klein" : is_flux ? "FLUX.2 klein" : is_krea ? "Krea 2" : is_ideogram ? "Ideogram 4.6" : is_z_image ? "Z-Image" : is_ltx ? net.tensors.count("keyframes_abs_pos_embedding") > 0 ? "LTX 2.5" : "LTX 2.3" : is_h3 ? "MiniMax H3" : "Qwen-Image-2.1");
+    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : is_flux3 ? "FLUX.3 klein" : is_flux ? "FLUX.2 klein" : is_krea ? "Krea 2" : is_ideogram ? "Ideogram 4.6" : is_z_image ? "Z-Image" : is_moss_image ? "MOSS-Image" : is_ltx ? net.tensors.count("keyframes_abs_pos_embedding") > 0 ? "LTX 2.5" : "LTX 2.3" : is_h3 ? "MiniMax H3" : "Qwen-Image-2.1");
     gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
     gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", is_krea || is_ideogram || is_z_image || is_h3 ? 1e-5f : 1e-6f);
-    gguf_set_val_str (g, "clip.gen.image.projector_type", is_wan ? "wan" : is_flux ? "flux2" : is_krea ? "krea2" : is_ideogram ? "ideogram4" : is_z_image ? "z_image" : is_ltx ? "ltx" : is_h3 ? "minimax_h3" : "qwen_image_2.1");
-    const int64_t n_embd = is_wan ? net.size_of("patch_embedding.bias", 0) : is_ltx ? net.size_of("patchify_proj.weight", 1) : is_h3 ? net.size_of("video_patch_proj.weight", 1) : net.size_of(is_krea ? "first.weight" : is_ideogram ? "input_proj.weight" : is_z_image ? "x_embedder.weight" : is_flux3 ? "emb_in.image.weight" : "img_in.weight", 1);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", is_wan ? "wan" : is_flux ? "flux2" : is_krea ? "krea2" : is_ideogram ? "ideogram4" : is_z_image ? "z_image" : is_moss_image ? "moss_image" : is_ltx ? "ltx" : is_h3 ? "minimax_h3" : "qwen_image_2.1");
+    const int64_t n_embd = is_wan ? net.size_of("patch_embedding.bias", 0) : is_ltx ? net.size_of("patchify_proj.weight", 1) : is_h3 ? net.size_of("video_patch_proj.weight", 1) : net.size_of(is_krea ? "first.weight" : is_ideogram ? "input_proj.weight" : is_z_image ? "x_embedder.weight" : is_moss_image ? "video_embedder.weight" : is_flux3 ? "emb_in.image.weight" : "img_in.weight", 1);
     set("clip.gen.image.embedding_length", n_embd);
     if (is_wan) {
         gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 5.0f);
@@ -1674,6 +1678,15 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         set("clip.gen.image.block_count",          net.blocks("layers."));
         set("clip.gen.image.attention.head_count", n_embd / net.size_of("layers.0.attention.q_norm.weight", 0));
         set("clip.gen.image.projection_dim",       net.size_of("cap_embedder.1.weight", 0));
+    } else if (is_moss_image) {
+        gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 3.0f);
+        gguf_set_val_f32(g, "clip.gen.image.sampling.flow_shift", 5.0f);
+        gguf_set_val_str(g, KEY_GEN_IMAGE_SCHEDULE, "discrete");
+        set("clip.gen.image.sampling.steps",       50);
+        set("clip.gen.image.feed_forward_length",  net.size_of("layers.0.proj.ffn_down.weight", 0));
+        set("clip.gen.image.block_count",          net.blocks("layers."));
+        set("clip.gen.image.attention.head_count", n_embd / net.size_of("layers.0.q_norm.weight", 0));
+        set("clip.gen.image.projection_dim",       net.size_of("text_embedder.proj.weight", 0));
     } else if (is_krea) {
         // "Raw" and "Turbo" have the same tensors, only the name of the file tells them apart
         std::string name = net.path.substr(net.path.find_last_of("/\\") + 1);
@@ -1733,7 +1746,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
 
     for (size_t i = 0; i < nets.size(); i++) {
         for (const auto & [key, t] : nets[i].tensors) {
-            if ((is_ltx && sounds.empty() && ltx_sound(key)) || (is_flux3 && key.find("image_cond") != std::string::npos) || (is_ideogram && key.rfind("ref_latent_proj.", 0) == 0)) {
+            if ((is_ltx && sounds.empty() && ltx_sound(key)) || (is_flux3 && key.find("image_cond") != std::string::npos) || (is_ideogram && key.rfind("ref_latent_proj.", 0) == 0) || (is_moss_image && key == "rope.bands")) {
                 continue; // shortcut: FLUX.3 and Ideogram without pictures to edit, which have layers of their own
             }
             const std::string name   = is_ltx ? ltx_name(key) : key;
@@ -1751,7 +1764,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
                 convert(prefix + name, { t->ne[0] * t->ne[1] * t->ne[2], t->ne[3] }, std::move(m));
             } else if ((is_wan && t->type != GGML_TYPE_F32 && (ends(".bias") || ends("modulation") || name.find("norm") != std::string::npos)) ||
                        (is_krea && t->type != GGML_TYPE_F32 && (ends(".bias") || ends(".scale") || ends(".lin") || ends("projector.weight"))) ||
-                       ((is_h3 || is_ideogram || is_z_image) && t->type != GGML_TYPE_F32 && (ggml_n_dims(t) == 1 || ends("indicator.weight")))) {
+                       ((is_h3 || is_ideogram || is_z_image || is_moss_image) && t->type != GGML_TYPE_F32 && (ggml_n_dims(t) == 1 || ends("indicator.weight")))) {
                 m.shape = { ggml_nelements(t) };
                 convert(prefix + name, ne, std::move(m));
             } else if (t->type == GGML_TYPE_BF16) {
