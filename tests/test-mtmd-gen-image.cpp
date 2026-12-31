@@ -2970,6 +2970,7 @@ static void test_h3_network_in_pieces(testing & t) {
         t.assert_true("such products are there", n > 0);
         t.assert_equal("those summed in half precision", 0, narrow);
     };
+    text.place = nullptr; // it named something of compute()
     wide(text.build_text(5));
 
     // some values that attention reads are larger than half precision holds. Larger ones and as much smaller weights behind them give the same rows
