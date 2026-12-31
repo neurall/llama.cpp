@@ -36,7 +36,7 @@ Same machine for both, stock with its default settings. Speeds in tokens per sec
 
 ## Start
 
-1. Download `sparky-b….zip` from the [latest release](https://github.com/neurall/Sparky/releases/latest) and unpack it. The same zip serves Linux and Windows. On Linux with an NVIDIA card but without CUDA 13: unpack the `cudart-` archive into the same folder too. Windows needs nothing else.
+1. Download `sparky-b….zip` from the [latest release](https://github.com/neurall/Sparky/releases/latest) and unpack it. The same zip serves Linux and Windows. NVIDIA cards need only their driver, the CUDA files are inside.
 2. Run `sparky` (`sparky.exe` on Windows). **No switches needed, everything is set automatically.**
 3. **Ctrl+click the link** it prints: `Chat page: http://localhost:9931/`. The chat page opens in your browser.
 4. Begin a message with the model you want. Sparky finds models in the folder it was started from, loads a file you name, or downloads one:
