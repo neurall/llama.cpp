@@ -75,8 +75,7 @@ ggml_tensor * mtmd_graph_magi::by_kind(const std::string & name, ggml_tensor * x
 
 ggml_tensor * mtmd_graph_magi::linear(const std::string & name, ggml_tensor * x) const {
     return by_kind(name, x, [&](const std::string & name, ggml_tensor * x) {
-        x = ggml_mul_mat(ctx0, weight(name + ".weight"), x); // not product(): without the scale of the matrix its sums pass the range of half precision
-        return has(name + ".scale") ? ggml_mul(ctx0, x, weight(name + ".scale")) : x;
+        return ggml_mul_mat_ext(ctx0, weight(name + ".weight"), x, has(name + ".scale") ? weight(name + ".scale") : nullptr, nullptr);
     });
 }
 
@@ -137,19 +136,14 @@ ggml_tensor * mtmd_graph_magi::experts(const std::string & name, ggml_tensor * x
         ggml_tensor * share  = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, score, 1, score->ne[0], n), chosen), MG_USED, n);
         share = ggml_scale(ctx0, ggml_div(ctx0, share, ggml_sum_rows(ctx0, share)), MG_SHARE);
 
-        auto chosen_scale = [&](const char * of, int64_t from, int64_t count) { // of the matrix of each chosen expert
-            ggml_tensor * ids = ggml_view_1d(ctx0, chosen, count * MG_USED, from * chosen->nb[1]);
-            return ggml_reshape_3d(ctx0, ggml_get_rows(ctx0, ggml_reshape_2d(ctx0, weight(head + of), 1, score->ne[0]), ids), 1, MG_USED, count);
-        };
         static constexpr int64_t n_piece = 2048; // rows at once: an expert's hidden values are 128 KiB a row
         ggml_tensor * out = nullptr;
         for (int64_t from = 0; from < n; from += n_piece) {
             const int64_t count = std::min(n_piece, n - from);
             ggml_tensor * ids = ggml_cont(ctx0, ggml_view_2d(ctx0, chosen, MG_USED, count, chosen->nb[1], from * chosen->nb[1]));
-            ggml_tensor * y = ggml_mul_mat_id(ctx0, weight(head + "W_gate_up.weight"), ggml_reshape_3d(ctx0, ggml_view_2d(ctx0, in, width, count, in->nb[1], from * in->nb[1]), width, 1, count), ids);
-            y = gated(ggml_mul(ctx0, y, chosen_scale("W_gate_up.scale", from, count)));
-            y = ggml_mul_mat_id(ctx0, weight(head + "W_down.weight"), y, ids);
-            y = ggml_mul(ctx0, y, ggml_mul(ctx0, chosen_scale("W_down.scale", from, count), ggml_reshape_3d(ctx0, ggml_view_2d(ctx0, share, MG_USED, count, share->nb[1], from * share->nb[1]), 1, MG_USED, count)));
+            ggml_tensor * y = ggml_mul_mat_id_ext(ctx0, weight(head + "W_gate_up.weight"), ggml_reshape_3d(ctx0, ggml_view_2d(ctx0, in, width, count, in->nb[1], from * in->nb[1]), width, 1, count), ids, weight(head + "W_gate_up.scale"), nullptr);
+            y = ggml_mul_mat_id_ext(ctx0, weight(head + "W_down.weight"), gated(y), ids, weight(head + "W_down.scale"), nullptr);
+            y = ggml_mul(ctx0, y, ggml_reshape_3d(ctx0, ggml_view_2d(ctx0, share, MG_USED, count, share->nb[1], from * share->nb[1]), 1, MG_USED, count));
             ggml_tensor * sum = nullptr;
             for (int i = 0; i < MG_USED; i++) {
                 ggml_tensor * one = ggml_view_2d(ctx0, y, width, count, y->nb[2], i * y->nb[1]);
