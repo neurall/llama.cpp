@@ -6,15 +6,15 @@
 // The first BiRefNet: which part of a picture is the thing and which the background. A Swin network sees the picture in two sizes, a decoder that goes from coarse to fine makes the mask,
 // at each level it reads the picture again. Ported from the code of its publisher and checked against trellis.cpp.
 
-static constexpr int   CUT_WINDOW = 12, CUT_CELLS = CUT_WINDOW * CUT_WINDOW; // a side of a window of the network, and its cells
-static constexpr int   CUT_HEADS[] = { 6, 12, 24, 48 }, CUT_LAYERS[] = { 2, 2, 18, 2 };
-static constexpr float CUT_EPS = 1e-5f;
+static constexpr int   CUT_1_WINDOW = 12, CUT_1_CELLS = CUT_1_WINDOW * CUT_1_WINDOW; // a side of a window of the network, and its cells
+static constexpr int   CUT_1_HEADS[] = { 6, 12, 24, 48 }, CUT_1_LAYERS[] = { 2, 2, 18, 2 };
+static constexpr float CUT_1_EPS = 1e-5f;
 
-using cutter = mtmd_graph_birefnet_1;
+using cutter_1 = mtmd_graph_birefnet_1;
 
-static int turned(int a, int n) { return (a % n + n) % n; }
+static int turned_1(int a, int n) { return (a % n + n) % n; }
 
-cutter::inputs_t cutter::inputs_of(const std::vector<float> & image) {
+cutter_1::inputs_t cutter_1::inputs_of(const std::vector<float> & image) {
     inputs_t res;
     res.values["inp_image"] = image;
     auto side_of = [](const char * what, int side) { return "inp_" + std::string(what) + "_" + std::to_string(side); };
@@ -37,23 +37,23 @@ cutter::inputs_t cutter::inputs_of(const std::vector<float> & image) {
         }
     }
     auto & near_cells = res.places["inp_beside"]; // of two cells of a window, the row of the table that says how much they belong together
-    for (int q = 0; q < CUT_CELLS; q++) {
-        for (int k = 0; k < CUT_CELLS; k++) {
-            near_cells.push_back((q / CUT_WINDOW - k / CUT_WINDOW + CUT_WINDOW - 1) * (2 * CUT_WINDOW - 1) + q % CUT_WINDOW - k % CUT_WINDOW + CUT_WINDOW - 1);
+    for (int q = 0; q < CUT_1_CELLS; q++) {
+        for (int k = 0; k < CUT_1_CELLS; k++) {
+            near_cells.push_back((q / CUT_1_WINDOW - k / CUT_1_WINDOW + CUT_1_WINDOW - 1) * (2 * CUT_1_WINDOW - 1) + q % CUT_1_WINDOW - k % CUT_1_WINDOW + CUT_1_WINDOW - 1);
         }
     }
     for (int side : { 256, 128, 64, 32, 16 }) {
-        const int n_windows = (side + CUT_WINDOW - 1) / CUT_WINDOW, wide = n_windows * CUT_WINDOW;
-        for (int shift : { 0, CUT_WINDOW / 2 }) {
+        const int n_windows = (side + CUT_1_WINDOW - 1) / CUT_1_WINDOW, wide = n_windows * CUT_1_WINDOW;
+        for (int shift : { 0, CUT_1_WINDOW / 2 }) {
             auto & reads = res.places[side_of(shift ? "reads_moved" : "reads", side)];
             auto & back  = res.places[side_of(shift ? "back_moved" : "back", side)];
             back.resize((size_t) side * side);
             std::vector<int> zone; // cells that came together from both ends of the picture do not see each other
-            auto zone_of = [&](int i) { return i < wide - CUT_WINDOW ? 0 : i < wide - shift ? 1 : 2; };
+            auto zone_of = [&](int i) { return i < wide - CUT_1_WINDOW ? 0 : i < wide - shift ? 1 : 2; };
             for (int w = 0; w < n_windows * n_windows; w++) {
-                for (int i = 0; i < CUT_CELLS; i++) {
-                    const int y = w / n_windows * CUT_WINDOW + i / CUT_WINDOW, x = w % n_windows * CUT_WINDOW + i % CUT_WINDOW;
-                    const int row = turned(y + shift, wide), col = turned(x + shift, wide);
+                for (int i = 0; i < CUT_1_CELLS; i++) {
+                    const int y = w / n_windows * CUT_1_WINDOW + i / CUT_1_WINDOW, x = w % n_windows * CUT_1_WINDOW + i % CUT_1_WINDOW;
+                    const int row = turned_1(y + shift, wide), col = turned_1(x + shift, wide);
                     const bool there = row < side && col < side;
                     if (there) { back[(size_t) row * side + col] = (int32_t) reads.size(); }
                     reads.push_back(there ? row * side + col : side * side); // the row of zeros
@@ -63,8 +63,8 @@ cutter::inputs_t cutter::inputs_of(const std::vector<float> & image) {
             if (shift) {
                 auto & mask = res.values[side_of("mask", side)];
                 for (int w = 0; w < n_windows * n_windows; w++) {
-                    for (int q = 0; q < CUT_CELLS; q++) {
-                        for (int k = 0; k < CUT_CELLS; k++) { mask.push_back(zone[w * CUT_CELLS + q] == zone[w * CUT_CELLS + k] ? 0.0f : -100.0f); }
+                    for (int q = 0; q < CUT_1_CELLS; q++) {
+                        for (int k = 0; k < CUT_1_CELLS; k++) { mask.push_back(zone[w * CUT_1_CELLS + q] == zone[w * CUT_1_CELLS + k] ? 0.0f : -100.0f); }
                     }
                 }
             }
@@ -79,60 +79,60 @@ cutter::inputs_t cutter::inputs_of(const std::vector<float> & image) {
     return res;
 }
 
-ggml_tensor * cutter::given(ggml_type type, const std::string & name, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3) {
+ggml_tensor * cutter_1::given(ggml_type type, const std::string & name, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3) {
     ggml_tensor *& t = read[name];
     if (!t) { t = input(type, name.c_str(), ne0, ne1, ne2, ne3); }
     return t;
 }
 
-ggml_tensor * cutter::linear(const std::string & name, ggml_tensor * x) const {
+ggml_tensor * cutter_1::linear(const std::string & name, ggml_tensor * x) const {
     x = ggml_mul_mat(ctx0, weight(name + ".weight"), x);
     return has(name + ".bias") ? ggml_add(ctx0, x, weight(name + ".bias")) : x;
 }
 
-ggml_tensor * cutter::normed(const std::string & name, ggml_tensor * x) const {
-    return ggml_add(ctx0, ggml_mul(ctx0, ggml_norm(ctx0, x, CUT_EPS), weight(name + ".weight")), weight(name + ".bias"));
+ggml_tensor * cutter_1::normed(const std::string & name, ggml_tensor * x) const {
+    return ggml_add(ctx0, ggml_mul(ctx0, ggml_norm(ctx0, x, CUT_1_EPS), weight(name + ".weight")), weight(name + ".bias"));
 }
 
-ggml_tensor * cutter::folded(const std::string & name, ggml_tensor * x) const { // a convolution that keeps the size
+ggml_tensor * cutter_1::folded(const std::string & name, ggml_tensor * x) const { // a convolution that keeps the size
     ggml_tensor * w = weight(name + ".weight");
     const int pad = (int) w->ne[0] / 2;
     x = ggml_conv_2d(ctx0, w, x, 1, 1, pad, pad, 1, 1);
     return has(name + ".bias") ? ggml_add(ctx0, x, ggml_reshape_3d(ctx0, weight(name + ".bias"), 1, 1, x->ne[2])) : x;
 }
 
-ggml_tensor * cutter::evened(const std::string & name, ggml_tensor * x) const { // by the mean and the spread that each value had in training
+ggml_tensor * cutter_1::evened(const std::string & name, ggml_tensor * x) const { // by the mean and the spread that each value had in training
     auto of = [&](const char * what) { ggml_tensor * t = weight(name + what); return ggml_reshape_3d(ctx0, t, 1, 1, t->ne[0]); };
-    ggml_tensor * scale = ggml_div(ctx0, of(".weight"), ggml_sqrt(ctx0, ggml_scale_bias(ctx0, of(".running_var"), 1.0f, CUT_EPS)));
+    ggml_tensor * scale = ggml_div(ctx0, of(".weight"), ggml_sqrt(ctx0, ggml_scale_bias(ctx0, of(".running_var"), 1.0f, CUT_1_EPS)));
     return ggml_add(ctx0, ggml_mul(ctx0, ggml_sub(ctx0, x, of(".running_mean")), scale), of(".bias"));
 }
 
-ggml_tensor * cutter::sized(ggml_tensor * x, int64_t side) const {
+ggml_tensor * cutter_1::sized(ggml_tensor * x, int64_t side) const {
     return x->ne[0] == side ? x : ggml_interpolate(ctx0, x, side, side, x->ne[2], x->ne[3], GGML_SCALE_MODE_BILINEAR | GGML_SCALE_FLAG_ALIGN_CORNERS);
 }
 
-ggml_tensor * cutter::layer(const std::string & name, ggml_tensor * x, int side, int n_head, bool moved) {
-    const int64_t n_embd = x->ne[0], head = n_embd / n_head, n_across = (side + CUT_WINDOW - 1) / CUT_WINDOW, n_windows = n_across * n_across;
+ggml_tensor * cutter_1::layer(const std::string & name, ggml_tensor * x, int side, int n_head, bool moved) {
+    const int64_t n_embd = x->ne[0], head = n_embd / n_head, n_across = (side + CUT_1_WINDOW - 1) / CUT_1_WINDOW, n_windows = n_across * n_across;
     const std::string of = std::to_string(side), way = moved ? "_moved_" : "_";
     ggml_tensor * h = ggml_pad(ctx0, normed(name + "norm1", x), 0, 1, 0, 0);
-    h = linear(name + "attn.qkv", ggml_get_rows(ctx0, h, given(GGML_TYPE_I32, "inp_reads" + way + of, n_windows * CUT_CELLS)));
-    h = ggml_reshape_4d(ctx0, h, head, 3 * n_head, CUT_CELLS, n_windows);
-    auto part = [&](int i) { return ggml_view_4d(ctx0, h, head, n_head, CUT_CELLS, n_windows, h->nb[1], h->nb[2], h->nb[3], i * n_head * h->nb[1]); };
+    h = linear(name + "attn.qkv", ggml_get_rows(ctx0, h, given(GGML_TYPE_I32, "inp_reads" + way + of, n_windows * CUT_1_CELLS)));
+    h = ggml_reshape_4d(ctx0, h, head, 3 * n_head, CUT_1_CELLS, n_windows);
+    auto part = [&](int i) { return ggml_view_4d(ctx0, h, head, n_head, CUT_1_CELLS, n_windows, h->nb[1], h->nb[2], h->nb[3], i * n_head * h->nb[1]); };
     ggml_tensor * q = ggml_cont(ctx0, ggml_permute(ctx0, part(0), 0, 2, 1, 3));
     ggml_tensor * k = ggml_cont(ctx0, ggml_permute(ctx0, part(1), 0, 2, 1, 3));
     ggml_tensor * v = ggml_cont(ctx0, ggml_permute(ctx0, part(2), 1, 2, 0, 3));
-    ggml_tensor * table = ggml_get_rows(ctx0, weight(name + "attn.relative_position_bias_table"), given(GGML_TYPE_I32, "inp_beside", CUT_CELLS * CUT_CELLS));
-    table = ggml_cont(ctx0, ggml_permute(ctx0, ggml_reshape_3d(ctx0, table, n_head, CUT_CELLS, CUT_CELLS), 2, 0, 1, 3));
+    ggml_tensor * table = ggml_get_rows(ctx0, weight(name + "attn.relative_position_bias_table"), given(GGML_TYPE_I32, "inp_beside", CUT_1_CELLS * CUT_1_CELLS));
+    table = ggml_cont(ctx0, ggml_permute(ctx0, ggml_reshape_3d(ctx0, table, n_head, CUT_1_CELLS, CUT_1_CELLS), 2, 0, 1, 3));
     ggml_tensor * score = ggml_add(ctx0, ggml_scale(ctx0, ggml_mul_mat(ctx0, k, q), 1.0f / std::sqrt((float) head)), table);
-    if (moved) { score = ggml_add(ctx0, score, given(GGML_TYPE_F32, "inp_mask_" + of, CUT_CELLS, CUT_CELLS, 1, n_windows)); }
+    if (moved) { score = ggml_add(ctx0, score, given(GGML_TYPE_F32, "inp_mask_" + of, CUT_1_CELLS, CUT_1_CELLS, 1, n_windows)); }
     h = ggml_mul_mat(ctx0, v, ggml_soft_max(ctx0, score));
-    h = ggml_cont_2d(ctx0, ggml_permute(ctx0, h, 0, 2, 1, 3), n_embd, n_windows * CUT_CELLS);
+    h = ggml_cont_2d(ctx0, ggml_permute(ctx0, h, 0, 2, 1, 3), n_embd, n_windows * CUT_1_CELLS);
     h = ggml_get_rows(ctx0, linear(name + "attn.proj", h), given(GGML_TYPE_I32, "inp_back" + way + of, (int64_t) side * side));
     x = ggml_add(ctx0, x, h);
     return ggml_add(ctx0, x, linear(name + "mlp.fc2", ggml_gelu_erf(ctx0, linear(name + "mlp.fc1", normed(name + "norm2", x)))));
 }
 
-void cutter::see(ggml_tensor * image, ggml_tensor * seen[4]) {
+void cutter_1::see(ggml_tensor * image, ggml_tensor * seen[4]) {
     const std::string top = "cutter_1.bb.";
     int side = (int) image->ne[0] / 4;
     ggml_tensor * x = ggml_conv_2d(ctx0, weight(top + "patch_embed.proj.weight"), image, 4, 4, 0, 0, 1, 1);
@@ -140,7 +140,7 @@ void cutter::see(ggml_tensor * image, ggml_tensor * seen[4]) {
     x = normed(top + "patch_embed.norm", ggml_add(ctx0, x, weight(top + "patch_embed.proj.bias")));
     for (int s = 0; s < 4; s++) {
         const std::string name = top + "layers." + std::to_string(s) + ".";
-        for (int i = 0; i < CUT_LAYERS[s]; i++) { x = layer(name + "blocks." + std::to_string(i) + ".", x, side, CUT_HEADS[s], i % 2 == 1); }
+        for (int i = 0; i < CUT_1_LAYERS[s]; i++) { x = layer(name + "blocks." + std::to_string(i) + ".", x, side, CUT_1_HEADS[s], i % 2 == 1); }
         seen[s] = ggml_reshape_3d(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, normed(top + "norm" + std::to_string(s), x))), side, side, x->ne[0]);
         if (s < 3) {
             const int64_t n = (int64_t) side * side;
@@ -152,7 +152,7 @@ void cutter::see(ggml_tensor * image, ggml_tensor * seen[4]) {
 }
 
 // a convolution whose kernel is bent anew at each pixel: each of its values reads where the picture says, between four pixels, and counts as much as the picture says. Outside are zeros
-ggml_tensor * cutter::bent(const std::string & name, ggml_tensor * x) {
+ggml_tensor * cutter_1::bent(const std::string & name, ggml_tensor * x) {
     ggml_tensor * w = weight(name + ".regular_conv.weight"); // [values of a pixel * points, values out]
     const int64_t side = x->ne[0], n = side * side, n_in = x->ne[2], n_points = w->ne[0] / n_in, wide = side + 2;
     const int size = (int) std::lround(std::sqrt((double) n_points));
@@ -194,7 +194,7 @@ ggml_tensor * cutter::bent(const std::string & name, ggml_tensor * x) {
     return ggml_reshape_3d(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, res)), side, side, w->ne[1]);
 }
 
-ggml_tensor * cutter::block(const std::string & name, ggml_tensor * x) {
+ggml_tensor * cutter_1::block(const std::string & name, ggml_tensor * x) {
     const int64_t side = x->ne[0];
     x = ggml_relu(ctx0, evened(name + ".bn_in", folded(name + ".conv_in", x)));
     const std::string att = name + ".dec_att.";
@@ -210,7 +210,7 @@ ggml_tensor * cutter::block(const std::string & name, ggml_tensor * x) {
     return evened(name + ".bn_out", folded(name + ".conv_out", x));
 }
 
-ggml_cgraph * cutter::build() {
+ggml_cgraph * cutter_1::build() {
     make_room(1);
     read.clear();
     ggml_tensor * out = nullptr;
