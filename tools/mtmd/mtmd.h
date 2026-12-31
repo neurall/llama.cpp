@@ -566,6 +566,7 @@ MTMD_API bool mtmd_gen_image_settle(mtmd_context * ctx, const struct mtmd_gen_im
 MTMD_API bool mtmd_gen_image_takes_turns(const mtmd_context * ctx);
 // > 0: the rows of the encoded prompt are the inputs of so many layers of the text model behind each other (FLUX.2: 3, Krea 2: 12), else its last hidden state
 MTMD_API int32_t mtmd_gen_image_reads_layers(const mtmd_context * ctx);
+MTMD_API bool mtmd_gen_image_is_magi(const mtmd_context * ctx); // its prompt stands in a text of its own
 
 // Stable Diffusion: the file of the picture model has its own text encoder, no text model is needed
 MTMD_API bool mtmd_gen_image_has_text_encoder(const mtmd_context * ctx);

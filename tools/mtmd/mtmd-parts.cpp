@@ -388,6 +388,7 @@ static bool split_lora(const std::string & key, std::string & base, std::string 
 static constexpr const char * ACE_FIRST = "decoder.proj_in.1.weight", * ACE_SOUND_FIRST = "decoder.conv1.weight_v"; // of ACE-Step 1.5
 static constexpr const char * MING_TEXT_FIRST = "proj_directvlm.1.weight";
 static constexpr const char * SA_FIRST = "dit.memory_tokens", * SA_TEXT_FIRST = "te.embed.weight", * SA_SOUND_FIRST = "ae.running_std", * SA_REST_FIRST = "te.padding_embedding", * SA_WORDS = "sa3-tokenizer"; // of Stable Audio 3
+static constexpr const char * MAGI_FIRST = "pre_adapter.video_embedder.weight";
 static constexpr const char * UPSCALER_FIRST = "lq_proj_in.conv1.weight", * KANDINSKY_SR_FIRST = "visual_transformer_blocks.0.xattn_bias_table";
 
 static int scale_of(const safetensors & file) {
@@ -416,6 +417,9 @@ static part_kind kind_of(const std::string & entry) {
         }
         if (file.tensors.contains(UPSCALER_FIRST) || file.tensors.contains(KANDINSKY_SR_FIRST)) {
             return PART_UPSCALER;
+        }
+        if (file.tensors.contains(MAGI_FIRST)) {
+            return PART_NETWORK;
         }
         return file.tensors.contains(LTX_TO_ROWS) ? file.tensors.contains("model.embed_tokens.weight") ? PART_TEXT_TO_ROWS : PART_TO_ROWS : file.tensors.contains("decoder.conv_pre.weight") || file.tensors.contains("vocoder.vocoder.conv_pre.weight") ? PART_SOUND : PART_VAE;
     }
@@ -799,7 +803,10 @@ void mtmd_parts::read(const std::vector<std::pair<ggml_tensor *, size_t>> & tens
     // on all cores, beside the reads
     std::atomic<size_t> next { 0 };
     std::vector<std::future<void>> workers;
-    for (size_t i = 0; i < std::min<size_t>(to_convert.size(), std::max(1u, std::thread::hardware_concurrency() / 2)); i++) {
+    size_t largest = 1;
+    for (const auto & [t, m] : to_convert) { largest = std::max(largest, ggml_nbytes(t)); }
+    const size_t n_at_once = std::max<size_t>(1, ((size_t) 4 << 30) / (2 * largest)); // each one lies in memory twice while it is converted
+    for (size_t i = 0; i < std::min({ to_convert.size(), n_at_once, (size_t) std::max(1u, std::thread::hardware_concurrency() / 2) }); i++) {
         workers.push_back(std::async(std::launch::async, [&] {
             for (size_t k; (k = next++) < to_convert.size();) {
                 const auto data = to_convert[k].second->bytes();
@@ -856,6 +863,7 @@ static size_t file_size(const std::string & path) {
 }
 
 struct network {
+    network() = default; // none: MAGI 2 comes as safetensors
     std::string path;
     gguf_context_ptr gguf;
     ggml_context_ptr meta;
@@ -896,6 +904,11 @@ struct network {
         return res;
     }
 };
+
+static bool is_gguf(const std::string & path) {
+    char magic[4] = {};
+    return std::ifstream(std::filesystem::u8path(path), std::ios::binary).read(magic, 4) && std::memcmp(magic, "GGUF", 4) == 0;
+}
 
 // the network for low noise levels first, the one for high ones may follow
 static std::vector<network> open_networks(std::vector<std::string> paths) {
@@ -1688,6 +1701,75 @@ static mtmd_parts open_stable_audio(const std::vector<std::string> & paths, cons
     return res;
 }
 
+// MAGI 2 comes in many safetensors files: the first one brings the others
+static std::vector<std::string> magi_files(const std::string & first) {
+    const std::string mark = "-00001-of-";
+    const size_t at = first.rfind(mark);
+    if (at == std::string::npos) { return { first }; }
+    const int n = std::atoi(first.c_str() + at + mark.size());
+    std::vector<std::string> res;
+    for (int i = 1; i <= n; i++) {
+        char number[16];
+        std::snprintf(number, sizeof(number), "-%05d-of-", i);
+        res.push_back(first.substr(0, at) + number + first.substr(at + mark.size()));
+        if (!std::filesystem::exists(std::filesystem::u8path(res.back()))) {
+            throw std::runtime_error("MAGI 2 is " + std::to_string(n) + " files, this one is missing: " + res.back());
+        }
+    }
+    return res;
+}
+
+// Its matrices as the graph multiplies with them. The first and the last layers have one for each kind of rows, behind each other in the file (X.0, X.1, X.2), and every head of the experts has
+// its own ones: a card gets them in pieces of some hundred megabytes. NVFP4 matrices have one more scale, for all of a matrix, which stays beside them (X.scale)
+static void add_magi(const std::vector<safetensors> & files, const std::vector<size_t> & places, int n_layer, const std::function<void(const std::string &, ggml_type, const std::vector<int64_t> &, size_t)> & add,
+        const std::function<void(const std::string &, const std::vector<int64_t> &, mtmd_parts::made)> & convert) {
+    static constexpr int64_t n_heads = 16;
+    for (size_t i_file = 0; i_file < files.size(); i_file++) {
+        const safetensors & file = files[i_file];
+        for (const auto & [key, info] : file.tensors.items()) {
+            auto ends = [&](const std::string & end) { return key.size() >= end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0; };
+            if (ends(".comfy_quant") || ends(".weight_scale") || ends(".weight_scale_2") || (key.rfind("block.layers.", 0) == 0 && std::atoi(key.c_str() + 13) >= n_layer)) { continue; }
+            const std::string dtype = info.at("dtype"), base = ends(".weight") ? key.substr(0, key.size() - 7) : key;
+            auto shape = info.at("shape").get<std::vector<int64_t>>();
+            const bool    packed  = dtype == "U8", of_head = key.find(".moe_mlp.") != std::string::npos;
+            if (packed ? shape.size() < 2 || !file.tensors.contains(base + ".weight_scale") || !file.tensors.contains(base + ".weight_scale_2") : dtype != "F32") {
+                throw std::runtime_error(file.path + ": " + key + " is no number of MAGI 2 in NVFP4");
+            }
+            const int il = key.rfind("block.layers.", 0) == 0 ? std::atoi(key.c_str() + 13) : -1;
+            const std::string module = il < 0 ? "" : key.substr(key.find('.', 13) + 1);
+            const bool dense = !of_head && il >= 0 && !file.tensors.contains("block.layers." + std::to_string(il) + ".mlp.moe_mlp.router.weight");
+            const bool kinds = ends(".weight") && (dense || module == "mlp.pre_norm.weight" || module.rfind("mlp.modality_", 0) == 0);
+            const int64_t n = of_head ? n_heads : kinds ? 3 : 1;
+            if (shape[0] % n != 0) { throw std::runtime_error(file.path + ": " + key + " has an unknown shape"); }
+            shape[0] /= n;
+            auto place = [&](const std::string & of) { return file.data + file.tensors.at(of).at("data_offsets")[0].get<size_t>(); };
+            for (int64_t i = 0; i < n; i++) {
+                std::string name = "v.gen.dit." + base; // of a head: moe_mlp.<head>.
+                if (of_head)    { name.insert(name.find(".moe_mlp.") + 9, std::to_string(i) + "."); }
+                else if (kinds) { name += "." + std::to_string(i); }
+                std::vector<int64_t> ne(shape.rbegin(), shape.rend());
+                int64_t n_values = 1;
+                for (int64_t d : ne) { n_values *= d; }
+                if (!packed) {
+                    add(name + (ends(".weight") ? ".weight" : ""), GGML_TYPE_F32, ne, places[i_file] + place(key) + i * n_values * sizeof(float));
+                    continue;
+                }
+                ne[0] *= 2; // two values a byte
+                mtmd_parts::made m;
+                m.path   = file.path;
+                m.how    = mtmd_parts::made::NVFP4;
+                m.to     = GGML_TYPE_NVFP4;
+                m.from   = place(key) + i * n_values;
+                m.scales = place(base + ".weight_scale") + i * n_values / 8;
+                m.shape  = { shape.size() == 3 ? shape[0] : 1, shape[shape.size() - 2], ne[0] };
+                convert(name + ".weight", ne, std::move(m));
+                const int64_t n_scales = shape.size() == 3 ? shape[0] : 1;
+                add(name + ".scale", GGML_TYPE_F32, { n_scales }, places[i_file] + place(base + ".weight_scale_2") + (shape.size() == 3 ? i * n_scales : 0) * sizeof(float));
+            }
+        }
+    }
+}
+
 static mtmd_parts open_model(const std::vector<std::string> & paths, const std::string & list) {
     mtmd_parts res;
     if (mtmd_models_upscale(list)) {
@@ -1731,8 +1813,12 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     if (!packed.empty() || vaes.size() != 1) {
         throw std::runtime_error("a picture or video model is its network and its VAE (safetensors), or one file with both: " + list);
     }
-    const auto nets = open_networks(networks);
-    const network & net = nets[0];
+    const bool is_magi = networks.size() == 1 && !is_gguf(networks[0]);
+    const auto nets = is_magi ? std::vector<network>() : open_networks(networks);
+    const network none;
+    const network & net = is_magi ? none : nets[0];
+    std::vector<safetensors> shards;
+    for (const auto & path : is_magi ? magi_files(networks[0]) : std::vector<std::string>()) { shards.emplace_back(path); }
     const bool is_wan  = net.tensors.count("patch_embedding.weight") > 0;
     const bool is_flux3 = net.tensors.count("emb_in.image.weight") > 0;
     const bool is_flux = is_flux3 || net.tensors.count("double_blocks.0.img_attn.qkv.weight") > 0;
@@ -1747,7 +1833,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     if (is_ltx != (to_rows.size() == 1)) {
         throw std::runtime_error("LTX is its network, its VAE and its embeddings connectors (2.3) or its text model (2.5), both safetensors: " + list);
     }
-    const bool is_wan_vae = is_wan || is_krea || is_ming; // Krea 2 makes its pictures in the latent of Wan 2.1, Ming-Image has a VAE of this kind with a fourth color, how solid a pixel is
+    const bool is_wan_vae = is_wan || is_krea || is_ming || is_magi; // Krea 2 makes its pictures in the latent of Wan 2.1, Ming-Image has a VAE of this kind with a fourth color, how solid a pixel is
     if (is_ming != (own_texts.size() == 1)) {
         throw std::runtime_error("Ming-Image is its network, its text encoder (both GGUF) and its VAE: " + list);
     }
@@ -1779,13 +1865,27 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     auto set = [&](const char * key, int64_t value) { gguf_set_val_u32(g, key, (uint32_t) value); };
     gguf_set_val_str (g, "general.architecture", "clip");
     gguf_set_val_str (g, "general.type", "mmproj");
-    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : is_flux3 ? "FLUX.3 klein" : is_flux ? "FLUX.2 klein" : is_krea ? "Krea 2" : is_ideogram ? "Ideogram 4.6" : is_ming ? "Ming-Image" : is_z_image ? "Z-Image" : is_moss_image ? "MOSS-Image" : is_ltx ? net.tensors.count("keyframes_abs_pos_embedding") > 0 ? "LTX 2.5" : "LTX 2.3" : is_h3 ? "MiniMax H3" : "Qwen-Image-2.1");
+    gguf_set_val_str (g, "general.name", is_magi ? "MAGI 2" : is_wan ? "Wan" : is_flux3 ? "FLUX.3 klein" : is_flux ? "FLUX.2 klein" : is_krea ? "Krea 2" : is_ideogram ? "Ideogram 4.6" : is_ming ? "Ming-Image" : is_z_image ? "Z-Image" : is_moss_image ? "MOSS-Image" : is_ltx ? net.tensors.count("keyframes_abs_pos_embedding") > 0 ? "LTX 2.5" : "LTX 2.3" : is_h3 ? "MiniMax H3" : "Qwen-Image-2.1");
     gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
     gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", is_krea || is_ideogram || is_z_image || is_h3 ? 1e-5f : 1e-6f);
-    gguf_set_val_str (g, "clip.gen.image.projector_type", is_wan ? "wan" : is_flux ? "flux2" : is_krea ? "krea2" : is_ideogram ? "ideogram4" : is_z_image ? "z_image" : is_moss_image ? "moss_image" : is_ltx ? "ltx" : is_h3 ? "minimax_h3" : "qwen_image_2.1");
-    const int64_t n_embd = is_wan ? net.size_of("patch_embedding.bias", 0) : is_ltx ? net.size_of("patchify_proj.weight", 1) : is_h3 ? net.size_of("video_patch_proj.weight", 1) : net.size_of(is_krea ? "first.weight" : is_ideogram ? "input_proj.weight" : is_z_image ? "x_embedder.weight" : is_moss_image ? "video_embedder.weight" : is_flux3 ? "emb_in.image.weight" : "img_in.weight", 1);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", is_magi ? "magi_2" : is_wan ? "wan" : is_flux ? "flux2" : is_krea ? "krea2" : is_ideogram ? "ideogram4" : is_z_image ? "z_image" : is_moss_image ? "moss_image" : is_ltx ? "ltx" : is_h3 ? "minimax_h3" : "qwen_image_2.1");
+    const int64_t n_embd = is_magi ? shards[0].tensors.at(MAGI_FIRST).at("shape")[0].get<int64_t>() / mtmd_graph_magi::n_streams : is_wan ? net.size_of("patch_embedding.bias", 0) : is_ltx ? net.size_of("patchify_proj.weight", 1) : is_h3 ? net.size_of("video_patch_proj.weight", 1) : net.size_of(is_krea ? "first.weight" : is_ideogram ? "input_proj.weight" : is_z_image ? "x_embedder.weight" : is_moss_image ? "video_embedder.weight" : is_flux3 ? "emb_in.image.weight" : "img_in.weight", 1);
     set("clip.gen.image.embedding_length", n_embd);
-    if (is_wan) {
+    int n_layer_magi = 0;
+    if (is_magi) {
+        for (const auto & file : shards) {
+            for (const auto & [key, info] : file.tensors.items()) { n_layer_magi = std::max(n_layer_magi, key.rfind("block.layers.", 0) == 0 ? std::atoi(key.c_str() + 13) + 1 : 0); }
+        }
+        const char * fewer = getenv("MTMD_MAGI_LAYERS"); // to test a part of the 254 GiB: noise comes out
+        if (fewer) { n_layer_magi = std::min(n_layer_magi, std::max(1, std::atoi(fewer))); }
+        gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 1.0f);
+        gguf_set_val_f32(g, "clip.gen.image.sampling.flow_shift", mtmd_graph_magi::shift_clip);
+        set("clip.gen.image.sampling.steps",       16);
+        set("clip.gen.image.feed_forward_length",  n_embd * 16 / 6); // of the first layers
+        set("clip.gen.image.block_count",          n_layer_magi);
+        set("clip.gen.image.attention.head_count", 64);
+        set("clip.gen.image.projection_dim",       shards[0].tensors.at("pre_adapter.text_embedder.weight").at("shape")[1].get<int64_t>());
+    } else if (is_wan) {
         gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 5.0f);
         gguf_set_val_f32(g, "clip.gen.image.sampling.flow_shift", 5.0f);
         set("clip.gen.image.feed_forward_length",  net.size_of("blocks.0.ffn.0.weight", 1));
@@ -1898,6 +1998,9 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     for (const auto & path : sounds) {
         n_tensors += safetensors(path).tensors.size();
     }
+    for (const auto & file : shards) {
+        n_tensors += 16 * file.tensors.size(); // the experts of 16 heads
+    }
     res.meta.reset(ggml_init({ ggml_tensor_overhead() * n_tensors, nullptr, true }));
     auto add = [&](const std::string & full, ggml_type type, const std::vector<int64_t> & ne, size_t offset) {
         const std::string name = mtmd_tensor_name(full);
@@ -1937,6 +2040,15 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         res.size = GGML_PAD(res.size + n, 64);
     };
 
+    if (is_magi) {
+        std::vector<size_t> places;
+        for (const auto & file : shards) {
+            places.push_back(res.size);
+            res.files.push_back({ file.path, res.size, file.size });
+            res.size = GGML_PAD(res.size + file.size, GRID);
+        }
+        add_magi(shards, places, n_layer_magi, add, convert);
+    }
     for (size_t i = 0; i < nets.size(); i++) {
         for (const auto & [key, t] : nets[i].tensors) {
             if ((is_ltx && sounds.empty() && ltx_sound(key)) || (is_flux3 && key.find("image_cond") != std::string::npos) || (is_ideogram && key.rfind("ref_latent_proj.", 0) == 0) || (is_moss_image && key == "rope.bands")) {

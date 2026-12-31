@@ -3401,8 +3401,10 @@ size_t mtmd_gen_image_encode_text(mtmd_context * ctx, const char * prompt, bool 
 
 static constexpr int32_t LTX_STATES = 49; // of Gemma 3 12B: what goes into each of its layers, and what comes out behind the last norm
 
+bool mtmd_gen_image_is_magi(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->is_magi(); }
+
 int32_t mtmd_gen_image_reads_layers(const mtmd_context * ctx) {
-    return !ctx->gen_image ? 0 : ctx->gen_image->is_flux3() ? 8 : ctx->gen_image->is_flux() ? 3 : ctx->gen_image->is_ideogram() ? mtmd_graph_ideogram::n_layers_text : ctx->gen_image->is_krea() ? (int32_t) ctx->gen_image->model.cbx_tensors.at("v.gen.dit.txtfusion.projector.weight")->ne[0] : ctx->gen_image->is_ltx() ? LTX_STATES : ctx->gen_image->is_h3() || ctx->gen_image->is_z_image() || ctx->gen_image->is_moss_image() ? 1 : ctx->gen_image->is_ace() ? 2 : 0;
+    return !ctx->gen_image ? 0 : ctx->gen_image->is_flux3() ? 8 : ctx->gen_image->is_flux() ? 3 : ctx->gen_image->is_ideogram() ? mtmd_graph_ideogram::n_layers_text : ctx->gen_image->is_krea() ? (int32_t) ctx->gen_image->model.cbx_tensors.at("v.gen.dit.txtfusion.projector.weight")->ne[0] : ctx->gen_image->is_ltx() ? LTX_STATES : ctx->gen_image->is_h3() || ctx->gen_image->is_magi() || ctx->gen_image->is_z_image() || ctx->gen_image->is_moss_image() ? 1 : ctx->gen_image->is_ace() ? 2 : 0;
 }
 
 static bool gen_image_size_ok(const mtmd_gen_image_runner & runner, const mtmd_gen_image_params * params) {
@@ -3456,7 +3458,7 @@ bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * par
             mtmd_gen_image_video_positions(lt, lh / runner.n_patch, lw / runner.n_patch, pos);
             runner.h3_begin(runner.start_text(), params->n_frames, lh / runner.n_patch, lw / runner.n_patch);
             if (runner.is_h3()) { pos[0].resize(pos[0].size() + runner.sound_rows()); }
-            const std::vector<float> x((pos[0].size() + (runner.is_ltx() ? runner.sound_rows() : 0)) * (runner.n_channels + runner.n_seen) * runner.n_patch * runner.n_patch, 0.0f);
+            const std::vector<float> x((pos[0].size() + (runner.is_ltx() ? runner.sound_rows() : 0)) * (runner.n_channels + runner.n_seen) * runner.n_patch * runner.n_patch + (runner.is_magi() ? (size_t) runner.sound_rows() * runner.sound_row() : 0), 0.0f);
             for (int high = runner.two_networks; high >= 0; high--) {
                 runner.begin_steps_video((int) pos[0].size(), 0, high != 0, (int) n_passes);
                 if (!runner.velocity_video(x, 0, pos, { n_passes, { text.data(), runner.start_text() } }, 0.5f, v)) {
@@ -3506,7 +3508,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         LOG_ERR("%s: guidance needs the encoded negative prompt\n", __func__);
         return 1;
     }
-    if (guided && runner.is_h3()) {
+    if (guided && (runner.is_h3() || runner.is_magi())) {
         LOG_ERR("%s: this model was made for a guidance of 1\n", __func__); // shortcut: its two texts would have passes of two lengths
         return 1;
     }
@@ -3518,7 +3520,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         LOG_ERR("%s: this music model was made for a guidance of 1\n", __func__);
         return 1;
     }
-    if (is_video && !runner.is_h3() && !runner.is_music() && std::max(input->n_text, guided ? input->n_text_neg : 0) > (size_t) runner.text_most()) {
+    if (is_video && !runner.is_h3() && !runner.is_magi() && !runner.is_music() && std::max(input->n_text, guided ? input->n_text_neg : 0) > (size_t) runner.text_most()) {
         LOG_ERR("%s: the model reads at most %d rows of text\n", __func__, runner.text_most());
         return 1;
     }
@@ -3530,7 +3532,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         LOG_ERR("%s: this model makes a clip from a picture: it needs its first frame\n", __func__);
         return 1;
     }
-    if (is_video && runner.n_seen == 0 && runner.n_vae_patch == 1 && input->init_image) { // the models with the VAE of Wan 2.1 did not learn to go on from a frame in the clip
+    if (is_video && runner.n_seen == 0 && (runner.n_vae_patch == 1 || runner.is_magi()) && input->init_image) { // shortcut: MAGI 2 can, its known frame has the noise level 0; // the models with the VAE of Wan 2.1 did not learn to go on from a frame in the clip
         LOG_ERR("%s: this model makes a clip from text alone, it takes no first frame\n", __func__);
         return 1;
     }
@@ -3547,10 +3549,10 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     const int n_channels = runner.n_channels, n_downscale = runner.n_downscale;
     const int lw = w / n_downscale, lh = h / n_downscale, lt = runner.latent_frames(params->n_frames); // latent cells and frames
     const size_t n_noise = (size_t) lw * lh * lt * n_channels;
-    if (runner.is_h3() || runner.is_ltx() || runner.is_music()) {
+    if (runner.is_h3() || runner.is_ltx() || runner.is_magi() || runner.is_music()) {
         runner.h3_begin(runner.is_ace() ? mtmd_graph_ace::text_rows((int) input->n_text) : (int) input->n_text, params->n_frames, lh / runner.n_patch, lw / runner.n_patch);
     }
-    const size_t n_sound = (size_t) runner.sound_rows() * n_channels * runner.n_patch * runner.n_patch; // values of x before the clip: a row of sound is as wide as one of the clip
+    const size_t n_sound = (size_t) runner.sound_rows() * runner.sound_row(); // values of x before the clip: a row of sound is as wide as one of the clip
 
     gen_image_plan plan;
     try {

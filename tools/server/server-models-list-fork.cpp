@@ -112,7 +112,7 @@ static file_facts read_facts(const std::string & path) {
         const std::string net = text("clip.gen.image.projector_type");
         const std::string voice = text("clip.gen.audio.projector_type").empty() ? text("clip.projector_type") : text("clip.gen.audio.projector_type");
         res.makes_music = voice == "yue2_gen" || voice == "minimax_music3_gen";
-        res.makes_clips = net == "wan" || net == "ltx" || net == "minimax_h3";
+        res.makes_clips = net == "wan" || net == "ltx" || net == "minimax_h3" || net == "magi_2";
         res.width  = std::max({ number("clip.vision.projection_dim"), number("clip.audio.projection_dim"), number("clip.projection_dim") });
         return res;
     }

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <set>
 #include <vector>
 #include <unordered_set>
 #include <cstdint>
@@ -1309,6 +1310,12 @@ struct mtmd_model {
     std::shared_ptr<const struct mtmd_parts> parts; // its files
     std::vector<std::shared_ptr<FILE>> drive_files;
     std::map<std::string, size_t> drive_offsets;
+    // more weights than RAM: these layers of the network take turns in one place there (buf_drive is not theirs). By layer: its tensors, all layers on the same addresses, and where they are in the files
+    std::map<int, std::vector<std::pair<ggml_tensor *, size_t>>> rolling;
+    std::set<std::string>   rolling_names;
+    ggml_context_ptr        ctx_rolling;
+    ggml_backend_buffer_ptr buf_rolling;
+    bool is_rolling(const std::string & name) const { return rolling_names.count(name) > 0; }
     int drive_fd(size_t & offset) const; // offset: of all files to the one in this file
     // the data of `buf` is on its way from the file: get() before the first use, it throws when a read failed. Behind `buf`: it ends first
     std::shared_future<void> reading;

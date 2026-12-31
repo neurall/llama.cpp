@@ -133,6 +133,16 @@ static inline std::vector<bool> mtmd_stage_from_drive(const std::vector<mtmd_sta
     return res;
 }
 
+// Which layers of a network with `all` bytes take turns in one place in RAM, that of a layer: the fewest whose absence makes room for the others, as far from each other as they can be, so that
+// each is read while those between them compute. layers: those of `each` bytes that can. Empty: all fit
+static inline std::vector<int> mtmd_layers_rolling(const std::vector<int> & layers, size_t each, size_t all, size_t ram) {
+    if (all <= ram || layers.empty()) { return {}; }
+    const size_t n = std::min(layers.size(), std::max<size_t>(2, (all - ram + each - 1) / each + 1)); // one place stays taken
+    std::vector<int> res;
+    for (size_t i = 0; i < n; i++) { res.push_back(layers[(2 * i + 1) * layers.size() / (2 * n)]); }
+    return res;
+}
+
 // the memory of a card as the manager sees it: places are taken behind each other and given back in the opposite order
 struct mtmd_stage_memory {
     virtual ~mtmd_stage_memory() = default;

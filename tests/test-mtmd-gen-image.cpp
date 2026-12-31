@@ -2286,6 +2286,20 @@ static void test_stable_audio(testing & t) {
     t.assert_true("nearer to its border it is not", before > 2.0f * inside);
 }
 
+static void test_layers_rolling(testing & t) {
+    std::vector<int> layers(36);
+    std::iota(layers.begin(), layers.end(), 2);
+    t.assert_true("all fit: none", mtmd_layers_rolling(layers, 7, 254, 254).empty());
+    const auto some = mtmd_layers_rolling(layers, 7, 254, 230);
+    t.assert_equal("24 are missing: 4 layers of 7, and the place that they share", 5, (int) some.size());
+    t.assert_true("the others and that place fit", 254 - 7 * (int) some.size() + 7 <= 230);
+    bool apart = true;
+    for (size_t i = 1; i < some.size(); i++) { apart = apart && some[i] - some[i - 1] >= 7; }
+    t.assert_true("as far from each other as they can be", apart && some[0] >= 2 && some.back() <= 37 && some[0] + 38 - some.back() >= 7);
+    t.assert_equal("a little is missing: two take turns", 2, (int) mtmd_layers_rolling(layers, 7, 254, 253).size());
+    t.assert_equal("hardly any RAM: every one", 36, (int) mtmd_layers_rolling(layers, 7, 254, 3).size());
+}
+
 // The published formulas of MAGI 2, one row and one value after the other. All matrices lie as [outputs][inputs]
 struct plain_magi {
     using rows_t = std::vector<std::vector<double>>;
@@ -2524,6 +2538,23 @@ static void test_magi(testing & t) {
     t.assert_equal("values of the sound and the clip", right.size(), (size_t) ggml_nelements(out));
     double loud = 0.0, off = 0.0;
     for (size_t i = 0; i < right.size(); i++) { loud += right[i] * right[i]; off += std::pow(right[i] - ((float *) out->data)[i], 2); }
+    magi parts[2] = { magi(model, w.weights), magi(model, w.weights) };
+    std::vector<float> rows; // between them
+    for (int i = 0; i < 2; i++) {
+        parts[i].from = i;
+        parts[i].to   = i + 1;
+        ggml_cgraph * part = parts[i].build_velocity(n_clip, n_sound, n_text);
+        ggml_gallocr_ptr place(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
+        ggml_gallocr_alloc_graph(place.get(), part);
+        for (const auto & [name, values] : { std::pair<const char *, const std::vector<float> *>{ "inp_latent", &clip }, { "inp_sound", &sound }, { "inp_text", &text }, { "inp_time", &time }, { "inp_cos", &places.cos }, { "inp_sin", &places.sin }, { "inp_rows", &rows } }) {
+            ggml_tensor * in = ggml_graph_get_tensor(part, name);
+            if (in) { std::memcpy(in->data, values->data(), ggml_nbytes(in)); }
+        }
+        ggml_backend_graph_compute(backend.get(), part);
+        ggml_tensor * of = ggml_graph_get_tensor(part, "out");
+        rows.assign((float *) of->data, (float *) of->data + ggml_nelements(of));
+    }
+    t.assert_true("one layer after the other gives the same", rows.size() == right.size() && std::memcmp(rows.data(), out->data, rows.size() * sizeof(float)) == 0);
     printf("MAGI 2: difference from the plain formulas %.2e of the values\n", std::sqrt(off / loud));
     t.assert_true("the graph computes the published formulas", loud > 0.0 && std::sqrt(off / loud) < 2e-3); // the keys and values of the attention are in half precision
 }
@@ -3450,6 +3481,7 @@ int main(int argc, char ** argv) {
     t.test("published NVFP4 numbers", test_nvfp4_tiles);
     t.test("Stable Audio 3", test_stable_audio);
     t.test("MAGI 2", test_magi);
+    t.test("layers that take turns in RAM", test_layers_rolling);
     t.test("separate files of Stable Audio 3", test_separate_files_stable_audio);
     t.test("the sound decoder of MiniMax H3", test_h3_sound);
     t.test("the picture decoder of MiniMax H3", test_h3_pictures);

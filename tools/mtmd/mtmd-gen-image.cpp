@@ -604,6 +604,8 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
     n_seen      = 0;
     if (is_ltx()) {
         // a token is a latent cell
+    } else if (is_magi()) {
+        // a row is a latent cell
     } else if (is_h3()) {
         n_patch = 2;
     } else if (is_video()) {
@@ -2358,6 +2360,9 @@ bool mtmd_gen_image_runner::enter_plan(int n_before) {
     const bool   cells   = by_cells();
     const char * o       = llama_moe_get_opt(cells ? "media-frames" : "media-split");
     const int    hand    = o ? atoi(o) : -1;
+    if (is_magi() && stage.part == NETWORK) {
+        return false; // shortcut: MAGI 2 on one GPU. Give each GPU some of the rows
+    }
     if (is_music()) {
         return false; // shortcut: music on one GPU, see mtmd_graph_ace::build_velocity
     }
@@ -2804,6 +2809,13 @@ void mtmd_gen_image_runner::time_cards_video(int n_tokens, int n_given, int n_pa
 mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of_video(int n_tokens, int n_given, bool high, int n_passes) {
     running next;
     next.part    = high ? NETWORK_HIGH : NETWORK;
+    if (is_magi()) {
+        next.choices = network_choices(false, false);
+        for (const auto & [from, to] : magi_parts()) { next.graphs.push_back([=, from = from, to = to]() { return build_magi(n_tokens, from, to); }); }
+        next.tokens.emplace_back(n_tokens + sound_rows() + h3.n_text, 0);
+        next.copies = [=](int) { return build_magi(n_tokens, 0, 1); };
+        return next;
+    }
     next.choices = network_choices(/* with_kept */ false, /* with_together */ false); // on one GPU the passes run one after the other: together they take twice the room
     for (int i = 0; i < n_passes; i++) {
         next.graphs.push_back([=]() { return build_network_video(n_tokens, n_given, 1); });
@@ -3069,8 +3081,94 @@ bool mtmd_gen_image_runner::velocity(const std::vector<float> & latent, const st
     return step(layouts.size(), [&](size_t from, size_t to, bool & no_room) { return run_passes(from, to, latent, texts, time, out, no_room); });
 }
 
+std::vector<std::pair<int, int>> mtmd_gen_image_runner::magi_parts() const {
+    const int all = n_layers > 0 ? std::min(n_layers, model.hparams.n_layer) : model.hparams.n_layer;
+    std::vector<std::pair<int, int>> res;
+    int from = 0;
+    for (const auto & [layer, tensors] : model.rolling) {
+        if (layer >= all) { break; }
+        if (layer > from) { res.emplace_back(from, layer); }
+        res.emplace_back(layer, layer + 1);
+        from = layer + 1;
+    }
+    if (from < all) { res.emplace_back(from, all); }
+    return res;
+}
+
+ggml_cgraph * mtmd_gen_image_runner::build_magi(int n_clip, int from, int to) {
+    auto g = std::make_unique<mtmd_graph_magi>(model, weights);
+    g->n_layers = n_layers;
+    g->from = from;
+    g->to   = to;
+    set_lanes(*g);
+    ggml_cgraph * gf = inputs_on_card(g->build_velocity(n_clip, h3.n_sound_steps, h3.n_text));
+    count_ops(gf);
+    graph = std::move(g);
+    return gf;
+}
+
+void mtmd_gen_image_runner::roll_begin(int layer) {
+    if (rolled == layer) { return; }
+    if (rolling.valid()) { rolling.get(); }
+    rolled  = layer;
+    rolling = std::async(std::launch::async, [this, layer, dev = ggml_backend_get_device(backends.backend)] { model.parts->read(model.rolling.at(layer), dev); });
+}
+
+void mtmd_gen_image_runner::roll_wait(int layer) {
+    roll_begin(layer);
+    if (!rolling.valid()) { return; }
+    const int64_t t0 = ggml_time_ms();
+    try {
+        rolling.get();
+    } catch (...) {
+        rolled = -1;
+        throw;
+    }
+    LOG_INF("%s: layer %d came from the drive, the card waited %d ms\n", __func__, layer, (int) (ggml_time_ms() - t0));
+}
+
+bool mtmd_gen_image_runner::velocity_magi(const std::vector<float> & x, const std::vector<std::pair<const float *, int>> & texts, float time, std::vector<std::vector<float>> & out) {
+    static constexpr float from = mtmd_graph_magi::shift_clip, to = mtmd_graph_magi::shift_sound;
+    const size_t n_sound = (size_t) sound_rows() * sound_row();
+    const int    n_clip  = (int) ((x.size() - n_sound) / n_channels);
+    const float  level[2] = { mtmd_graph_magi::level_shifted(time, from, to), mtmd_graph_magi::level_shifted(h3.next, from, to) }; // of the sound, at the start and the end of the step
+    const auto   waves   = mtmd_graph_magi::waves({ time, level[0], 0.0f });
+    const auto   places  = mtmd_graph_magi::places(h3.n_latent, h3.rows, h3.cols, sound_rows(), h3.n_text);
+    out.resize(texts.size());
+    GGML_ASSERT(texts.size() == 1 && texts[0].second == h3.n_text);
+    return step(1, [&](size_t, size_t, bool & no_room) {
+        const auto parts = magi_parts();
+        for (size_t i = 0; i < parts.size(); i++) {
+            const auto [first, last] = parts[i];
+            inputs inp = { { "inp_cos", bytes_of(places.cos) }, { "inp_sin", bytes_of(places.sin) } };
+            if (first == 0) {
+                inp.push_back({ "inp_latent", { x.data() + n_sound, (x.size() - n_sound) * sizeof(float) } });
+                inp.push_back({ "inp_sound",  { x.data(), n_sound * sizeof(float) } });
+                inp.push_back({ "inp_text",   { texts[0].first, (size_t) text_width() * h3.n_text * sizeof(float) } });
+                inp.push_back({ "inp_time",   bytes_of(waves) });
+            } else {
+                inp.push_back({ "inp_rows", bytes_of(magi_rows) });
+            }
+            if (model.rolling.count(first)) { roll_wait(first); }
+            std::vector<float> & to_rows = i + 1 < parts.size() ? magi_rows : out[0];
+            if (!compute([&, first = first, last = last]() { return build_magi(n_clip, first, last); }, inp, to_rows, no_room,
+                    std::to_string(n_clip) + " cells, layers " + std::to_string(first) + " to " + std::to_string(last) + " of " + std::to_string(n_layers))) {
+                return false;
+            }
+            if (model.rolling.size() > 1 && model.rolling.count(first)) { // in the last one: the first one for the next step
+                const auto next = std::next(model.rolling.find(first));
+                roll_begin(next == model.rolling.end() ? model.rolling.begin()->first : next->first);
+            }
+        }
+        const float faster = time > h3.next ? (level[0] - level[1]) / (time - h3.next) : 1.0f; // the sound has noise levels of its own: its way in this step, for the sampler that knows those of the clip
+        for (size_t i = 0; i < n_sound; i++) { out[0][i] *= faster; }
+        return true;
+    });
+}
+
 bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, int n_given, const std::vector<int32_t> pos[3], const std::vector<std::pair<const float *, int>> & texts, float time,
         std::vector<std::vector<float>> & out) {
+    if (is_magi()) { return velocity_magi(latent, texts, time, out); }
     const int    n_tokens = (int) pos[0].size();
     const size_t n_text   = (size_t) text_width() * (is_h3() || is_music() ? h3.n_text : text_most()); // values
     const size_t n_sound  = is_h3() ? (size_t) 2 * h3.n_sound_steps * n_channels * n_patch * n_patch : 0;

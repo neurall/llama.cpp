@@ -213,14 +213,17 @@ ggml_cgraph * mtmd_graph_magi::build_velocity(int n_clip, int n_sound, int n_tex
     const int n = n_clip + n_sound + n_text;
     lane_rows = n;
     on_lane(0, [&](int, int) {
-        ggml_tensor * clip  = input(GGML_TYPE_F32, "inp_latent", n_latent, n_clip);
-        ggml_tensor * sound = input(GGML_TYPE_F32, "inp_sound", n_sound_values, n_sound);
-        ggml_tensor * text  = input(GGML_TYPE_F32, "inp_text", weight("dit.pre_adapter.text_embedder.weight")->ne[0], n_text);
-        ggml_tensor * time  = input(GGML_TYPE_F32, "inp_time", n_time, 3);
         ggml_tensor * c     = input(GGML_TYPE_F32, "inp_cos", MG_HEAD / 2, 1, n), * s = input(GGML_TYPE_F32, "inp_sin", MG_HEAD / 2, 1, n);
-        ggml_tensor * x = nullptr;
+        ggml_tensor * x = from > 0 ? input(GGML_TYPE_F32, "inp_rows", n_streams * model.hparams.n_embd, n) : nullptr, * clip = nullptr, * sound = nullptr, * text = nullptr, * time = nullptr;
+        if (!x) {
+            clip  = input(GGML_TYPE_F32, "inp_latent", n_latent, n_clip);
+            sound = input(GGML_TYPE_F32, "inp_sound", n_sound_values, n_sound);
+            text  = input(GGML_TYPE_F32, "inp_text", weight("dit.pre_adapter.text_embedder.weight")->ne[0], n_text);
+            time  = input(GGML_TYPE_F32, "inp_time", n_time, 3);
+        }
         int kind = 0;
         for (const auto & [name, in] : { std::pair<const char *, ggml_tensor *>{ "video", clip }, { "audio", sound }, { "text", text } }) {
+            if (!in) { break; }
             const std::string of = std::string("dit.pre_adapter.") + name + "_embedder";
             ggml_tensor * y = ggml_add(ctx0, ggml_mul_mat(ctx0, weight(of + ".weight"), in), weight(of + ".bias"));
             const int64_t width = y->ne[0];
@@ -228,10 +231,15 @@ ggml_cgraph * mtmd_graph_magi::build_velocity(int n_clip, int n_sound, int n_tex
             y = ggml_concat(ctx0, ggml_repeat_4d(ctx0, ggml_view_2d(ctx0, time, n_time, 1, time->nb[1], kind++ * time->nb[1]), n_time, y->ne[1], 1, 1), y, 0);
             x = x ? ggml_concat(ctx0, x, y, 1) : y;
         }
-        for (int il = 0; il < layers_of(model.hparams.n_layer); il++) {
+        const int n_layer = model.hparams.n_layer, last = to > 0 ? to : layers_of(n_layer);
+        for (int il = from; il < last; il++) {
             const std::string name = "dit.block.layers." + std::to_string(il) + ".";
             x = mixed(name + "mhc_attn", x, [&](ggml_tensor * y) { return attention(name + "attention", y, c, s); });
             x = mixed(name + "mhc_mlp",  x, [&](ggml_tensor * y) { return mlp(name + "mlp", y); });
+        }
+        if (last < layers_of(n_layer)) {
+            out = x;
+            return;
         }
         auto end = [&](const char * name, int from, int count) {
             ggml_tensor * y = ggml_mul_mat(ctx0, weight(std::string("dit.post_adapter.final_linear_") + name + ".weight"), ggml_rms_norm(ctx0, rows(x, from, count), MG_EPS));

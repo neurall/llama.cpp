@@ -165,10 +165,16 @@ struct layers_recipe {
     llama_pos        pad_place = -1; // the padding turns as if it all stood there. -1: each row at its own place
     bool             with_end  = false; // the last layer it names is what comes out of the text model
     size_t           n_filled  = 1;  // rows: a multiple of it, filled up with zeros, which the text model does not see
+    bool             apart     = false; // no token reaches over the borders of the prompt
 };
 
 const layers_recipe & recipe_of(const mtmd_context * ctx) {
     const int n_layers = mtmd_gen_image_reads_layers(ctx);
+    // the text around the prompt as the model learned it: "The reference material of this request follows. ... Read the User Prompt below together with it."
+    static const layers_recipe magi = {
+        "<|im_start|>user\n以下是本次请求的参考素材。ref_N 是全局槽位编号；figure_N、video_N、\naudio_N 是各模态内的槽位编号。同一行两个编号指同一个参考槽位。\n请结合参考素材理解后面的 User Prompt。\n\nUser Prompt:",
+        "<|im_end|>\n", false, false, 0, { 62 }, "MAGI 2 reads what comes out of the first 62 layers of Qwen3.5 27B", 1, -1, false, 1, true };
+    if (mtmd_gen_image_is_magi(ctx)) { return magi; }
     static const layers_recipe z_image = { "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n", true, false, 0, { 35 }, "Z-Image reads Qwen3 4B", 1, -1, false, 32 };
     static const layers_recipe moss = { "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n<think>\n", true, false, 0, { 32 }, "MOSS-Image reads Qwen3.5 9B", 1, -1, true };
     if (n_layers == 1 && !mtmd_support_gen_video(ctx)) {
@@ -210,7 +216,15 @@ bool encode_prompt_layers(llama_context * lctx, llama_seq_id seq_id, const layer
         res.resize(std::max(0, llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), res.data(), (int32_t) res.size(), /* add_special */ recipe.with_start, special)));
         return res;
     };
-    std::vector<llama_token> tokens = tokenize(recipe.head + (prompt ? prompt : "") + recipe.tail, !recipe.with_start);
+    std::vector<llama_token> tokens = recipe.apart ? std::vector<llama_token>() : tokenize(recipe.head + (prompt ? prompt : "") + recipe.tail, !recipe.with_start);
+    size_t n_head = 0;
+    if (recipe.apart) {
+        for (const auto & [text, special] : { std::pair<std::string, bool>{ recipe.head, true }, { "\n", true }, { prompt ? prompt : "", false }, { recipe.tail, true } }) {
+            if (text == "\n") { n_head = tokens.size() + 1; }
+            const auto part = tokenize(text, special);
+            tokens.insert(tokens.end(), part.begin(), part.end());
+        }
+    }
     const auto pad = recipe.n_least > 0 || recipe.n_step > 1 ? tokenize("<|endoftext|>", true) : std::vector<llama_token>(1);
     if (tokens.empty() || pad.size() != 1) {
         LOG_ERR("%s: failed to tokenize the prompt, %s\n", __func__, recipe.needs);
@@ -218,7 +232,7 @@ bool encode_prompt_layers(llama_context * lctx, llama_seq_id seq_id, const layer
     }
     const size_t n_prompt = tokens.size();
     tokens.resize((std::max(n_prompt, recipe.n_least) + recipe.n_step - 1) / recipe.n_step * recipe.n_step, pad[0]);
-    const size_t n_skip = recipe.with_head ? 0 : tokenize(recipe.head, true).size();
+    const size_t n_skip = recipe.with_head ? 0 : recipe.apart ? n_head : tokenize(recipe.head, true).size();
     if (tokens.size() > llama_n_ctx_seq(lctx)) {
         LOG_ERR("%s: the prompt has %zu tokens with its padding, the context holds %u\n", __func__, tokens.size(), llama_n_ctx_seq(lctx));
         return false;

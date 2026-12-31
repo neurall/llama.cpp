@@ -1334,6 +1334,7 @@ struct mtmd_model_loader {
                 case PROJECTOR_TYPE_MOSS_IMAGE:
                 case PROJECTOR_TYPE_ACE_STEP:
                 case PROJECTOR_TYPE_STABLE_AUDIO:
+                case PROJECTOR_TYPE_MAGI:
                 case PROJECTOR_TYPE_LTX:
                 case PROJECTOR_TYPE_MINIMAX_H3:
                 case PROJECTOR_TYPE_RELAY_VSR:
@@ -1687,6 +1688,59 @@ struct mtmd_model_loader {
         }), tensors_to_load.end());
     }
 
+    // When the network has more weights than RAM has room for, some of its layers of one shape take turns in one place there. The runner reads each one before its turn (roll_begin)
+    void roll_layers(mtmd_model & model, std::vector<ggml_tensor *> & tensors_to_load, const std::map<std::string, size_t> & offsets, size_t ram_free, ggml_backend_buffer_type_t buft) {
+        const std::string prefix = "v.gen.dit.block.layers.";
+        std::map<int, std::vector<std::pair<std::string, ggml_tensor *>>> layers;
+        size_t all = 0;
+        for (const auto & [name, t] : model.cbx_tensors) {
+            all += ggml_nbytes(t);
+            if (name.rfind(prefix, 0) == 0) { layers[std::atoi(name.c_str() + prefix.size())].emplace_back(name, t); }
+        }
+        const size_t align = std::max<size_t>(4096, ggml_backend_buft_get_alignment(buft));
+        auto bytes_of = [&](int il) {
+            size_t res = 0;
+            for (const auto & [name, t] : layers.at(il)) { res += GGML_PAD(ggml_nbytes(t), align); }
+            return res;
+        };
+        std::vector<int> large; // the layers with the most weights, all alike
+        for (const auto & [il, tensors] : layers) {
+            if (!large.empty() && bytes_of(il) > bytes_of(large[0])) { large.clear(); }
+            if (large.empty() || bytes_of(il) == bytes_of(large[0])) { large.push_back(il); }
+        }
+        const std::vector<int> some = mtmd_layers_rolling(large, large.empty() ? 0 : bytes_of(large[0]), all, ram_free);
+        if (some.empty()) { return; }
+        const size_t place = bytes_of(large[0]);
+        LOG_WRN("%s: SLOW: RAM has room for %.1f of the %.1f GiB of weights: %zu of %zu layers are read from the drive in every step\n", __func__, ram_free / 1073741824.0, all / 1073741824.0, some.size(), layers.size());
+        ggml_init_params params = { /*.mem_size =*/ (model.cbx_tensors.size() + 1) * ggml_tensor_overhead(), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+        ggml_context_ptr in_ram(ggml_init(params));
+        model.ctx_rolling.reset(ggml_init(params));
+        model.buf_rolling.reset(ggml_backend_buft_alloc_buffer(buft, place));
+        if (!model.buf_rolling) { throw std::runtime_error("no memory for a layer of the network"); }
+        ggml_backend_buffer_set_usage(model.buf_rolling.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        for (int il : some) {
+            size_t at = 0;
+            for (const auto & [name, t] : layers.at(il)) {
+                ggml_tensor * copy = ggml_dup_tensor(model.ctx_rolling.get(), t);
+                ggml_set_name(copy, name.c_str());
+                ggml_backend_tensor_alloc(model.buf_rolling.get(), copy, (char *) ggml_backend_buffer_get_base(model.buf_rolling.get()) + at);
+                at += GGML_PAD(ggml_nbytes(t), align);
+                model.rolling[il].emplace_back(copy, offsets.at(name));
+                model.rolling_names.insert(name);
+            }
+        }
+        for (auto & [name, t] : model.cbx_tensors) {
+            if (model.is_rolling(name)) { continue; }
+            t = ggml_dup_tensor(in_ram.get(), t);
+            ggml_set_name(t, name.c_str());
+        }
+        for (const auto & [il, tensors] : model.rolling) {
+            for (const auto & [t, offset] : tensors) { model.cbx_tensors[t->name] = t; }
+        }
+        model.ctx_data = std::move(in_ram);
+        tensors_to_load.erase(std::remove_if(tensors_to_load.begin(), tensors_to_load.end(), [&](const ggml_tensor * t) { return model.is_rolling(t->name); }), tensors_to_load.end());
+    }
+
     void load_tensors(mtmd_model & model, ggml_backend_buffer_type_t buft, bool no_alloc, size_t ram_free) {
         auto & hparams = model.hparams;
         const std::map<std::string, size_t> & tensor_offset = parts->offsets;
@@ -1870,6 +1924,7 @@ struct mtmd_model_loader {
             model.proj_type != PROJECTOR_TYPE_MOSS_IMAGE &&
             model.proj_type != PROJECTOR_TYPE_ACE_STEP &&
             model.proj_type != PROJECTOR_TYPE_STABLE_AUDIO &&
+            model.proj_type != PROJECTOR_TYPE_MAGI &&
             model.proj_type != PROJECTOR_TYPE_LTX &&
             model.proj_type != PROJECTOR_TYPE_MINIMAX_H3 &&
             model.proj_type != PROJECTOR_TYPE_RELAY_VSR &&
@@ -4082,6 +4137,7 @@ struct mtmd_model_loader {
             case PROJECTOR_TYPE_MOSS_IMAGE:
             case PROJECTOR_TYPE_ACE_STEP:
             case PROJECTOR_TYPE_STABLE_AUDIO:
+            case PROJECTOR_TYPE_MAGI:
             case PROJECTOR_TYPE_LTX:
             case PROJECTOR_TYPE_MINIMAX_H3:
             case PROJECTOR_TYPE_RELAY_VSR:
@@ -4868,7 +4924,12 @@ struct mtmd_model_loader {
 
             // the parts of a picture model that run once stay on the drive when RAM is short
             if (model.modality == MTMD_MODALITY_GEN_IMAGE && !mtmd_ahead_size(fname)) { // what is read ahead has its RAM
-                leave_on_drive(model, tensors_to_load, tensor_offset, ram_free);
+                ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft);
+                if (model.proj_type == PROJECTOR_TYPE_MAGI && !no_alloc) {
+                    roll_layers(model, tensors_to_load, tensor_offset, ram_free, dev && ggml_backend_dev_host_buffer_type(dev) ? ggml_backend_dev_host_buffer_type(dev) : buft);
+                } else {
+                    leave_on_drive(model, tensors_to_load, tensor_offset, ram_free);
+                }
             }
 
             // compute total tensor data size for progress reporting
@@ -5865,6 +5926,7 @@ int mtmd_model::n_mmproj_embd() const {
         case PROJECTOR_TYPE_MOSS_IMAGE:
         case PROJECTOR_TYPE_ACE_STEP:
         case PROJECTOR_TYPE_STABLE_AUDIO:
+        case PROJECTOR_TYPE_MAGI:
         case PROJECTOR_TYPE_LTX:
         case PROJECTOR_TYPE_MINIMAX_H3:
         case PROJECTOR_TYPE_RELAY_VSR:

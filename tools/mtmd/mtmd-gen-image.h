@@ -771,7 +771,8 @@ struct mtmd_graph_magi : mtmd_gen_image_graph {
     static places_t places(int n_latent, int rows, int cols, int n_sound, int n_text);
 
     // "inp_latent" [n_latent, n_clip], "inp_sound" [n_sound_values, n_sound], "inp_text", waves() of the clip, the sound and 0 in "inp_time", places() in "inp_cos" and "inp_sin" to "out":
-    // the velocity of the sound, behind it that of the clip
+    // the velocity of the sound, behind it that of the clip. Only the layers [from, to): from > 0 reads all rows from "inp_rows" and no text, to < all gives them
+    int from = 0, to = 0; // to 0: all
     ggml_cgraph * build_velocity(int n_clip, int n_sound, int n_text);
 
 private:
@@ -851,8 +852,9 @@ struct mtmd_gen_image_runner {
     bool is_h3()    const { return model.proj_type == PROJECTOR_TYPE_MINIMAX_H3; }
     bool is_ace()   const { return model.proj_type == PROJECTOR_TYPE_ACE_STEP; }
     bool is_stable_audio() const { return model.proj_type == PROJECTOR_TYPE_STABLE_AUDIO; }
+    bool is_magi()  const { return model.proj_type == PROJECTOR_TYPE_MAGI; }
     bool is_music() const { return is_ace() || is_stable_audio(); } // a clip of frames of one cell, each a row of its network
-    bool is_video() const { return model.proj_type == PROJECTOR_TYPE_WAN || is_ltx() || is_h3() || is_music(); }
+    bool is_video() const { return model.proj_type == PROJECTOR_TYPE_WAN || is_ltx() || is_h3() || is_magi() || is_music(); }
     int  latent_frames(int n_frames) const { return is_stable_audio() ? mtmd_graph_stable_audio::latent_frames(mtmd_graph_stable_audio::seconds_of(n_frames)) : is_h3() ? mtmd_gen_image_h3_latent_frames(n_frames) : 1 + (n_frames - 1) / n_time; }
     bool frames_ok(int n_frames) const { return is_ace() ? n_frames <= mtmd_graph_ace::n_rows_most : is_stable_audio() ? mtmd_graph_stable_audio::seconds_of(n_frames) <= mtmd_graph_stable_audio::n_seconds_most : is_h3() ? n_frames % 17 == 5 : n_frames % n_time == 1; }
     int  text_most() const { return is_ltx() ? mtmd_graph_ltx::n_text : mtmd_graph_wan::n_text; } // rows of a prompt that a video model reads
@@ -893,11 +895,12 @@ struct mtmd_gen_image_runner {
     std::vector<std::vector<float>> sounds; // of the last request, for each time: a value of the left and one of the right channel, and so on
     // x: the rows of the sound behind the last step
     bool decode_sound(const std::vector<float> & x, std::vector<float> & out);
-    int sound_rows() const { return is_h3() ? 2 * h3.n_sound_steps : is_ltx() && has_sound() ? h3.n_sound_steps : 0; } // of the clip that h3_begin named
-    int sound_values() const { return is_ltx() ? mtmd_gen_image_ltx_sound_values : (int) mtmd_gen_image_h3_sound_values; }
+    int sound_rows() const { return is_h3() ? 2 * h3.n_sound_steps : is_magi() ? h3.n_sound_steps : is_ltx() && has_sound() ? h3.n_sound_steps : 0; } // of the clip that h3_begin named
+    int sound_values() const { return is_magi() ? mtmd_graph_magi::n_sound_values : is_ltx() ? mtmd_gen_image_ltx_sound_values : (int) mtmd_gen_image_h3_sound_values; }
+    int sound_row() const { return is_magi() ? mtmd_graph_magi::n_sound_values : n_channels * n_patch * n_patch; } // values of x for each of these rows
     int sound_rate() const { return is_stable_audio() ? mtmd_graph_stable_audio::rate : is_ace() ? mtmd_graph_ace_sound::rate : is_ltx() ? mtmd_graph_ltx_sound::rate : mtmd_graph_h3_sound::rate; }
     int sound_width() const { return (int) model.cbx_tensors.at("v.gen.dit.audio_patchify_proj.weight")->ne[1]; } // LTX: of its rows in the network
-    void h3_begin(int n_text, int n_frames, int rows, int cols) { h3 = { n_text, is_ltx() ? mtmd_gen_image_ltx_sound_rows(n_frames) : mtmd_gen_image_h3_sound_steps(n_frames), latent_frames(n_frames), rows, cols, 0.0f, n_frames }; }
+    void h3_begin(int n_text, int n_frames, int rows, int cols) { h3 = { n_text, is_magi() ? mtmd_graph_magi::sound_rows(latent_frames(n_frames)) : is_ltx() ? mtmd_gen_image_ltx_sound_rows(n_frames) : mtmd_gen_image_h3_sound_steps(n_frames), latent_frames(n_frames), rows, cols, 0.0f, n_frames }; }
 
     // Stable Diffusion has its text encoder in its file, Ming-Image and Stable Audio one that no text model runs. rows: what the network reads for this prompt and size
     bool encode_text(const std::string & prompt, bool negative, int width, int height, std::vector<float> & rows);
@@ -1094,6 +1097,15 @@ private:
     // these passes in one graph
     ggml_cgraph * build_network(const std::vector<size_t> & which);
     bool run_passes(size_t from, size_t to, const std::vector<float> & latent, const std::vector<const float *> & texts, float time, std::vector<std::vector<float>> & out, bool & no_room);
+    // MAGI 2: more weights than RAM. Some layers (model.rolling) take turns in one place in RAM: the network runs in parts, and while the layers between them compute the next one is read
+    std::vector<std::pair<int, int>> magi_parts() const; // layers [from, to) of each graph; a layer that takes turns is one of its own
+    ggml_cgraph * build_magi(int n_clip, int from, int to);
+    bool velocity_magi(const std::vector<float> & x, const std::vector<std::pair<const float *, int>> & texts, float time, std::vector<std::vector<float>> & out);
+    void roll_begin(int layer);
+    void roll_wait(int layer);
+    int               rolled = -1; // the layer that lies in that place, or is on its way there
+    std::future<void> rolling;
+    std::vector<float> magi_rows;  // between two parts
     ggml_cgraph * build_network_video(int n_tokens, int n_given, int n_passes);
     // a step of n_passes passes, run(from, to) computes these in one graph: all of them, or each its own as the way wants it. The way changes when the pool has no room after all
     // The start needs no whole step: short networks load the kernels and tell how long one takes

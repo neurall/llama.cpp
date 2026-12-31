@@ -49,7 +49,7 @@ std::vector<ggml_tensor *> mtmd_stage_card::weights_of(const mtmd_model & model,
     std::vector<ggml_tensor *> res;
     for (const auto & [name, t] : model.cbx_tensors) {
         for (const auto & prefix : prefixes) {
-            if (name.rfind(prefix, 0) == 0 && !ahead.count(t)) {
+            if (name.rfind(prefix, 0) == 0 && !ahead.count(t) && !model.is_rolling(name)) {
                 res.push_back(t);
                 break;
             }
