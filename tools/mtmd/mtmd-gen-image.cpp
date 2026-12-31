@@ -246,7 +246,7 @@ std::vector<float> mtmd_gen_image_unpatchify(const std::vector<float> & tokens, 
     return res;
 }
 
-bool mtmd_gen_image_to_rgba(const std::vector<float> & pixels, int width, int height, int n_frames, int p, int n_colors, uint8_t * rgba) {
+bool mtmd_gen_image_to_rgba(const std::vector<float> & pixels, int width, int height, int n_frames, int p, int n_colors, uint8_t * rgba, bool solid) {
     const int    w = width / p;
     const size_t n_plane = (size_t) w * (height / p), n_frame = n_plane * n_colors * p * p, n_rows = (size_t) height * n_frames;
     GGML_ASSERT(pixels.size() == n_frame * n_frames);
@@ -262,7 +262,7 @@ bool mtmd_gen_image_to_rgba(const std::vector<float> & pixels, int width, int he
                     ok = ok && std::isfinite(v);
                     out[x * 4 + c] = (uint8_t) (std::min(std::max(v, 0.0f), 255.0f) + 0.5f);
                 }
-                out[x * 4 + 3] = 255;
+                if (solid || n_colors < 4) { out[x * 4 + 3] = 255; }
             }
         }
         return ok;
@@ -1498,7 +1498,7 @@ bool mtmd_gen_image_runner::decode(const std::vector<float> & latent, int width,
     if (is_h3() ? !decode_h3(latent, width, height, n_frames, pixels) : !run_vae(false, width, height, mtmd_gen_image_latent_groups(latent_frames(n_frames), n_group, n_group_ahead), latent, pixels)) {
         return false;
     }
-    if (!mtmd_gen_image_to_rgba(pixels, width, height, n_frames, n_vae_patch, n_colors, rgba)) {
+    if (!mtmd_gen_image_to_rgba(pixels, width, height, n_frames, n_vae_patch, n_colors, rgba, /* solid */ !is_ming())) {
         LOG_ERR("%s: the decoded picture holds a value that is not a number\n", __func__);
         return false;
     }

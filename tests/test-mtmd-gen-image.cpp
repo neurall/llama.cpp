@@ -321,6 +321,9 @@ static void test_to_rgba(testing & t) {
     pixels[0] = 7.0f;
     t.assert_true("too bright", mtmd_gen_image_to_rgba(pixels, w, h, n, p, n_colors, got.data()) && got[0] == 255);
     pixels.back() = NAN;
+    const std::vector<float> glass = { -1.0f, 1.0f, 0.0f, -1.0f }; // one pixel
+    uint8_t one[4], see[4];
+    t.assert_true("a pixel that lets light through", mtmd_gen_image_to_rgba(glass, 1, 1, 1, 1, 4, one) && one[3] == 255 && mtmd_gen_image_to_rgba(glass, 1, 1, 1, 1, 4, see, false) && see[3] == 0 && see[1] == 255);
     t.assert_true("not a number", !mtmd_gen_image_to_rgba(pixels, w, h, n, p, n_colors, got.data()));
 }
 

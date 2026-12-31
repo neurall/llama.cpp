@@ -91,7 +91,8 @@ std::vector<float> mtmd_gen_image_unpatchify(const std::vector<float> & tokens, 
 std::vector<float> mtmd_gen_image_join(const std::vector<float> & a, int n_a, const std::vector<float> & b, int n_b);
 
 // the output of the VAE decoder, [width / patch, height / patch, n_colors * patch * patch, frames] in [-1, 1], as RGBA bytes; false: a value is not a number
-bool mtmd_gen_image_to_rgba(const std::vector<float> & pixels, int width, int height, int n_frames, int patch, int n_colors, uint8_t * rgba);
+// solid: a fourth color is left out, else it says how solid a pixel is
+bool mtmd_gen_image_to_rgba(const std::vector<float> & pixels, int width, int height, int n_frames, int patch, int n_colors, uint8_t * rgba, bool solid = true);
 
 // where the tiles of a row of n cells begin: each has `tile` cells, neighbours share at least `overlap`, the last one ends at n
 std::vector<int> mtmd_gen_image_tiles(int n, int tile, int overlap);
