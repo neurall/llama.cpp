@@ -54,14 +54,14 @@ int main() {
         models_alias_use({ KNOWN_MODELS_FILE });
         const auto known = models_known(KNOWN_MODELS_FILE);
         const auto has = [&](const char * name, size_t n, const char * type) { return std::any_of(known.begin(), known.end(), [&](const named_model & e) { return e.acronym == name && e.urls.size() == n && e.type.rfind(type, 0) == 0; }); };
-        assert(has("35b", 2, "Text") && has("sd", 1, "Pictures") && has("ltx23", 5, "Clips") && has("up2", 2, "Larger") && has("up4", 2, "Larger") && has("trl2", 9, "3D") && has("brn2", 1, "Pictures without") && has("brn1", 1, "Pictures without"));
+        assert(has("35b", 2, "Text") && has("sd", 1, "Pictures") && has("ltx23", 5, "Clips") && has("up2", 2, "Larger") && has("up4", 2, "Larger") && has("trl2", 9, "3D") && has("brn2", 1, "Pictures without") && has("brn1", 1, "Pictures without") && has("hat", 1, "Larger") && has("svr2", 2, "Larger") && has("supir", 2, "Larger"));
         assert(models_needed(KNOWN_MODELS_FILE, models_alias("getmask")).size() == 1 && !has("samb", 1, "") && !has("alias", 0, "")); // what a command alone uses
         for (const auto & [task, model] : models_aliases()) { assert(!models_needed(KNOWN_MODELS_FILE, model).empty() && !models_needed(KNOWN_MODELS_FILE, model)[0].empty()); }
         for (const auto & e : known) { assert(!e.title.empty() && (e.acronym != "sd" || e.title == "Stable Diffusion 1.5")); } // it is said aloud
         std::set<std::string> names; // each name means one model
         for (const auto & e : known) { assert(names.insert(e.acronym).second); for (const auto & n : e.also) { assert(!n.empty() && n.find(' ') == std::string::npos && names.insert(n).second); } }
         for (const char * second : { "stableaudio", "acestep", "zit", "qtts", "ideo46" }) { assert(names.count(second) == 1); }
-        for (const auto & e : known) { for (const auto & url : e.urls) { assert(url.rfind("https://", 0) == 0 && (url.find(".gguf") == url.size() - 5 || url.find(".safetensors") == url.size() - 12)); } }
+        for (const auto & e : known) { for (const auto & url : e.urls) { const auto end = url.substr(url.rfind('.')); assert(url.rfind("https://", 0) == 0 && (end == ".gguf" || end == ".safetensors" || end == ".pth")); } }
         std::ofstream(d + "/known.ini") << "[a]\nurl = https://h/a.gguf\ntype = Txt\n[b]\ntype = Text\n[c]\nurl = https://h/c.gguf\ntype = Text\n";
         assert(models_known(d + "/known.ini").size() == 1 && models_known(d + "/none.ini").empty());
         std::ofstream(d + "/known.ini") << "[a]\nurl = https://h/a.gguf,https://h/v.gguf\nneeds = b c\ntype = Text\n[b]\nurl = https://h/v.gguf,https://h/b.gguf\nneeds = a\n[c]\nneeds = b\n";
