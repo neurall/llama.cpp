@@ -797,8 +797,15 @@ static std::pair<const void *, size_t> bytes_of(const std::vector<T> & v) {
 }
 
 bool mtmd_gen_image_runner::run_vae(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out) {
+    std::vector<std::vector<float>> outs;
+    if (!run_vae(encode, width, height, groups, { &inp }, outs)) { return false; }
+    out = std::move(outs[0]);
+    return true;
+}
+
+bool mtmd_gen_image_runner::run_vae(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<const std::vector<float> *> & inps, std::vector<std::vector<float>> & outs) {
     bool no_room = false;
-    bool ok = run_groups(encode, width, height, groups, inp, out, /* cpu */ false, no_room);
+    bool ok = run_clips(encode, width, height, groups, inps, outs, /* cpu */ false, no_room);
     if (!no_room) {
         return ok;
     }
@@ -830,54 +837,72 @@ bool mtmd_gen_image_runner::run_vae(bool encode, int width, int height, const st
             break;
         }
         const int ox = tw / 4, oy = th / 4;
-        std::vector<float> part_in(n_cell_in * tw * th), part_out, sum, share;
+        struct piece { size_t clip; int x, y; };
+        std::vector<piece> pieces; // all tiles of all clips are alike: two at once where there are two GPUs
+        for (size_t i = 0; i < inps.size(); i++) {
+            for (int y0 : mtmd_gen_image_tiles(lh, th, oy)) { for (int x0 : mtmd_gen_image_tiles(lw, tw, ox)) { pieces.push_back({ i, x0, y0 }); } }
+        }
+        std::vector<std::vector<float>> sums(inps.size()), shares(inps.size());
+        const size_t n_at_once = inps.size() > 1 ? 2 : 1;
         ok      = true;
         no_room = false;
-        for (int y0 : mtmd_gen_image_tiles(lh, th, oy)) {
-            for (int x0 : mtmd_gen_image_tiles(lw, tw, ox)) {
-                if (!ok) {
-                    break;
-                }
-                each(encode, tw, th, x0, y0, [&](size_t big, size_t tile_at, int, int) { part_in[tile_at] = inp[big]; });
-                ok = run_groups(encode, tw * n_downscale, th * n_downscale, groups, part_in, part_out, /* cpu */ false, no_room);
-                if (ok) {
-                    sum.resize(n_cell_out * lw * lh, 0.0f);
-                    share.resize(sum.size(), 0.0f);
-                    each(!encode, tw, th, x0, y0, [&](size_t big, size_t tile_at, int x, int y) {
-                        const float s = mtmd_gen_image_tile_share(lw * so, tw * so, ox * so, x0 * so, x) * mtmd_gen_image_tile_share(lh * so, th * so, oy * so, y0 * so, y);
-                        sum[big]   += s * part_out[tile_at];
-                        share[big] += s;
-                    });
-                }
+        for (size_t p = 0; ok && p < pieces.size(); p += n_at_once) {
+            const size_t n_now = std::min(n_at_once, pieces.size() - p);
+            std::vector<std::vector<float>> parts_in(n_now, std::vector<float>(n_cell_in * tw * th)), parts_out;
+            std::vector<const std::vector<float> *> given;
+            for (size_t j = 0; j < n_now; j++) {
+                const auto & at = pieces[p + j];
+                each(encode, tw, th, at.x, at.y, [&](size_t big, size_t tile_at, int, int) { parts_in[j][tile_at] = (*inps[at.clip])[big]; });
+                given.push_back(&parts_in[j]);
+            }
+            ok = run_clips(encode, tw * n_downscale, th * n_downscale, groups, given, parts_out, /* cpu */ false, no_room);
+            for (size_t j = 0; ok && j < n_now; j++) {
+                const auto & at = pieces[p + j];
+                auto & sum = sums[at.clip], & share = shares[at.clip];
+                sum.resize(n_cell_out * lw * lh, 0.0f);
+                share.resize(sum.size(), 0.0f);
+                each(!encode, tw, th, at.x, at.y, [&](size_t big, size_t tile_at, int x, int y) {
+                    const float s = mtmd_gen_image_tile_share(lw * so, tw * so, ox * so, at.x * so, x) * mtmd_gen_image_tile_share(lh * so, th * so, oy * so, at.y * so, y);
+                    sum[big]   += s * parts_out[j][tile_at];
+                    share[big] += s;
+                });
             }
         }
         if (ok) {
-            for (size_t i = 0; i < sum.size(); i++) {
-                sum[i] /= share[i];
+            for (size_t c = 0; c < sums.size(); c++) {
+                for (size_t i = 0; i < sums[c].size(); i++) { sums[c][i] /= shares[c][i]; }
             }
-            out = std::move(sum);
+            outs = std::move(sums);
             LOG_WRN("%s: SLOW: the card has no room for the %s in one piece, it ran in tiles of %d x %d pixels\n", __func__,
                     mtmd_gen_image_parts()[encode ? ENCODER : DECODER].name, tw * n_downscale, th * n_downscale);
         }
     }
-    return no_room ? run_groups(encode, width, height, groups, inp, out, /* cpu */ true, no_room) : ok;
+    return no_room ? run_clips(encode, width, height, groups, inps, outs, /* cpu */ true, no_room) : ok;
 }
 
 bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out, bool cpu, bool & no_room,
+        const std::function<void(size_t i_group, const std::vector<float> & part)> & each) {
+    std::vector<std::vector<float>> outs;
+    const bool ok = run_clips(encode, width, height, groups, { &inp }, outs, cpu, no_room, each);
+    if (ok) { out = std::move(outs[0]); }
+    return ok;
+}
+
+bool mtmd_gen_image_runner::run_clips(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<const std::vector<float> *> & inps, std::vector<std::vector<float>> & outs, bool cpu, bool & no_room,
         const std::function<void(size_t i_group, const std::vector<float> & part)> & each) {
     int n_frames = 0;
     for (int n : groups) {
         n_frames += n;
     }
-    const size_t n_frame = inp.size() / n_frames; // values of an input frame
+    const size_t n_frame = inps[0]->size() / n_frames; // values of an input frame
     const int    n_ahead = encode ? 0 : n_group_ahead;
     auto ahead = [=](size_t i) { return i + 1 < groups.size() ? n_ahead : 0; };
-    auto group = [=](size_t i) { return [=]() { return build_vae(encode, width, height, groups[i] + ahead(i), i == 0 || is_kandinsky_sr(), ahead(i)); }; };
+    auto group = [=](size_t i, int n_clips = 1) { return [=]() { return build_vae(encode, width, height, groups[i] + ahead(i), i == 0 || is_kandinsky_sr(), ahead(i), n_clips); }; };
 
     running next;
     next.part  = encode ? ENCODER : DECODER;
     next.cells = std::max(width, height) / n_downscale;
-    next.shape = std::to_string(width) + " x " + std::to_string(height) + ", " + std::to_string(groups.back()) + (groups.size() > 1 ? " in each group" : " alone") + (sees_noise ? ", poor" : "");
+    next.shape = std::to_string(width) + " x " + std::to_string(height) + ", " + std::to_string(groups.back()) + (groups.size() > 1 ? " in each group" : " alone") + (sees_noise ? ", poor" : "") + (inps.size() > 1 ? ", clips" : "");
     next.graphs.push_back(group(0));
     const auto angles = is_h3() ? mtmd_gen_image_h3_angles(width / n_downscale, height / n_downscale, groups[0], !is_h3_image()) : std::vector<float>();
     if (groups.size() > 1 && !is_h3() && !is_kandinsky_sr()) { // their groups know nothing of each other
@@ -909,32 +934,52 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
         }
     }
 
+    if (inps.size() > 1 && !cpu && is_seedvr2()) { // the graphs of the others do not know two clips yet
+        next.pair       = group(groups.size() - 1, 2);
+        next.pair_rows  = 1;
+        next.pair_apart = true;
+        next.pair_keeps = (bool) next.make_kept;
+    }
+
     for (bool there = enter(std::move(next)); there; there = enter_smaller()) {
-        out.clear();
-        for (const auto & [name, t] : history.frames) {
-            ggml_backend_tensor_memset(t, 0, 0, ggml_nbytes(t));
-        }
-        size_t i_frame = 0;
+        outs.assign(inps.size(), {});
         bool ok = true;
-        for (size_t i = 0; ok && i < groups.size(); i++) {
-            std::vector<float> part;
-            inputs of = { { encode ? "inp_pixels" : "inp_latent", { inp.data() + i_frame * n_frame, (groups[i] + ahead(i)) * n_frame * sizeof(float) } } };
-            if (is_h3()) {
-                of.push_back({ "inp_angle", bytes_of(angles) });
+        const int n_now = lanes && inps.size() > 1 ? 2 : 1;
+        for (size_t c = 0; ok && c < inps.size(); c += n_now) {
+            const size_t other = std::min(c + 1, inps.size() - 1); // without a partner the last one is computed twice
+            for (const auto & [name, t] : history.frames) {
+                ggml_backend_tensor_memset(t, 0, 0, ggml_nbytes(t));
             }
-            ok = compute(group(i), of, part, no_room,
-                i == 0 || groups[i] != groups[1] || ahead(i) != ahead(1) ? "" : "a group of frames"); // the later ones are alike: one graph for them
-            i_frame += groups[i];
-            if (each) {
-                if (ok) {
-                    each(i, part);
+            size_t i_frame = 0;
+            for (size_t i = 0; ok && i < groups.size(); i++) {
+                std::vector<float> part;
+                const std::string name = encode ? "inp_pixels" : "inp_latent";
+                const size_t n_bytes = (groups[i] + ahead(i)) * n_frame * sizeof(float);
+                inputs of = { { name, { inps[c]->data() + i_frame * n_frame, n_bytes } } };
+                std::vector<std::pair<std::string, std::vector<float>>> second;
+                if (n_now > 1) {
+                    of.push_back({ name + "_1", { inps[other]->data() + i_frame * n_frame, n_bytes } });
+                    second.push_back({ "out_1", {} });
                 }
-                continue;
+                if (is_h3()) {
+                    of.push_back({ "inp_angle", bytes_of(angles) });
+                }
+                ok = compute(group(i, n_now), of, part, no_room,
+                    i == 0 || groups[i] != groups[1] || ahead(i) != ahead(1) ? "" : "a group of frames", &second); // the later ones are alike: one graph for them
+                i_frame += groups[i];
+                if (each) {
+                    if (ok) {
+                        each(i, part);
+                    }
+                    continue;
+                }
+                auto put = [&](std::vector<float> & out, const std::vector<float> & part) {
+                    if (i == 1) { out.reserve(out.size() + (groups.size() - 1) * part.size()); } // all later groups are of this size
+                    out.insert(out.end(), part.begin(), part.end());
+                };
+                put(outs[c], part);
+                if (ok && n_now > 1 && other != c) { put(outs[other], second[0].second); }
             }
-            if (i == 1) {
-                out.reserve(out.size() + (groups.size() - 1) * part.size()); // all later groups are of this size
-            }
-            out.insert(out.end(), part.begin(), part.end());
         }
         if (!no_room) {
             leave();
@@ -1545,9 +1590,11 @@ bool mtmd_gen_image_runner::upscale_restored(const uint8_t * rgba, int width, in
             return ((token / ((size_t) w * h) * (2 * h) + at / w * 2 + row) * (2 * w) + at % w * 2 + col);
         };
 
-        std::vector<std::vector<float>> latent(from.size());
+        static constexpr size_t n_both = 2; // runs that go through the VAE at once: two GPUs take one each
+        std::vector<std::vector<float>> latent(from.size()), shown(from.size());
         for (size_t r = 0; r < from.size(); r++) {
-            std::vector<float> pixels(n_plane * 3 * side);
+            auto & pixels = shown[r];
+            pixels.resize(n_plane * 3 * side);
             for (int i = 0; i < side; i++) {
                 const uint8_t * frame = rgba + (size_t) std::min(from[r] + i, n_frames - 1) * width * height * 4;
                 const auto given = planes_of(frame, width, height);
@@ -1557,7 +1604,13 @@ bool mtmd_gen_image_runner::upscale_restored(const uint8_t * rgba, int width, in
                     pixels[(size_t) i * n_plane * 3 + k] = std::clamp(large[(k / n_plane * H + y) * W + x], -1.0f, 1.0f);
                 }
             }
-            if (!run_vae(true, pw, ph, mtmd_gen_image_frame_groups(side), pixels, latent[r])) { return false; }
+            if ((r + 1) % n_both != 0 && r + 1 < from.size()) { continue; }
+            const size_t first = r / n_both * n_both;
+            std::vector<const std::vector<float> *> given;
+            std::vector<std::vector<float>> made;
+            for (size_t i = first; i <= r; i++) { given.push_back(&shown[i]); }
+            if (!run_vae(true, pw, ph, mtmd_gen_image_frame_groups(side), given, made)) { return false; }
+            for (size_t i = first; i <= r; i++) { latent[i] = std::move(made[i - first]); shown[i] = {}; }
         }
         const double encoded = seconds();
 
@@ -1602,8 +1655,14 @@ bool mtmd_gen_image_runner::upscale_restored(const uint8_t * rgba, int width, in
         std::vector<std::vector<float>> open(n_frames); // frames to which a run still adds
         const std::vector<float> whole(ph, 1.0f);
         for (size_t r = 0; r < from.size(); r++) {
-            std::vector<float> pixels;
-            if (!run_vae(false, pw, ph, std::vector<int>(t, 1), latent[r], pixels)) { return false; }
+            if (r % n_both == 0) {
+                std::vector<const std::vector<float> *> given;
+                std::vector<std::vector<float>> made;
+                for (size_t i = r; i < std::min(r + n_both, from.size()); i++) { given.push_back(&latent[i]); }
+                if (!run_vae(false, pw, ph, std::vector<int>(t, 1), given, made)) { return false; }
+                for (size_t i = 0; i < made.size(); i++) { shown[r + i] = std::move(made[i]); }
+            }
+            const std::vector<float> pixels = std::exchange(shown[r], {});
             for (int i = 0; i < side && from[r] + i < n_frames; i++) {
                 auto & large = open[from[r] + i];
                 large.resize(n_pixel * 3, 0.0f);
@@ -3247,8 +3306,9 @@ mtmd_gen_image_layout mtmd_gen_image_runner::layout_of(const std::vector<int32_t
     return res;
 }
 
-ggml_cgraph * mtmd_gen_image_runner::build_vae(bool encode, int width, int height, int n_frames, bool first, int n_ahead) {
+ggml_cgraph * mtmd_gen_image_runner::build_vae(bool encode, int width, int height, int n_frames, bool first, int n_ahead, int n_clips) {
     auto g = make_vae(weights, kept_parts || card.parts.count("kept") ? &history : nullptr);
+    if (n_clips > 1) { static_cast<mtmd_graph_seedvr2_vae &>(*g).n_clips = n_clips; }
     set_lanes(*g);
     ggml_cgraph * gf = encode ? g->build_encode(width, height, n_frames, first, n_ahead) : g->build_decode(width, height, n_frames, first, n_ahead);
     graph = std::move(g);

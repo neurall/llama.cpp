@@ -345,8 +345,11 @@ struct mtmd_graph_seedvr2_vae : mtmd_graph_flux_vae {
     ggml_cgraph * build_encode(int width, int height, int n_frames, bool first, int n_ahead = 0) override;
     ggml_cgraph * build_decode(int width, int height, int n_frames, bool first, int n_ahead = 0) override;
 
+    int n_clips = 1; // 2: the second has its input, its output and its history on the second GPU
+
 private:
     bool begins = true; // the group is the first frame
+    ggml_cgraph * each_clip(const std::function<ggml_tensor *(const std::string & of)> & build);
     ggml_tensor * conv(ggml_tensor * x, const std::string & name, int stride = 1, int pad = 1) const override;
 };
 
@@ -1355,17 +1358,21 @@ private:
     bool step(size_t n_passes, const std::function<bool(size_t from, size_t to, bool & no_room)> & run);
     std::unique_ptr<mtmd_graph_vae> make_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) const;
     bool vae_by_cells = false; // several GPUs can share it: only where its graphs know lanes, upscalers have others
-    ggml_cgraph * build_vae(bool encode, int width, int height, int n_frames, bool first, int n_ahead);
+    ggml_cgraph * build_vae(bool encode, int width, int height, int n_frames, bool first, int n_ahead, int n_clips = 1);
     // a graph of the text stage, on the card or else on the CPU
     bool run_text(const std::string & shape, const std::function<ggml_cgraph * ()> & build, const std::vector<std::pair<std::string, std::pair<const void *, size_t>>> & inp, std::vector<float> & rows);
 
     // runs a clip through the VAE: in one piece, else in the tiles with the least work that have room, else on the CPU
     bool run_vae(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out);
+    bool run_vae(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<const std::vector<float> *> & inps, std::vector<std::vector<float>> & outs); // clips of the same size
     // runs its groups one after the other, `inp` and `out` hold all frames; the history stays on the card. The decoder reads n_group_ahead latent frames of the next group too
     int n_group = 1, n_group_ahead = 0;
     // no_room: the card has none for this size
     bool decode_h3(const std::vector<float> & latent, int width, int height, int n_frames, std::vector<float> & pixels);
     // each: takes the result of a group instead of `out`; the first group may come again
+    // several clips: two at once where each of two GPUs has room for one
+    bool run_clips(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<const std::vector<float> *> & inps, std::vector<std::vector<float>> & outs, bool cpu, bool & no_room,
+        const std::function<void(size_t i_group, const std::vector<float> & part)> & each = nullptr);
     bool run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out, bool cpu, bool & no_room, const std::function<void(size_t i_group, const std::vector<float> & part)> & each = nullptr);
 
     using voxels = std::vector<std::array<int32_t, 3>>;

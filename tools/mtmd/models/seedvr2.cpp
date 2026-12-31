@@ -148,50 +148,70 @@ ggml_tensor * mtmd_graph_seedvr2_vae::conv(ggml_tensor * x, const std::string & 
     return ggml_add(ctx0, ggml_scale(ctx0, out, conv_range), ggml_reshape_3d(ctx0, b, 1, 1, b->ne[0]));
 }
 
-ggml_cgraph * mtmd_graph_seedvr2_vae::build_encode(int width, int height, int n_frames, bool first, int) {
-    GGML_ASSERT(lanes.empty());
-    begins = first;
-    const int n_down = n_levels("vae.encoder.down") - 1;
-    ggml_tensor * x = conv(input(GGML_TYPE_F32, "inp_pixels", width, height, 3, n_frames), "vae.encoder.conv_in");
-    for (int i = 0; i <= n_down; i++) {
-        const std::string name = "vae.encoder.down." + std::to_string(i);
-        x = resnet(resnet(x, name + ".block.0"), name + ".block.1");
-        if (i < n_down) {
-            x = conv(ggml_pad(ctx0, x, 1, 1, 0, 0), name + ".downsample.conv", 2, 0);
-        }
+// one clip, or two that know nothing of each other, each on a GPU of its own
+ggml_cgraph * mtmd_graph_seedvr2_vae::each_clip(const std::function<ggml_tensor *(const std::string & of)> & build) {
+    if (n_clips == 1) {
+        GGML_ASSERT(lanes.empty());
+        return finish(build(""));
     }
-    x = conv(ggml_silu(ctx0, norm(middle(x, "vae.encoder.mid"), "vae.encoder.norm_out")), "vae.encoder.conv_out");
-    const int64_t w = x->ne[0], h = x->ne[1], t = x->ne[3], c = n_channels(); // the first half is the mean of the latent, the second half its variance
-    x = ggml_view_4d(ctx0, x, w, h, c, t, x->nb[1], x->nb[2], x->nb[3], 0);
-    x = ggml_reshape_3d(ctx0, ggml_cont(ctx0, ggml_permute(ctx0, x, 1, 2, 0, 3)), c, w * h, t);
-    return finish(ggml_div(ctx0, ggml_sub(ctx0, x, weight("vae.latent_mean")), weight("vae.latent_std")));
+    ggml_tensor * outs[2] = {};
+    make_room(n_clips);
+    lane_rows = 1;
+    for (int i = 0; i < n_clips; i++) { on_lane(i, [&](int, int) {
+        outs[i] = build(i == 0 ? "" : "_1");
+        ggml_build_forward_expand(gf, outs[i]);
+    }); }
+    ggml_set_name(outs[1], "out_1");
+    ggml_set_output(outs[1]);
+    return finish(outs[0]);
+}
+
+ggml_cgraph * mtmd_graph_seedvr2_vae::build_encode(int width, int height, int n_frames, bool first, int) {
+    begins = first;
+    return each_clip([&](const std::string & of) {
+        const int n_down = n_levels("vae.encoder.down") - 1;
+        ggml_tensor * x = conv(input(GGML_TYPE_F32, ("inp_pixels" + of).c_str(), width, height, 3, n_frames), "vae.encoder.conv_in");
+        for (int i = 0; i <= n_down; i++) {
+            const std::string name = "vae.encoder.down." + std::to_string(i);
+            x = resnet(resnet(x, name + ".block.0"), name + ".block.1");
+            if (i < n_down) {
+                x = conv(ggml_pad(ctx0, x, 1, 1, 0, 0), name + ".downsample.conv", 2, 0);
+            }
+        }
+        x = conv(ggml_silu(ctx0, norm(middle(x, "vae.encoder.mid"), "vae.encoder.norm_out")), "vae.encoder.conv_out");
+        const int64_t w = x->ne[0], h = x->ne[1], t = x->ne[3], c = n_channels(); // the first half is the mean of the latent, the second half its variance
+        x = ggml_view_4d(ctx0, x, w, h, c, t, x->nb[1], x->nb[2], x->nb[3], 0);
+        x = ggml_reshape_3d(ctx0, ggml_cont(ctx0, ggml_permute(ctx0, x, 1, 2, 0, 3)), c, w * h, t);
+        return ggml_div(ctx0, ggml_sub(ctx0, x, weight("vae.latent_mean")), weight("vae.latent_std"));
+    });
 }
 
 ggml_cgraph * mtmd_graph_seedvr2_vae::build_decode(int width, int height, int n_frames, bool first, int) {
-    GGML_ASSERT(lanes.empty());
     begins = first;
-    const int w = width / n_downscale(), h = height / n_downscale(), c = n_channels(), n_up = n_levels("vae.decoder.up") - 1;
-    ggml_tensor * x = input(GGML_TYPE_F32, "inp_latent", c, w * h, n_frames);
-    x = ggml_add(ctx0, ggml_mul(ctx0, x, weight("vae.latent_std")), weight("vae.latent_mean"));
-    x = ggml_reshape_4d(ctx0, ggml_cont(ctx0, ggml_permute(ctx0, x, 1, 0, 2, 3)), w, h, c, n_frames);
-    x = middle(conv(x, "vae.decoder.conv_in"), "vae.decoder.mid");
-    for (int i = n_up; i >= 0; i--) {
-        const std::string name = "vae.decoder.up." + std::to_string(i);
-        for (int k = 0; k < 3; k++) {
-            x = resnet(x, name + ".block." + std::to_string(k));
+    return each_clip([&](const std::string & of) {
+        const int w = width / n_downscale(), h = height / n_downscale(), c = n_channels(), n_up = n_levels("vae.decoder.up") - 1;
+        ggml_tensor * x = input(GGML_TYPE_F32, ("inp_latent" + of).c_str(), c, w * h, n_frames);
+        x = ggml_add(ctx0, ggml_mul(ctx0, x, weight("vae.latent_std")), weight("vae.latent_mean"));
+        x = ggml_reshape_4d(ctx0, ggml_cont(ctx0, ggml_permute(ctx0, x, 1, 0, 2, 3)), w, h, c, n_frames);
+        x = middle(conv(x, "vae.decoder.conv_in"), "vae.decoder.mid");
+        for (int i = n_up; i >= 0; i--) {
+            const std::string name = "vae.decoder.up." + std::to_string(i);
+            for (int k = 0; k < 3; k++) {
+                x = resnet(x, name + ".block." + std::to_string(k));
+            }
+            if (i == 0) { break; }
+            // the values of 2 x 2 pixels, and of 2 frames in each of them, stand behind each other: channels, frames, columns, rows. The first frame of a clip makes one
+            const int64_t cw = x->ne[0], ch = x->ne[1], n_in = x->ne[2], t = x->ne[3];
+            x = conv(x, name + ".upsample.spread", 1, 0);
+            const int64_t factor = x->ne[2] / (4 * n_in), n_made = begins ? 1 : factor;
+            x = ggml_reshape_4d(ctx0, x, cw * ch, n_in * factor, 4, t);
+            x = ggml_view_4d(ctx0, x, cw * ch, n_in * n_made, 4, t, x->nb[1], x->nb[2], x->nb[3], 0);
+            x = ggml_cont(ctx0, ggml_permute(ctx0, x, 0, 2, 1, 3)); // [cells, 4, channels * frames, groups]
+            x = ggml_reshape_4d(ctx0, x, cw * ch * 4, n_in, n_made, t);
+            if (n_made > 1) { x = ggml_cont(ctx0, ggml_permute(ctx0, x, 0, 2, 1, 3)); }
+            x = spread(ggml_reshape_4d(ctx0, x, cw * ch * 4, n_made, n_in, t), cw, ch, 2, false);
+            x = conv(x, name + ".upsample.conv");
         }
-        if (i == 0) { break; }
-        // the values of 2 x 2 pixels, and of 2 frames in each of them, stand behind each other: channels, frames, columns, rows. The first frame of a clip makes one
-        const int64_t cw = x->ne[0], ch = x->ne[1], n_in = x->ne[2], t = x->ne[3];
-        x = conv(x, name + ".upsample.spread", 1, 0);
-        const int64_t factor = x->ne[2] / (4 * n_in), n_made = begins ? 1 : factor;
-        x = ggml_reshape_4d(ctx0, x, cw * ch, n_in * factor, 4, t);
-        x = ggml_view_4d(ctx0, x, cw * ch, n_in * n_made, 4, t, x->nb[1], x->nb[2], x->nb[3], 0);
-        x = ggml_cont(ctx0, ggml_permute(ctx0, x, 0, 2, 1, 3)); // [cells, 4, channels * frames, groups]
-        x = ggml_reshape_4d(ctx0, x, cw * ch * 4, n_in, n_made, t);
-        if (n_made > 1) { x = ggml_cont(ctx0, ggml_permute(ctx0, x, 0, 2, 1, 3)); }
-        x = spread(ggml_reshape_4d(ctx0, x, cw * ch * 4, n_made, n_in, t), cw, ch, 2, false);
-        x = conv(x, name + ".upsample.conv");
-    }
-    return finish(conv(ggml_silu(ctx0, norm(x, "vae.decoder.norm_out")), "vae.decoder.conv_out"));
+        return conv(ggml_silu(ctx0, norm(x, "vae.decoder.norm_out")), "vae.decoder.conv_out");
+    });
 }
