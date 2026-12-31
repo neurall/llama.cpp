@@ -611,6 +611,7 @@ const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
         { "network of Direct3D at 1024", 2, { "v.gen.fine_1024." } },
         { "colour network of Direct3D",  2, { "v.gen.fine_looks." } },
         { "distances of MoGe-3",         1, { "v.gen.moge." } },
+        { "distances and cameras of VGGT-Omega", 1, { "v.gen.vggt." } },
     };
     return parts;
 }
@@ -4476,6 +4477,7 @@ template void mtmd_gen_image_runner::set_lanes(mtmd_graph_trellis & g) const; //
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_idol & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_flito & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_moge & g) const;
+template void mtmd_gen_image_runner::set_lanes(mtmd_graph_grog3d & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_vecshape & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_direct3d & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_birefnet & g) const;

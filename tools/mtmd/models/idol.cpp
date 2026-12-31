@@ -238,7 +238,7 @@ template <typename T> static std::pair<const void *, size_t> idol_raw(const std:
 bool mtmd_gen_image_runner::make_splats(const std::vector<float> & patches, const std::vector<float> & pixels, uint64_t seed, const std::function<bool(const char *)> & said, splats_fork & splats) {
     static constexpr int n_side = 1024, n_front = idol::n_seen - (n_side / 16) * (n_side / 16), n_points = 8192, n_halvings = 8; // points: 262,144 Gaussians, as published
     std::vector<float> seen, latent_of_picture;
-    if (!said("looking at the picture") || !object_see(patches, n_side / 16, seen) || !run_vae(/* encode */ true, n_side, n_side, { 1 }, pixels, latent_of_picture)) { return false; }
+    if (!said("looking at the picture") || !object_see(patches, n_side / 16, n_side / 16, seen) || !run_vae(/* encode */ true, n_side, n_side, { 1 }, pixels, latent_of_picture)) { return false; }
     std::vector<float> fine((size_t) n_front * idol::n_fine_values, 0.0f);
     fine.insert(fine.end(), latent_of_picture.begin(), latent_of_picture.end());
     if (!mtmd_gen_image_numbers("the picture's latent", fine) || fine.size() != (size_t) idol::n_seen * idol::n_fine_values) { return false; }

@@ -37,7 +37,7 @@ cutter::inputs_t cutter::inputs_of(const std::vector<float> & image) {
     for (int cell = 0; cell < n_patches * n_patches; cell++) {
         for (int i = 0; i < 3 * n * n; i++) { patches.push_back(image[((size_t) (i / (n * n)) * n_side + cell / n_patches * n + i / n % n) * n_side + cell % n_patches * n + i % n]); }
     }
-    mtmd_graph_trellis::eye_places(n_patches, res.values["inp_cos"], res.values["inp_sin"]);
+    mtmd_graph_trellis::eye_places(n_patches, n_patches, res.values["inp_cos"], res.values["inp_sin"]);
     for (int side : { 32, 64, 128, 256, n_side }) { res.values["inp_picture_" + std::to_string(side)] = patches_of(image, side); }
     for (int side : CUT_SIDES) {
         auto & cells = res.places["inp_reads_" + std::to_string(side)]; // window by window

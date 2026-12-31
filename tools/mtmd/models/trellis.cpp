@@ -40,6 +40,11 @@ std::vector<float> mtmd_graph_trellis::levels(int n_steps, float shift) {
     return res;
 }
 
+std::vector<float> mtmd_graph_trellis::for_decoder(std::vector<float> x, bool looks) {
+    for (size_t i = 0; i < x.size(); i++) { x[i] = x[i] * (looks ? T3_LOOK_STD : T3_SHAPE_STD)[i % n_latent] + (looks ? T3_LOOK_MEAN : T3_SHAPE_MEAN)[i % n_latent]; }
+    return x;
+}
+
 std::vector<float> mtmd_graph_trellis::waves(float level) {
     static constexpr int n = 128;
     std::vector<float> res(2 * n);
@@ -51,17 +56,17 @@ std::vector<float> mtmd_graph_trellis::waves(float level) {
     return res;
 }
 
-void mtmd_graph_trellis::eye_places(int n_side, std::vector<float> & cos, std::vector<float> & sin) {
+void mtmd_graph_trellis::eye_places(int w, int h, std::vector<float> & cos, std::vector<float> & sin, int n_front, bool by_longer) {
     static constexpr int n = T3_EYE_HEAD / 4;
-    cos.assign((size_t) T3_EYE_HEAD * (T3_EYE_FRONT + n_side * n_side), 1.0f);
+    cos.assign((size_t) T3_EYE_HEAD * (n_front + w * h), 1.0f);
     sin.assign(cos.size(), 0.0f);
-    for (int i = 0; i < n_side * n_side; i++) {
+    for (int i = 0; i < w * h; i++) {
         for (int axis = 0; axis < 2; axis++) { // the row turns the first quarter, the column the second; the other half of a head has the partners
-            const float at = 2.0f * ((axis == 0 ? i / n_side : i % n_side) + 0.5f) / n_side - 1.0f;
+            const float at = 2.0f * ((axis == 0 ? i / w : i % w) + 0.5f) / (by_longer ? std::max(w, h) : axis == 0 ? h : w) - 1.0f;
             for (int j = 0; j < n; j++) {
                 const float angle = 2.0f * (float) M_PI * at * std::pow(100.0f, -(float) j / n);
                 for (int half : { 0, T3_EYE_HEAD / 2 }) {
-                    const size_t k = (size_t) (T3_EYE_FRONT + i) * T3_EYE_HEAD + half + axis * n + j;
+                    const size_t k = (size_t) (n_front + i) * T3_EYE_HEAD + half + axis * n + j;
                     cos[k] = std::cos(angle);
                     sin[k] = std::sin(angle);
                 }
@@ -119,14 +124,14 @@ ggml_tensor * mtmd_graph_trellis::around(const std::string & name, ggml_tensor *
     return res;
 }
 
-ggml_cgraph * mtmd_graph_trellis::build_eye(int n_side, const std::vector<int> & after) {
+ggml_cgraph * mtmd_graph_trellis::build_eye(int w, int h, const std::vector<int> & after) {
     make_room(1);
     ggml_tensor * out = nullptr;
     lane_rows = 1;
     on_lane(0, [&](int, int) {
         const std::string top = "eye.";
-        const int64_t n_all = T3_EYE_FRONT + (int64_t) n_side * n_side;
-        ggml_tensor * x   = input(GGML_TYPE_F32, "inp_patches", weight(top + "embeddings.patch_embeddings.weight")->ne[0], (int64_t) n_side * n_side);
+        const int64_t n_all = T3_EYE_FRONT + (int64_t) w * h;
+        ggml_tensor * x   = input(GGML_TYPE_F32, "inp_patches", weight(top + "embeddings.patch_embeddings.weight")->ne[0], (int64_t) w * h);
         ggml_tensor * cos = input(GGML_TYPE_F32, "inp_cos", T3_EYE_HEAD, 1, n_all);
         ggml_tensor * sin = input(GGML_TYPE_F32, "inp_sin", T3_EYE_HEAD, 1, n_all);
         x = linear(top + "embeddings.patch_embeddings", x);
@@ -163,7 +168,7 @@ ggml_cgraph * mtmd_graph_trellis::build_eye(int n_side, const std::vector<int> &
 }
 
 // shortcut: one GPU and all rows at once; lanes when it is worth dividing
-ggml_cgraph * mtmd_graph_trellis::build_velocity(const std::string & top, int n_rows, const std::vector<int> & n_seen) {
+ggml_cgraph * mtmd_graph_trellis::build_velocity(const std::string & top, int n_rows, const std::vector<int> & n_seen, bool points) {
     // a lane: one of the passes, or, where one pass has several lanes, some of its rows. Those read the keys and values of all
     const bool by_rows = n_seen.size() == 1;
     const size_t n_lanes = by_rows ? std::max<size_t>(1, lanes.size()) : n_seen.size();
@@ -172,13 +177,14 @@ ggml_cgraph * mtmd_graph_trellis::build_velocity(const std::string & top, int n_
     make_room(n_lanes);
     lane_rows = n_rows;
     const int dims[3] = { T3_AXIS, T3_AXIS, T3_AXIS };
-    struct given_t { ggml_tensor * x, * seen, * time, * pos[3]; };
+    struct given_t { ggml_tensor * x, * seen, * time, * points, * pos[3]; };
     auto given = [&](size_t i_pass) {
         const std::string of = i_pass == 0 ? "" : "_1";
         given_t g;
         g.x    = input(GGML_TYPE_F32, ("inp_latent" + of).c_str(), weight(top + "input_layer.weight")->ne[0], n_rows);
         g.seen = input(GGML_TYPE_F32, ("inp_seen" + of).c_str(), weight(top + "blocks.0.cross_attn.to_kv.weight")->ne[0], n_seen[i_pass]);
         g.time = input(GGML_TYPE_F32, ("inp_time" + of).c_str(), weight(top + "t_embedder.mlp.0.weight")->ne[0]);
+        g.points = points ? input(GGML_TYPE_F32, ("inp_points" + of).c_str(), weight(top + "input_layer.weight")->ne[1], n_rows) : nullptr;
         for (int i = 0; i < 3; i++) { g.pos[i] = input(GGML_TYPE_I32, ("inp_pos_" + std::to_string(i) + of).c_str(), n_rows); }
         return g;
     };
@@ -188,6 +194,7 @@ ggml_cgraph * mtmd_graph_trellis::build_velocity(const std::string & top, int n_
         given_t g = by_rows ? shared : given(j);
         if (by_rows && n_lanes > 1) {
             g.x = ggml_cont(ctx0, ggml_view_2d(ctx0, g.x, g.x->ne[0], to - from, g.x->nb[1], from * g.x->nb[1]));
+            if (points) { g.points = ggml_cont(ctx0, ggml_view_2d(ctx0, g.points, g.points->ne[0], to - from, g.points->nb[1], from * g.points->nb[1])); }
             for (auto & p : g.pos) { p = ggml_view_1d(ctx0, p, to - from, from * p->nb[0]); }
         }
         lane_t & l = ls[j];
@@ -195,6 +202,7 @@ ggml_cgraph * mtmd_graph_trellis::build_velocity(const std::string & top, int n_
         std::copy_n(g.pos, 3, l.pos);
         l.x = linear(top + "input_layer", g.x);
         ggml_set_name(l.x->src[0], (top + "begin").c_str()); // tells the graphs apart in a trace
+        if (points) { l.x = ggml_add(ctx0, l.x, g.points); }
         l.mod = linear(top + "t_embedder.mlp.2", ggml_silu(ctx0, linear(top + "t_embedder.mlp.0", g.time)));
         l.mod = linear(top + "adaLN_modulation.1", ggml_silu(ctx0, l.mod));
     }); }
@@ -338,13 +346,13 @@ bool mtmd_gen_image_numbers(const char * what, const std::vector<float> & x) {
 template <typename T>
 static std::pair<const void *, size_t> raw_of(const std::vector<T> & v) { return { v.data(), v.size() * sizeof(T) }; }
 
-bool mtmd_gen_image_runner::object_see(const std::vector<float> & patches, int n_side, std::vector<float> & seen, const std::vector<int> & after) {
+bool mtmd_gen_image_runner::object_see(const std::vector<float> & patches, int w, int h, std::vector<float> & seen, const std::vector<int> & after) {
     std::vector<float> cos, sin;
-    t3::eye_places(n_side, cos, sin);
-    const bool ok = run_part(OBJECT_EYE, std::to_string(n_side) + " patches a side" + (after.empty() ? "" : ", rows of " + std::to_string(after.size()) + " layers"), [&]() {
+    t3::eye_places(w, h, cos, sin);
+    const bool ok = run_part(OBJECT_EYE, std::to_string(w) + " x " + std::to_string(h) + " patches" + (after.empty() ? "" : ", rows of " + std::to_string(after.size()) + " layers"), [&]() {
         auto g = std::make_unique<t3>(weights);
         set_lanes(*g);
-        ggml_cgraph * gf = g->build_eye(n_side, after);
+        ggml_cgraph * gf = g->build_eye(w, h, after);
         graph = std::move(g);
         return gf;
     }, { { "inp_patches", raw_of(patches) }, { "inp_cos", raw_of(cos) }, { "inp_sin", raw_of(sin) } }, seen);
@@ -408,7 +416,7 @@ bool mtmd_gen_image_runner::object_walk(const object_net & net, const object_ste
 }
 
 // beside: of each voxel, values that the network reads behind the noisy ones, or empty
-bool mtmd_gen_image_runner::object_flow(int part, const std::vector<voxel> & at, const std::vector<float> & seen, const std::vector<float> & beside, const object_steps & how, std::vector<float> & x) {
+bool mtmd_gen_image_runner::object_flow(int part, const std::vector<voxel> & at, const std::vector<float> & seen, const std::vector<float> & beside, const object_steps & how, std::vector<float> & x, const std::vector<float> & points) {
     const std::string top = mtmd_gen_image_parts()[part].prefixes[0].substr(6); // behind v.gen.
     const size_t n = at.size();
     std::vector<int32_t> pos[3];
@@ -419,20 +427,23 @@ bool mtmd_gen_image_runner::object_flow(int part, const std::vector<voxel> & at,
     net.part   = part;
     net.n_rows = (int) n;
     net.shape  = std::to_string(n) + " voxels";
-    net.builds = [this, top, n, n_seen](bool with, bool without) {
+    const bool pointed = !points.empty();
+    net.builds = [this, top, n, n_seen, pointed](bool with, bool without) {
         std::vector<int> passes;
         if (with) { passes.push_back(n_seen); }
         if (without) { passes.push_back(1); }
-        return [this, top, n, passes]() {
+        return [this, top, n, passes, pointed]() {
             auto g = std::make_unique<t3>(weights);
             set_lanes(*g);
-            ggml_cgraph * gf = g->build_velocity(top, (int) n, passes);
+            ggml_cgraph * gf = g->build_velocity(top, (int) n, passes, pointed);
             graph = std::move(g);
             return gf;
         };
     };
     net.give = [&](const std::string & of, bool with, const std::vector<float> & rows, const std::vector<float> & time) {
-        return inputs{ { "inp_latent" + of, raw_of(rows) }, { "inp_seen" + of, raw_of(with ? seen : nothing) }, { "inp_time" + of, raw_of(time) }, { "inp_pos_0" + of, raw_of(pos[0]) }, { "inp_pos_1" + of, raw_of(pos[1]) }, { "inp_pos_2" + of, raw_of(pos[2]) } };
+        inputs res = { { "inp_latent" + of, raw_of(rows) }, { "inp_seen" + of, raw_of(with ? seen : nothing) }, { "inp_time" + of, raw_of(time) }, { "inp_pos_0" + of, raw_of(pos[0]) }, { "inp_pos_1" + of, raw_of(pos[1]) }, { "inp_pos_2" + of, raw_of(pos[2]) } };
+        if (pointed) { res.push_back({ "inp_points" + of, raw_of(points) }); }
+        return res;
     };
     if (!beside.empty()) { net.reads = [&](const std::vector<float> & x) { return mtmd_gen_image_join(x, (int) (x.size() / n), beside, (int) (beside.size() / n)); }; }
     net.show = [&](int step, int n_steps, const std::vector<float> & end) { return show_object(step, n_steps, part, at, end, beside, how.side); };
@@ -595,13 +606,9 @@ bool mtmd_gen_image_runner::object_decode(int part, std::vector<voxel> & at, std
 bool mtmd_gen_image_runner::make_object(const std::vector<float> patches[2], uint64_t seed, const std::function<bool(const char *)> & said, voxel_mesh & mesh, std::vector<float> & looks) {
     static constexpr int n_low = 512, n_high = 1024, n_each = 16; // voxels a side of the first shape and of the last one, and those of them that one of the latent stands for
     std::vector<float> seen[2];
-    if (!said("looking at the picture") || !object_see(patches[0], n_low / 16, seen[0]) || !object_see(patches[1], n_high / 16, seen[1])) { return false; }
+    if (!said("looking at the picture") || !object_see(patches[0], n_low / 16, n_low / 16, seen[0]) || !object_see(patches[1], n_high / 16, n_high / 16, seen[1])) { return false; }
     uint32_t draw = 0;
     auto noise = [&](size_t n) { return mtmd_gen_image_philox(seed, n, draw++); };
-    auto spread = [](std::vector<float> x, const float * mean, const float * std, bool back) {
-        for (size_t i = 0; i < x.size(); i++) { x[i] = back ? (x[i] - mean[i % t3::n_latent]) / std[i % t3::n_latent] : x[i] * std[i % t3::n_latent] + mean[i % t3::n_latent]; }
-        return x;
-    };
 
     std::vector<voxel> at;
     static constexpr int n = t3::n_coarse;
@@ -614,7 +621,7 @@ bool mtmd_gen_image_runner::make_object(const std::vector<float> patches[2], uin
     const object_steps of_shape = { 12, 3.0f, 7.5f, 0.5f, n_low / n_each };
     std::vector<std::vector<float>> splits;
     x = noise(at.size() * t3::n_latent);
-    if (!said("rough shape") || !object_flow(OBJECT_FLOW_SHAPE_LOW, at, seen[0], {}, of_shape, x) || !object_decode(OBJECT_SHAPE, at, spread(x, T3_SHAPE_MEAN, T3_SHAPE_STD, false), splits, nullptr)) { return false; }
+    if (!said("rough shape") || !object_flow(OBJECT_FLOW_SHAPE_LOW, at, seen[0], {}, of_shape, x) || !object_decode(OBJECT_SHAPE, at, t3::for_decoder(x, false), splits, nullptr)) { return false; }
     // the finest grid whose rows the network can take
     int n_grid = n_high;
     std::vector<voxel> fine = voxel_coarse(at, n_low, n_grid / n_each);
@@ -628,10 +635,10 @@ bool mtmd_gen_image_runner::make_object(const std::vector<float> patches[2], uin
 
     std::vector<float> made;
     const auto begun = std::chrono::steady_clock::now();
-    if (!said("surface") || !object_decode(OBJECT_SHAPE, at, spread(x, T3_SHAPE_MEAN, T3_SHAPE_STD, false), splits, &made)) { return false; }
+    if (!said("surface") || !object_decode(OBJECT_SHAPE, at, t3::for_decoder(x, false), splits, &made)) { return false; }
     mesh = voxel_surface(at, made, n_grid);
     at = rows;
-    if (!object_decode(OBJECT_LOOKS, at, spread(look, T3_LOOK_MEAN, T3_LOOK_STD, false), splits, &looks)) { return false; }
+    if (!object_decode(OBJECT_LOOKS, at, t3::for_decoder(look, true), splits, &looks)) { return false; }
     for (float & v : looks) { v = 0.5f * v + 0.5f; }
     { // what each place of the latent became: where its surface lies and looks to, and its colour
         const voxel_index index(rows);

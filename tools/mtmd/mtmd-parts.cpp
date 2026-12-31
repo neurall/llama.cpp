@@ -429,6 +429,7 @@ static std::string object_part(const safetensors & file) {
     if (file.tensors.contains("l_embedder.mlp.0.weight") && file.tensors.contains("blocks.0.cross_attn.to_q.weight")) { return "idol_points"; }
     if (file.tensors.contains(FLITO_NETWORK + std::string("pos_mtx"))) { return "flito"; }
     if (file.tensors.contains("refiner.bottleneck_stage.0.conv1.weight") && file.tensors.contains("encoder.backbone.pos_embed")) { return "moge"; }
+    if (file.tensors.contains("aggregator.camera_token") && file.tensors.contains("dense_head.proj_conf.weight")) { return "vggt"; }
     if (file.tensors.contains("voxel_decoder.net.init_query")) { return "flito_coarse"; }
     if (file.tensors.contains("embeddings.register_tokens") && file.tensors.contains("encoder.layer.0.layer_scale1.lambda1")) { return "eye_2"; } // DINOv2 with registers
     if (file.tensors.contains("embeddings.position_embeddings") && size("encoder.layer.0.layer_scale1.lambda1", 0) == 1024) { return "vec_eye"; } // DINOv2 without them
@@ -440,6 +441,10 @@ static std::string object_part(const safetensors & file) {
     }
     if (file.tensors.contains("field.coordinate_input.weight") && file.tensors.contains("transformer.0.packed.weight")) { return "vec_decoder"; }
     if (!file.tensors.contains("blocks.0.self_attn.to_qkv.weight") || !file.tensors.contains("blocks.0.modulation")) { return ""; }
+    if (file.tensors.contains("point_conditioning.aggregator.input_projection.weight")) { // Grog3D trained those of TRELLIS.2 further
+        const int64_t n = size("input_layer.weight", 1);
+        return n == 8 ? "scene_places" : n == 32 ? "scene_shape" : n == 64 ? "scene_looks" : "";
+    }
     const std::string name = std::filesystem::u8path(file.path).filename().u8string(); // the networks for 512 and for 1024 voxels a side differ in their name alone
     const bool low = name.find("512") != std::string::npos;
     switch (size("input_layer.weight", 1)) {
@@ -2212,8 +2217,8 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
     files.erase("fine_1536");
     std::string missing;
     const bool fine = files.count("fine_512") > 0 || files.count("fine_1024") > 0;
-    const bool idol = files.count("flow_idol") > 0, flito = files.count("flito") > 0, vec = files.count("vec_flow") > 0;
-    for (const auto & [part, about] : fine ? std::map<std::string, std::string>{ { "fine_512", "shape_transformers_512" }, { "fine_1024", "shape_transformers_1024" }, { "eye_large", "DINOv3 ViT-H+" }, { "vec_flow", "VecShape's network" }, { "vec_eye", "DINOv2 ViT-L" }, { "vec_decoder", "VecShape's decoder" } } :
+    const bool idol = files.count("flow_idol") > 0, flito = files.count("flito") > 0, vec = files.count("vec_flow") > 0, scene = files.count("vggt") > 0;
+    for (const auto & [part, about] : scene ? std::map<std::string, std::string>{ { "scene_places", "ss_flow" }, { "scene_shape", "geo_flow" }, { "eye", "DINOv3 ViT-L" }, { "voxels_structure", "ss_dec_conv3d_16l8 of TRELLIS.2" }, { "voxels_shape", "shape_dec of TRELLIS.2" } } : fine ? std::map<std::string, std::string>{ { "fine_512", "shape_transformers_512" }, { "fine_1024", "shape_transformers_1024" }, { "eye_large", "DINOv3 ViT-H+" }, { "vec_flow", "VecShape's network" }, { "vec_eye", "DINOv2 ViT-L" }, { "vec_decoder", "VecShape's decoder" } } :
             vec ? std::map<std::string, std::string>{ { "vec_eye", "DINOv2 ViT-L" }, { "vec_decoder", "vae_decoder" } } : flito ? std::map<std::string, std::string>{ { "flito_coarse", "lito_new_ft_voxel" }, { "eye_2", "DINOv2 ViT-L with registers" }, { "voxels_structure", "ss_dec_conv3d_16l8 of TRELLIS" } } : idol ? std::map<std::string, std::string>{ { "eye_large", "DINOv3 ViT-H+" }, { "vae", "the VAE of FLUX.2" }, { "idol_points", "decoder" }, { "idol_splats", "decoder_gs" } } :
             std::map<std::string, std::string>{ { "eye", "DINOv3 ViT-L" }, { "flow_places", "ss_flow_img_dit" }, { "flow_shape_low", "slat_flow_img2shape at 512" },
             { "flow_shape", "slat_flow_img2shape at 1024" }, { "flow_looks", "slat_flow_imgshape2tex at 1024" }, { "voxels_structure", "ss_dec_conv3d_16l8" }, { "voxels_shape", "shape_dec" }, { "voxels_looks", "tex_dec" } }) {
@@ -2222,8 +2227,8 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
     if (files.count("cutter") > 0) { files.erase("cutter_1"); }
     const bool world = files.count("moge") > 0; // the one file of a model that makes scenes
     const bool alone = files.size() == 1 && files.begin()->first.rfind("cutter", 0) == 0; // BiRefNet by itself: pictures without their background
-    if (!missing.empty() && !alone && !world) { throw std::runtime_error((fine ? "Direct3D is at least six" : vec ? "VecShape is at least three" : flito ? "FLiTo is at least four" : idol ? "Idol is at least five" : "TRELLIS.2 is at least eight") + std::string(" files, these are missing: ") + missing); }
-    const auto & widest = (alone ? files.begin()->second : files.at(world ? "moge" : vec ? "vec_flow" : flito ? "flito" : idol ? "flow_idol" : "flow_shape")).tensors;
+    if (!missing.empty() && !alone && !world) { throw std::runtime_error((scene ? "Grog3D is at least six" : fine ? "Direct3D is at least six" : vec ? "VecShape is at least three" : flito ? "FLiTo is at least four" : idol ? "Idol is at least five" : "TRELLIS.2 is at least eight") + std::string(" files, these are missing: ") + missing); }
+    const auto & widest = (alone ? files.begin()->second : files.at(scene ? "scene_shape" : world ? "moge" : vec ? "vec_flow" : flito ? "flito" : idol ? "flow_idol" : "flow_shape")).tensors;
     const std::string block = world ? "encoder.backbone.blocks.0." : vec ? "layers.0." : flito ? FLITO_NETWORK + std::string("shared_blocks.0.") : "blocks.0.";
     const bool first_one = files.count("cutter_1") > 0;
     const auto q   = widest.at(alone ? first_one ? "bb.layers.3.blocks.0.attn.qkv.weight" : "bb.model.blocks.0.attn.qkv.weight" : block + (world ? "attn.qkv.weight" : vec ? "self_attn.query.weight" : flito ? "attn.linear_qkv.weight" : idol ? "attn.qkv.weight" : "self_attn.to_qkv.weight")).at("shape").get<std::vector<int64_t>>();
@@ -2234,7 +2239,7 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
     gguf_context * g = res.gguf.get();
     gguf_set_val_str (g, "general.architecture", "clip");
     gguf_set_val_str (g, "general.type", "mmproj");
-    gguf_set_val_str (g, "general.name", alone ? first_one ? "BiRefNet" : "BiRefNet-V2" : world ? "Mundus" : fine ? "Direct3D" : vec ? "VecShape" : flito ? "FLiTo" : idol ? "Idol" : "TRELLIS.2");
+    gguf_set_val_str (g, "general.name", alone ? first_one ? "BiRefNet" : "BiRefNet-V2" : scene ? "Grog3D" : world ? "Mundus" : fine ? "Direct3D" : vec ? "VecShape" : flito ? "FLiTo" : idol ? "Idol" : "TRELLIS.2");
     gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
     gguf_set_val_str (g, "clip.gen.image.projector_type", "trellis_2");
     gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-6f);
@@ -2259,6 +2264,8 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
             if (part == "cutter" && (key.find("_spvns.") != std::string::npos || key.find("gdt_convs_pred") != std::string::npos)) { continue; } // of its training
             if (part == "cutter_1" && (info.at("dtype") == "I64" || key.find("_spvn_") != std::string::npos || key.find("gdt_convs_pred") != std::string::npos)) { continue; }
             if (part == "moge" && (key.rfind("encoder.image_", 0) == 0 || key == "encoder.backbone.mask_token")) { continue; }
+            if (part == "vggt" && (key.find("rope_embed.") != std::string::npos || key.find("mask_token") != std::string::npos)) { continue; }
+            if (key == "rope_phases") { continue; }
             const bool of_flito = part == "eye_2" || part.rfind("flito", 0) == 0;
             const std::string there = of_flito ? flito_name(part, key) : "";
             if (of_flito && there.empty()) { continue; }
@@ -2279,7 +2286,7 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
             }
             const std::string end = ".weight";
             const bool bent = part == "cutter_1" && key.find("regular_conv") != std::string::npos;
-            const bool kernel = m.shape.size() == 4 && (part == "vae" || (part == "moge" && key.rfind("encoder.", 0) != 0) || (part == "cutter" ? m.shape[3] > 1 && key.find("patch_embed") == std::string::npos : part == "cutter_1" && !bent)); // a convolution reads it as it is
+            const bool kernel = m.shape.size() == 4 && (part == "vae" || (part == "vggt" && key.rfind("dense_head.", 0) == 0) || (part == "moge" && key.rfind("encoder.", 0) != 0) || (part == "cutter" ? m.shape[3] > 1 && key.find("patch_embed") == std::string::npos : part == "cutter_1" && !bent)); // a convolution reads it as it is
             const bool matrix = m.shape.size() > 1 && key.size() > end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0;
             m.to = matrix ? GGML_TYPE_F16 : GGML_TYPE_F32;
             std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
@@ -2289,7 +2296,7 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
                 for (size_t i = 1; i < m.shape.size(); i++) { n_in *= m.shape[i]; }
                 ne = { n_in, m.shape[0] };
             }
-            const std::string name = mtmd_tensor_name("v.gen." + (of_flito ? there : (part == "eye_large" ? "eye" : part) + "." + as));
+            const std::string name = mtmd_tensor_name("v.gen." + (of_flito ? there : (part == "eye_large" ? "eye" : part == "scene_places" ? "flow_places" : part == "scene_shape" ? "flow_shape_low" : part == "scene_looks" ? "flow_looks" : part) + "." + as));
             ggml_tensor * t = ggml_new_tensor(res.meta.get(), m.to, (int) ne.size(), ne.data());
             ggml_set_name(t, name.c_str());
             gguf_add_tensor(g, t);

@@ -114,7 +114,7 @@ inline ref run(const std::string & code) {
                 const ref given = pop();
                 const auto & of = expect(given, value::LIST).items;
                 static const std::map<std::string, const char *> types = { { "torch FloatStorage", "F32" }, { "torch HalfStorage", "F16" }, { "torch BFloat16Storage", "BF16" }, { "torch DoubleStorage", "F64" },
-                    { "torch LongStorage", "I64" }, { "torch IntStorage", "I32" }, { "torch ByteStorage", "U8" }, { "torch CharStorage", "I8" }, { "torch BoolStorage", "BOOL" } };
+                    { "torch LongStorage", "I64" }, { "torch IntStorage", "I32" }, { "torch ByteStorage", "U8" }, { "torch CharStorage", "I8" }, { "torch BoolStorage", "BOOL" }, { "torch ComplexFloatStorage", "C64" } };
                 if (of.size() < 5 || types.count(expect(of[1], value::NAME).text) == 0) { throw std::runtime_error("a tensor has an unknown type"); }
                 ref v = make(value::STORAGE);
                 v->dtype = types.at(of[1]->text);

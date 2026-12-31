@@ -1,3 +1,4 @@
+#include "scene-points-fork.h"
 #include "testing.h"
 
 #include "mtmd-gen-image.h"
@@ -1467,6 +1468,54 @@ static void test_moge(testing & t) {
         at = next;
     }
     t.assert_true("voxels", same);
+}
+
+static void test_grog3d(testing & t) {
+    using grog3d = mtmd_graph_grog3d;
+    t.assert_true("patches", grog3d::patches_across(1024, 768) == 43 && grog3d::patches_across(512, 512) == 32 && grog3d::patches_across(1, 4000) == 1);
+    const auto waves = grog3d::map_waves(4, 2, 2.0, 8);
+    const double at = 2 / std::sqrt(5.0) * -0.75;
+    t.assert_true("waves of a map", waves.size() == 64 && std::fabs(waves[0] - 0.1 * std::sin(at)) < 1e-6 && std::fabs(waves[8] - 0.1 * std::sin(at / 10)) < 1e-6 && std::fabs(waves[16] - 0.1 * std::cos(at)) < 1e-6 && waves[32] == waves[33] && waves[32] == -waves[36]);
+
+    std::vector<float> cos, sin; // of a wide picture: each side by itself, or both by the longer one
+    mtmd_graph_trellis::eye_places(4, 2, cos, sin, 3, true);
+    t.assert_true("places by the longer side", cos.size() == 64 * 11 && cos[64 * 2] == 1.0f && std::fabs(sin[64 * 3] - std::sin(2 * 3.14159265 * -0.75)) < 1e-5 && std::fabs(sin[64 * 3 + 16] - std::sin(2 * 3.14159265 * -0.75)) < 1e-5);
+    mtmd_graph_trellis::eye_places(4, 2, cos, sin, 3);
+    t.assert_true("each by itself", std::fabs(sin[64 * 3] - std::sin(2 * 3.14159265 * -0.5)) < 1e-5 && std::fabs(sin[64 * 3 + 16] - std::sin(2 * 3.14159265 * -0.75)) < 1e-5);
+
+    // two cameras look at the same wall, 2 ahead of the first one; the second stands 1 to the right and is turned by 90 degrees to the left around the axis down
+    static constexpr int w = 8, h = 4;
+    const float right_angle = 1.5707963f, half = 0.70710678f;
+    const scene_camera first = { 0, 0, 0, 0, 0, 0, 1, 2 * std::atan(0.5f), right_angle }, second = { 0, 0, -1, 0, half, 0, half, 2 * std::atan(0.5f), right_angle };
+    scene_points p;
+    std::vector<float> depth(w * h, 2.0f), sure(w * h, 5.0f), rgb(3 * w * h, 0.5f);
+    sure[0] = 1.5f;
+    scene_add(p, depth, sure, rgb, w, h, first, first);
+    t.assert_true("a pixel it is not sure of is left out", p.at.size() == w * h - 1);
+    t.assert_true("where a pixel lies", std::fabs(p.at[w * 2 + 4 - 1][0]) < 1e-6f && std::fabs(p.at[w * 2 + 4 - 1][2] - 2) < 1e-6f && std::fabs(p.at[0][0] + 1.5f) < 1e-5f && std::fabs(p.at[0][1] + 1) < 1e-5f);
+    p = {};
+    scene_add(p, { 2.0f }, { 5.0f }, { 0, 0, 0 }, 1, 1, { 0, 0, 0, 0, half, 0, half, right_angle, right_angle }, first); // its corner: to the left and up by as much as it is far
+    const auto turn = scene_turn(second);
+    const float seen[3] = { -2, -2, 2 };
+    bool same = true;
+    for (int c = 0; c < 3; c++) { same = same && std::fabs(p.at[0][c] - (turn[c] * seen[0] + turn[3 + c] * seen[1] + turn[6 + c] * seen[2])) < 1e-5; }
+    t.assert_true("a turned camera", same && std::fabs(p.at[0][0] + 2) < 1e-5f && std::fabs(p.at[0][2] + 2) < 1e-5f);
+
+    p = {};
+    for (int i = 0; i < 5000; i++) { p.at.push_back({ i % 100 / 400.0f, i / 100 / 200.0f, 0.1f }); p.sure.push_back(3); p.rgb.push_back({ 1, 0, 0 }); }
+    p.at.push_back({ 1, 1, 1 }); p.sure.push_back(3); p.rgb.push_back({ 0, 1, 0 });
+    const auto cube = scene_cube_of(p);
+    t.assert_true("the cube", std::fabs(cube.side - 1.04f) < 1e-5f && std::fabs(cube.from[0] + 0.02f) < 1e-5f);
+    const auto cells = scene_cells(p, cube, 2, 64);
+    float least = 1;
+    for (int i : cells[0]) { for (int j : cells[0]) { if (i != j) { least = std::min(least, std::hypot(p.at[i][0] - p.at[j][0], p.at[i][1] - p.at[j][1])); } } }
+    t.assert_true("a full cell keeps points far from each other", cells[0].size() == 64 && cells[7].size() == 1 && cells[7][0] == 5000 && least > 0.02f);
+    float row[SCENE_POINT_VALUES], ask[SCENE_CELL_VALUES];
+    scene_point_row(p, cube, 16, 5000, row);
+    const float place = 2 * 1.02f / 1.04f - 1;
+    t.assert_true("a point", row[1] == 1 && std::fabs(row[3] - std::log(3.0f) / (1 + std::log(3.0f))) < 1e-6f && std::fabs(row[4] - place) < 1e-5f && std::fabs(row[7] - std::sin(place * 3.14159265f)) < 1e-4f && std::fabs(row[19] - std::cos(place * 3.14159265f)) < 1e-4f);
+    scene_cell_row(2, { 0, 1, 1 }, ask);
+    t.assert_true("a cell", ask[0] == -0.5f && ask[1] == 0.5f && std::fabs(ask[4] - std::sin(-1.0f)) < 1e-6f && std::fabs(ask[51] - std::cos(-0.5f)) < 1e-6f);
 }
 
 static void test_flito(testing & t) {
@@ -4260,6 +4309,7 @@ int main(int argc, char ** argv) {
     t.test("Idol", test_idol);
     t.test("FLiTo", test_flito);
     t.test("MoGe", test_moge);
+    t.test("Grog3D", test_grog3d);
     t.test("Direct3D", test_direct3d);
     t.test("names of any length", test_long_names);
     t.test("noise levels", test_sigmas);

@@ -3941,6 +3941,21 @@ int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const
         splats_fork res;
         return ctx->gen_image->make_world(std::move(rgb), width, height, go_on, res) ? save(res) : 2;
     }
+    static constexpr size_t n_faces = 500000; // suspect: enough for its colours, which lie on the corners, and a browser turns it smoothly
+    const auto finish = [&](voxel_mesh & mesh, std::vector<float> & looks) {
+        const size_t n_before = mesh.faces.size();
+        const int64_t t0 = ggml_time_ms();
+        mesh_fewer(mesh, looks, n_faces);
+        LOG_INF("%s: %zu of %zu triangles stay, %d ms\n", "mtmd_gen_object", mesh.faces.size(), n_before, (int) (ggml_time_ms() - t0));
+        return write_glb(path, mesh, looks) ? 0 : 3;
+    };
+    if (ctx->gen_image->is_scene()) {
+        std::vector<float> rgb((size_t) width * height * 3);
+        for (size_t i = 0; i < rgb.size(); i++) { rgb[i] = rgba[i / 3 * 4 + i % 3] / 255.0f; }
+        voxel_mesh mesh;
+        std::vector<float> looks;
+        return ctx->gen_image->make_scene(rgb, width, height, seed, go_on, mesh, looks) ? finish(mesh, looks) : 2;
+    }
     std::vector<unsigned char> masked;
     if (!object_masked(ctx, width, height, rgba, masked, said, user)) { return 2; }
     if (ctx->gen_image->is_flito()) {
@@ -3953,14 +3968,6 @@ int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const
         splats_fork res;
         return ctx->gen_image->make_splats_lit(object_patches(cut, flito::n_side, flito::n_patch_side, flito::n_patch_values), seed, go_on, res) ? save(res) : 2;
     }
-    static constexpr size_t n_faces = 500000; // suspect: enough for its colours, which lie on the corners, and a browser turns it smoothly
-    const auto finish = [&](voxel_mesh & mesh, std::vector<float> & looks) {
-        const size_t n_before = mesh.faces.size();
-        const int64_t t0 = ggml_time_ms();
-        mesh_fewer(mesh, looks, n_faces);
-        LOG_INF("%s: %zu of %zu triangles stay, %d ms\n", "mtmd_gen_object", mesh.faces.size(), n_before, (int) (ggml_time_ms() - t0));
-        return write_glb(path, mesh, looks) ? 0 : 3;
-    };
     if (ctx->gen_image->is_vecshape()) {
         using vecshape = mtmd_graph_vecshape;
         const auto cut = object_cut_tight(masked.data(), width, height, 1.0f, 1.0f);
