@@ -1545,7 +1545,7 @@ static std::string chat_rules_here(const std::vector<listed_model> & there) {
     std::string res;
     for (const auto & [type, all] : names) {
         const std::string does = type == "Clips" ? "Make clips, from words alone or from the last picture, cannot answer a question" : type == "Pictures and clips" ? "Draw or change pictures, cannot answer a question" : type == "Text, reads pictures or sound" ? "See pictures and answer questions about them, answer text too" :
-            type == "Text" ? "Answer text only, see no picture" : type == "Speech" ? "Speak TEXT" : type == "Music" ? "Make music and songs, cannot answer a question" : type == "Larger pictures and clips" ? "Make the last picture or clip larger, need no TEXT" : type == "3D objects" ? "Make a 3D object (.glb) of the last picture, which shows one thing on a plain background, need no TEXT" : type;
+            type == "Text" ? "Answer text only, see no picture" : type == "Speech" ? "Speak TEXT" : type == "Music" ? "Make music and songs, cannot answer a question" : type == "Larger pictures and clips" ? "Make the last picture or clip larger, need no TEXT" : type == "3D objects" ? "Make a 3D object (.glb) of the last picture, which shows one thing on a plain background of another colour, need no TEXT" : type;
         res += does + ": " + all + "\n";
     }
     const std::string file = media_read(beside_program("rules.ini"));

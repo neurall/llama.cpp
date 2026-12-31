@@ -112,7 +112,8 @@ The licences are the models' own. Read them before commercial use.
 - **Server:** a chat message is answered with the picture or with a link to the clip. The files stay in `--media-path DIR`, else in the
   working folder. Size, steps and the other picture options at the start of the server are the defaults of its requests. Requests run one after another.
 - **From a picture:** `-i FILE` starts from a picture (`--strength`, default 0.75) and is the first frame of a Wan clip.
-- **3D objects:** `sparky -m FILES -i PICTURE -o OBJECT.glb`, in the chat `t3d.` after a picture. The first use of `t3d` downloads 13.6 GB. Its picture encoder DINOv3
+- **3D objects:** `sparky -m FILES -i PICTURE -o OBJECT.glb`, in the chat `t3d.` after a picture. The background is cut off by its colour:
+  take one that the thing does not have (no white robot on white), and no shadow. The first use of `t3d` downloads 13.6 GB. Its picture encoder DINOv3
   needs its licence accepted on huggingface.co and sparky started with `HF_TOKEN=hf_...`.
 - **Masks:** `--mask FILE` draws only the white part again; everything outside stays as it was.
 - **LoRAs:** `--lora A,B` mixes one or more LoRAs into the weights while they load. `--lora-scaled A:0.8,B:1` sets their strength.
