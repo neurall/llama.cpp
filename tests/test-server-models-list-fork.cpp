@@ -41,9 +41,9 @@ int main() {
     assert(models_new_name({ { "Text", "muse", "ms" } }, "muse.gguf", false) == "ms-2");
     models_ini_add(d, { "muse", false, { d + "/a.gguf", d + "/v.safetensors" }, { "https://h/1/a.gguf", "https://h/1/v.safetensors" } });
     models_ini_add(d, { "pixel", true, { d + "/p.safetensors" }, { "https://h/p.safetensors" } });
-    named_model far;
-    far.acronym = "gpt"; far.oai = "https://h/v1"; far.token = "sk-a=b,c"; far.model = "big";
-    models_ini_add(d, far);
+    named_model far_one;
+    far_one.acronym = "gpt"; far_one.oai = "https://h/v1"; far_one.token = "sk-a=b,c"; far_one.model = "big";
+    models_ini_add(d, far_one);
     assert(models_ini_read(d).back().token == "sk-a=b,c" && models_ini_read(d).back().oai == "https://h/v1" && models_ini_read(d).back().model == "big");
     assert(!models_ini_drop(d, "muse") && models_ini_drop(d, "gpt") && !models_ini_drop(d, "gpt")); // only a remote one
     {   // names for models that are not here: the shipped list, and what is not whole in one
