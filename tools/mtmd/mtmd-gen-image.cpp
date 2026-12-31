@@ -860,7 +860,7 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
     next.cells = std::max(width, height) / n_downscale;
     next.shape = std::to_string(width) + " x " + std::to_string(height) + ", " + std::to_string(groups.back()) + (groups.size() > 1 ? " in each group" : " alone");
     next.graphs.push_back(group(0));
-    const auto angles = is_h3() ? mtmd_gen_image_h3_angles(width / n_downscale, height / n_downscale, groups[0]) : std::vector<float>();
+    const auto angles = is_h3() ? mtmd_gen_image_h3_angles(width / n_downscale, height / n_downscale, groups[0], !is_h3_image()) : std::vector<float>();
     if (groups.size() > 1 && !is_h3() && !is_upscaler()) { // their groups know nothing of each other
         // without room for the weights of the VAE beside the history they are copied for each group
         // before the frames are cut into tiles the history goes to RAM: the overlap of the tiles costs more than one read and one write of it per group.
@@ -1526,7 +1526,8 @@ bool mtmd_gen_image_runner::encode(const uint8_t * rgba, int width, int height, 
 }
 
 bool mtmd_gen_image_runner::decode_h3(const std::vector<float> & latent, int width, int height, int n_frames, std::vector<float> & pixels) {
-    static constexpr int tile = 16, n_latent = 7, n_step = 5, n_used = 17, n_over = 5, n_skip = 3; // latent frames of a run and to the next run; frames that it gives, that go over, that are left out before both
+    static constexpr int tile = 16, n_step = 5, n_used = 17, n_over = 5;
+    const int n_latent = is_h3_image() ? 1 : 7, n_skip = is_h3_image() ? 0 : 3; // latent frames of a run and to the next run; frames that it gives, that go over, that are left out before both
     const int w = width / n_downscale, h = height / n_downscale, lt = latent_frames(n_frames), n_runs = std::max(1, (lt - 2) / n_step);
     const int tw = std::min(w, tile), th = std::min(h, tile), pw = tw * n_downscale, ph = th * n_downscale;
     struct part_t { int run, x, y, before[2], after[2]; }; // cells, and pixels that a neighbour has too
@@ -3866,6 +3867,13 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
             fine.assign(places.size() / 3 * 4, 0);
             std::transform(places.begin(), places.end(), fine.begin(), [](float x) { return (int32_t) std::lround(x * mtmd_gen_image_h3_fine); });
             inp.push_back({ "inp_pos",       bytes_of(fine) });
+        }
+        std::vector<float> curve, heads;
+        if (is_h3_image()) {
+            curve = mtmd_gen_image_h3_curve({ there[0], there[0] + 4 }, (int) model.cbx_tensors.at("v.gen.dit.adaln_t_table")->ne[1]);
+            heads = mtmd_gen_image_h3_heads(time, h3.next);
+            inp[2] = { "inp_curve", bytes_of(curve) };
+            inp.push_back({ "inp_heads", bytes_of(heads) });
         }
         const int n = (int) (to - from);
         const std::string as = std::to_string(n) + " passes of a clip of " + std::to_string(n_tokens) + ", " + std::to_string(n_given) + " given, " + std::to_string(n_beside) + " of sound, in " + std::to_string(n_chunks) + ", " +

@@ -303,7 +303,7 @@ ggml_cgraph * mtmd_graph_h3_vae::build_decode(int width, int height, int n_frame
         more = ggml_pad(ctx0, ggml_reshape_2d(ctx0, more, more->ne[0], ggml_nelements(more) / more->ne[0]), 0, 1, 0, 0);
         x = ggml_concat(ctx0, x, more, 1);
         const int64_t width_x = x->ne[0], n_rows = x->ne[1], n_head = width_x / d_head;
-        ggml_tensor * angle = input(GGML_TYPE_F32, "inp_angle", n_angles, 1, n_rows);
+        ggml_tensor * angle = input(GGML_TYPE_F32, "inp_angle", weight("vae.decoder.proj_out.weight")->ne[1] == n_downscale() * n_downscale() * n_colors() ? 16 : 24, 1, n_rows);
         ggml_tensor * c = ggml_cos(ctx0, angle), * s = ggml_sin(ctx0, angle);
         for (int il = 0; has("vae.decoder.transformer_blocks." + std::to_string(il) + ".scale1"); il++) {
             const std::string name = "vae.decoder.transformer_blocks." + std::to_string(il);

@@ -3170,7 +3170,7 @@ bool mtmd_support_gen_image(const mtmd_context * ctx) {
 }
 
 bool mtmd_support_gen_video(const mtmd_context * ctx) {
-    return ctx->gen_image && ctx->gen_image->is_video();
+    return ctx->gen_image && ctx->gen_image->is_video() && !ctx->gen_image->is_h3_image();
 }
 
 bool mtmd_support_gen_music(const mtmd_context * ctx) {
@@ -3192,8 +3192,8 @@ mtmd_gen_image_params mtmd_gen_image_params_default(const mtmd_context * ctx) {
     const bool is_ltx = is_video && ctx->gen_image->is_ltx();
     const bool is_h3  = is_video && ctx->gen_image->is_h3();
     const bool is_magi = is_video && ctx->gen_image->is_magi();
-    res.width      = own > 0 ? own : is_magi ? 896 : is_h3 ? 864 : is_ltx ? 768 : is_video ? 832 : 1024;
-    res.height     = own > 0 ? own : is_ltx || is_magi ? 512 : is_video ? 480 : 1024;
+    res.width      = own > 0 ? own : is_magi ? 896 : is_h3 ? 864 : is_ltx ? 768 : is_video ? 832 : ctx->gen_image && ctx->gen_image->is_h3_image() ? 2048 : 1024;
+    res.height     = own > 0 ? own : is_ltx || is_magi ? 512 : is_video ? 480 : ctx->gen_image && ctx->gen_image->is_h3_image() ? 2048 : 1024;
     res.n_frames   = is_magi ? 61 : is_h3 ? 56 : is_ltx ? 121 : is_video ? 33 : 1;
     if (mtmd_support_gen_music(ctx)) {
         res.width = res.height = 1;
@@ -3476,7 +3476,7 @@ bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * par
             }
         }
         // the first frame of a clip and the groups behind it are two graphs, all later groups are alike
-        const int n_frames = runner.is_h3() ? 5 : std::min(params->n_frames, 1 + (runner.is_ltx() ? 7 : 2) * runner.n_time); // LTX: also the last group; H3: all runs are alike
+        const int n_frames = runner.is_h3_image() ? 1 : runner.is_h3() ? 5 : std::min(params->n_frames, 1 + (runner.is_ltx() ? 7 : 2) * runner.n_time); // LTX: also the last group; H3: all runs are alike
         std::vector<uint8_t> rgba((size_t) params->width * params->height * 4 * n_frames);
         std::vector<float> latent;
         if (runner.n_seen > 0 && !runner.encode(rgba.data(), params->width, params->height, n_frames, latent)) { // each request has a start picture
