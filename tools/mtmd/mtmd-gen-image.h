@@ -1159,6 +1159,8 @@ private:
     std::vector<ggml_tensor *> magi_place(ggml_context * ctx, size_t part = 0, size_t n_parts = 1) const;
     ggml_cgraph * build_shared(const mtmd_lane_cards & cards, const magi_unit & u, const std::vector<ggml_tensor *> & here, int n_clip, int layer);
     bool open_shared(int n_clip);
+    void plan_units(); // the planner puts the faster way of the two first in stage.choices
+    std::vector<double> time_units(const std::vector<size_t> & gpus, int n_clip); // seconds of all large layers on each of them, from one layer that it computes. 0: no room for one
     void fill_units(const std::vector<int> & large);
     bool compute_shared(magi_unit & u, int n_clip, int layer, const inputs & inp);
     ggml_cgraph * build_unit(const magi_unit & u, ggml_backend_sched_t sched, ggml_backend_t on, int n_clip, int layer);

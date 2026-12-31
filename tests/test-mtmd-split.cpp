@@ -763,6 +763,29 @@ int main(int argc, char ** argv) {
         t.assert_true("layers in turn: all of the computing, half of the sending", same(step_of(23, 10, "layers"), 23) && same(step_of(4, 10, "layers"), 5));
         t.assert_true("the computing takes longer: rows and matrices win", same(step_of(23, 10, "rows"), 11.5) && same(step_of(23, 10, "matrices"), 11.5));
         t.assert_true("the sending takes longer: layers in turn beat rows, matrices are as good", step_of(4, 10, "layers") < step_of(4, 10, "rows") && same(step_of(4, 10, "matrices"), 5));
+        { // the planner picks by what it measured: one layer on each GPU first, then what the steps really took
+            double clock = 0.0;
+            gpu_planner planner;
+            planner.clock = [&]() { return clock; };
+            gpu_job job;
+            job.name   = "network";
+            job.key    = "8 steps";
+            job.pieces = 36;
+            job.runs   = 8;
+            auto pick = [&](double C, double link, double crossing) {
+                job.time = [=](const std::vector<size_t> & gpus) { return std::vector<double>(gpus.size(), C); };
+                job.ways = mtmd_ways_of_layers(36, 250.0, 0.1, crossing, 16.0);
+                const std::vector<gpu_now> two = { { "", link, 20.0 }, { "", link, 20.0 } };
+                return job.ways[planner.plan(job, two, true, false).way].name;
+            };
+            t.assert_equal("computing takes longest: the GPUs share each layer", std::string(MTMD_LAYERS_SHARED), pick(23.0, 25.0, 0.1));
+            planner.ran("network", MTMD_LAYERS_SHARED, 1.0, 30.0);
+            t.assert_equal("that took 30 s a step instead of 12: next time in turn", std::string(MTMD_LAYERS_IN_TURN), pick(23.0, 25.0, 0.1));
+            planner.ran("network", MTMD_LAYERS_IN_TURN, 1.0, 35.0);
+            t.assert_equal("and that 35 s: back to the faster one", std::string(MTMD_LAYERS_SHARED), pick(23.0, 25.0, 0.1));
+            job.name = "a network that exchanges much";
+            t.assert_equal("the exchange costs more than it saves: in turn", std::string(MTMD_LAYERS_IN_TURN), pick(4.0, 25.0, 5.0));
+        }
         t.assert_true("a GPU without layers takes no part", mtmd_shares_layers({ 4, 0 }, { 36, 0 }, 1.0, 0.0, 1.0)[1].compute == 0.0);
         const auto cells = mtmd_costs_cells({ 1, 1, 1 }, 52, 3.0);
         t.assert_true("frames: what lies beyond the borders", std::fabs(cells[0].k - 3.0 / 52) < 1e-9 && std::fabs(cells[1].k - 6.0 / 52) < 1e-9 && std::fabs(cells[2].k - 3.0 / 52) < 1e-9);

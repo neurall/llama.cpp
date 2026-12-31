@@ -89,6 +89,34 @@ static inline std::vector<gpu_share> mtmd_shares_layers(const std::vector<double
     return res;
 }
 
+// Both ways of two GPUs for a network whose layers are sent whole and ahead: "layers in turn", and "matrices": each GPU has a half of every layer and gives the other one `crossing` bytes a layer
+static constexpr const char * MTMD_LAYERS_IN_TURN = "layers in turn", * MTMD_LAYERS_SHARED = "matrices";
+static inline std::vector<job_way> mtmd_ways_of_layers(int layers, double weights, double rows, double crossing, double work) {
+    job_way turn, shared;
+    turn.name    = MTMD_LAYERS_IN_TURN;
+    shared.name  = MTMD_LAYERS_SHARED;
+    turn.costs   = shared.costs = [](const std::vector<double> & seconds) { return mtmd_costs_rows(seconds, std::vector<gpu_now>(seconds.size(), { "", 1.0, 0.0 }), 0.0); };
+    turn.report  = [=](const std::vector<double> & seconds, std::vector<int> & to) {
+        std::vector<int> own;
+        for (size_t j = 0; j < to.size(); j++) { own.push_back((int) (layers * (j + 1) / to.size() - layers * j / to.size())); to[j] = (int) (layers * (j + 1) / to.size()); }
+        return mtmd_shares_layers(seconds, own, weights, rows, work);
+    };
+    shared.report = [=](const std::vector<double> & seconds, std::vector<int> & to) {
+        std::vector<gpu_share> res(to.size());
+        if (to.size() < 2) { return std::vector<gpu_share>(); }
+        for (size_t j = 0; j < to.size(); j++) {
+            to[j] = j == 0 ? layers / 2 : layers;
+            if (j > 1) { continue; } // shortcut: two of them, see mtmd_gen_image_runner::open_shared
+            res[j].compute = seconds[j] / 2;
+            res[j].crosses = 2.0 * crossing * layers;
+            res[j].weights = weights / 2;
+            res[j].work    = work / 2;
+        }
+        return res;
+    };
+    return { turn, shared };
+}
+
 // GPUs that take part beside GPU j on both sides of it: 0, 1 or 2
 static inline int mtmd_neighbours(const std::vector<bool> & takes, size_t j) {
     return (int) (std::find(takes.begin(), takes.begin() + j, true) != takes.begin() + j) + (int) (std::find(takes.begin() + j + 1, takes.end(), true) != takes.end());

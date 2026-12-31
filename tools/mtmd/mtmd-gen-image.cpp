@@ -1611,6 +1611,8 @@ void mtmd_gen_image_runner::compare_claim() {
         if (!llama_moe_get_opt("media-split") && !settled && alone > 0.0 && t >= alone) { // placed at the start: decided there
             llama_gpu_planner_fork().ran(claim_job, claim_way, claim_size, t);
             missed = true;
+        } else if (is_magi() && !llama_moe_get_opt("media-split")) { // the next clip compares it with the promise of the other way
+            llama_gpu_planner_fork().ran(claim_job, claim_way, claim_size, t);
         }
     }
     claim = 0.0;
@@ -2345,6 +2347,7 @@ gpu_job mtmd_gen_image_runner::cells_job(const std::vector<gpu_now> & now) {
 
 // Before the first request, while the weights come from the drive: the planner times the network on each GPU, which also loads its kernels and opens the memory pool of each GPU
 void mtmd_gen_image_runner::time_cards(running next) {
+    if (is_magi()) { return; } // plan_units() times one of its layers
     const char * o = llama_moe_get_opt("media-split");
     if (!card.layered() || bytes_in_ram(NETWORK) == 0.0) {
         return;
@@ -2379,12 +2382,89 @@ void mtmd_gen_image_runner::time_cards(running next) {
 }
 
 // --moe media-split=0 (steps), media-frames=0 (encoder and decoder): one GPU; =1 matrices, =2 token rows, media-frames=1 parts of the frames: in any case
+static ggml_context_ptr magi_context(size_t n_tensors) { return ggml_context_ptr(ggml_init({ ggml_tensor_overhead() * (n_tensors + 1), nullptr, true })); }
+
+std::vector<double> mtmd_gen_image_runner::time_units(const std::vector<size_t> & gpus, int n_clip) {
+    const auto large = magi_large();
+    const auto from  = std::find_if(large.begin(), large.end(), [&](int il) { return model.rolling.count(il) == 0; }); // one that lies in RAM
+    std::vector<double> res;
+    for (size_t j : gpus) {
+        res.push_back(0.0);
+        if (from == large.end()) { continue; }
+        mtmd_backends on(ggml_backend_get_device(cards->all[j]), n_threads, model.max_nodes, nullptr, nullptr);
+        const auto ctx = magi_context(model.cbx_tensors.size());
+        magi_unit place;
+        place.on.push_back({ j, magi_place(ctx.get()) });
+        ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors(ctx.get(), on.backend));
+        if (!buf) { continue; }
+        ggml_backend_buffer_set_usage(buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        send_layer(place, *from);
+        ggml_backend_sched_t sched = on.sched.get();
+        double best = INFINITY;
+        for (int i = 0; i < 3; i++) { // the first one loads the kernels
+            mtmd_pool_lease lease;
+            ggml_backend_sched_reset(sched);
+            ggml_cgraph * gf = on.alloc_graph([&]() { return build_unit(place, sched, on.backend, n_clip, *from); }, lease);
+            if (!gf) { break; }
+            for (const char * name : { "inp_rows", "inp_cos", "inp_sin" }) {
+                ggml_tensor * t = ggml_graph_get_tensor(gf, name);
+                const std::vector<float> values(ggml_nelements(t), 0.5f);
+                ggml_backend_tensor_set(t, values.data(), 0, ggml_nbytes(t));
+            }
+            const int64_t t0 = ggml_time_us();
+            if (ggml_backend_sched_graph_compute(sched, gf) != GGML_STATUS_SUCCESS) { break; }
+            if (i > 0) { best = std::min(best, (ggml_time_us() - t0) / 1e6); }
+        }
+        ggml_backend_sched_reset(sched);
+        res.back() = std::isinf(best) ? 0.0 : best * large.size();
+    }
+    graph.reset();
+    return res;
+}
+
+void mtmd_gen_image_runner::plan_units() {
+    const auto & all = stage.choices;
+    const bool both = std::any_of(all.begin(), all.end(), [](const choice & c) { return c.shared; }) && std::any_of(all.begin(), all.end(), [](const choice & c) { return c.units > 0 && !c.shared; });
+    if (stage.one_card || !both) { return; }
+    stage.one_card = true; // asked once
+    leave();
+    if (!cards) { cards = std::make_unique<mtmd_cards>(backends.backend); }
+    card.close(); // its room goes back to the pool of the GPU
+    const auto now   = gpus_now();
+    const auto large = magi_large();
+    const int  n     = stage.tokens[0].first, n_clip = n - sound_rows() - h3.n_text;
+    const double each = magi_bytes(ggml_backend_get_device(backends.backend)), row = (double) n * model.hparams.n_embd * sizeof(float);
+    gpu_job job;
+    job.name   = "a step of a network with " + std::to_string(large.size()) + " large layers of " + std::to_string((int) (each / 1048576.0)) + " MiB";
+    job.pieces = (int) large.size();
+    job.size   = n;
+    job.runs   = n_steps;
+    job.key    = std::to_string(n) + " rows, " + std::to_string(n_steps) + " steps";
+    job.time   = [this, n_clip](const std::vector<size_t> & gpus) { return time_units(gpus, n_clip); };
+    // crossing: a half of the rows gives a half of what the experts read and gets as much of what they answer, about as wide as the network. work: two places where layers land, and the graph
+    job.ways   = mtmd_ways_of_layers(job.pieces, each * large.size(), row * mtmd_graph_magi::n_streams, row, 2.0 * each);
+    const job_plan & plan = llama_gpu_planner_fork().plan(job, now, mtmd_split_cards::ahead(), /* waits */ false);
+    if (plan.ways.empty() || std::isinf(plan.taken().seconds) || *std::min_element(plan.seconds.begin(), plan.seconds.end()) <= 0.0) {
+        LOG_WRN("%s: a layer could not be timed on each GPU, they share the layers\n", __func__);
+        return;
+    }
+    LOG_INF("%s: DECISION media_split: %s\n", __func__, job_say(job, plan, now).c_str());
+    const bool shared = job.ways[plan.way].name == MTMD_LAYERS_SHARED;
+    std::stable_partition(stage.choices.begin(), stage.choices.end(), [&](const choice & c) { return c.units > 0 && c.shared == shared; });
+    if (!all_steps) { // the end of the steps tells the planner what they took
+        claim_job = job.name, claim_way = job.ways[plan.way].name, claim_size = job.size;
+        claim = plan.taken().seconds;
+        alone = plan.seconds[0];
+    }
+}
+
 bool mtmd_gen_image_runner::enter_plan(int n_before) {
     const bool   cells   = by_cells();
     const char * o       = llama_moe_get_opt(cells ? "media-frames" : "media-split");
     const int    hand    = o ? atoi(o) : -1;
     if (is_magi() && stage.part == NETWORK) {
-        return false; // shortcut: MAGI 2 on one GPU. Give each GPU some of the rows
+        plan_units();
+        return false; // its GPUs share the layers by themselves
     }
     if (is_music()) {
         return false; // shortcut: music on one GPU, see mtmd_graph_ace::build_velocity
@@ -2846,7 +2926,7 @@ mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of_video(int n_token
             with.push_back(c);
         }
         // both GPUs share a layer: half of the computing and half of the sending each. Layers in turn need all of the computing, so they come next. --moe media-split: 1 only the first, 3 only the second
-        // shortcut: by that rule, not by measured seconds; give both ways to network_job
+        // That is the order until plan_units() has timed the cards
         const char * o = llama_moe_get_opt("media-split");
         const int hand = o ? atoi(o) : -1;
         if (hand == 3 || hand == 0) { /* no shared ones */ } else if (least == 1 && large.size() > 1 && card.layered()) {
@@ -3215,8 +3295,6 @@ std::vector<ggml_tensor *> mtmd_gen_image_runner::magi_place(ggml_context * ctx,
     }
     return res;
 }
-
-static ggml_context_ptr magi_context(size_t n_tensors) { return ggml_context_ptr(ggml_init({ ggml_tensor_overhead() * (n_tensors + 1), nullptr, true })); }
 
 size_t mtmd_gen_image_runner::magi_bytes(ggml_backend_dev_t dev, size_t part, size_t n_parts) const {
     const auto ctx = magi_context(model.cbx_tensors.size());
