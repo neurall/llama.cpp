@@ -425,9 +425,43 @@ struct chat_stream_more {
 
 // What a text model writes as a command, "sd. a red fox", in the order it stands there: { the line, why it is not done or "" }.
 // It is a line that begins with a short name, has its dot, and stands behind an empty line, another command or nothing: a sentence that happens to begin with such a name
-// is none. In a block of code it is an example. A model says what it read somewhere, so it gets names and settings only: no file or folder, no address, no add and no
+// is none. In a block of code it is an example, but for a block without a language that is nothing but two or more such lines: then a dot that was left out counts as there. A model says what it read somewhere, so it gets names and settings only: no file or folder, no address, no add and no
 // remove. One that repeats itself is heard once
-inline std::vector<std::pair<std::string, std::string>> chat_commands_in(const std::string & said, const std::function<int(const std::string &)> & named) {
+// "sd --steps 8 a red fox" -> "sd --steps 8. a red fox"
+inline std::string chat_dotted(const std::string & line) {
+    size_t end = std::min(line.find(' '), line.size());
+    if (line.find('.') < end) { return line; }
+    while (line.compare(end, 3, " --") == 0) { // an option and its value
+        const size_t value = line.find(' ', end + 1);
+        if (line.find('.', end) < value || value == std::string::npos) { return line; }
+        end = std::min(line.find(' ', value + 1), line.size());
+        if (line[end - 1] == '.') { return line; }
+    }
+    return line.substr(0, end) + "." + line.substr(end);
+}
+
+inline std::vector<std::pair<std::string, std::string>> chat_commands_in(std::string said, const std::function<int(const std::string &)> & named) {
+    const auto begins = [&](const std::string & line) { return !line.empty() && named && named(line.substr(0, line.find_first_of(" .")) + "."); };
+    bool block = false, code = false, loose = false;
+    std::string opened, whole; // the text with such blocks opened
+    for (const auto & raw : string_split<std::string>(said, '\n')) {
+        const std::string line = string_strip(raw);
+        if (!block && !code && line == "```") { block = true; opened.clear(); continue; }
+        if (block && line == "```") {
+            std::string dotted;
+            bool all = true;
+            int  n   = 0; // one alone is an example
+            for (const auto & one : string_split<std::string>(opened, '\n')) { n += !string_strip(one).empty(); all = all && (string_strip(one).empty() || begins(string_strip(one))); dotted += chat_dotted(string_strip(one)) + "\n\n"; }
+            all = all && n > 1;
+            whole += all ? "\n" + dotted : "```\n" + opened + "```\n";
+            loose = loose || all;
+            block = false;
+            continue;
+        }
+        if (!block && line.compare(0, 3, "```") == 0) { code = !code; }
+        (block ? opened : whole) += (loose && !block && !code && begins(line) ? chat_dotted(line) : raw) + "\n";
+    }
+    if (loose) { said = whole; }
     std::vector<std::pair<std::string, std::string>> res;
     bool fence = false, open = true;
     for (std::string line : string_split<std::string>(said, '\n')) {
@@ -455,7 +489,7 @@ inline std::string chat_without_commands(const std::string & said, const std::ve
         std::string bare = line;
         string_replace_all(bare, "**", "");
         bare = string_strip(bare);
-        const bool gone = std::any_of(commands.begin(), commands.end(), [&](const auto & c) { return bare == c.first || bare == "`" + c.first + "`"; });
+        const bool gone = std::any_of(commands.begin(), commands.end(), [&](const auto & c) { return bare == c.first || bare == "`" + c.first + "`" || (!bare.empty() && chat_dotted(bare) == c.first); });
         res += (gone ? "" : line) + "\n";
     }
     if (!res.empty()) { res.pop_back(); }
