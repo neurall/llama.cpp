@@ -1662,7 +1662,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
     const auto cmd = [&](const std::string & options, const std::string & text = "") { return "`" + options + "." + (text.empty() ? "" : " " + text) + "`"; };
     const std::string help =
         "Begin a message with the short name of a model and a dot, the text comes behind it:\n\n" +
-        cmd("sd", "a red fox") + ", also with settings, " + cmd("sd --seed 7 --steps 20", "a red fox") + ". The next messages go to the same model. A name or a command alone on its line needs no dot.\n\n" +
+        cmd("sd", "a red fox") + ", also with settings, " + cmd("sd --seed 7 --steps 20", "a red fox") + ". The next messages go to the same model. A name or a command alone on its line needs no dot. A dot in front always means a command: `.models`, `.sd a red fox`.\n\n" +
         cmd("-m /models/qwen.gguf", "Hello") + "\n\n" +
         cmd("-m /models/network.gguf,/models/text-encoder.gguf,/models/vae.safetensors --steps 8", "a red fox") + "\n\n" +
         cmd("--lora /models/pixel-art.safetensors") + " adds a LoRA, an address (https://...) does for both, " + cmd("rld") + " loads the model without LoRAs. " + cmd("--temp 0.2") + ", " + cmd("--seed 7") + ", " + cmd("-n 500") + " set how it answers.\n\n" +

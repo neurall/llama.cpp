@@ -171,10 +171,13 @@ inline bool chat_option_known(const std::string & word) {
 
 // The first line of a text as a command: "sd.fox", "sd --seed 7. a fox", or "sd" alone on its line. It ends at the first single dot; one inside a number, a file name,
 // an address or quotes is none. named: asked with a dot behind the word, "sd.", it knows whole short names only.
+// A dot in front, ".models", says that a command follows: then the long names count too, and ".sd a fox" needs no second dot.
 // 0: no command, the text stays. 1: one, and text is what the next lines hold. 2: one, and text is its prompt
 inline int chat_line_command(std::string & text, std::string & command, const std::function<int(const std::string &)> & named) {
-    const size_t start = text.find_first_not_of(" \t\r\n");
+    size_t start = text.find_first_not_of(" \t\r\n");
     if (start == std::string::npos) { return 0; }
+    const bool asked = text[start] == '.' && start + 1 < text.size() && std::isalpha((unsigned char) text[start + 1]);
+    start += asked;
     const size_t line = std::min(text.find('\n', start), text.size());
     const auto lowered = [](std::string w) { for (char & c : w) { c = (char) std::tolower((unsigned char) c); } return w; }; // a phone begins a line with a capital
     const auto exact = [&](const std::string & w) { return named && named(lowered(w) + "."); };
@@ -197,17 +200,31 @@ inline int chat_line_command(std::string & text, std::string & command, const st
     const bool dot = end < line;
     std::vector<std::string> words;
     std::string found = text.substr(start, end - start);
-    try { words = chat_words(found); } catch (const std::exception &) { return 0; }
+    const auto name_then_text = [&]() { // .sd a fox
+        const size_t space = text.find_first_of(" \t", start), rest = text.find_first_not_of(" \t", space);
+        if (!asked || space >= line || rest >= line || !exact(text.substr(start, space - start))) { return 0; }
+        command = lowered(text.substr(start, space - start));
+        text = text.substr(rest);
+        return 2;
+    };
+    try { words = chat_words(found); } catch (const std::exception &) { return name_then_text(); }
     if (words.empty() || words[0].empty()) { return 0; }
     if (!chat_is_file(words[0]) && found.compare(0, words[0].size(), words[0]) != 0) { return 0; } // a name has no quotes: "Hello" said Tom.
-    const std::string first = chat_is_file(words[0]) ? words[0] : lowered(words[0]);
+    std::string first = chat_is_file(words[0]) ? words[0] : lowered(words[0]);
+    for (const auto & [name, full] : chat_own_commands()) {
+        const std::string said = lowered(found.substr(0, full.size()));
+        if (asked && said == full && (found.size() == full.size() || strchr(" \t", found[full.size()]))) { found = name + found.substr(full.size()); first = name; break; }
+    }
     if (const auto own = chat_own_commands().find(first); own != chat_own_commands().end()) {
         found = (first == "frm" && words.size() == 1 ? "s" : own->second) + found.substr(first.size());
     } else if (words[0][0] == '-') { // nothing but options, each with its value
         for (size_t i = 0; i < words.size(); i += 2) { if (i + 1 >= words.size() || !chat_option_known(words[i])) { return 0; } }
     } else {
         for (size_t i = 0; i < words.size() && (words[i].empty() || words[i][0] != '-'); i++) {
-            for (const auto & one : string_split<std::string>(words[i], ',')) { if (!one.empty() && !exact(one) && !(dot && chat_is_file(one))) { return 0; } }
+            for (const auto & one : string_split<std::string>(words[i], ',')) {
+                if (one.empty() || exact(one) || (dot && chat_is_file(one))) { continue; }
+                return name_then_text();
+            }
         }
         if (!chat_is_file(words[0])) { found = first + found.substr(first.size()); }
     }

@@ -36,7 +36,16 @@ main > div { max-width: 48rem; margin: 0 auto 1rem; overflow-wrap: anywhere; whi
 #given img { height: 4rem; margin: 0; }
 form { max-width: 50rem; width: 100%; margin: 0 auto; padding: .5rem 1rem 1rem; display: flex; gap: .5rem; align-items: flex-end; }
 textarea, select, button { font: inherit; color: inherit; background: var(--box); border: 1px solid var(--line); border-radius: .6rem; padding: .5rem .7rem; }
-textarea { flex: 1; min-width: 0; resize: none; field-sizing: content; max-height: 40dvh; }
+#typed { flex: 1; min-width: 0; display: grid; }
+#typed > * { grid-area: 1 / 1; min-width: 0; }
+#ghost { font: inherit; border: 1px solid transparent; padding: .5rem .7rem; white-space: pre-wrap; overflow: hidden; overflow-wrap: break-word; max-height: 40dvh; color: transparent; pointer-events: none; z-index: 1; }
+#ghost span { color: var(--text); opacity: .5; }
+#offers { max-width: 48rem; width: calc(100% - 2rem); margin: 0 auto; max-height: 30dvh; overflow-y: auto; background: var(--box); border: 1px solid var(--line); border-radius: .6rem; font-size: .9rem; }
+#offers div { display: flex; gap: .7rem; padding: .25rem .7rem; cursor: pointer; }
+#offers b { min-width: 6rem; }
+#offers span { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#offers [aria-selected=true] { background: var(--line); }
+textarea { width: 100%; resize: none; field-sizing: content; max-height: 40dvh; }
 select { max-width: 8rem; }
 button { cursor: pointer; }
 #send { background: var(--mark); border-color: var(--mark); color: var(--back); }
@@ -76,10 +85,11 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 <div id="given"></div>
 <div id="loads" aria-label="Downloads"></div>
 <div id="doing" role="status" hidden></div>
+<div id="offers" role="listbox" aria-label="Commands" hidden></div>
 <form id="form">
 <button type="button" id="more" title="Add pictures" aria-label="Add pictures">+</button>
 <input type="file" id="files" accept="image/*" multiple hidden>
-<textarea id="text" rows="1" placeholder="Message" aria-label="Message" autofocus></textarea>
+<div id="typed"><textarea id="text" rows="1" placeholder="Message" aria-label="Message" aria-controls="offers" autocomplete="off" autofocus></textarea><div id="ghost" aria-hidden="true"></div></div>
 <select id="name" aria-label="Model" hidden></select>
 <button id="send">Enter</button>
 <button type="button" id="mic" title="Speak" aria-label="Speak" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
@@ -343,7 +353,8 @@ async function ask(url, body, signal) {
 
 // a name that is typed goes before the one that is picked, and is picked from then on. The server keeps the model of a chat, so a name is sent when it changes
 function command(words) {
-    const [typed, ...more] = words.toLowerCase().split('\n')[0].split(/\.| -/)[0].trim().split(/ +/);
+    const dot = /^\.(?=[a-z])/i.test(words); // ".sd a fox", ".models": a command follows
+    const [typed, ...more] = dot && names.includes(words.slice(1).toLowerCase().split(/[\s.]/)[0]) ? [words.slice(1).toLowerCase().split(/[\s.]/)[0]] : words.toLowerCase().split('\n')[0].split(/\.| -/)[0].trim().split(/ +/);
     if (names.includes(typed) && more.every(w => loras.includes(w))) {
         told = typed;
         // one that only works on the last picture is not picked: the next words are for the model before it
@@ -352,7 +363,7 @@ function command(words) {
     }
     const name = pick.value;
     if (!name) return words;
-    if (name[0] === '@') return name + ' ' + words;
+    if (name[0] === '@') return dot ? words : name + ' ' + words;
     if (name === told) return words;
     told = name;
     return name + '.\n' + words;
@@ -474,13 +485,13 @@ $('form').onsubmit = e => {
     e.preventDefault();
     if (stop) return stop.abort();
     let words = text.value.trim();
-    const asks = /^paint(?:$|\.(?:\s+|$))/i.exec(words); // the drawing opens, what follows the dot stays as the message
+    const asks = /^\.?paint(?:$|\.(?:\s+|$))/i.exec(words); // the drawing opens, what follows the dot stays as the message
     if (asks) { text.value = words.slice(asks[0].length); return paint(true); }
     if (!$('paint').hidden) {
         if (shapes.length) given.push(drawn());
         paint(false);
     }
-    if (words || given.length) { const added = given; text.value = ''; given = []; preview(); run(words, added); }
+    if (words || given.length) { const added = given; text.value = ''; given = []; preview(); used(words); offer(); run(words, added); }
 };
 
 function preview() {
@@ -513,7 +524,80 @@ async function attach(files) {
 $('more').onclick = () => $('files').click();
 $('files').onchange = async e => { await attach([...e.target.files]); e.target.value = ''; };
 text.onpaste = e => { if (e.clipboardData.files.length) { e.preventDefault(); attach([...e.clipboardData.files]); } };
-text.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!stop) $('form').requestSubmit(); } };
+// Commands and names while they are typed: a list above the input, and in it, half as strong, what most often comes next. Tab takes it
+const COMMANDS = [ // name, long name, what it does, what mostly follows
+    ['mls', 'models', 'the models that are here', '.'], ['lrs', 'loras', 'the LoRAs that are here', '.'], ['sts', 'stats', 'free memory and what is loaded', '.'], ['unl', 'unload', 'takes a model out of memory', ' NAME.'],
+    ['rld', 'reload', 'loads the model again without LoRAs', '.'], ['rls', 'rules', 'tells a text model how to draw and speak', '.'], ['xtr', 'extract', 'pictures out of the last clip', ' 25%.'], ['frm', 'frame', 'one picture of the last clip', ' 1.'],
+    ['sau', 'set audio', 'the last sound on the last clip', '.'], ['aau', 'append audio', "the last sound mixed with the clip's own", '.'], ['getmask', '', 'a mask of what you name in the last picture', ' NAME.'], ['setmask', '', 'cuts out what you name', ' NAME.'],
+    ['rma', 'add oai', 'adds a model of another server', ' ADDRESS TOKEN NAME MODEL.'], ['rmd', 'remove', 'takes a model of another server away', ' NAME.'], ['paint', '', 'opens the drawing sheet', ''],
+];
+const OPTIONS = { '--seed': '7', '--steps': '20', '-W': '1024', '-H': '1024', '--cfg-scale': '3.5', '--lora': 'NAME', '--image': 'FILE', '--mask': 'auto', '--temp': '0.2', '-n': '500' };
+const known = () => [...COMMANDS, ...models.map(m => [m.name, '', m.type + (m.here ? '' : ', downloads first'), m.name[0] === '@' ? ' ' : /^(Picture|Clip|Video)/.test(m.type) && !/without/.test(m.type) ? ' --seed 7.' : '.'])];
+// what was typed behind a name, up to its dot, and how often. rma holds a token and is not kept
+function used(words) {
+    const m = /^\s*\.?(@?[\w-]+)((?:\s[^\n]*?)?\.)(?=\s|$)/.exec(words), name = m?.[1].toLowerCase();
+    if (!m || name === 'rma' || m[2].length > 80 || !known().some(([n]) => n === name)) return;
+    const all = load('sparky-used', {});
+    (all[name] ??= {})[m[2]] = (all[name][m[2]] || 0) + 1;
+    keep('sparky-used', all);
+}
+// { put: the whole text when it is taken, ghost: what of it is not typed yet, name, what }, the first is the one that Tab takes
+function offers(typed) {
+    const all = load('sparky-used', {}), often = name => Object.values(all[name] || {}).reduce((a, b) => a + b, 0);
+    const next = (name, usual) => Object.entries(all[name] || {}).sort((a, b) => b[1] - a[1])[0]?.[0] || usual.replace('NAME', name === 'unl' && pick.value || 'NAME');
+    const first = /^(\.?)(@?[\w-]*(?: \w+)?)$/.exec(typed);
+    if (first && typed) {
+        const [, dot, said] = first, low = said.toLowerCase(), res = [];
+        for (const [name, long, what, usual] of known()) {
+            if (name === low) { const more = next(name, usual); res.push({ put: typed + more, ghost: more, name, what, rank: 3e9 }); }
+            else if (name.startsWith(low)) res.push({ put: dot + name, ghost: name.slice(low.length), name, what, rank: (long ? 1e6 : 0) + often(name) * 1e6 });
+            else if (low && long.startsWith(low)) res.push({ put: '.' + long + (long === low ? '.' : ''), ghost: long === low ? '.' : long.slice(low.length), name, what, rank: long === low ? 2e9 : often(name) * 1e6 });
+            if (res.length && res.at(-1).name === name && long) res.at(-1).what = long + ': ' + what;
+        }
+        if (res.length) return res.sort((a, b) => b.rank - a.rank);
+    }
+    const head = /^\.?(@?[\w-]+)(\s[^\n]*)$/.exec(typed), of = head && known().find(([n]) => n === head[1].toLowerCase());
+    if (!of || /\.(\s|$)/.test(head[2])) return [];
+    const last = /(^|\s)(-[\w-]*)$/.exec(head[2]);
+    if (last && !COMMANDS.includes(of)) return Object.entries(OPTIONS).filter(([o]) => o.startsWith(last[2])).map(([o, v]) => ({ put: typed + o.slice(last[2].length) + ' ' + v, ghost: o.slice(last[2].length) + ' ' + v, name: o, what: 'for ' + of[0] }));
+    const more = next(of[0], of[3]);
+    return more.startsWith(head[2]) && more !== head[2] ? [{ put: typed + more.slice(head[2].length), ghost: more.slice(head[2].length), name: of[0], what: of[2] }] : [];
+}
+let offered = [], chosen_offer = 0;
+function offer(fresh = true) {
+    if (fresh) { offered = text.selectionStart === text.value.length ? offers(text.value) : []; chosen_offer = 0; }
+    const one = offered[chosen_offer], list = $('offers');
+    $('ghost').textContent = one ? text.value : '';
+    if (one) add($('ghost'), 'span', one.ghost);
+    list.replaceChildren();
+    offered.forEach((o, i) => {
+        const row = add(list, 'div');
+        row.role = 'option';
+        row.ariaSelected = i === chosen_offer;
+        add(row, 'b', o.name);
+        add(row, 'span', o.what);
+        row.onpointerdown = e => { e.preventDefault(); take(o); };
+    });
+    list.hidden = !offered.length;
+    list.children[chosen_offer]?.scrollIntoView({ block: 'nearest' });
+}
+function take(o) {
+    text.value = o.put;
+    const blank = /\b(NAME|FILE|ADDRESS)\b/.exec(o.put); // to be typed over
+    offer();
+    if (blank) { text.setSelectionRange(blank.index, blank.index + blank[0].length); offered = []; offer(false); }
+    text.focus();
+}
+text.oninput = () => offer();
+text.onblur = () => { offered = []; offer(false); };
+text.onkeydown = e => {
+    if (e.isComposing || !offered.length) return typed_key(e);
+    if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); take(offered[chosen_offer]); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); chosen_offer = (chosen_offer + (e.key === 'ArrowDown' ? 1 : offered.length - 1)) % offered.length; offer(false); }
+    else if (e.key === 'Escape') { e.preventDefault(); offered = []; offer(false); }
+    else typed_key(e);
+};
+const typed_key = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!stop) $('form').requestSubmit(); } };
 pick.onchange = () => { keep('sparky-name', pick.value); text.focus(); };
 $('fresh').onclick = () => enter();
 $('list').onclick = () => { list(); $('chats').showModal(); };

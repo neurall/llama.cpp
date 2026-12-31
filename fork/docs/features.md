@@ -46,7 +46,7 @@ A server started with `-sint` carries out commands that stand at the start of a 
 started without options. The commands work from the built-in page and from every program that can chat.
 
 **A line that begins with a short name is a command, up to its first single dot. The rest is the prompt:** `sd.fox`. Spaces around the dot do not matter, and a
-command alone on its line needs no dot. The next messages go to the same model, so after `sd.fox` just `cat` draws a cat. A dot inside a number, a file name, an address or quotes does not end the command.
+command alone on its line needs no dot. The next messages go to the same model, so after `sd.fox` just `cat` draws a cat. A dot inside a number, a file name, an address or quotes does not end the command. A dot in front always means a command, so `.models` lists the models where `models` alone would be drawn, and `.sd a fox` needs no second dot. The chat page lists the commands and models that fit while you type and shows in half strength what you mostly put behind them: Tab takes it, the arrows choose, Esc closes the list.
 Another line that begins with a short name is another command. The model never sees the commands. A setting holds for the rest of that chat.
 
 Short names are no words of any language, so no sentence begins with one. `mls` lists them. The form of before, `.. sd .. a fox`, still works; `-ssep "::"` changes its separator.
