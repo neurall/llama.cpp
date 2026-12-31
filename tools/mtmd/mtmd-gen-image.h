@@ -783,7 +783,8 @@ struct mtmd_graph_trellis : mtmd_gen_image_graph {
     // "inp_patches" [3 * 16 * 16, n_side * n_side] (colour, row, column) and eye_places() to "out" [n_seen_values, 5 + n_side * n_side]
     ggml_cgraph * build_eye(int n_side);
     // "inp_latent", "inp_seen" [n_seen_values, n_seen], waves() in "inp_time" and the places of the voxels in "inp_pos_0" to "inp_pos_2" to "out"
-    ggml_cgraph * build_velocity(const std::string & top, int n_rows, int n_seen);
+    // n_seen: rows of the picture, for each pass. Two passes: each on its lane with inputs of its own, those of the second end in _1, and so does what it gives, "out_1"
+    ggml_cgraph * build_velocity(const std::string & top, int n_rows, const std::vector<int> & n_seen);
     // "inp_latent" [8, 16^3] and voxel_neighbours() of the grids of 16, 32 and 64 in "inp_near_0" to "inp_near_2" to "out": above 0 where the object is
     ggml_cgraph * build_structure();
     // one level: "inp_latent" and "inp_near" to "out": 8 values that say which halves exist (the decoder of the shape), the rows of these halves, and the row before. The last level gives the result
@@ -1094,6 +1095,8 @@ private:
         std::string shape; // of the picture, for the plan
         size_t i_choice = 0;
         bool   one_card = false; // the split was given up
+        std::function<ggml_cgraph * ()> pair; // both passes of a step at once, each with pair_rows rows and on a GPU of its own
+        int    pair_rows = 0;
         bool   alone    = false; // the weights of the other stages have to leave
     } stage;
 
@@ -1213,6 +1216,7 @@ private:
     // brings the stage to the card with the first choice that has room; false: none has
     bool enter(running next);
     bool enter_choice();
+    bool enter_pair(); // two GPUs with room for a pass each
     // the pool had no room for a graph after all: without the other stages, then with the next choice
     bool enter_smaller();
     void leave();
