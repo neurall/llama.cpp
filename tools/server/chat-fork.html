@@ -345,7 +345,12 @@ onmessage = async e => {
         const it = await new GLTFLoader().parseAsync(file, '');
         scene.add(it.scene);
         look(new THREE.Box3().setFromObject(it.scene));
-        if (it.animations.length) { moves = new THREE.AnimationMixer(it.scene); it.animations.forEach(a => moves.clipAction(a).play()); }
+        if (it.animations.length) { moves = new THREE.AnimationMixer(it.scene);
+            const each = it.animations.map(a => moves.clipAction(a)), moved = it.animations.flatMap(a => a.tracks.map(t => t.name)); let now = 0;
+            const next = i => { each[now].stop(); now = i % each.length; each[now].reset().setLoop(THREE.LoopRepeat, Math.max(1, Math.round(4 / each[now].getClip().duration))).play(); }; // a short one several times
+            if (new Set(moved).size < moved.length) { moves.addEventListener('finished', () => next(now + 1)); next(0); } // they move the same parts: one after the other
+            else { each.forEach(a => a.play()); }
+        }
         let faces = 0;
         it.scene.traverse(o => { if (o.isMesh) faces += (o.geometry.index || o.geometry.attributes.position).count / 3; });
         parent.postMessage({ about: faces.toLocaleString() + ' triangles' + (moves ? ', animated' : '') }, '*');
