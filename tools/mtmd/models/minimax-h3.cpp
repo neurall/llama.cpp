@@ -145,7 +145,10 @@ ggml_cgraph * mtmd_graph_h3::build_velocity(int n_text, int n_given, int n_sound
     const int64_t n_cell = weight("dit.video_patch_proj.weight")->ne[0];
     ggml_tensor * inp_x    = input(GGML_TYPE_F32, "inp_latent", n_cell, n_passes * n_image);
     ggml_tensor * inp_text = input(GGML_TYPE_F32, "inp_text", n_embd, n_passes * n_text);
-    ggml_tensor * inp_time = input(GGML_TYPE_F32, "inp_time", n_times);
+    ggml_tensor * inp_curve = has("dit.adaln_t_table") ? input(GGML_TYPE_F32, "inp_curve", weight("dit.adaln_t_table")->ne[1], n_times) : nullptr;
+    ggml_tensor * inp_time = inp_curve ? nullptr : input(GGML_TYPE_F32, "inp_time", n_times);
+    const int     n_heads  = (int) (weight("dit.final_layer.video_out.weight")->ne[1] / n_cell); // the picture model has one for each of its steps
+    ggml_tensor * inp_heads = n_heads > 1 ? input(GGML_TYPE_F32, "inp_heads", n_heads) : nullptr;
     ggml_tensor * inp_next = has("dit.endpoint_time_embedder.proj_in.weight") ? input(GGML_TYPE_F32, "inp_time_next", n_times) : nullptr;
     ggml_tensor * inp_pos  = input(GGML_TYPE_I32, "inp_pos", lane_rows, 4);
     ggml_tensor * no_pos[3] = {};
@@ -180,11 +183,15 @@ ggml_cgraph * mtmd_graph_h3::build_velocity(int n_text, int n_given, int n_sound
                 });
             }
             in_new_pieces(l, false);
-            m.time = embedded("time_embedder", inp_time);
+            if (inp_curve) { // models with a table of times: a row between two of its rows
+                m.time = ggml_mul_mat(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, weight("dit.adaln_t_table"))), inp_curve);
+            } else {
+                m.time = embedded("time_embedder", inp_time);
+            }
             if (inp_next) { // models of few steps also know where the step ends
                 m.time = ggml_add(ctx0, m.time, ggml_mul(ctx0, ggml_sub(ctx0, embedded("endpoint_time_embedder", inp_next), m.time), weight("dit.hyperflow_gate")));
             }
-            m.time = ggml_silu(ctx0, m.time);
+            m.time = inp_curve ? m.time : ggml_silu(ctx0, m.time);
             ggml_build_forward_expand(gf, m.time);
             ggml_tensor * speed = weight("dit.rope.inv_freq");
             speed  = ggml_repeat_4d(ctx0, speed, 3 * speed->ne[0], 1, 1, 1);
@@ -242,6 +249,16 @@ ggml_cgraph * mtmd_graph_h3::build_velocity(int n_text, int n_given, int n_sound
         }
     }
 
+    // the first head and what the others add to it in this step
+    auto picked = [&](ggml_tensor * x) {
+        ggml_tensor * out = nullptr;
+        for (int i = 0; inp_heads && i < n_heads; i++) {
+            ggml_tensor * y = ggml_mul(ctx0, ggml_view_2d(ctx0, x, n_cell, x->ne[1], x->nb[1], i * n_cell * x->nb[0]), ggml_view_1d(ctx0, inp_heads, 1, i * inp_heads->nb[0]));
+            out = out ? ggml_add(ctx0, out, y) : y;
+        }
+        return out ? out : x;
+    };
+
     std::vector<size_t> at(ls.size(), 0);
     return finish_lanes([&](size_t j, ggml_tensor * x) {
         const auto & l = ls[j];
@@ -254,7 +271,7 @@ ggml_cgraph * mtmd_graph_h3::build_velocity(int n_text, int n_given, int n_sound
         ggml_tensor * w = weight("dit.final_layer.norm.weight");
         ggml_tensor * out = by_kind(l, l.pieces[at[j]++], false, [&](int a, int b, const kind_t & k) {
             ggml_tensor * h = modulated(rows(x, a, b), w, ms[j].m, k.row / 3, 0, 1);
-            return k.sound ? ggml_pad(ctx0, linear("final_layer.audio_out", h), (int) (n_cell - weight("dit.final_layer.audio_out.weight")->ne[1]), 0, 0, 0) : by_cell(linear("final_layer.video_out", h), true);
+            return k.sound ? ggml_pad(ctx0, linear("final_layer.audio_out", h), (int) (n_cell - weight("dit.final_layer.audio_out.weight")->ne[1]), 0, 0, 0) : by_cell(picked(linear("final_layer.video_out", h)), true);
         });
         return ggml_neg(ctx0, out); // the network gives the way from the noise to the clip
     });

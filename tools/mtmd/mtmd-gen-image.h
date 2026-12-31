@@ -126,6 +126,11 @@ float mtmd_gen_image_h3_sound_level(float sigma);
 constexpr float mtmd_gen_image_h3_fine = 4096.0f; // the kernels take whole numbers: at the highest speed a place is off by 1 / 8192 of a radian at most
 std::vector<float> mtmd_gen_image_h3_places(int n_text, bool given, int n_sound_steps, int n_latent_frames, int rows, int cols);
 static constexpr size_t mtmd_gen_image_h3_sound_values = 32; // of a row of sound
+// MiniMax H3 image: the noise levels its steps were trained for, how much each of its output heads counts in a step from one of them to another, and for each time (0 to 1) how much of
+// each of the n_grid rows of its table of times is read
+inline constexpr float mtmd_gen_image_h3_levels[7] = { 1.0f, 0.9675236940383911f, 0.8875485062599182f, 0.75f, 0.5327739119529724f, 0.23200887441635132f, 0.0f };
+std::vector<float> mtmd_gen_image_h3_heads(float sigma, float next);
+std::vector<float> mtmd_gen_image_h3_curve(const std::vector<float> & times, int n_grid);
 // the sampler carries the sound on the levels of the clip, where its way is straight too. In front of the network the first n values of x change to the level of the sound, behind it the velocity
 // of the sound, from the same values, to that of what the sampler carries. The last one of these is 4 times the sound
 void mtmd_gen_image_h3_sound_in(std::vector<float> & x, size_t n, float sigma);
@@ -133,7 +138,7 @@ void mtmd_gen_image_h3_sound_out(std::vector<float> & v, const std::vector<float
 // its sound decoder doubles the values of a channel before each wave function: from the 12 values of the filter to a matrix of 7 values around a place, for the first and the second new one
 std::vector<float> mtmd_gen_image_h3_up(const std::vector<float> & filter);
 // what the heads of its decoder turn by, for w x h cells of n_frames and 5 more rows: [3 directions x 8 speeds, rows]
-std::vector<float> mtmd_gen_image_h3_angles(int w, int h, int n_frames);
+std::vector<float> mtmd_gen_image_h3_angles(int w, int h, int n_frames, bool in_time = true); // in_time: false: the picture model's decoder, whose heads turn by row and column alone
 // share of pixel i of a tile of n pixels, of which `before` and `after` lie on its neighbours: those of two neighbours add up to 1
 float mtmd_gen_image_h3_share(int i, int n, int before, int after);
 // where the tiles of its decoder begin on a side of n cells, as stable-diffusion.cpp places them: near a quarter of overlap, never three on one cell

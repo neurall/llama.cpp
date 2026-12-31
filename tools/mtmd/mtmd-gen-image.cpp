@@ -469,6 +469,29 @@ std::vector<float> mtmd_gen_image_h3_places(int n_text, bool given, int n_sound_
     return res;
 }
 
+std::vector<float> mtmd_gen_image_h3_heads(float sigma, float next) {
+    const auto & s = mtmd_gen_image_h3_levels;
+    auto nearest = [&](float x) { return (int) (std::min_element(std::begin(s), std::end(s), [&](float a, float b) { return std::abs(a - x) < std::abs(b - x); }) - std::begin(s)); };
+    const int from = std::min(nearest(sigma), 5), to = std::max(nearest(next), from + 1);
+    std::vector<float> res(6, 0.0f);
+    res[0] = 1.0f; // the others hold what they add to it
+    for (int i = std::max(from, 1); i < to; i++) {
+        res[i] = (s[i] - s[i + 1]) / (s[from] - s[to]);
+    }
+    return res;
+}
+
+std::vector<float> mtmd_gen_image_h3_curve(const std::vector<float> & times, int n_grid) {
+    std::vector<float> res(times.size() * n_grid, 0.0f);
+    for (size_t i = 0; i < times.size(); i++) {
+        const float at = std::min(std::max(times[i], 0.0f), 1.0f) * (n_grid - 1);
+        const int   k  = std::min((int) at, n_grid - 2);
+        res[i * n_grid + k]     = 1.0f - (at - k);
+        res[i * n_grid + k + 1] = at - k;
+    }
+    return res;
+}
+
 void mtmd_gen_image_h3_sound_in(std::vector<float> & x, size_t n, float sigma) {
     for (size_t i = 0; i < n; i++) {
         x[i] /= 4.0f - 3.0f * sigma; // level of the clip / level of the sound
@@ -493,16 +516,16 @@ std::vector<float> mtmd_gen_image_h3_up(const std::vector<float> & filter) {
     return res;
 }
 
-std::vector<float> mtmd_gen_image_h3_angles(int w, int h, int n_frames) {
+std::vector<float> mtmd_gen_image_h3_angles(int w, int h, int n_frames, bool in_time) {
     constexpr int n = 8;
-    std::vector<float> res((size_t) 3 * n * (w * h * n_frames + 5), 0.0f), speeds(n);
+    std::vector<float> res((size_t) (in_time ? 3 : 2) * n * (w * h * n_frames + 5), 0.0f), speeds(n);
     for (int i = 0; i < n; i++) {
         speeds[i] = std::pow(100.0f, -2.0f * i / (2 * n));
     }
     size_t at = 0;
     for (int i = 0; i < w * h * n_frames; i++) {
         const int   of[3] = { i / (w * h), i / w % h, i % w }, all[3] = { n_frames, h, w };
-        for (int k = 0; k < 3; k++) {
+        for (int k = in_time ? 0 : 1; k < 3; k++) {
             const float place = (2.0f * (of[k] + 0.5f) / all[k] - 1.0f) * 6.28318530717958647692f;
             for (int j = 0; j < n; j++) {
                 res[at++] = place * speeds[j];
