@@ -250,7 +250,7 @@ ggml_cgraph * cutter::build() {
     return finish(out);
 }
 
-bool mtmd_gen_image_runner::has_cutter() const { return weights.count(mtmd_tensor_name("v.gen.cutter.decoder.conv_out1.0.bias")) > 0; }
+bool mtmd_gen_image_runner::has_cutter() const { return model.cbx_tensors.count(mtmd_tensor_name("v.gen.cutter.decoder.conv_out1.0.bias")) > 0; }
 
 bool mtmd_gen_image_runner::object_mask(const std::vector<float> & image, std::vector<float> & mask) {
     const auto given = cutter::inputs_of(image);
