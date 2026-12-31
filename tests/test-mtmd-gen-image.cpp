@@ -2465,9 +2465,10 @@ struct plain_magi {
                 for (size_t h = 0; h < y.size() / d; h++) {
                     double * p = &y[h * d];
                     norm(p, d, find(name + of, ".weight", r));
-                    for (size_t i = 0; i < d / 2; i++) {
-                        const double c = places.cos[r * d / 2 + i], s = places.sin[r * d / 2 + i], a = p[i], b = p[i + d / 2];
-                        p[i] = a * c - b * s; p[i + d / 2] = b * c + a * s;
+                    static constexpr size_t half = 6144 / 64 / 2; // the last 32 values of a head keep their direction
+                    for (size_t i = 0; i < half; i++) {
+                        const double c = places.cos[r * half + i], s = places.sin[r * half + i], a = p[i], b = p[i + half];
+                        p[i] = a * c - b * s; p[i + half] = b * c + a * s;
                     }
                 }
             };
@@ -2568,11 +2569,11 @@ static void test_magi(testing & t) {
 
     const int n_clip = 8, n_sound = 3, n_text = 4, n = n_clip + n_sound + n_text, d = 128, n_q = 4; // rows; width; heads that ask
     const auto places = magi::places(2, 2, 2, n_sound, n_text);
-    t.assert_true("one place a row", places.cos.size() == (size_t) n * 64 && places.sin.size() == places.cos.size());
+    t.assert_true("one place a row", places.cos.size() == (size_t) n * 48 && places.sin.size() == places.cos.size());
     // seconds = max(5 / 12.5, 3 * 1024 / 44100) = 0.4: the second latent frame is the time from 0.08 to 0.4
-    t.assert_true("time of the second latent frame", std::fabs(places.sin[4 * 64 + 16] - std::sin(0.24 * 5.0)) < 1e-5);
-    t.assert_true("rows and columns lie around the middle", std::fabs(places.sin[32] - std::sin(-0.5)) < 1e-6 && std::fabs(places.sin[64 + 48] - std::sin(0.5)) < 1e-6);
-    t.assert_true("the second row of the text", std::fabs(places.sin[(n_clip + n_sound + 1) * 64] - std::sin(3.0)) < 1e-6 && places.cos[(n_clip + n_sound + 1) * 64 + 16] == 1.0f);
+    t.assert_true("time of the second latent frame", std::fabs(places.sin[4 * 48 + 12] - std::sin(0.24 * 5.0)) < 1e-5);
+    t.assert_true("rows and columns lie around the middle", std::fabs(places.sin[24] - std::sin(-0.5)) < 1e-6 && std::fabs(places.sin[48 + 36] - std::sin(0.5)) < 1e-6);
+    t.assert_true("the second row of the text", std::fabs(places.sin[(n_clip + n_sound + 1) * 48] - std::sin(3.0)) < 1e-6 && places.cos[(n_clip + n_sound + 1) * 48 + 12] == 1.0f);
 
     small_network w(128, 1, 0, false);
     std::mt19937 random(1);

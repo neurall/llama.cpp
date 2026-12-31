@@ -768,7 +768,7 @@ struct mtmd_graph_magi : mtmd_gen_image_graph {
     static int sound_rows(int n_latent);
     static float level_shifted(float level, float from, float to); // a noise level of one shift, as another one has it at the same step
     static std::vector<float> waves(const std::vector<float> & levels); // n_time values of each
-    struct places_t { std::vector<float> cos, sin; }; // of all rows, half a head each
+    struct places_t { std::vector<float> cos, sin; }; // of all rows, 48 each: the first 96 values of a head turn
     static places_t places(int n_latent, int rows, int cols, int n_sound, int n_text);
 
     // "inp_latent" [n_latent, n_clip], "inp_sound" [n_sound_values, n_sound], "inp_text", waves() of the clip, the sound and 0 in "inp_time", places() in "inp_cos" and "inp_sin" to "out":

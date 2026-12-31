@@ -7,6 +7,7 @@
 // every MLP mixes anew; the MLPs are 16 heads that choose 8 of 256 experts each. Ported from the inference code of Sand AI.
 
 static constexpr int   MG_HEAD = 128, MG_WIDE = 160; // values of a head; with room for the key that stands for nothing
+static constexpr int   MG_TURNED = 96;               // the first values of a head turn with the place, the others do not: the width of the network / the heads that ask (6144 / 64)
 static constexpr int   MG_USED = 8;                  // experts of a head
 static constexpr float MG_SHARE = 5.16f, MG_EPS = 1e-6f;
 
@@ -33,7 +34,7 @@ std::vector<float> mtmd_graph_magi::waves(const std::vector<float> & levels) {
 }
 
 mtmd_graph_magi::places_t mtmd_graph_magi::places(int n_latent, int rows, int cols, int n_sound, int n_text) {
-    static constexpr int n = MG_HEAD / 8;
+    static constexpr int n = MG_TURNED / 8;
     static constexpr double units = 5.0; // of the axis of time in a second
     places_t res;
     auto add = [&](double order, double t, double y, double x) {
@@ -101,9 +102,11 @@ ggml_tensor * mtmd_graph_magi::attention(const std::string & name, ggml_tensor *
     auto part = [&](int64_t from, int64_t n_head) { return ggml_view_3d(ctx0, qkv, MG_HEAD, n_head, n, MG_HEAD * qkv->nb[0], qkv->nb[1], from * MG_HEAD * qkv->nb[0]); };
     auto turned = [&](ggml_tensor * y) {
         y = ggml_cont(ctx0, y);
-        const int64_t half = MG_HEAD / 2;
+        const int64_t half = MG_TURNED / 2;
         ggml_tensor * a = ggml_view_3d(ctx0, y, half, y->ne[1], n, y->nb[1], y->nb[2], 0), * b = ggml_view_3d(ctx0, y, half, y->ne[1], n, y->nb[1], y->nb[2], half * y->nb[0]);
-        return ggml_concat(ctx0, ggml_sub(ctx0, ggml_mul(ctx0, a, c), ggml_mul(ctx0, b, s)), ggml_add(ctx0, ggml_mul(ctx0, b, c), ggml_mul(ctx0, a, s)), 0);
+        ggml_tensor * still = ggml_view_3d(ctx0, y, MG_HEAD - MG_TURNED, y->ne[1], n, y->nb[1], y->nb[2], MG_TURNED * y->nb[0]);
+        ggml_tensor * res   = ggml_concat(ctx0, ggml_sub(ctx0, ggml_mul(ctx0, a, c), ggml_mul(ctx0, b, s)), ggml_add(ctx0, ggml_mul(ctx0, b, c), ggml_mul(ctx0, a, s)), 0);
+        return ggml_concat(ctx0, res, still, 0);
     };
     ggml_tensor * q = turned(normed(name + ".q_norm", part(0, n_heads))), * k = turned(normed(name + ".k_norm", part(n_heads, n_kv))), * v = ggml_cont(ctx0, part(n_heads + n_kv, n_kv));
 
@@ -207,7 +210,7 @@ ggml_cgraph * mtmd_graph_magi::build_velocity(int n_clip, int n_sound, int n_tex
     const int n = n_clip + n_sound + n_text;
     lane_rows = n;
     on_lane(0, [&](int, int) {
-        ggml_tensor * c     = input(GGML_TYPE_F32, "inp_cos", MG_HEAD / 2, 1, n), * s = input(GGML_TYPE_F32, "inp_sin", MG_HEAD / 2, 1, n);
+        ggml_tensor * c     = input(GGML_TYPE_F32, "inp_cos", MG_TURNED / 2, 1, n), * s = input(GGML_TYPE_F32, "inp_sin", MG_TURNED / 2, 1, n);
         ggml_tensor * x = from > 0 ? input(GGML_TYPE_F32, "inp_rows", n_streams * model.hparams.n_embd, n) : nullptr, * clip = nullptr, * sound = nullptr, * text = nullptr, * time = nullptr;
         if (!x) {
             clip  = input(GGML_TYPE_F32, "inp_latent", n_latent, n_clip);
