@@ -51,7 +51,8 @@ int main() {
         const auto has = [&](const char * name, size_t n, const char * type) { return std::any_of(known.begin(), known.end(), [&](const named_model & e) { return e.acronym == name && e.urls.size() == n && e.type.rfind(type, 0) == 0; }); };
         assert(has("35b", 2, "Text") && has("sd", 1, "Pictures") && has("ltx23", 5, "Clips") && has("up2", 2, "Larger") && has("up4", 2, "Larger"));
         std::set<std::string> names; // each name means one model
-        for (const auto & e : known) { assert(names.insert(e.acronym).second); for (const auto & n : e.also) { assert(names.insert(n).second); } }
+        for (const auto & e : known) { assert(names.insert(e.acronym).second); for (const auto & n : e.also) { assert(!n.empty() && n.find(' ') == std::string::npos && names.insert(n).second); } }
+        for (const char * second : { "stableaudio", "acestep", "zit", "qtts", "ideo46" }) { assert(names.count(second) == 1); }
         for (const auto & e : known) { for (const auto & url : e.urls) { assert(url.rfind("https://", 0) == 0 && (url.find(".gguf") == url.size() - 5 || url.find(".safetensors") == url.size() - 12)); } }
         std::ofstream(d + "/known.ini") << "[a]\nurl = https://h/a.gguf\ntype = Txt\n[b]\ntype = Text\n[c]\nurl = https://h/c.gguf\ntype = Text\n";
         assert(models_known(d + "/known.ini").size() == 1 && models_known(d + "/none.ini").empty());

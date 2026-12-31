@@ -10,6 +10,7 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <map>
 #include <mutex>
 #include <regex>
@@ -368,7 +369,13 @@ static std::vector<named_model> read_ini(const fs::path & file) {
         const std::string value = trimmed(line.substr(is + 1));
         if (key == "; url" || key == "url") { res.back().urls = values; }
         if (key == "type")  { res.back().type = value; }
-        if (key == "also")  { res.back().also = values; }
+        if (key == "also") { // short names have no spaces: both that and a comma stand between them
+            std::string names = value;
+            std::replace(names.begin(), names.end(), ',', ' ');
+            std::istringstream each(names);
+            res.back().also.clear();
+            for (std::string name; each >> name;) { res.back().also.push_back(name); }
+        }
         if (key == "oai")   { res.back().oai = value; }
         if (key == "token") { res.back().token = value; }
         if (key == "name")  { res.back().model = value; }
