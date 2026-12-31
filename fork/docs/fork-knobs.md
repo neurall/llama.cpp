@@ -32,7 +32,7 @@ all the sizes are taken from the free memory, and the fork measures token speeds
 | no draft model picked by itself | `--moe spec-auto=0` |
 | no copying of text that was there before | `--moe spec-copy=0` |
 | VRAM left free for other programs | `--moe vram-reserve-mb=N` (MiB on each card), or `--moe vram-frac=0.5` for half of the card |
-| RAM left free for other programs | `--moe ram-margin-mb=N`, `--cache-ram N` for stored prompts |
+| RAM left free for other programs | `--moe ram-margin-mb=N`, `--cache-ram N` for stored prompts, `--moe unpin-freed=1` |
 | a faster start and free RAM, but slower prompts | `-lm mmap` |
 | the cache, but no self-tuning | `-at off` |
 | a benchmark that repeats | `--moe state=0,fixed=1,upload-now=0`; change one thing per run |
@@ -124,6 +124,7 @@ For `sparky -m FILES -p "..."` when FILES are those of a picture model. Size, st
 | `vram-reserve-mb=N` | measured; 484 until then | MiB kept free on each card |
 | `vram-frac=F` | all | this program uses at most this share of a card (0 to 1), for several programs on one card |
 | `ram-margin-mb=N` | 4096 | MiB of RAM left to the system |
+| `unpin-freed=1` | `0` | the text model's RAM goes back to the system after each picture, for people who run other programs beside Sparky; `0` = it stays pinned for the next one, which is faster |
 | `rampool=0\|1` | automatic | experts of a model larger than the free RAM: the often used ones are kept in a RAM pool, the others are read from the SSD |
 | `one-card=0` | automatic | uses all cards although one alone would be faster for a dense model |
 | **Context** | | |

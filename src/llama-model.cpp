@@ -3435,7 +3435,8 @@ LLAMA_API bool llama_model_to_card_fork(const llama_model * model) {
         bufs.emplace_back(buf);
         // they go to RAM again with the next picture: the pool keeps the block pinned
         ggml_backend_dev_t dev = ggml_backend_buft_get_device(it->second.buft);
-        const auto stay = dev ? (void (*)(int)) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_cuda_pins_stay_fork") : nullptr;
+        const char * unpin = llama_moe_get_opt("unpin-freed");   // --moe unpin-freed=1: freed RAM goes back to the system, for people who run other programs beside this one
+        const auto stay = dev && !(unpin && atoi(unpin)) ? (void (*)(int)) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_cuda_pins_stay_fork") : nullptr;
         if (stay) { im.pins_stay = stay; stay(1); }
         im.waits.erase(it);
         if (stay) { stay(0); }
