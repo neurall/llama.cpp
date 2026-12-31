@@ -200,6 +200,29 @@ inline std::vector<float> object_seen(const unsigned char * rgba, int w, int h, 
     return res;
 }
 
+// what is not transparent at all, over grey of the strength `behind`, in the middle of a square whose rest is `beside`
+inline object_square object_cut_tight(const unsigned char * rgba, int w, int h, float behind, float beside) {
+    int left = w, top = h, right = -1, bottom = -1;
+    for (int i = 0; i < w * h; i++) {
+        if (rgba[4 * (size_t) i + 3] == 0) { continue; }
+        left = std::min(left, i % w); right  = std::max(right,  i % w);
+        top  = std::min(top,  i / w); bottom = std::max(bottom, i / w);
+    }
+    object_square res;
+    if (right < 0) { return res; }
+    const int cw = right - left + 1, ch = bottom - top + 1;
+    res.side = std::max(cw, ch);
+    res.rgb.assign((size_t) res.side * res.side * 3, beside);
+    for (int y = 0; y < ch; y++) {
+        for (int x = 0; x < cw; x++) {
+            const unsigned char * p = &rgba[4 * ((size_t) (top + y) * w + left + x)];
+            const float a = p[3] / 255.0f;
+            for (int c = 0; c < 3; c++) { res.rgb[3 * ((size_t) (y + (res.side - ch) / 2) * res.side + x + (res.side - cw) / 2) + c] = a * p[c] / 255.0f + (1.0f - a) * behind; }
+        }
+    }
+    return res;
+}
+
 // the same as FLiTo reads it: the middle of the picture stays the middle, so the direction of the view does. Red, green, blue and alpha of each pixel. fill: sides of the thing in sides of the square
 inline object_square object_cut_centred(const unsigned char * rgba, int w, int h, float fill) {
     int left = w, top = h, right = -1, bottom = -1;

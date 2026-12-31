@@ -365,7 +365,7 @@ bool mtmd_gen_image_runner::object_walk(const object_net & net, const object_ste
             for (; i < how.n_steps; i++) {
                 const float t = levels[i];
                 const auto begun = std::chrono::steady_clock::now();
-                const auto time = t3::waves(t);
+                const auto time = net.waves ? net.waves(t) : t3::waves(t);
                 const auto rows = net.reads ? net.reads(x) : x;
                 const bool guided = two_passes && t >= how.guided_from, pair = lanes && two_passes; // both cards run on when the guidance has ended: the first one takes as long alone
                 std::vector<float> v, without;

@@ -189,6 +189,12 @@ int main() {
         one("flito/an-eye.safetensors", { { "embeddings.register_tokens", "1,4,4" }, { "encoder.layer.0.layer_scale1.lambda1", "4" } });
         assert(flito().missing.empty() && flito().path.find("/flito/net.safetensors," + d + "/3d/flito/coarse.safetensors," + d + "/3d/flito/an-eye.safetensors,") != std::string::npos && flito().path.find("/3d/cut/model.safetensors") != std::string::npos);
         for (const auto & m : models_find({ d + "/3d" })) { if (m.name == more[0].name) { assert(m.path == more[0].path); } }
+        const auto coarse = [&] { for (const auto & m : models_find({ d + "/3d" })) { if (m.name == "VecShape") { return m; } } return listed_model {}; };
+        one("shape/net.safetensors", { { "layers.13.skip_linear.weight", "4,4" }, { "layers.0.cross_attn.query_norm.weight", "4" } });
+        one("shape/field.safetensors", { { "field.coordinate_input.weight", "4,4" }, { "transformer.0.packed.weight", "4,4" } });
+        assert(!coarse().missing.empty()); // an encoder with registers is not the one it learned with
+        one("shape/an-eye.safetensors", { { "embeddings.position_embeddings", "1,4,4" }, { "encoder.layer.0.layer_scale1.lambda1", "1024" } });
+        assert(coarse().missing.empty() && coarse().path.find("/shape/net.safetensors," + d + "/3d/shape/field.safetensors," + d + "/3d/shape/an-eye.safetensors,") != std::string::npos);
         std::filesystem::remove_all(d + "/3d");
     }
     {   // music: its network with its sound decoder and its own text model, not the larger language model beside them

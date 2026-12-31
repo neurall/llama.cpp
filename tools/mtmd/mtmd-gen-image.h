@@ -896,6 +896,31 @@ private:
     ggml_tensor * point_rows(const std::string & top, int n) const;
 };
 
+// VecShape: a coarse mesh of the thing in a picture, the place inside and outside of it as a field that is asked point by point. Direct3D makes it finer
+struct mtmd_graph_vecshape : mtmd_graph_trellis {
+    static constexpr int n_side = 518, n_patch_side = 14, n_patches = (n_side / n_patch_side) * (n_side / n_patch_side); // of the picture
+    static constexpr int n_seen = 1 + n_patches, n_seen_width = 1024;
+    static constexpr int n_rows = 4096, n_values = 64;             // of the latent
+    static constexpr int n_field_width = 1536, n_point_values = 51; // of a row that the field reads, and of a point
+
+    using mtmd_graph_trellis::mtmd_graph_trellis;
+
+    static std::vector<float> time_waves(float t);  // t: 0 noise to 1
+    static std::vector<float> point_waves(const std::array<float, 3> * points, size_t n); // [n_point_values, n]
+    // the values of a head lie together over all of `parts`: part i, [head, heads, rows]
+    static ggml_tensor * head_first(ggml_context * ctx0, const std::vector<ggml_tensor *> & parts, int n_heads, int i, int n_parts);
+
+    // "inp_patches" [3 * n_patch_side^2, n_patches] to "out" [n_seen_width, n_seen]
+    ggml_cgraph * build_seen();
+    // "inp_latent" [n_values, n_rows], "inp_seen" [n_seen_width, n_seen] and time_waves() in "inp_time" to "out", which goes from the result to the noise. n_seen: rows of the picture for each pass
+    // Two passes: each on its lane with inputs of its own, those of the second end in _1, and it gives "out_1"
+    ggml_cgraph * build_velocity(const std::vector<int> & n_seen);
+    // "inp_latent" to "out" [n_field_width, n_rows]
+    ggml_cgraph * build_rows();
+    // "inp_rows", what build_rows() gave, and point_waves() in "inp_waves" to "out" [n], above 0 on one side of the surface. n_tiles: 2 on two GPUs, the second with names that end in _1
+    ggml_cgraph * build_field(int n, int n_tiles);
+};
+
 // FLiTo: the Gaussians of the thing in a picture, with colours that change with the direction one looks from. One step of its network makes the latent
 struct mtmd_graph_flito : mtmd_graph_trellis {
     static constexpr int n_side = 518, n_patch_side = 14, n_patch_values = 4;                           // of the picture: a side and one of a patch in pixels, red, green, blue and alpha
@@ -1149,6 +1174,9 @@ struct mtmd_gen_image_runner {
     bool make_object(const std::vector<float> patches[2], uint64_t seed, const std::function<bool(const char *)> & said, struct voxel_mesh & mesh, std::vector<float> & looks);
     bool is_idol() const;
     bool is_flito() const;
+    bool is_vecshape() const;
+    // VecShape. patches: as mtmd_graph_vecshape::build_seen reads them
+    bool make_shape(const std::vector<float> & patches, uint64_t seed, const std::function<bool(const char *)> & said, voxel_mesh & mesh);
     // FLiTo. patches: as mtmd_graph_flito::build_seen reads them
     bool make_splats_lit(const std::vector<float> & patches, uint64_t seed, const std::function<bool(const char *)> & said, struct splats_fork & splats);
     // the same with a model that makes Gaussians. patches: with 1024 pixels a side; pixels: [3][1024][1024], -1 to 1
@@ -1230,7 +1258,7 @@ struct mtmd_gen_image_runner {
         std::vector<std::vector<float>> & out);
 
 private:
-    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {
@@ -1483,6 +1511,7 @@ private:
         std::string shape;
         std::function<std::function<ggml_cgraph * ()>(bool with, bool without)> builds; // a pass with the picture, one without, or both, each on its GPU
         std::function<inputs(const std::string & of, bool with, const std::vector<float> & x, const std::vector<float> & time)> give; // of: the end of the names
+        std::function<std::vector<float>(float level)> waves;                          // of the time, or empty: those of TRELLIS
         std::function<std::vector<float>(const std::vector<float> & x)> reads;          // what it reads of x, or empty: x itself
         std::function<bool(int step, int n_steps, const std::vector<float> & end)> show; // end: where it would arrive from here
     };
@@ -1494,7 +1523,7 @@ private:
     // a network over n tiles that know nothing of each other, on two GPUs two at once. network: of 1 or 2 tiles. give: the inputs of tile i, whose values stay until the next call for this
     // slot, 0 or 1. take: what it made of tile i, again when it began anew in a smaller way
     using tile_network = std::function<std::function<ggml_cgraph * ()>(int n_tiles)>;
-    bool run_tiles(const std::string & shape, const tile_network & network, size_t n, const std::function<inputs(size_t i, int slot)> & give, const std::function<void(size_t i, const std::vector<float> & made)> & take, bool may_cpu);
+    bool run_tiles(const std::string & shape, const tile_network & network, size_t n, const std::function<inputs(size_t i, int slot)> & give, const std::function<void(size_t i, const std::vector<float> & made)> & take, bool may_cpu, int part = NETWORK);
     bool run_part(int part, const std::string & shape, const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool may_cpu = true); // may_cpu: where no card has room
     // no_room: set when the pool holds something for the stage but has no room for the graph, which did not run then
     // more: other results of the graph, by name and with their size

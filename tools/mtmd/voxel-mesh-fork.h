@@ -8,7 +8,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -167,6 +169,219 @@ inline voxel_mesh voxel_surface(const std::vector<voxel> & at, const std::vector
         }
     }
     return res;
+}
+
+// The surface where values on a grid change their sign, one vertex a cell: the middle of where its edges are crossed. cells: of its lowest corner, any order; corners: 8 values each, z changes first.
+// The vertices are in steps of the grid. A cell that is not given leaves a hole. Triangles look away from what they enclose
+inline voxel_mesh surface_of_values(const std::vector<voxel> & cells, const std::vector<std::array<float, 8>> & corners) {
+    static constexpr int around[3][4][3] = {
+        { { 0, 0, 0 }, { 0, -1, 0 }, { 0, -1, -1 }, { 0, 0, -1 } },
+        { { 0, 0, 0 }, { 0, 0, -1 }, { -1, 0, -1 }, { -1, 0, 0 } },
+        { { 0, 0, 0 }, { -1, 0, 0 }, { -1, -1, 0 }, { 0, -1, 0 } },
+    };
+    const voxel_index index(cells);
+    voxel_mesh res;
+    res.vertices.resize(cells.size());
+    double volume = 0.0;
+    for (size_t i = 0; i < cells.size(); i++) {
+        const auto & v = corners[i];
+        float sum[3] = {};
+        int n = 0;
+        for (int axis = 0; axis < 3; axis++) {
+            const int step = 4 >> axis;
+            for (int c = 0; c < 8; c++) {
+                if (c & step || (v[c] < 0.0f) == (v[c | step] < 0.0f)) { continue; }
+                const float t = v[c] / (v[c] - v[c | step]);
+                for (int k = 0; k < 3; k++) { sum[k] += k == axis ? t : (float) (c >> (2 - k) & 1); }
+                n++;
+            }
+        }
+        for (int k = 0; k < 3; k++) { res.vertices[i][k] = cells[i][k] + (n ? sum[k] / n : 0.5f); }
+    }
+    for (size_t i = 0; i < cells.size(); i++) {
+        const auto & v = corners[i];
+        for (int axis = 0; axis < 3; axis++) {
+            if ((v[0] < 0.0f) == (v[4 >> axis] < 0.0f)) { continue; }
+            int32_t q[4];
+            for (int j = 0; j < 4; j++) { q[j] = index.find({ cells[i][0] + around[axis][j][0], cells[i][1] + around[axis][j][1], cells[i][2] + around[axis][j][2] }); }
+            if (*std::min_element(q, q + 4) < 0) { continue; }
+            if (v[0] < 0.0f) { std::swap(q[1], q[3]); }
+            auto apart = [&](int a, int b) { float d = 0.0f; for (int k = 0; k < 3; k++) { const float x = res.vertices[q[a]][k] - res.vertices[q[b]][k]; d += x * x; } return d; };
+            const int from = apart(0, 2) <= apart(1, 3) ? 0 : 1; // the shorter diagonal
+            for (int j : { 1, 2 }) {
+                res.faces.push_back({ (uint32_t) q[from], (uint32_t) q[(from + j) % 4], (uint32_t) q[(from + j + 1) % 4] });
+                const auto & a = res.vertices[res.faces.back()[0]], & b = res.vertices[res.faces.back()[1]], & c = res.vertices[res.faces.back()[2]];
+                volume += a[0] * ((double) b[1] * c[2] - (double) b[2] * c[1]) + a[1] * ((double) b[2] * c[0] - (double) b[0] * c[2]) + a[2] * ((double) b[0] * c[1] - (double) b[1] * c[0]);
+            }
+        }
+    }
+    if (volume < 0.0) { for (auto & f : res.faces) { std::swap(f[1], f[2]); } }
+    return res;
+}
+
+// does a triangle touch the box around `at` that reaches `half` to each side? 13 directions in which both could lie apart
+inline bool triangle_in_box(const std::array<float, 3> (& corners)[3], const std::array<float, 3> & at, float half) {
+    float p[3][3], e[3][3];
+    for (int i = 0; i < 3; i++) { for (int c = 0; c < 3; c++) { p[i][c] = corners[i][c] - at[c]; } }
+    for (int i = 0; i < 3; i++) { for (int c = 0; c < 3; c++) { e[i][c] = p[(i + 1) % 3][c] - p[i][c]; } }
+    auto apart = [&](float x, float y, float z) {
+        float least = INFINITY, most = -INFINITY;
+        for (const auto & v : p) { const float d = v[0] * x + v[1] * y + v[2] * z; least = std::min(least, d); most = std::max(most, d); }
+        const float r = half * (std::fabs(x) + std::fabs(y) + std::fabs(z));
+        return least > r || most < -r;
+    };
+    if (apart(1, 0, 0) || apart(0, 1, 0) || apart(0, 0, 1)) { return false; }
+    if (apart(e[0][1] * e[1][2] - e[0][2] * e[1][1], e[0][2] * e[1][0] - e[0][0] * e[1][2], e[0][0] * e[1][1] - e[0][1] * e[1][0])) { return false; }
+    for (const auto & v : e) { if (apart(0, -v[2], v[1]) || apart(v[2], 0, -v[0]) || apart(-v[1], v[0], 0)) { return false; } }
+    return true;
+}
+
+// The blocks of n_block voxels a side that a mesh between -0.5 and 0.5 touches, with one voxel more behind each touched one along each axis. n_grid voxels a side, of 1 / (n_grid - 1). x slowest
+inline std::vector<voxel> mesh_blocks(const voxel_mesh & mesh, int n_grid, int n_block) {
+    const int n = n_grid / n_block;
+    std::vector<uint8_t> all((size_t) n * n * n, 0);
+    std::mutex joins;
+    voxel_threads(mesh.faces.size(), [&](size_t from, size_t to) {
+        std::vector<uint8_t> own(all.size(), 0);
+        const float step = 1.0f / (n_grid - 1);
+        for (size_t i = from; i < to; i++) {
+            const std::array<float, 3> t[3] = { mesh.vertices[mesh.faces[i][0]], mesh.vertices[mesh.faces[i][1]], mesh.vertices[mesh.faces[i][2]] };
+            int lo[3], hi[3];
+            for (int c = 0; c < 3; c++) {
+                lo[c] = std::clamp((int) std::floor((std::min({ t[0][c], t[1][c], t[2][c] }) + 0.5f) / step) - 1, 0, n_grid - 1);
+                hi[c] = std::clamp((int) std::floor((std::max({ t[0][c], t[1][c], t[2][c] }) + 0.5f) / step) + 1, 0, n_grid - 1);
+            }
+            for (int x = lo[0]; x <= hi[0]; x++) { for (int y = lo[1]; y <= hi[1]; y++) { for (int z = lo[2]; z <= hi[2]; z++) {
+                const int to_x = std::min(x + 1, n_grid - 1) / n_block, to_y = std::min(y + 1, n_grid - 1) / n_block, to_z = std::min(z + 1, n_grid - 1) / n_block;
+                auto slot = [&](int a, int b, int c) -> uint8_t & { return own[((size_t) a * n + b) * n + c]; };
+                if (slot(x / n_block, y / n_block, z / n_block) && slot(to_x, to_y, to_z) && x / n_block == to_x && y / n_block == to_y && z / n_block == to_z) { continue; } // nothing new
+                if (!triangle_in_box(t, { (x + 0.5f) * step - 0.5f, (y + 0.5f) * step - 0.5f, (z + 0.5f) * step - 0.5f }, 0.5f * step)) { continue; }
+                for (int a : { x / n_block, to_x }) { for (int b : { y / n_block, to_y }) { for (int c : { z / n_block, to_z }) { slot(a, b, c) = 1; } } }
+            } } }
+        }
+        const std::lock_guard<std::mutex> lock(joins);
+        for (size_t i = 0; i < all.size(); i++) { all[i] |= own[i]; }
+    });
+    std::vector<voxel> res;
+    for (int i = 0; i < n * n * n; i++) { if (all[i]) { res.push_back({ i / (n * n), i / n % n, i % n }); } }
+    return res;
+}
+
+// the surface in blocks of n_block^3 values each, x slowest. Values lie on n_grid points a side, the last one of each axis does not count. Between -0.5 and 0.5
+inline voxel_mesh surface_of_blocks(const std::vector<voxel> & blocks, const std::vector<float> & values, int n_grid, int n_block, float level) {
+    const voxel_index index(blocks);
+    const size_t n_each = (size_t) n_block * n_block * n_block;
+    std::vector<voxel> cells;
+    std::vector<std::array<float, 8>> corners;
+    std::mutex joins;
+    std::vector<std::pair<size_t, std::pair<std::vector<voxel>, std::vector<std::array<float, 8>>>>> parts;
+    voxel_threads(blocks.size(), [&](size_t from, size_t to) {
+        std::pair<std::vector<voxel>, std::vector<std::array<float, 8>>> own;
+        for (size_t i = from; i < to; i++) {
+            int32_t near[8];
+            for (int c = 0; c < 8; c++) { near[c] = index.find({ blocks[i][0] + (c >> 2), blocks[i][1] + (c >> 1 & 1), blocks[i][2] + (c & 1) }); }
+            for (int x = 0; x < n_block; x++) { for (int y = 0; y < n_block; y++) { for (int z = 0; z < n_block; z++) {
+                const voxel at = { blocks[i][0] * n_block + x, blocks[i][1] * n_block + y, blocks[i][2] * n_block + z };
+                if (std::max({ at[0], at[1], at[2] }) + 1 >= n_grid - 1) { continue; }
+                std::array<float, 8> v;
+                bool there = true, below = false, above = false;
+                for (int c = 0; c < 8 && there; c++) {
+                    const int a = x + (c >> 2), b = y + (c >> 1 & 1), d = z + (c & 1);
+                    const int32_t row = near[(a / n_block) << 2 | (b / n_block) << 1 | d / n_block];
+                    there = row >= 0;
+                    if (!there) { break; }
+                    v[c] = values[row * n_each + ((size_t) (a % n_block) * n_block + b % n_block) * n_block + d % n_block] - level;
+                    (v[c] < 0.0f ? below : above) = true;
+                }
+                if (there && below && above) { own.first.push_back(at); own.second.push_back(v); }
+            } } }
+        }
+        const std::lock_guard<std::mutex> lock(joins);
+        parts.push_back({ from, std::move(own) });
+    });
+    std::sort(parts.begin(), parts.end(), [](const auto & a, const auto & b) { return a.first < b.first; });
+    for (auto & p : parts) {
+        cells.insert(cells.end(), p.second.first.begin(), p.second.first.end());
+        corners.insert(corners.end(), p.second.second.begin(), p.second.second.end());
+    }
+    auto res = surface_of_values(cells, corners);
+    for (auto & v : res.vertices) { for (float & x : v) { x = x / (n_grid - 1) - 0.5f; } }
+    return res;
+}
+
+// The surface where a field changes its sign, in the cube from -reach to reach. ask: the values, -1 to 1, of points. It is asked on a grid of n_first points a side,
+// then n_times on one twice as fine, there only near a change of the sign and where values are below `band`
+inline bool surface_of_field(const std::function<bool(const std::vector<std::array<float, 3>> & points, std::vector<float> & values)> & ask, int n_first, int n_times, float reach, float band, voxel_mesh & mesh) {
+    std::vector<float> grid;
+    int n = n_first;
+    auto place = [&](size_t i) {
+        const float step = 2.0f * reach / (n - 1);
+        return std::array<float, 3>{ i / ((size_t) n * n) * step - reach, i / n % n * step - reach, i % n * step - reach };
+    };
+    for (int time = 0; time <= n_times; time++) {
+        std::vector<uint8_t> asked;
+        if (time > 0) {
+            const int m = n, r = time == n_times ? 2 : 3; // points around a marked one of the coarse grid
+            n = 2 * m - 1;
+            asked.assign((size_t) n * n * n, 0);
+            std::vector<uint8_t> marked(grid.size(), 0);
+            const int steps[3] = { m * m, m, 1 };
+            voxel_threads(grid.size(), [&](size_t from, size_t to) {
+                for (size_t i = from; i < to; i++) {
+                    bool near = std::fabs(grid[i]) < band;
+                    for (int axis = 0; axis < 3 && !near; axis++) {
+                        const int at = (int) (i / steps[axis] % m);
+                        near = (at > 0 && (grid[i - steps[axis]] < 0.0f) != (grid[i] < 0.0f)) || (at + 1 < m && (grid[i + steps[axis]] < 0.0f) != (grid[i] < 0.0f));
+                    }
+                    marked[i] = near;
+                }
+            });
+            std::vector<float> fine((size_t) n * n * n);
+            voxel_threads(n, [&](size_t from, size_t to) {
+                for (int x = (int) from; x < (int) to; x++) {
+                    for (int y = 0; y < n; y++) { for (int z = 0; z < n; z++) { fine[((size_t) x * n + y) * n + z] = grid[((size_t) (x / 2) * m + y / 2) * m + z / 2]; } }
+                    for (int cx = std::max(0, (x - r + 1) / 2); cx < m && 2 * cx <= x + r; cx++) {
+                        for (int cy = 0; cy < m; cy++) { for (int cz = 0; cz < m; cz++) {
+                            if (!marked[((size_t) cx * m + cy) * m + cz]) { continue; }
+                            const int z0 = std::max(0, 2 * cz - r), z1 = std::min(n - 1, 2 * cz + r);
+                            for (int y = std::max(0, 2 * cy - r); y <= std::min(n - 1, 2 * cy + r); y++) { std::fill_n(&asked[((size_t) x * n + y) * n + z0], z1 - z0 + 1, uint8_t(1)); }
+                        } }
+                    }
+                }
+            });
+            grid = std::move(fine);
+        } else {
+            grid.assign((size_t) n * n * n, 0.0f);
+            asked.assign(grid.size(), 1);
+        }
+        std::vector<size_t> rows;
+        for (size_t i = 0; i < asked.size(); i++) { if (asked[i]) { rows.push_back(i); } }
+        std::vector<std::array<float, 3>> points(rows.size());
+        for (size_t i = 0; i < rows.size(); i++) { points[i] = place(rows[i]); }
+        std::vector<float> values;
+        if (!rows.empty() && (!ask(points, values) || values.size() != rows.size())) { return false; }
+        for (size_t i = 0; i < rows.size(); i++) { grid[rows[i]] = values[i]; }
+    }
+    std::vector<voxel> cells;
+    std::vector<std::array<float, 8>> corners;
+    for (int x = 0; x + 1 < n; x++) { for (int y = 0; y + 1 < n; y++) { for (int z = 0; z + 1 < n; z++) {
+        std::array<float, 8> v;
+        int below = 0;
+        for (int c = 0; c < 8; c++) { v[c] = grid[((size_t) (x + (c >> 2)) * n + y + (c >> 1 & 1)) * n + z + (c & 1)]; below += v[c] < 0.0f; }
+        if (below > 0 && below < 8) { cells.push_back({ x, y, z }); corners.push_back(v); }
+    } } }
+    mesh = surface_of_values(cells, corners);
+    for (auto & v : mesh.vertices) { for (float & p : v) { p = p * 2.0f * reach / (n - 1) - reach; } }
+    return true;
+}
+
+// puts the middle of a mesh to 0 and its longest side to `size`
+inline void mesh_fit(voxel_mesh & mesh, float size) {
+    float least[3] = { INFINITY, INFINITY, INFINITY }, most[3] = { -INFINITY, -INFINITY, -INFINITY }, longest = 0.0f;
+    for (const auto & v : mesh.vertices) { for (int c = 0; c < 3; c++) { least[c] = std::min(least[c], v[c]); most[c] = std::max(most[c], v[c]); } }
+    for (int c = 0; c < 3; c++) { longest = std::max(longest, most[c] - least[c]); }
+    if (!(longest > 0.0f)) { return; }
+    for (auto & v : mesh.vertices) { for (int c = 0; c < 3; c++) { v[c] = (v[c] - 0.5f * (least[c] + most[c])) * size / longest; } }
 }
 
 // of each vertex, not of length 1 where its triangles look apart

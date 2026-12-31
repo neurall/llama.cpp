@@ -2,6 +2,8 @@
 
 #include "mtmd-gen-image.h"
 #include "../common/splat-file-fork.h"
+#include "object-picture-fork.h"
+#include "voxel-mesh-fork.h"
 #include "gen-music-text-fork.h"
 #include "mtmd-parts.h"
 #include "mtmd-lane-card.h"
@@ -1328,6 +1330,75 @@ static void test_idol(testing & t) {
     const auto first = [](float w, float x, float y, float z) { const float n = w*w + x*x + y*y + z*z; return std::vector<float> { (w*w + x*x - y*y - z*z) / n, 2 * (x*y + w*z) / n, 2 * (x*z - w*y) / n }; };
     const auto here = first(1.2f, 0.3f, -0.4f, 0.5f), q = mtmd_graph_idol::splats_of({ 0.5f, 0.5f, 0.75f }, made).turns, there = first(q[0], q[1], q[2], q[3]);
     t.assert_true("a turned one too", std::fabs(there[0] - here[1]) < 1e-5f && std::fabs(there[1] - here[2]) < 1e-5f && std::fabs(there[2] - here[0]) < 1e-5f);
+}
+
+static void test_direct3d(testing & t) {
+    static constexpr float radius = 0.31f;
+    auto away = [](const std::array<float, 3> & p) { return std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) - radius; };
+    // a mesh of a ball: how far it is from it, how many edges have a triangle on one side alone, and its volume
+    auto check = [&](const std::string & name, const voxel_mesh & m, float most) {
+        float worst = 0.0f;
+        for (const auto & p : m.vertices) { worst = std::max(worst, std::fabs(away(p))); }
+        t.assert_true(name + ": near the ball", !m.faces.empty() && worst < most);
+        std::map<std::pair<uint32_t, uint32_t>, int> edges;
+        double volume = 0.0;
+        for (const auto & f : m.faces) {
+            for (int i = 0; i < 3; i++) { edges[{ f[i], f[(i + 1) % 3] }]++; }
+            const auto & a = m.vertices[f[0]], & b = m.vertices[f[1]], & c = m.vertices[f[2]];
+            volume += a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        }
+        t.assert_true(name + ": closed", std::all_of(edges.begin(), edges.end(), [&](const auto & e) { return edges.count({ e.first.second, e.first.first }) > 0; }));
+        t.assert_true(name + ": looks away from what it encloses", std::fabs(volume / 6.0 / (4.0 / 3.0 * 3.14159265 * radius * radius * radius) - 1.0) < 0.01);
+    };
+    for (float sign : { 1.0f, -1.0f }) {
+        voxel_mesh ball;
+        size_t n_asked = 0;
+        t.assert_true("the field answers", surface_of_field([&](const std::vector<std::array<float, 3>> & points, std::vector<float> & values) {
+            n_asked += points.size();
+            for (const auto & p : points) { values.push_back(sign * std::tanh(20.0f * away(p))); }
+            return true;
+        }, 16, 3, 1.01f, 0.95f, ball));
+        check("a field", ball, 0.001f);
+        t.assert_true("most of a field is not asked", n_asked < 121 * 121 * 121 / 3);
+
+        static constexpr int n_grid = 128, n_block = 8;
+        const auto blocks = mesh_blocks(ball, n_grid, n_block);
+        std::vector<float> values;
+        for (const auto & b : blocks) {
+            for (int i = 0; i < 512; i++) { values.push_back(sign * away({ (b[0] * 8 + i / 64) / 127.0f - 0.5f, (b[1] * 8 + i / 8 % 8) / 127.0f - 0.5f, (b[2] * 8 + i % 8) / 127.0f - 0.5f })); }
+        }
+        auto again = surface_of_blocks(blocks, values, n_grid, n_block, 0.0f);
+        check("blocks", again, 0.0005f);
+        mesh_fit(again, 1.9f);
+        float most = 0.0f;
+        for (const auto & v : again.vertices) { most = std::max(most, std::fabs(v[1])); }
+        t.assert_true("the longest side is as asked", std::fabs(most - 0.95f) < 0.001f);
+    }
+    const std::array<float, 3> flat[3] = { { 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f } };
+    t.assert_true("a triangle in a box", triangle_in_box(flat, { 0.5f, 0.5f, 0.0f }, 0.1f) && triangle_in_box(flat, { 0.2f, 0.2f, 0.09f }, 0.1f));
+    t.assert_true("a triangle beside a box", !triangle_in_box(flat, { 0.7f, 0.7f, 0.0f }, 0.1f) && !triangle_in_box(flat, { 0.2f, 0.2f, 0.2f }, 0.1f));
+
+    { // each head has its q, k and v behind each other
+        std::vector<uint8_t> room(1 << 20);
+        ggml_context * ctx = ggml_init({ room.size(), room.data(), false });
+        ggml_tensor * all = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 24, 2); // 2 heads of 4
+        for (int i = 0; i < 48; i++) { ((float *) all->data)[i] = (float) i; }
+        ggml_tensor * k = mtmd_graph_vecshape::head_first(ctx, { all }, 2, 1, 3);
+        ggml_cgraph * gf = ggml_new_graph(ctx);
+        ggml_build_forward_expand(gf, k);
+        ggml_graph_compute_with_ctx(ctx, gf, 1);
+        const float * v = (const float *) k->data;
+        t.assert_true("parts of the heads", k->ne[0] == 4 && k->ne[1] == 2 && k->ne[2] == 2 && v[0] == 4.0f && v[4] == 16.0f && v[8] == 28.0f && v[15] == 43.0f);
+        ggml_free(ctx);
+    }
+    const auto w = mtmd_graph_vecshape::time_waves(0.5f);
+    t.assert_true("waves of the time", w.size() == 3072 && std::fabs(w[0] - std::sin(0.5f)) < 1e-6f && std::fabs(w[1536] - std::cos(0.5f)) < 1e-6f);
+    const std::array<float, 3> point = { 0.1f, -0.2f, 0.3f };
+    const auto p = mtmd_graph_vecshape::point_waves(&point, 1);
+    t.assert_true("waves of a point", p.size() == 51 && p[1] == -0.2f && std::fabs(p[3 + 8 + 2] - std::sin(-0.8f)) < 1e-6f && std::fabs(p[27 + 16 + 7] - std::cos(38.4f)) < 1e-4f);
+    const unsigned char dot[2 * 3 * 4] = { 0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 255 };
+    const auto cut = object_cut_tight(dot, 2, 3, 0.5f, 1.0f); // two points of a picture of 2 x 3
+    t.assert_true("cut", cut.side == 2 && cut.rgb.size() == 12 && cut.rgb[3] == 1.0f && cut.rgb[4] == 0.0f && cut.rgb[0] == 0.5f);
 }
 
 static void test_flito(testing & t) {
@@ -4120,6 +4191,7 @@ int main(int argc, char ** argv) {
     t.test("separate files of MiniMax H3", test_separate_files_h3);
     t.test("Idol", test_idol);
     t.test("FLiTo", test_flito);
+    t.test("Direct3D", test_direct3d);
     t.test("names of any length", test_long_names);
     t.test("noise levels", test_sigmas);
     t.test("sequence layout", test_layout);

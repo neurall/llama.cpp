@@ -604,6 +604,9 @@ const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
         { "network of FLiTo",       1, { "v.gen.flito_flow." } },
         { "rough decoder of FLiTo", 1, { "v.gen.flito_coarse." } },
         { "Gaussian decoder of FLiTo", 1, { "v.gen.flito_splats." } },
+        { "picture encoder of VecShape", 1, { "v.gen.vec_eye." } },
+        { "network of VecShape",    2, { "v.gen.vec_flow." } },
+        { "decoder of VecShape",    1, { "v.gen.vec_decoder." } },
     };
     return parts;
 }
@@ -1527,12 +1530,12 @@ bool mtmd_gen_image_runner::upscale_how(int factor, float change) {
 }
 
 bool mtmd_gen_image_runner::run_tiles(const std::string & shape, const tile_network & network, size_t n, const std::function<inputs(size_t i, int slot)> & give,
-        const std::function<void(size_t i, const std::vector<float> & made)> & take, bool may_cpu) {
+        const std::function<void(size_t i, const std::vector<float> & made)> & take, bool may_cpu, int part) {
     const auto one = network(1), two = network(2);
     for (bool cpu : { false, true }) {
         if (cpu && !may_cpu) { break; }
         running way;
-        way.part       = NETWORK;
+        way.part       = part;
         way.shape      = shape;
         way.graphs     = { one };
         way.choices    = { { true, false }, { false, false } };
@@ -4468,5 +4471,6 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_trellis & g) const; // models/trellis.cpp builds these
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_idol & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_flito & g) const;
+template void mtmd_gen_image_runner::set_lanes(mtmd_graph_vecshape & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_birefnet & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_birefnet_1 & g) const;

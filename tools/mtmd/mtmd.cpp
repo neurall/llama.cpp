@@ -3942,6 +3942,27 @@ int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const
         splats_fork res;
         return ctx->gen_image->make_splats_lit(object_patches(cut, flito::n_side, flito::n_patch_side, flito::n_patch_values), seed, go_on, res) ? save(res) : 2;
     }
+    static constexpr size_t n_faces = 500000; // suspect: enough for its colours, which lie on the corners, and a browser turns it smoothly
+    const auto finish = [&](voxel_mesh & mesh, std::vector<float> & looks) {
+        const size_t n_before = mesh.faces.size();
+        const int64_t t0 = ggml_time_ms();
+        mesh_fewer(mesh, looks, n_faces);
+        LOG_INF("%s: %zu of %zu triangles stay, %d ms\n", "mtmd_gen_object", mesh.faces.size(), n_before, (int) (ggml_time_ms() - t0));
+        return write_glb(path, mesh, looks) ? 0 : 3;
+    };
+    if (ctx->gen_image->is_vecshape()) {
+        using vecshape = mtmd_graph_vecshape;
+        const auto cut = object_cut_tight(masked.data(), width, height, 1.0f, 1.0f);
+        if (cut.side == 0) {
+            LOG_ERR("%s: there is nothing in the picture but its background\n", __func__);
+            return 2;
+        }
+        voxel_mesh mesh;
+        if (!ctx->gen_image->make_shape(object_patches(cut, vecshape::n_side, vecshape::n_patch_side), seed, go_on, mesh)) { return 2; }
+        std::vector<float> looks;
+        for (size_t i = 0; i < mesh.vertices.size(); i++) { for (float v : { 0.75f, 0.75f, 0.75f, 0.0f, 0.7f, 1.0f }) { looks.push_back(v); } } // grey: it knows no colours
+        return finish(mesh, looks);
+    }
     const bool splats = ctx->gen_image->is_idol();
     const auto cut = splats ? object_cut_wide(masked.data(), width, height, side, 1.2f) : object_cut(masked.data(), width, height);
     if (cut.side == 0) {
@@ -3962,12 +3983,7 @@ int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const
     if (!ctx->gen_image->make_object(patches, seed, go_on, mesh, looks)) {
         return 2;
     }
-    static constexpr size_t n_faces = 500000; // suspect: enough for its colours, which lie on the corners, and a browser turns it smoothly
-    const size_t n_before = mesh.faces.size();
-    const int64_t t0 = ggml_time_ms();
-    mesh_fewer(mesh, looks, n_faces);
-    LOG_INF("%s: %zu of %zu triangles stay, %d ms\n", __func__, mesh.faces.size(), n_before, (int) (ggml_time_ms() - t0));
-    return write_glb(path, mesh, looks) ? 0 : 3;
+    return finish(mesh, looks);
 } catch (const std::exception & e) {
     LOG_ERR("%s: %s\n", "mtmd_gen_object", e.what());
     return 2;

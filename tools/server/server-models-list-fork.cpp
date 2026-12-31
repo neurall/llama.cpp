@@ -356,6 +356,15 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         }
         res.push_back(std::move(m));
     }
+    if (const auto net = object.find("vec_flow"); net != object.end()) {
+        listed_model m { TYPES[8], "VecShape", "", net->second->path, "", net->second->size };
+        for (const char * part : { "vec_decoder", "vec_eye", object.count("cutter") ? "cutter" : "cutter_1" }) {
+            const auto it = object.find(part);
+            if (it != object.end()) { m.path += "," + it->second->path; m.size += it->second->size; }
+            else if (part != std::string("cutter_1")) { m.missing = "its other parts"; }
+        }
+        res.push_back(std::move(m));
+    }
     for (const char * part : { "cutter", "cutter_1" }) { // they work by themselves too
         if (const auto it = object.find(part); it != object.end()) { res.push_back({ TYPES[9], part == std::string("cutter") ? "BiRefNet-V2" : "BiRefNet", "", it->second->path, "", it->second->size }); }
     }
