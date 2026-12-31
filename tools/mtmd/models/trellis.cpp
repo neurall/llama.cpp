@@ -399,6 +399,11 @@ bool mtmd_gen_image_runner::object_flow(int part, const std::vector<voxel> & at,
                 if (!ok) { leave(); return false; }
                 if (guided) { v = t3::guided(x, t, v, without, how.guidance, how.rescale); }
                 if (!sound("velocity", v)) { leave(); return false; }
+                if (live && i + 1 < how.n_steps) {
+                    auto end = x; // where all noise is gone if it goes on straight from here
+                    for (size_t j = 0; j < x.size(); j++) { end[j] -= t * v[j]; }
+                    if (!show_object(i + 1, how.n_steps, part, at, end, beside, how.side)) { x = std::move(end); leave(); return true; }
+                }
                 for (size_t j = 0; j < x.size(); j++) { x[j] -= (t - levels[i + 1]) * v[j]; }
                 LOG_INF("%s: step %d of %d, %zu voxels, %s, %.0f ms\n", __func__, i + 1, how.n_steps, n, pair ? "a pass on each GPU" : lanes ? "one pass, half of it on each GPU" : guided ? "two passes" : "one pass", ms_since(begun));
             }
@@ -409,6 +414,33 @@ bool mtmd_gen_image_runner::object_flow(int part, const std::vector<voxel> & at,
         }
     }
     return false;
+}
+
+bool mtmd_gen_image_runner::show_object(int step, int n_steps, int part, const std::vector<voxel> & at, const std::vector<float> & x, const std::vector<float> & shape, int side) {
+    const bool places = part == OBJECT_FLOW_PLACES, colours = part == OBJECT_FLOW_LOOKS;
+    const latent_look * solid = look_of(places ? "trellis-places" : "trellis-shape"), * paint = colours ? look_of("trellis-colours") : nullptr;
+    const auto & form = colours ? shape : x;
+    if (!solid || form.size() != at.size() * solid->n_values || (paint && x.size() != at.size() * paint->n_values)) { return live(step, n_steps, side, 0, 0, nullptr); }
+    std::vector<uint8_t> out;
+    static constexpr size_t most = 20000; // more are not told apart
+    const size_t every = 1 + (at.size() - 1) / most;
+    for (size_t i = 0; i < at.size(); i += every) {
+        float s[6] = { 0.5f, 0.5f, 0.5f, 0.0f, 0.0f, 0.0f }, rgb[3] = { 0.8f, 0.8f, 0.8f };
+        if (places) {
+            float taken;
+            solid->apply(&form[i * solid->n_values], &taken);
+            if (taken < 0.1f) { continue; }
+        } else {
+            solid->apply(&form[i * solid->n_values], s);
+            const float length = std::sqrt(s[3] * s[3] + s[4] * s[4] + s[5] * s[5]);
+            if (paint) { paint->apply(&x[i * paint->n_values], rgb); }
+            for (float & v : rgb) { v *= 0.65f + (length > 0.0f ? 0.35f * (0.4f * s[3] - 0.5f * s[4] + 0.77f * s[5]) / length : 0.0f); } // light from above in front
+        }
+        float p[3];
+        for (int c = 0; c < 3; c++) { p[c] = (at[i][c] + std::clamp(s[c], 0.0f, 1.0f)) / side; }
+        for (float v : { p[0], p[2], 1.0f - p[1], rgb[0], rgb[1], rgb[2] }) { out.push_back((uint8_t) std::lround(255.0f * std::clamp(v, 0.0f, 1.0f))); }
+    }
+    return live(step, n_steps, side, 0, (int) (out.size() / 6), out.data());
 }
 
 bool mtmd_gen_image_runner::object_places(const std::vector<float> & latent, std::vector<voxel> & at) {
@@ -434,6 +466,9 @@ bool mtmd_gen_image_runner::object_places(const std::vector<float> & latent, std
         return false;
     }
     if (!sound("places", full)) { return false; }
+    std::vector<float> taken((size_t) n * n * n, 0.0f); // of the 64 places in each cell
+    for (size_t i = 0; i < full.size(); i++) { if (full[i] > 0.0f) { const auto & v = grid[2][i]; taken[((size_t) (v[0] / 4) * n + v[1] / 4) * n + v[2] / 4] += 1.0f / 64; } }
+    learn("trellis-places", latent, t3::n_coarse_values, taken, 1);
     at.clear();
     for (size_t i = 0; i < full.size(); i++) { if (full[i] > 0.0f) { at.push_back(grid[2][i]); } }
     at = voxel_coarse(std::move(at), 4 * n, 2 * n);
@@ -549,11 +584,11 @@ bool mtmd_gen_image_runner::make_object(const std::vector<float> patches[2], uin
     static constexpr int n = t3::n_coarse;
     for (int i = 0; i < n * n * n; i++) { at.push_back({ i / (n * n), i / n % n, i % n }); }
     auto x = noise(at.size() * t3::n_coarse_values);
-    if (!said("finding its place") || !object_flow(OBJECT_FLOW_PLACES, at, seen[0], {}, { 12, 5.0f, 7.5f, 0.7f }, x) || !object_places(x, at)) { return false; }
+    if (!said("finding its place") || !object_flow(OBJECT_FLOW_PLACES, at, seen[0], {}, { 12, 5.0f, 7.5f, 0.7f, n }, x) || !object_places(x, at)) { return false; }
     LOG_INF("%s: %zu of %d places are taken\n", __func__, at.size(), 8 * n * n * n);
     if (at.empty()) { LOG_ERR("%s: the model saw no object in the picture\n", __func__); return false; }
 
-    const object_steps of_shape = { 12, 3.0f, 7.5f, 0.5f };
+    const object_steps of_shape = { 12, 3.0f, 7.5f, 0.5f, n_low / n_each };
     std::vector<std::vector<float>> splits;
     x = noise(at.size() * t3::n_latent);
     if (!said("rough shape") || !object_flow(OBJECT_FLOW_SHAPE_LOW, at, seen[0], {}, of_shape, x) || !object_decode(OBJECT_SHAPE, at, spread(x, T3_SHAPE_MEAN, T3_SHAPE_STD, false), splits, nullptr)) { return false; }
@@ -563,10 +598,10 @@ bool mtmd_gen_image_runner::make_object(const std::vector<float> patches[2], uin
     LOG_INF("%s: %zu voxels of the rough shape, %zu rows for the fine one\n", __func__, at.size(), fine.size());
     at = fine;
     x = noise(at.size() * t3::n_latent);
-    if (!said("fine shape") || !object_flow(OBJECT_FLOW_SHAPE, at, seen[1], {}, of_shape, x)) { return false; }
+    if (!said("fine shape") || !object_flow(OBJECT_FLOW_SHAPE, at, seen[1], {}, { of_shape.n_steps, of_shape.shift, of_shape.guidance, of_shape.rescale, n_grid / n_each }, x)) { return false; }
     const auto rows = at;
     auto look = noise(at.size() * t3::n_latent);
-    if (!said("colours") || !object_flow(OBJECT_FLOW_LOOKS, at, seen[1], x, { 12, 3.0f, 1.0f, 0.0f }, look)) { return false; }
+    if (!said("colours") || !object_flow(OBJECT_FLOW_LOOKS, at, seen[1], x, { 12, 3.0f, 1.0f, 0.0f, n_grid / n_each }, look)) { return false; }
 
     std::vector<float> made;
     const auto begun = std::chrono::steady_clock::now();
@@ -575,6 +610,32 @@ bool mtmd_gen_image_runner::make_object(const std::vector<float> patches[2], uin
     at = rows;
     if (!object_decode(OBJECT_LOOKS, at, spread(look, T3_LOOK_MEAN, T3_LOOK_STD, false), splits, &looks)) { return false; }
     for (float & v : looks) { v = 0.5f * v + 0.5f; }
+    { // what each place of the latent became: where its surface lies and looks to, and its colour
+        const voxel_index index(rows);
+        const auto normals = mesh_normals(mesh);
+        const size_t n_rows = rows.size(), n_looks = looks.size() / at.size();
+        std::vector<float> n_in(n_rows, 0.0f), shape(6 * n_rows, 0.0f), colour(3 * n_rows, 0.0f);
+        for (size_t i = 0; i < at.size(); i++) {
+            const int32_t r = index.find({ at[i][0] / n_each, at[i][1] / n_each, at[i][2] / n_each });
+            if (r < 0) { continue; }
+            n_in[r] += 1.0f;
+            for (int c = 0; c < 3; c++) {
+                shape[6 * r + c]     += (mesh.vertices[i][c] + 0.5f) * n_grid / n_each - rows[r][c];
+                shape[6 * r + 3 + c] += normals[i][c];
+                colour[3 * r + c]    += looks[n_looks * i + c];
+            }
+        }
+        std::vector<float> of_shape_x, of_look_x, shape_made, colour_made;
+        for (size_t r = 0; r < n_rows; r++) {
+            if (n_in[r] == 0.0f) { continue; }
+            of_shape_x.insert(of_shape_x.end(), &x[r * t3::n_latent], &x[r * t3::n_latent] + t3::n_latent);
+            of_look_x.insert(of_look_x.end(), &look[r * t3::n_latent], &look[r * t3::n_latent] + t3::n_latent);
+            for (int c = 0; c < 6; c++) { shape_made.push_back(shape[6 * r + c] / n_in[r]); }
+            for (int c = 0; c < 3; c++) { colour_made.push_back(colour[3 * r + c] / n_in[r]); }
+        }
+        learn("trellis-shape", of_shape_x, t3::n_latent, shape_made, 6);
+        learn("trellis-colours", of_look_x, t3::n_latent, colour_made, 3);
+    }
     LOG_INF("%s: %zu voxels, %zu triangles, decoded in %.0f ms\n", __func__, at.size(), mesh.faces.size(), ms_since(begun));
     return !mesh.faces.empty();
 }

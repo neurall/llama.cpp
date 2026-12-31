@@ -9,6 +9,7 @@
 #include "mtmd-stage-card.h"
 #include "mtmd-split-card.h"
 #include "mtmd-lane-card.h"
+#include "latent-look-fork.h"
 #include "mtmd-subcontext.h"
 
 #include <atomic>
@@ -1044,6 +1045,11 @@ struct mtmd_gen_image_runner {
     struct h3_clip { int n_text = 0, n_sound_steps = 0, n_latent = 0, rows = 0, cols = 0; float next = 0.0f; int n_frames = 0; }; // LTX reads rows and cols too. next: the noise at the end of the step
     h3_clip h3;
     bool has_sound() const { return is_music() || model.cbx_tensors.count(is_magi() ? "v.gen.sound.mean" : is_ltx() ? "v.gen.sound.conv_in.weight" : "v.gen.sound.dec_in_proj.weight") > 0; }
+    // called after each step but the last, see mtmd_gen_live
+    std::function<bool(int step, int n_steps, int width, int height, int n, const uint8_t * data)> live;
+    // cells: the latent that the steps lead to from here, cell by cell, frame behind frame
+    bool show_picture(int step, int n_steps, const std::vector<float> & cells, int w, int h, int n_frames);
+    void learn_picture(const std::vector<float> & cells, int w, int h, int n_frames, const uint8_t * rgba, int width, int height, int n_made);
     std::vector<std::vector<float>> sounds; // of the last request, for each time: a value of the left and one of the right channel, and so on
     // x: the rows of the sound behind the last step
     bool decode_sound(const std::vector<float> & x, std::vector<float> & out);
@@ -1330,7 +1336,12 @@ private:
     bool run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out, bool cpu, bool & no_room, const std::function<void(size_t i_group, const std::vector<float> & part)> & each = nullptr);
 
     using voxels = std::vector<std::array<int32_t, 3>>;
-    struct object_steps { int n_steps; float shift, guidance, rescale; };
+    std::map<std::string, latent_look> looks; // learned here
+    std::string look_name() const;
+    const latent_look * look_of(const std::string & name) const;
+    void learn(const std::string & name, const std::vector<float> & cells, int n_values, const std::vector<float> & made, int n_out);
+    bool show_object(int step, int n_steps, int part, const voxels & at, const std::vector<float> & x, const std::vector<float> & shape, int side);
+    struct object_steps { int n_steps; float shift, guidance, rescale; int side; }; // side: places of the grid
     bool object_see(const std::vector<float> & patches, int n_side, std::vector<float> & seen);
     bool object_flow(int part, const voxels & at, const std::vector<float> & seen, const std::vector<float> & beside, const object_steps & how, std::vector<float> & x);
     bool object_places(const std::vector<float> & latent, voxels & at);

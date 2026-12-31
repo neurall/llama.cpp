@@ -3869,6 +3869,39 @@ void server_models_routes::init_routes() {
         models.proxy_ws(req, conn, name, autoload);
     };
 
+    this->post_enough_fork = [this](const server_http_req & req) {
+        bool success = false;
+        for (const auto & meta : models.get_all_meta()) {
+            if (!meta.is_running()) { continue; }
+            httplib::Client cli(CHILD_ADDR, meta.port);
+            cli.set_connection_timeout(2);
+            cli.set_read_timeout(2);
+            if (const auto r = cli.Post("/moe/enough", req.body, "application/json"); r && r->status == 200) { success = success || r->body.find("true") != std::string::npos; }
+        }
+        auto res = std::make_unique<server_http_res>();
+        res->data = safe_json_to_str({ {"success", success} });
+        return res;
+    };
+
+    this->get_defaults_fork = [this](const server_http_req & req) {
+        const std::string name = models_alias(req.get_param("name"));
+        json out = json::object();
+        for (const auto & m : models_find(model_folders_looked(params.models_dir, chat_download_folder()))) {
+            if (m.acronym != name || !m.missing.empty() || m.type.compare(0, 4, "Text") == 0) { continue; }
+            try {
+                const auto d = mtmd_models_defaults(mtmd_models_sort(m.path).media);
+                out = { {"makes", d.makes}, {"width", d.width}, {"height", d.height}, {"seconds", d.fps > 0 ? d.n_frames / d.fps : 0.0}, {"steps", d.n_steps}, {"cfg_scale", d.cfg_scale},
+                    {"flow_shift", d.flow_shift}, {"sampling_method", d.sampler}, {"scheduler", d.schedule}, {"scales", d.scales} };
+                for (int i = 0; const char * s = mtmd_gen_image_sampler_name(i); i++)  { out["samplers"].push_back(s); }
+                for (int i = 0; const char * s = mtmd_gen_image_schedule_name(i); i++) { out["schedules"].push_back(s); }
+            } catch (const std::exception & e) { SRV_DBG("%s: %s\n", name.c_str(), e.what()); } // the load says what is wrong
+            break;
+        }
+        auto res = std::make_unique<server_http_res>();
+        res->data = safe_json_to_str(out);
+        return res;
+    };
+
     this->get_names_fork = [this](const server_http_req &) {
         json list = json::array();
         std::set<std::string> here;

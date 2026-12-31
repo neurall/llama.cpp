@@ -1746,6 +1746,61 @@ bool mtmd_gen_image_runner::decode_h3(const std::vector<float> & latent, int wid
     return no_room ? run_groups(false, pw, ph, groups, inp, none, /* cpu */ true, no_room, each) : ok;
 }
 
+std::string mtmd_gen_image_runner::look_name() const {
+    std::string name = PROJECTOR_TYPE_NAMES.at(model.proj_type) + "-" + std::to_string(n_channels);
+    if (is_sd()) { name += "-" + std::to_string(model.hparams.projection_dim); } // its versions have different decoders
+    return name;
+}
+
+const latent_look * mtmd_gen_image_runner::look_of(const std::string & name) const {
+    if (const auto it = latent_looks_known().find(name); it != latent_looks_known().end()) { return &it->second; }
+    const auto it = looks.find(name);
+    return it == looks.end() ? nullptr : &it->second;
+}
+
+void mtmd_gen_image_runner::learn(const std::string & name, const std::vector<float> & cells, int n_values, const std::vector<float> & made, int n_out) {
+    const char * o = llama_moe_get_opt("live-looks"); // 1: tells the weights, for the list of the known ones
+    const bool tell = o && std::atoi(o) != 0;
+    if (!tell && look_of(name)) { return; }
+    const auto look = latent_look_of(cells, n_values, made, n_out);
+    if (look.empty()) { return; }
+    LOG_INF("%s: %s: %.1f %% of what is seen is known before it is decoded\n", __func__, name.c_str(), 100.0 * latent_look_fits(look, cells, made));
+    if (tell) { LOG_INF("LOOK %s\n", latent_look_line(name, look).c_str()); }
+    looks[name] = look;
+}
+
+bool mtmd_gen_image_runner::show_picture(int step, int n_steps, const std::vector<float> & cells, int w, int h, int n_frames) {
+    static constexpr int most = 16; // frames of a clip: enough to see it move
+    const latent_look * look = look_of(look_name());
+    if (!look || look->n_values != n_channels || look->n_out != 3) { return live(step, n_steps, w, h, 0, nullptr); }
+    const int n = std::min(n_frames, most);
+    std::vector<uint8_t> out((size_t) n * w * h * 3);
+    for (int f = 0; f < n; f++) {
+        const size_t from = (size_t) (n > 1 ? f * (n_frames - 1) / (n - 1) : 0) * w * h;
+        for (size_t i = 0; i < (size_t) w * h; i++) {
+            float rgb[3];
+            look->apply(&cells[(from + i) * n_channels], rgb);
+            for (int c = 0; c < 3; c++) { out[((size_t) f * w * h + i) * 3 + c] = (uint8_t) std::lround(255.0f * std::clamp(rgb[c], 0.0f, 1.0f)); }
+        }
+    }
+    return live(step, n_steps, w, h, n, out.data());
+}
+
+void mtmd_gen_image_runner::learn_picture(const std::vector<float> & cells, int w, int h, int n_frames, const uint8_t * rgba, int width, int height, int n_made) {
+    std::vector<float> made((size_t) n_frames * w * h * 3, 0.0f);
+    const int bx = width / w, by = height / h;
+    for (int f = 0; f < n_frames; f++) {
+        const uint8_t * frame = rgba + (size_t) (n_frames > 1 ? (int64_t) f * (n_made - 1) / (n_frames - 1) : 0) * width * height * 4;
+        for (int y = 0; y < h * by; y++) {
+            for (int x = 0; x < w * bx; x++) {
+                float * to = &made[((size_t) f * w * h + (size_t) (y / by) * w + x / bx) * 3];
+                for (int c = 0; c < 3; c++) { to[c] += frame[((size_t) y * width + x) * 4 + c] / (255.0f * bx * by); }
+            }
+        }
+    }
+    learn(look_name(), cells, n_channels, made, 3);
+}
+
 bool mtmd_gen_image_runner::decode(const std::vector<float> & latent, int width, int height, int n_frames, uint8_t * rgba) {
     std::vector<float> pixels;
     if (is_music()) {

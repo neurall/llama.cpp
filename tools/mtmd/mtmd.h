@@ -566,6 +566,7 @@ MTMD_API bool mtmd_gen_image_settle(mtmd_context * ctx, const struct mtmd_gen_im
 MTMD_API bool mtmd_gen_image_takes_turns(const mtmd_context * ctx);
 // > 0: the rows of the encoded prompt are the inputs of so many layers of the text model behind each other (FLUX.2: 3, Krea 2: 12), else its last hidden state
 MTMD_API int32_t mtmd_gen_image_reads_layers(const mtmd_context * ctx);
+MTMD_API int32_t mtmd_gen_video_frames(const mtmd_context * ctx, double seconds, double fps); // the next length that the model can make
 MTMD_API double mtmd_gen_video_fps(const mtmd_context * ctx); // frames a second of its clips when nothing else was asked for
 MTMD_API bool mtmd_gen_image_is_magi(const mtmd_context * ctx); // its prompt stands in a text of its own
 
@@ -584,6 +585,13 @@ MTMD_API int32_t mtmd_gen_image_upscale_factor(const mtmd_context * ctx);
 MTMD_API bool mtmd_gen_image_upscale_how(mtmd_context * ctx, int32_t factor, float change);
 // rgba: n_frames pictures of width * height * 4 bytes, out: the same frames with both sides so many times as long. 0: done
 MTMD_API int32_t mtmd_gen_image_upscale(mtmd_context * ctx, int32_t width, int32_t height, int32_t n_frames, uint32_t seed, const unsigned char * rgba, unsigned char * out);
+
+// what is made, as it looks after a step and before it is decoded. height > 0: n pictures, or frames spread over the clip, of width * height * 3 bytes. height 0: n places of an object, each
+// x, y, z of a cube, up is y, and red, green, blue; width: how many places a side of the cube has. n 0: how this model's steps look is not known yet. false: good enough, what there is now is
+// decoded and is the result
+typedef bool (*mtmd_gen_live_callback)(int32_t step, int32_t n_steps, int32_t width, int32_t height, int32_t n, const unsigned char * data, void * user_data);
+// for the requests from now on, NULL: none
+MTMD_API void mtmd_gen_live(mtmd_context * ctx, mtmd_gen_live_callback callback, void * user_data);
 
 // this model makes a 3D object from a picture
 MTMD_API bool mtmd_support_gen_object(const mtmd_context * ctx);

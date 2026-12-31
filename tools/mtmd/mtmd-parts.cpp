@@ -1444,6 +1444,49 @@ static const std::vector<float> ideogram_latent_mean = {
         1.65626686f, 1.65458955f, 1.65700938f, 1.65655173f, 1.65976433f, 1.66041308f, 1.68426259f, 1.68533454f
 };
 
+void mtmd_model_size_default(const std::string & kind, bool one_frame, int own, int & width, int & height, int & n_frames) {
+    const bool magi = kind == "magi_2", h3 = kind == "minimax_h3", ltx = kind == "ltx", wan = kind == "wan";
+    width    = own > 0 ? own : one_frame ? 2048 : magi ? 896 : h3 ? 864 : ltx ? 768 : wan ? 832 : 1024;
+    height   = own > 0 ? own : one_frame ? 2048 : ltx || magi ? 512 : h3 || wan ? 480 : 1024;
+    n_frames = one_frame ? 1 : magi ? 61 : h3 ? 56 : ltx ? 121 : wan ? 33 : 1;
+}
+
+mtmd_model_defaults mtmd_models_defaults(const std::string & list) {
+    mtmd_model_defaults res;
+    if (mtmd_models_object(list)) { res.makes = "object"; return res; }
+    const mtmd_parts parts = mtmd_parts_open(list);
+    const gguf_context * g = parts.gguf.get();
+    auto find = [&](const char * name, gguf_type type) { const int64_t i = gguf_find_key(g, (std::string("clip.gen.image.") + name).c_str()); return i >= 0 && gguf_get_kv_type(g, i) == type ? i : -1; };
+    auto text = [&](const char * name) { const int64_t i = find(name, GGUF_TYPE_STRING); return i < 0 ? std::string() : std::string(gguf_get_val_str(g, i)); };
+    auto real = [&](const char * name) { const int64_t i = find(name, GGUF_TYPE_FLOAT32); return i < 0 ? 0.0f : gguf_get_val_f32(g, i); };
+    auto whole = [&](const char * name) { const int64_t i = find(name, GGUF_TYPE_UINT32); return i < 0 ? 0 : (int) gguf_get_val_u32(g, i); };
+    const std::string kind = text("projector_type");
+    if (mtmd_models_upscale(list)) {
+        res.makes = "larger";
+        for (const auto & path : split_list(list)) {
+            const safetensors file(path);
+            if (kind == "kandinsky_sr") { res.scales = { 2, 4 }; }
+            else if (kind == "hat" && file.tensors.contains(HAT_FIRST)) { res.scales = { file.tensors.contains("upsample.2.weight") ? 4 : 2 }; }
+            else if (const int n = scale_of(file); n > 1) { res.scales = { n }; }
+        }
+        return res;
+    }
+    const bool song = kind == "ace_step" || kind == "stable_audio_3";
+    mtmd_model_size_default(kind, kind == "minimax_h3" && ggml_get_tensor(parts.meta.get(), "v.gen.dit.adaln_t_table"), whole("sampling.size"), res.width, res.height, res.n_frames);
+    res.makes      = song ? "song" : res.n_frames > 1 ? "clip" : "picture";
+    if (song) { res.width = res.height = 0; }
+    if (res.n_frames > 1) { res.fps = kind == "magi_2" ? mtmd_graph_magi::fps : 24.0; }
+    res.n_steps    = whole("sampling.steps");
+    if (res.n_steps == 0) { res.n_steps = 20; }
+    res.cfg_scale  = real("sampling.cfg_scale");
+    if (res.cfg_scale <= 0.0f) { res.cfg_scale = 6.0f; }
+    res.flow_shift = real("sampling.flow_shift");
+    res.sampler    = text("sampling.sampler");
+    if (res.sampler.empty()) { res.sampler = "euler"; }
+    res.schedule   = text("sampling.schedule");
+    return res;
+}
+
 mtmd_parts mtmd_parts_open(const std::string & list) {
     std::vector<std::string> model, loras, eyes;
     const auto entries = split_list(list);

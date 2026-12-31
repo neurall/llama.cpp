@@ -79,6 +79,20 @@ mtmd_file_kind mtmd_file_kind_of(const std::string & path);
 // how many times larger the network or the decoder of an upscaler makes a picture, 0 = the file is of none
 int mtmd_upscaler_scale(const std::string & path);
 bool mtmd_models_upscale(const std::string & list); // the files of -m are an upscaler
+
+// what a model does when nothing is asked for, read from its files before they are loaded. 0 or "": it has no such thing, or decides it by the size
+struct mtmd_model_defaults {
+    std::string makes; // picture, clip, song, larger or object
+    int   width = 0, height = 0, n_frames = 0, n_steps = 0;
+    double fps = 0.0;
+    std::vector<int> scales; // how many times larger it can make a picture
+    float cfg_scale = 0.0f, flow_shift = 0.0f;
+    std::string sampler, schedule;
+};
+mtmd_model_defaults mtmd_models_defaults(const std::string & list); // throws like mtmd_parts_open
+// of the kind of model that has this name in its files. own: the size that they tell, or 0
+void mtmd_model_size_default(const std::string & kind, bool one_frame, int own, int & width, int & height, int & n_frames);
+
 std::string mtmd_object_part(const std::string & path); // which of the parts of a 3D model a file is, "" = none
 bool mtmd_models_object(const std::string & list);  // they make a 3D object from a picture
 

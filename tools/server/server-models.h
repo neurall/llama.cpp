@@ -553,6 +553,8 @@ struct server_models_routes {
     server_http_context::handler_t proxy_get;
     server_http_context::handler_t proxy_post;
     server_http_context::handler_t post_chat_fork; // proxy_post behind the commands of the chat, -sint
+    server_http_context::handler_t post_enough_fork; // the picture whose answer has this id is good as it is now
+    server_http_context::handler_t get_defaults_fork; // ?name=sd: its size, steps and so on when nothing else is asked for
     server_http_context::handler_t get_names_fork; // the short names a message may begin with, for the chat page
     server_http_context::ws_handler_t proxy_ws;
 

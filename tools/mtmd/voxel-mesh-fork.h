@@ -169,6 +169,19 @@ inline voxel_mesh voxel_surface(const std::vector<voxel> & at, const std::vector
     return res;
 }
 
+// of each vertex, not of length 1 where its triangles look apart
+inline std::vector<std::array<float, 3>> mesh_normals(const voxel_mesh & mesh) {
+    std::vector<std::array<float, 3>> res(mesh.vertices.size(), { 0.0f, 0.0f, 0.0f });
+    for (const auto & f : mesh.faces) {
+        float a[3], b[3];
+        for (int c = 0; c < 3; c++) { a[c] = mesh.vertices[f[1]][c] - mesh.vertices[f[0]][c]; b[c] = mesh.vertices[f[2]][c] - mesh.vertices[f[0]][c]; }
+        const float n[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+        const float length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        for (int i = 0; length > 0.0f && i < 3; i++) { for (int c = 0; c < 3; c++) { res[f[i]][c] += n[c] / length / 6.0f; } }
+    }
+    return res;
+}
+
 // The same surface with about n_faces triangles: all vertices in a cell of a coarser grid become one. It lies where the planes of the triangles around it meet, so edges and corners stay.
 // shortcut: cells of one size everywhere; joining edge by edge spends fewer triangles on flat parts, do it when an object of a few thousand is asked for
 inline void mesh_fewer(voxel_mesh & mesh, std::vector<float> & looks, size_t n_faces) {

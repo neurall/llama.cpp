@@ -274,11 +274,15 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         std::string file, error;
         std::string told; // how far it is, since it was last read
         std::atomic<bool> stop { false }; // nobody waits for it any more
+        std::atomic<bool> enough { false }; // what there is now is good
+        bool looks_on = false; // the page wants to see it grow
+        json live;             // how it looks now, null: no news
         bool done = false;
     };
     std::mutex mutex;
     std::condition_variable changed;
     std::deque<std::shared_ptr<work>> queue;
+    std::shared_ptr<work> made_now;
     std::atomic<bool> stopping { false }, changes { false }, upscales { false };
 
     shutdown_handler = [&](int) {
@@ -327,6 +331,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         if (job->mask.compare(0, 5, "data:") == 0) { job->mask = job->mask_file = keep(job->mask); }
         else if (job->mask.find_first_not_of("0123456789.,%") != std::string::npos && job->mask != "auto") { throw std::invalid_argument("--mask takes a picture, a box left,top,right,bottom or auto"); }
         job->id     = gen_chatcmplid();
+        job->looks_on = json_value(body, "live", false) && json_value(body, "stream", false);
         job->url    = managed && body.contains("media_url") ? body.at("media_url").get<std::string>() : media_url_fork(params, req);
         {
             std::unique_lock<std::mutex> lock(mutex);
@@ -334,33 +339,37 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             changed.notify_all();
         }
         // what was told since the last call; false when it is done
-        const auto wait = [&mutex, &changed, &stopping, job, gone = req.should_stop](std::string & told) {
+        const auto wait = [&mutex, &changed, &stopping, job, gone = req.should_stop](std::string & told, json & live) {
             std::unique_lock<std::mutex> lock(mutex);
-            while (!changed.wait_for(lock, std::chrono::milliseconds(300), [&] { return job->done || stopping.load() || !job->told.empty(); })) {
+            while (!changed.wait_for(lock, std::chrono::milliseconds(300), [&] { return job->done || stopping.load() || !job->told.empty() || !job->live.is_null(); })) {
                 if (gone && gone()) { job->stop = true; }
             }
             told = std::exchange(job->told, "");
+            live = std::exchange(job->live, json());
             return !job->done && !stopping.load();
         };
         const auto failed = [job] { return job->done ? job->error : std::string("the server stops"); };
         const std::string shown = json_value(body, "model_shown", name);
         if (!json_value(body, "stream", false)) {
-            for (std::string told; wait(told);) {}
+            for (auto [told, live] = std::pair<std::string, json>(); wait(told, live);) {}
             if (!failed().empty()) { throw std::runtime_error(failed()); }
             return ok(answer_of(shown, job->id, job->file, false));
         }
         std::string first; // an error before the first step has its own status
-        bool runs = wait(first);
+        json seen;
+        bool runs = wait(first, seen);
         if (!runs && !failed().empty()) { throw std::runtime_error(failed()); }
         auto res = std::make_unique<server_http_res>();
         res->content_type = "text/event-stream";
-        res->next = [wait, failed, job, shown, first, runs](std::string & out) mutable {
+        res->next = [wait, failed, job, shown, first, seen, runs](std::string & out) mutable {
             std::string told = std::exchange(first, "");
-            if (told.empty() && runs) { runs = wait(told); }
+            json live = std::exchange(seen, json());
+            if (told.empty() && live.is_null() && runs) { runs = wait(told, live); }
             if (runs || !told.empty()) { // seen while it runs, no part of the answer
                 json event = answer_of(shown, job->id, "", true);
                 event["choices"][0]["delta"] = { {"reasoning_content", told} };
                 event["choices"][0]["finish_reason"] = nullptr;
+                if (!live.is_null()) { event["live"] = std::move(live); }
                 out = "data: " + safe_json_to_str(event) + "\n\n";
                 return true;
             }
@@ -369,6 +378,13 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         };
         return res;
     });
+    http.post("/moe/enough", wrap([&, ok](const server_http_req & req) { // the picture whose answer has this id: no more steps, what there is now is decoded
+        const std::string id = json_value(json::parse(req.body), "id", std::string());
+        std::lock_guard<std::mutex> lock(mutex);
+        const bool mine = made_now && !made_now->done && made_now->id == id;
+        if (mine) { made_now->enough = true; }
+        return ok({ {"success", mine} });
+    }));
     http.get("/moe/stats", wrap([ok](const server_http_req &) { return ok(server_moe_stats_fork()); })); // .. stats .. of a chat
     http.get("/media", wrap([&params](const server_http_req & req) { return media_page_fork(params, req); }));
     for (const char * path : { "/health", "/v1/health" }) {
@@ -392,6 +408,14 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         run.media = given.media;
         run.text  = given.text;
         run.o.ref_room = 1;
+        const std::function<bool(int, int, int, int, int, const unsigned char *)> looker = [&](int step, int n_steps, int w, int h, int n, const unsigned char * data) {
+            std::lock_guard<std::mutex> lock(mutex);
+            const size_t size = (size_t) n * (h > 0 ? (size_t) w * h * 3 : 6);
+            made_now->live = { {"step", step}, {"steps", n_steps}, {"width", w}, {"height", h}, {"n", n}, {"data", base64::encode((const char *) data, size)} };
+            changed.notify_all();
+            return !made_now->enough.exchange(false); // of an object only this part of the work ends
+        };
+        const mtmd_gen_live_callback look = [](int32_t step, int32_t n_steps, int32_t w, int32_t h, int32_t n, const unsigned char * data, void * user) { return (*(const decltype(looker) *) user)(step, n_steps, w, h, n, data); };
         std::future<void> beside; // what is still written for the last clip
         bool started = false;
         try {
@@ -434,6 +458,11 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             bool preview = false;
             try {
                 run.o = job->o;
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    made_now = job;
+                }
+                mtmd_gen_live(run.ctx.get(), job->looks_on ? look : nullptr, (void *) &looker);
                 if (job->stop) { throw std::runtime_error("stopped"); }
                 if (run.o.seed == UINT32_MAX) { run.o.seed = std::random_device{}(); } // told below the picture: the same one can be made again
                 const auto draw = [&]() {

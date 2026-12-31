@@ -166,7 +166,7 @@ struct gen_image_options {
     int  width      = 0; // 0 = not given, as for all numbers here
     int  height     = 0;
     int  n_frames   = 0;
-    int  seconds    = 0; // of music
+    int  seconds    = 0; // of music or a clip
     int  n_batch    = 0;
     int  n_requests = 1; // of the picture program
     int  n_steps    = 0;
@@ -306,7 +306,7 @@ struct gen_image_run {
         gp.width      = o.width    > 0 ? picture_side(o.width,  step) : gp.width;
         gp.height     = o.height   > 0 ? picture_side(o.height, step) : gp.height;
         if ((o.width > 0 && gp.width != o.width) || (o.height > 0 && gp.height != o.height)) { LOG_WRN("size %d x %d: this model takes multiples of %d, so it becomes %d x %d\n", o.width, o.height, step, gp.width, gp.height); }
-        gp.n_frames   = o.n_frames > 0 ? o.n_frames : gp.n_frames;
+        gp.n_frames   = o.n_frames > 0 ? o.n_frames : o.seconds > 0 && mtmd_support_gen_video(ctx.get()) ? mtmd_gen_video_frames(ctx.get(), o.seconds, o.fps > 0 ? o.fps : mtmd_gen_video_fps(ctx.get())) : gp.n_frames;
         if (mtmd_support_gen_music(ctx.get())) {
             gp = mtmd_gen_image_params_default(ctx.get()); // sizes and frames of pictures mean nothing to it
             gp.n_frames = o.seconds > 0 ? mtmd_gen_music_frames(o.seconds) : gp.n_frames;

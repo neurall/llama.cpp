@@ -6,6 +6,7 @@
 #include "mtmd-audio.h"
 #include "mtmd-image.h"
 #include "mtmd-gen-image.h"
+#include "mtmd-parts.h"
 #include "object-picture-fork.h"
 #include "voxel-mesh-fork.h"
 #include "mtmd-picture-mask.h"
@@ -3188,15 +3189,9 @@ int32_t mtmd_gen_image_size_multiple(const mtmd_context * ctx) {
 }
 
 mtmd_gen_image_params mtmd_gen_image_params_default(const mtmd_context * ctx) {
-    const bool is_video = mtmd_support_gen_video(ctx);
     mtmd_gen_image_params res;
     const int own = ctx->gen_image ? ctx->gen_image->model.hparams.gen_image_size : 0;
-    const bool is_ltx = is_video && ctx->gen_image->is_ltx();
-    const bool is_h3  = is_video && ctx->gen_image->is_h3();
-    const bool is_magi = is_video && ctx->gen_image->is_magi();
-    res.width      = own > 0 ? own : is_magi ? 896 : is_h3 ? 864 : is_ltx ? 768 : is_video ? 832 : ctx->gen_image && ctx->gen_image->is_h3_image() ? 2048 : 1024;
-    res.height     = own > 0 ? own : is_ltx || is_magi ? 512 : is_video ? 480 : ctx->gen_image && ctx->gen_image->is_h3_image() ? 2048 : 1024;
-    res.n_frames   = is_magi ? 61 : is_h3 ? 56 : is_ltx ? 121 : is_video ? 33 : 1;
+    mtmd_model_size_default(ctx->gen_image ? PROJECTOR_TYPE_NAMES.at(ctx->gen_image->model.proj_type) : "", ctx->gen_image && ctx->gen_image->is_h3_image(), own, res.width, res.height, res.n_frames);
     if (mtmd_support_gen_music(ctx)) {
         res.width = res.height = 1;
         res.n_frames = mtmd_gen_music_frames(60);
@@ -3403,6 +3398,12 @@ size_t mtmd_gen_image_encode_text(mtmd_context * ctx, const char * prompt, bool 
 }
 
 static constexpr int32_t LTX_STATES = 49; // of Gemma 3 12B: what goes into each of its layers, and what comes out behind the last norm
+
+int32_t mtmd_gen_video_frames(const mtmd_context * ctx, double seconds, double fps) {
+    int n = std::max(1, (int) std::lround(seconds * fps));
+    for (int i = 0; i < 64 && !ctx->gen_image->frames_ok(n); i++) { n++; }
+    return n;
+}
 
 double mtmd_gen_video_fps(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->is_magi() ? mtmd_graph_magi::fps : 24.0; }
 
@@ -3691,7 +3692,12 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         return runner.velocity(latent, texts, sigma, v);
     };
     int32_t res = 0;
-    int n_calls = 0, last_step = -1;
+    int n_calls = 0, last_step = -1, live_step = -1;
+    std::vector<float> enough; // x when who looks on was content
+    auto cells_of = [&](std::vector<float> x) {
+        x.erase(x.begin(), x.begin() + n_sound);
+        return runner.n_patch > 1 ? mtmd_gen_image_unpatchify(x, n_channels, lw, lh, runner.n_patch) : x;
+    };
     std::vector<std::vector<float>> vs;
     const float boundary = runner.model.hparams.gen_image_boundary;
     auto is_high = [&](int step) { return runner.two_networks && plan.sigmas[plan.first_step + step] >= boundary; }; // by the step: a sampler may ask at the end of it too
@@ -3731,6 +3737,16 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         for (size_t j = 0; j < anew.size(); j++) { if (anew[j] == 0) { v[j] = first_noise[j] - init[j]; } }
         n_calls++;
         LOG_INF("%s: step %d of %d, noise %.4f, %d ms\n", "mtmd_gen_image", step + 1, n_steps, sigma, (int) (ggml_time_ms() - t_start));
+        if (runner.live && !runner.is_music() && step + 1 < n_steps && step != live_step) {
+            live_step = step;
+            for (size_t j = 0; j < x.size(); j++) { x[j] -= sigma * v[j]; } // where all noise is gone if it goes on straight from here
+            std::copy(init.begin(), init.begin() + n_fixed, x.begin() + n_sound);
+            if (!runner.show_picture(step + 1, n_steps, cells_of(x), lw, lh, lt)) {
+                LOG_INF("%s: good enough after step %d of %d\n", "mtmd_gen_image", step + 1, n_steps);
+                enough = std::move(x);
+                return false;
+            }
+        }
         return true;
     };
 
@@ -3781,7 +3797,8 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
 
         const int64_t t_steps = ggml_time_ms();
         n_calls   = 0;
-        last_step = -1;
+        last_step = live_step = -1;
+        enough.clear();
         runner.n_steps = n_steps;
         if (is_video) {
             begin_video(0);
@@ -3790,7 +3807,8 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         }
         const bool ok = plan.sampler->sample(x, run);
         if (!ok) {
-            return res;
+            if (enough.empty()) { return res; }
+            x = std::move(enough);
         }
         std::copy(init.begin(), init.begin() + n_fixed, x.begin() + n_sound);
         for (size_t j = 0; j < anew.size(); j++) { if (anew[j] == 0) { x[j] = init[j]; } }
@@ -3807,15 +3825,13 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         if (runner.is_music()) {
             continue;
         }
-        x.erase(x.begin(), x.begin() + n_sound);
-        if (runner.n_patch > 1) {
-            x = mtmd_gen_image_unpatchify(x, n_channels, lw, lh, runner.n_patch);
-        }
+        x = cells_of(std::move(x));
         const int64_t t_start = ggml_time_ms();
         if (!runner.decode(x, w, h, params->n_frames, rgba + (size_t) b * params->n_frames * w * h * 4)) {
             return 2;
         }
         LOG_INF("%s: %d frame(s) decoded in %d ms\n", __func__, params->n_frames, (int) (ggml_time_ms() - t_start));
+        runner.learn_picture(x, lw, lh, lt, rgba + (size_t) b * params->n_frames * w * h * 4, w, h, params->n_frames);
     }
     return 0;
 } catch (const std::exception & e) {
@@ -3843,6 +3859,13 @@ bool mtmd_gen_image_upscale_how(mtmd_context * ctx, int32_t factor, float change
     }
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
     return ctx->gen_image->upscale_how(factor, change);
+}
+
+void mtmd_gen_live(mtmd_context * ctx, mtmd_gen_live_callback callback, void * user_data) {
+    if (!ctx->gen_image) { return; }
+    std::lock_guard<std::mutex> lock(ctx->compute_mutex);
+    ctx->gen_image->live = nullptr;
+    if (callback) { ctx->gen_image->live = [=](int step, int n_steps, int w, int h, int n, const uint8_t * data) { return callback(step, n_steps, w, h, n, data, user_data); }; }
 }
 
 bool mtmd_support_gen_object(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->is_object(); }
