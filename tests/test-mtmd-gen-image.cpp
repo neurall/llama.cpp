@@ -1,6 +1,7 @@
 #include "testing.h"
 
 #include "mtmd-gen-image.h"
+#include "../common/splat-file-fork.h"
 #include "gen-music-text-fork.h"
 #include "mtmd-parts.h"
 #include "mtmd-lane-card.h"
@@ -1289,6 +1290,39 @@ static void test_separate_files_object(testing & t) {
         return std::sqrt(squares / 4 - sum / 4 * sum / 4);
     };
     t.assert_true("rescaled guidance", std::fabs(spread(v5) - spread(with)) < 1e-5);
+}
+
+static void test_idol(testing & t) {
+    // the points of a cell are shared by its eight parts as the scores say, and none is lost wherever the first mark stands
+    const float scores[8] = { std::log(4.0f), std::log(2.0f), std::log(1.0f), -100.0f, -100.0f, std::log(1.0f), -100.0f, -100.0f };
+    t.assert_true("shares", mtmd_graph_idol::shares(scores, 8, 0.5f) == std::vector<int>({ 4, 2, 1, 0, 0, 1, 0, 0 }));
+    bool all = true, close = true;
+    for (int n : { 1, 3, 100, 8192 }) {
+        for (float at : { 0.0f, 0.3f, 0.99999994f }) {
+            const auto part = mtmd_graph_idol::shares(scores, n, at);
+            all = all && std::accumulate(part.begin(), part.end(), 0) == n;
+            close = close && std::abs(part[0] - n / 2) <= 1;
+        }
+    }
+    t.assert_true("no point is lost", all);
+    t.assert_true("never more than one off", close);
+
+    // waves of a place: sines of a direction, then its cosines, then the next direction, zeros behind them
+    const auto w = mtmd_graph_idol::point_waves({ 0.5f, 0.0f, 1.0f });
+    t.assert_true("waves", w.size() == 1024 && std::fabs(w[0] - 1.0f) < 1e-6f && std::fabs(w[170]) < 1e-6f && w[340] == 0.0f && w[510] == 1.0f && std::fabs(w[850] + 1.0f) < 1e-6f && w[1020] == 0.0f && w[1023] == 0.0f);
+    const auto r = mtmd_graph_idol::row_waves({ 0.25f, 0.0f, 0.0f });
+    t.assert_true("waves of a row", r.size() == 1024 && std::fabs(r[0] - 1.0f) < 1e-6f && std::fabs(r[1]) < 1e-6f && std::fabs(r[171] + 1.0f) < 1e-6f && std::fabs(r[16] - r[0]) < 1e-6f);
+
+    // zeros from the network: small, faint, not turned Gaussians at their point, which stand upright in the file
+    std::vector<float> made(480, 0.0f);
+    made[3 * 5 + 2] = 100.0f; // the sixth: as far along the last axis as it can go
+    const auto s = mtmd_graph_idol::splats_of({ 0.5f, 0.5f, 0.75f }, made);
+    t.assert_equal("Gaussians of a point", (size_t) 32, s.n);
+    t.assert_true("its place, up is y", s.places[0] == 0.0f && std::fabs(s.places[1] - 0.25f) < 1e-6f && s.places[2] == 0.0f);
+    t.assert_true("moved by what the network says", std::fabs(s.places[3 * 5 + 1] - 0.25f - 0.75f * std::log(2.0f)) < 1e-5f && s.places[3 * 5] == 0.0f);
+    t.assert_true("size", std::fabs(std::exp(s.sizes[0]) - std::sqrt(0.004 * 0.004 + 0.0009 * 0.0009)) < 1e-6);
+    t.assert_true("how solid", std::fabs(1.0f / (1.0f + std::exp(-s.opacity[0])) - 0.1f) < 1e-6f);
+    t.assert_true("turned with the axes", std::fabs(s.turns[0] - std::sqrt(0.5f)) < 1e-6f && std::fabs(s.turns[1] + std::sqrt(0.5f)) < 1e-6f && s.turns[2] == 0.0f && s.turns[3] == 0.0f);
 }
 
 struct small_lora { std::string name; int64_t n_in, n_out; float down, up, alpha; const char * end_down, * end_up; };
@@ -4024,6 +4058,7 @@ int main(int argc, char ** argv) {
     t.test("separate files of FLUX.2", test_separate_files_flux);
     t.test("separate files of LTX", test_separate_files_ltx);
     t.test("separate files of MiniMax H3", test_separate_files_h3);
+    t.test("Idol", test_idol);
     t.test("names of any length", test_long_names);
     t.test("noise levels", test_sigmas);
     t.test("sequence layout", test_layout);

@@ -597,6 +597,9 @@ const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
         { "decoder of the shape",   1, { "v.gen.voxels_shape." } },
         { "decoder of the colours", 1, { "v.gen.voxels_looks." } },
         { "background remover",     1, { "v.gen.cutter.", "v.gen.cutter_1." } }, // may be missing
+        { "network of the thing",   2, { "v.gen.flow_idol." } },
+        { "decoder of the points",  1, { "v.gen.idol_points." } },
+        { "decoder of the Gaussians", 1, { "v.gen.idol_splats." } },
     };
     return parts;
 }
@@ -623,6 +626,7 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
     if (is_object()) {
         n_channels = n_colors = 3;
         n_vae_patch = n_patch = n_time = n_downscale = 1;
+        if (is_idol()) { n_channels = mtmd_graph_idol::n_fine_values; n_downscale = 16; n_colors = 3; } // its second encoder is that of a picture model
         n_seen = 0;
         two_networks = false;
         return;
@@ -3290,7 +3294,7 @@ void mtmd_gen_image_runner::read_to_ram(const std::string & prefix) {
 //
 
 std::unique_ptr<mtmd_graph_vae> mtmd_gen_image_runner::make_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) const {
-    if (is_flux() || is_ideogram() || (is_z_image() && !is_ming()) || is_moss_image() || is_kandinsky_sr() || is_sd()) {
+    if (is_flux() || is_ideogram() || (is_z_image() && !is_ming()) || is_moss_image() || is_kandinsky_sr() || is_sd() || is_idol()) {
         auto g = std::make_unique<mtmd_graph_flux_vae>(weights);
         if (sees_noise) { g->encoder = "vae.encoder.noisy"; }
         return g;
@@ -4458,5 +4462,6 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
 }
 
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_trellis & g) const; // models/trellis.cpp builds these
+template void mtmd_gen_image_runner::set_lanes(mtmd_graph_idol & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_birefnet & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_birefnet_1 & g) const;

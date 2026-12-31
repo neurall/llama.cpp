@@ -122,6 +122,7 @@ add_library(mtmd
             models/hat.cpp
             models/seedvr2.cpp
             models/trellis.cpp
+            models/idol.cpp
             models/birefnet.cpp
             models/birefnet-1.cpp
             models/flux.cpp

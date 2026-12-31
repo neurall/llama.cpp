@@ -9,6 +9,7 @@
 #include "mtmd-parts.h"
 #include "object-picture-fork.h"
 #include "voxel-mesh-fork.h"
+#include "../../common/splat-file-fork.h"
 #include "mtmd-picture-mask.h"
 #include "mtmd-split-plan.h"
 #include "debug/mtmd-debug.h"
@@ -34,6 +35,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <climits>
 #include <map>
 #include <mutex>
@@ -3869,6 +3872,7 @@ void mtmd_gen_live(mtmd_context * ctx, mtmd_gen_live_callback callback, void * u
 }
 
 bool mtmd_support_gen_object(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->is_object(); }
+const char * mtmd_gen_object_ending(const mtmd_context * ctx) { return !mtmd_support_gen_object(ctx) ? "" : mtmd_gen_object_cuts_only(ctx) ? ".png" : ctx->gen_image->is_idol() ? ".spz" : ".glb"; }
 bool mtmd_gen_object_cuts_only(const mtmd_context * ctx) { return mtmd_support_gen_object(ctx) && ctx->gen_image->cuts_only(); }
 
 // rgba with what is background as transparent. A picture that has transparent parts says it itself, else a network tells it, without one its colour. false: stopped or failed
@@ -3919,12 +3923,26 @@ int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const
     const gen_image_end end { *ctx->gen_image };
     std::vector<unsigned char> masked;
     if (!object_masked(ctx, width, height, rgba, masked, said, user)) { return 2; }
-    const auto cut = object_cut(masked.data(), width, height);
+    static constexpr int side = 1024;
+    const bool splats = ctx->gen_image->is_idol();
+    const auto cut = splats ? object_cut_wide(masked.data(), width, height, side, 1.2f) : object_cut(masked.data(), width, height);
     if (cut.side == 0) {
         LOG_ERR("%s: there is nothing in the picture but its background\n", __func__);
         return 2;
     }
-    const std::vector<float> patches[2] = { object_patches(cut, 512), object_patches(cut, 1024) };
+    if (splats) {
+        const auto x = object_resize(cut.rgb, cut.side, cut.side, 3, side, side);
+        std::vector<float> pixels(x.size());
+        for (size_t i = 0; i < pixels.size(); i++) { pixels[i] = 2.0f * x[3 * (i % ((size_t) side * side)) + i / ((size_t) side * side)] - 1.0f; }
+        splats_fork res;
+        if (!ctx->gen_image->make_splats(object_patches(cut, side), pixels, seed, [&](const char * part) { return !said || said(part, user); }, res)) { return 2; }
+        const std::string data = splats_to_spz(res);
+        std::ofstream out(std::filesystem::u8path(path), std::ios::binary);
+        out.write(data.data(), (std::streamsize) data.size());
+        out.close();
+        return out ? 0 : 3;
+    }
+    const std::vector<float> patches[2] = { object_patches(cut, 512), object_patches(cut, side) };
     voxel_mesh mesh;
     std::vector<float> looks;
     if (!ctx->gen_image->make_object(patches, seed, [&](const char * part) { return !said || said(part, user); }, mesh, looks)) {

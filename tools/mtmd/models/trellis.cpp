@@ -145,10 +145,13 @@ ggml_cgraph * mtmd_graph_trellis::build_eye(int n_side) {
             ggml_tensor * k = ggml_mul_mat(ctx0, weight(name + "attention.k_proj.weight"), h); // the only one without a bias
             h = attention(turned(heads(linear(name + "attention.q_proj", h))), turned(heads(k)), heads(linear(name + "attention.v_proj", h)));
             x = ggml_add(ctx0, x, ggml_mul(ctx0, linear(name + "attention.o_proj", h), weight(name + "layer_scale1.lambda1")));
-            h = linear(name + "mlp.down_proj", ggml_gelu_erf(ctx0, linear(name + "mlp.up_proj", normed(name + "norm2", x, 1e-5f))));
+            h = normed(name + "norm2", x, 1e-5f);
+            ggml_tensor * up = linear(name + "mlp.up_proj", h);
+            h = linear(name + "mlp.down_proj", has(name + "mlp.gate_proj.weight") ? ggml_mul(ctx0, ggml_silu(ctx0, linear(name + "mlp.gate_proj", h)), up) : ggml_gelu_erf(ctx0, up)); // the large one has a gate
             x = ggml_add(ctx0, x, ggml_mul(ctx0, h, weight(name + "layer_scale2.lambda1")));
         }
-        out = normed("", x, 1e-5f); // not its own last norm: that one has weights
+        if (has(top + "norm.weight")) { x = normed(top + "norm", x, 1e-5f); } // TRELLIS leaves it out
+        out = normed("", x, 1e-5f);
     });
     return finish(out);
 }
@@ -314,7 +317,7 @@ ggml_cgraph * mtmd_graph_trellis::build_level(const std::string & top, int level
 static double ms_since(std::chrono::steady_clock::time_point t) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); }
 
 // the numbers of a stage in the log. false: some are no numbers
-static bool sound(const char * what, const std::vector<float> & x) {
+bool mtmd_gen_image_numbers(const char * what, const std::vector<float> & x) {
     double sum = 0.0, squares = 0.0;
     size_t n_bad = 0;
     for (float v : x) {
@@ -339,7 +342,62 @@ bool mtmd_gen_image_runner::object_see(const std::vector<float> & patches, int n
         graph = std::move(g);
         return gf;
     }, { { "inp_patches", raw_of(patches) }, { "inp_cos", raw_of(cos) }, { "inp_sin", raw_of(sin) } }, seen);
-    return ok && sound("the encoded picture", seen);
+    return ok && mtmd_gen_image_numbers("the encoded picture", seen);
+}
+
+bool mtmd_gen_image_runner::object_walk(const object_net & net, const object_steps & how, std::vector<float> & x) {
+    const auto levels = t3::levels(how.n_steps, how.shift);
+    const auto both_graph = net.builds(true, true);
+    const bool two_passes = how.guidance != 1.0f;
+    int i = 0; // the step: another way goes on where the last one had no room
+    for (bool cpu : { false, true }) {
+        running next;
+        next.part      = net.part;
+        next.shape     = net.shape;
+        next.choices   = { { true, false }, { false, false } };
+        if (cpu) { next.choices = { { false, false, 1, true } }; }
+        next.graphs    = { net.builds(true, false) };
+        next.pair      = cpu ? std::function<ggml_cgraph * ()>() : two_passes ? both_graph : next.graphs[0];
+        next.pair_rows = net.n_rows;
+        next.pair_apart = two_passes;
+        for (bool there = enter(std::move(next)); there; there = enter_smaller()) {
+            bool no_room = false;
+            for (; i < how.n_steps; i++) {
+                const float t = levels[i];
+                const auto begun = std::chrono::steady_clock::now();
+                const auto time = t3::waves(t);
+                const auto rows = net.reads ? net.reads(x) : x;
+                const bool guided = two_passes && t >= how.guided_from, pair = lanes && two_passes; // both cards run on when the guidance has ended: the first one takes as long alone
+                std::vector<float> v, without;
+                bool ok = true;
+                if (pair) {
+                    auto inp = net.give("", true, rows, time), more = net.give("_1", false, rows, time);
+                    inp.insert(inp.end(), more.begin(), more.end());
+                    std::vector<std::pair<std::string, std::vector<float>>> second = { { "out_1", std::vector<float>(x.size()) } };
+                    ok = compute(both_graph, inp, v, no_room, "both passes", &second);
+                    without = std::move(second[0].second);
+                } else {
+                    ok = compute(net.builds(true, false), net.give("", true, rows, time), v, no_room) && (!guided || compute(net.builds(false, true), net.give("", false, rows, time), without, no_room));
+                }
+                if (no_room) { break; }
+                if (!ok) { leave(); return false; }
+                if (guided) { v = t3::guided(x, t, v, without, how.guidance, how.rescale); }
+                if (!mtmd_gen_image_numbers("velocity", v)) { leave(); return false; }
+                if (live && i + 1 < how.n_steps) {
+                    auto end = x; // where all noise is gone if it goes on straight from here
+                    for (size_t j = 0; j < x.size(); j++) { end[j] -= t * v[j]; }
+                    if (!net.show(i + 1, how.n_steps, end)) { x = std::move(end); leave(); return true; }
+                }
+                for (size_t j = 0; j < x.size(); j++) { x[j] -= (t - levels[i + 1]) * v[j]; }
+                LOG_INF("%s: step %d of %d, %s, %s, %.0f ms\n", __func__, i + 1, how.n_steps, net.shape.c_str(), pair ? "a pass on each GPU" : lanes ? "one pass, half of it on each GPU" : guided ? "two passes" : "one pass", ms_since(begun));
+            }
+            if (!no_room) {
+                leave();
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 // beside: of each voxel, values that the network reads behind the noisy ones, or empty
@@ -349,71 +407,29 @@ bool mtmd_gen_image_runner::object_flow(int part, const std::vector<voxel> & at,
     std::vector<int32_t> pos[3];
     for (int i = 0; i < 3; i++) { for (const auto & v : at) { pos[i].push_back(v[i]); } }
     const std::vector<float> nothing(t3::n_seen_values, 0.0f); // the model learned to do without a picture with zeros in its place: all of its rows are alike, so one will do
-    const auto levels = t3::levels(how.n_steps, how.shift);
-    auto builds = [&](const std::vector<int> & n_seen) {
-        return [this, top, n, n_seen]() {
+    const int n_seen = (int) (seen.size() / t3::n_seen_values);
+    object_net net;
+    net.part   = part;
+    net.n_rows = (int) n;
+    net.shape  = std::to_string(n) + " voxels";
+    net.builds = [this, top, n, n_seen](bool with, bool without) {
+        std::vector<int> passes;
+        if (with) { passes.push_back(n_seen); }
+        if (without) { passes.push_back(1); }
+        return [this, top, n, passes]() {
             auto g = std::make_unique<t3>(weights);
             set_lanes(*g);
-            ggml_cgraph * gf = g->build_velocity(top, (int) n, n_seen);
+            ggml_cgraph * gf = g->build_velocity(top, (int) n, passes);
             graph = std::move(g);
             return gf;
         };
     };
-    const int n_seen = (int) (seen.size() / t3::n_seen_values);
-    const auto both_graph = builds({ n_seen, 1 });
-    const bool two_passes = how.guidance != 1.0f;
-    int i = 0; // the step: another way goes on where the last one had no room
-    for (bool cpu : { false, true }) {
-        running next;
-        next.part      = part;
-        next.shape     = std::to_string(n) + " voxels";
-        next.choices   = { { true, false }, { false, false } };
-        if (cpu) { next.choices = { { false, false, 1, true } }; }
-        next.graphs    = { builds({ n_seen }) };
-        next.pair      = cpu ? std::function<ggml_cgraph * ()>() : two_passes ? both_graph : next.graphs[0];
-        next.pair_rows = (int) n;
-        next.pair_apart = two_passes;
-        for (bool there = enter(std::move(next)); there; there = enter_smaller()) {
-            bool no_room = false;
-            for (; i < how.n_steps; i++) {
-                const float t = levels[i];
-                const auto begun = std::chrono::steady_clock::now();
-                const auto time = t3::waves(t);
-                const auto rows = beside.empty() ? x : mtmd_gen_image_join(x, (int) (x.size() / n), beside, (int) (beside.size() / n));
-                const bool guided = how.guidance != 1.0f && t >= t3::guided_from, pair = lanes && two_passes; // both cards run on when the guidance has ended: the first one takes as long alone
-                auto given = [&](const std::string & of, const std::vector<float> & picture) {
-                    return inputs{ { "inp_latent" + of, raw_of(rows) }, { "inp_seen" + of, raw_of(picture) }, { "inp_time" + of, raw_of(time) }, { "inp_pos_0" + of, raw_of(pos[0]) }, { "inp_pos_1" + of, raw_of(pos[1]) }, { "inp_pos_2" + of, raw_of(pos[2]) } };
-                };
-                std::vector<float> v, without;
-                bool ok = true;
-                if (pair) {
-                    auto inp = given("", seen), more = given("_1", nothing);
-                    inp.insert(inp.end(), more.begin(), more.end());
-                    std::vector<std::pair<std::string, std::vector<float>>> second = { { "out_1", std::vector<float>(x.size()) } };
-                    ok = compute(both_graph, inp, v, no_room, "both passes", &second);
-                    without = std::move(second[0].second);
-                } else {
-                    ok = compute(builds({ n_seen }), given("", seen), v, no_room) && (!guided || compute(builds({ 1 }), given("", nothing), without, no_room));
-                }
-                if (no_room) { break; }
-                if (!ok) { leave(); return false; }
-                if (guided) { v = t3::guided(x, t, v, without, how.guidance, how.rescale); }
-                if (!sound("velocity", v)) { leave(); return false; }
-                if (live && i + 1 < how.n_steps) {
-                    auto end = x; // where all noise is gone if it goes on straight from here
-                    for (size_t j = 0; j < x.size(); j++) { end[j] -= t * v[j]; }
-                    if (!show_object(i + 1, how.n_steps, part, at, end, beside, how.side)) { x = std::move(end); leave(); return true; }
-                }
-                for (size_t j = 0; j < x.size(); j++) { x[j] -= (t - levels[i + 1]) * v[j]; }
-                LOG_INF("%s: step %d of %d, %zu voxels, %s, %.0f ms\n", __func__, i + 1, how.n_steps, n, pair ? "a pass on each GPU" : lanes ? "one pass, half of it on each GPU" : guided ? "two passes" : "one pass", ms_since(begun));
-            }
-            if (!no_room) {
-                leave();
-                return true;
-            }
-        }
-    }
-    return false;
+    net.give = [&](const std::string & of, bool with, const std::vector<float> & rows, const std::vector<float> & time) {
+        return inputs{ { "inp_latent" + of, raw_of(rows) }, { "inp_seen" + of, raw_of(with ? seen : nothing) }, { "inp_time" + of, raw_of(time) }, { "inp_pos_0" + of, raw_of(pos[0]) }, { "inp_pos_1" + of, raw_of(pos[1]) }, { "inp_pos_2" + of, raw_of(pos[2]) } };
+    };
+    if (!beside.empty()) { net.reads = [&](const std::vector<float> & x) { return mtmd_gen_image_join(x, (int) (x.size() / n), beside, (int) (beside.size() / n)); }; }
+    net.show = [&](int step, int n_steps, const std::vector<float> & end) { return show_object(step, n_steps, part, at, end, beside, how.side); };
+    return object_walk(net, how, x);
 }
 
 bool mtmd_gen_image_runner::show_object(int step, int n_steps, int part, const std::vector<voxel> & at, const std::vector<float> & x, const std::vector<float> & shape, int side) {
@@ -465,7 +481,7 @@ bool mtmd_gen_image_runner::object_places(const std::vector<float> & latent, std
     }, { { "inp_latent", raw_of(latent) }, { "inp_near_0", raw_of(cells[0]) }, { "inp_near_1", raw_of(cells[1]) }, { "inp_near_2", raw_of(cells[2]) } }, full)) {
         return false;
     }
-    if (!sound("places", full)) { return false; }
+    if (!mtmd_gen_image_numbers("places", full)) { return false; }
     std::vector<float> taken((size_t) n * n * n, 0.0f); // of the 64 places in each cell
     for (size_t i = 0; i < full.size(); i++) { if (full[i] > 0.0f) { const auto & v = grid[2][i]; taken[((size_t) (v[0] / 4) * n + v[1] / 4) * n + v[2] / 4] += 1.0f / 64; } }
     learn("trellis-places", latent, t3::n_coarse_values, taken, 1);
@@ -537,7 +553,7 @@ bool mtmd_gen_image_runner::object_decode(int part, std::vector<voxel> & at, std
         }
         if (n_slices > 1) { LOG_INF("%s: %s level %d: %d slices, the largest of %zu voxels\n", __func__, top.c_str(), level, n_slices, n_most); }
         const double ms_run = ms_since(t0) - ms_cells;
-        if (!sound(top.c_str(), made)) { return false; }
+        if (!mtmd_gen_image_numbers(top.c_str(), made)) { return false; }
         if (last) {
             LOG_INF("%s: %s level %d: neighbours %.0f ms, graph %.0f ms, all %.0f ms\n", __func__, top.c_str(), level, ms_cells, ms_run, ms_since(t0));
             *out = std::move(made);

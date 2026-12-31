@@ -417,11 +417,14 @@ static int scale_of(const safetensors & file) {
 // the files of a model that makes 3D objects, by the part of the picture model that each one is. "": it is none of them
 static std::string object_part(const safetensors & file) {
     auto size = [&](const char * key, size_t i) { return file.tensors.contains(key) ? file.tensors.at(key).at("shape").at(i).get<int64_t>() : 0; };
-    if (file.tensors.contains("embeddings.register_tokens") && file.tensors.contains("layer.0.layer_scale1.lambda1")) { return "eye"; }
+    if (file.tensors.contains("embeddings.register_tokens") && file.tensors.contains("layer.0.layer_scale1.lambda1")) { return file.tensors.contains("layer.0.mlp.gate_proj.weight") ? "eye_large" : "eye"; }
     if (file.tensors.contains("bb.model.patch_embed.proj.weight") && file.tensors.contains("squeeze_module.0.conv_in.weight")) { return "cutter"; } // BiRefNet-V2
     if (file.tensors.contains("bb.patch_embed.proj.weight") && file.tensors.contains("squeeze_module.0.conv_in.weight")) { return "cutter_1"; } // the first BiRefNet
     if (file.tensors.contains("middle_block.0.conv1.weight") && size("input_layer.weight", 1) == 8 && size("out_layer.2.weight", 0) == 1) { return "voxels_structure"; }
     if (file.tensors.contains("from_latent.weight") && file.tensors.contains("blocks.0.0.conv.weight")) { return size("output_layer.weight", 0) == 7 ? "voxels_shape" : "voxels_looks"; }
+    if (file.tensors.contains("repo_layers.0.freqs_0") && file.tensors.contains("pos_pe")) { return "flow_idol"; }
+    if (file.tensors.contains("points_offset_perturbation") && file.tensors.contains("blocks.0.self_attn.to_qkv.weight")) { return "idol_splats"; }
+    if (file.tensors.contains("l_embedder.mlp.0.weight") && file.tensors.contains("blocks.0.cross_attn.to_q.weight")) { return "idol_points"; }
     if (!file.tensors.contains("blocks.0.self_attn.to_qkv.weight") || !file.tensors.contains("blocks.0.modulation")) { return ""; }
     const std::string name = std::filesystem::u8path(file.path).filename().u8string(); // the networks for 512 and for 1024 voxels a side differ in their name alone
     const bool low = name.find("512") != std::string::npos;
@@ -2128,28 +2131,70 @@ static void add_magi_sound(const std::vector<std::string> & paths, const std::fu
     }
 }
 
-// TRELLIS.2: the picture encoder, four networks and three decoders, all safetensors
+// Idol: what its files hold in another form than its graphs read it. false: the tensor stays as it is
+static bool idol_made(const safetensors & file, const std::string & part, std::string & key, mtmd_parts::made & m) {
+    auto values = [&](const std::string & of) {
+        const auto bytes = file.at(of).bytes();
+        std::vector<float> v(bytes.size() / sizeof(float));
+        std::memcpy(v.data(), bytes.data(), bytes.size());
+        return v;
+    };
+    auto becomes = [&](std::vector<float> v, std::vector<int64_t> shape) { m = {}; m.values = std::move(v); m.shape = std::move(shape); return true; };
+    const std::string first = "freqs_0";
+    if (part == "flow_idol" && key == "pos_pe") { // of each row of the latent its place in space
+        key = "row_waves";
+        auto v = mtmd_graph_idol::row_waves(values("pos_pe"));
+        const int64_t n = (int64_t) v.size() / mtmd_graph_idol::n_width;
+        return becomes(std::move(v), { n, mtmd_graph_idol::n_width });
+    }
+    if (part == "flow_idol" && key.size() > first.size() && key.compare(key.size() - first.size(), first.size(), first) == 0) {
+        const std::string top = key.substr(0, key.size() - first.size());
+        std::vector<float> all; // a row for each speed, it reads one of the three directions
+        for (int axis = 0; axis < 3; axis++) {
+            for (float f : values(top + "freqs_" + std::to_string(axis))) { for (int i = 0; i < 3; i++) { all.push_back(i == axis ? f * (float) M_PI : 0.0f); } }
+        }
+        key = top + "speeds";
+        const int64_t n = (int64_t) all.size() / 3;
+        return becomes(std::move(all), { n, 3 });
+    }
+    if (part == "idol_splats" && key == "out_proj.bias") { // constants that are added to what the last layer gives
+        auto v = values(key);
+        const auto places = values("points_offset_perturbation"), reach = values("base_offset_scale");
+        static constexpr size_t n = mtmd_graph_idol::n_each;
+        if (v.size() != n * mtmd_graph_idol::n_values_each || places.size() != 3 * n || reach.size() != 1) { throw std::runtime_error(file.path + ": its Gaussians have an unknown form"); }
+        for (size_t i = 0; i < 3 * n; i++) { v[i] += places[i]; }
+        for (size_t i = 0; i < n; i++) { v[14 * n + i] += reach[0]; }
+        const int64_t n_all = (int64_t) v.size();
+        return becomes(std::move(v), { n_all });
+    }
+    return false;
+}
+
+// TRELLIS.2: the picture encoder, four networks and three decoders. Idol: two picture encoders, a network and two decoders. All safetensors
 static mtmd_parts open_object(const std::vector<std::string> & paths) {
     std::map<std::string, safetensors> files;
     for (const auto & path : paths) {
         safetensors file(path);
-        const std::string part = object_part(file);
+        std::string part = object_part(file);
+        if (part.empty() && file.tensors.contains("bn.running_mean") && file.tensors.contains("encoder.conv_in.weight")) { part = "vae"; } // of FLUX.2, not of an object model alone
         if (part.empty() || !files.emplace(part, std::move(file)).second) {
-            throw std::runtime_error(path + (part.empty() ? " is no part of TRELLIS.2" : ": there are two files for the same part of TRELLIS.2"));
+            throw std::runtime_error(path + (part.empty() ? " is no part of a 3D model" : ": there are two files for the same part of a 3D model"));
         }
     }
     files.erase("flow_looks_low"); // shortcut: colours at 1024 voxels a side alone
     std::string missing;
-    for (const auto & [part, about] : std::map<std::string, std::string>{ { "eye", "DINOv3 ViT-L" }, { "flow_places", "ss_flow_img_dit" }, { "flow_shape_low", "slat_flow_img2shape at 512" },
+    const bool idol = files.count("flow_idol") > 0;
+    for (const auto & [part, about] : idol ? std::map<std::string, std::string>{ { "eye_large", "DINOv3 ViT-H+" }, { "vae", "the VAE of FLUX.2" }, { "idol_points", "decoder" }, { "idol_splats", "decoder_gs" } } :
+            std::map<std::string, std::string>{ { "eye", "DINOv3 ViT-L" }, { "flow_places", "ss_flow_img_dit" }, { "flow_shape_low", "slat_flow_img2shape at 512" },
             { "flow_shape", "slat_flow_img2shape at 1024" }, { "flow_looks", "slat_flow_imgshape2tex at 1024" }, { "voxels_structure", "ss_dec_conv3d_16l8" }, { "voxels_shape", "shape_dec" }, { "voxels_looks", "tex_dec" } }) {
         if (files.count(part) == 0) { missing += (missing.empty() ? "" : ", ") + about; }
     }
     if (files.count("cutter") > 0) { files.erase("cutter_1"); }
     const bool alone = files.size() == 1 && files.begin()->first.rfind("cutter", 0) == 0; // BiRefNet by itself: pictures without their background
-    if (!missing.empty() && !alone) { throw std::runtime_error("TRELLIS.2 is at least eight safetensors files, these are missing: " + missing); }
-    const auto & widest = (alone ? files.begin()->second : files.at("flow_shape")).tensors;
+    if (!missing.empty() && !alone) { throw std::runtime_error((idol ? "Idol is at least five" : "TRELLIS.2 is at least eight") + std::string(" safetensors files, these are missing: ") + missing); }
+    const auto & widest = (alone ? files.begin()->second : files.at(idol ? "flow_idol" : "flow_shape")).tensors;
     const bool first_one = files.count("cutter_1") > 0;
-    const auto q   = widest.at(alone ? first_one ? "bb.layers.3.blocks.0.attn.qkv.weight" : "bb.model.blocks.0.attn.qkv.weight" : "blocks.0.self_attn.to_qkv.weight").at("shape").get<std::vector<int64_t>>();
+    const auto q   = widest.at(alone ? first_one ? "bb.layers.3.blocks.0.attn.qkv.weight" : "bb.model.blocks.0.attn.qkv.weight" : idol ? "blocks.0.attn.qkv.weight" : "blocks.0.self_attn.to_qkv.weight").at("shape").get<std::vector<int64_t>>();
     const auto ffn = widest.at(alone ? first_one ? "bb.layers.3.blocks.0.mlp.fc1.weight" : "bb.model.blocks.0.mlp.fc1.weight"  : "blocks.0.mlp.mlp.0.weight").at("shape").get<std::vector<int64_t>>();
 
     mtmd_parts res;
@@ -2157,14 +2202,14 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
     gguf_context * g = res.gguf.get();
     gguf_set_val_str (g, "general.architecture", "clip");
     gguf_set_val_str (g, "general.type", "mmproj");
-    gguf_set_val_str (g, "general.name", alone ? first_one ? "BiRefNet" : "BiRefNet-V2" : "TRELLIS.2");
+    gguf_set_val_str (g, "general.name", alone ? first_one ? "BiRefNet" : "BiRefNet-V2" : idol ? "Idol" : "TRELLIS.2");
     gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
     gguf_set_val_str (g, "clip.gen.image.projector_type", "trellis_2");
     gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-6f);
     gguf_set_val_u32 (g, "clip.gen.image.embedding_length",     (uint32_t) q.at(1));
     gguf_set_val_u32 (g, "clip.gen.image.feed_forward_length",  (uint32_t) ffn.at(0));
-    gguf_set_val_u32 (g, "clip.gen.image.block_count",          alone ? 24 : 30);
-    gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", (uint32_t) (q.at(1) / (alone ? first_one ? 32 : 64 : 128)));
+    gguf_set_val_u32 (g, "clip.gen.image.block_count",          alone || idol ? 24 : 30);
+    gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", (uint32_t) (q.at(1) / (alone ? first_one ? 32 : 64 : idol ? 64 : 128)));
     gguf_set_val_u32 (g, "clip.gen.image.projection_dim",       (uint32_t) q.at(1));
 
     const auto & first = files.begin()->second;
@@ -2175,13 +2220,30 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
     res.meta.reset(ggml_init({ ggml_tensor_overhead() * n_tensors, nullptr, true }));
     for (const auto & [part, file] : files) {
         for (const auto & [key, info] : file.tensors.items()) {
-            if (part == "eye" && (key == "embeddings.mask_token" || key.rfind("norm.", 0) == 0)) { continue; } // it reads whole pictures, and what comes behind its last layer is another norm
+            if (key == "embeddings.mask_token" || (part == "eye" && key.rfind("norm.", 0) == 0)) { continue; } // it reads whole pictures, and TRELLIS puts another norm behind its last layer
+            if (part == "vae" && key.rfind("encoder.", 0) != 0 && key != "bn.running_mean" && key != "bn.running_var") { continue; }
+            if (part == "flow_idol" && (key.find(".freqs_1") != std::string::npos || key.find(".freqs_2") != std::string::npos)) { continue; } // read with the first
+            if (part == "idol_splats" && (key == "points_offset_perturbation" || key == "base_offset_scale")) { continue; }
             if (part == "cutter" && (key.find("_spvns.") != std::string::npos || key.find("gdt_convs_pred") != std::string::npos)) { continue; } // of its training
             if (part == "cutter_1" && (info.at("dtype") == "I64" || key.find("_spvn_") != std::string::npos || key.find("gdt_convs_pred") != std::string::npos)) { continue; }
             mtmd_parts::made m = file.at(key);
+            std::string as = key;
+            idol_made(file, part, as, m);
+            if (part == "vae" && key == "bn.running_mean") { as = "latent_mean"; }
+            if (part == "vae" && key == "bn.running_var") {
+                const auto bytes = m.bytes();
+                std::vector<float> std(bytes.size() / sizeof(float));
+                std::memcpy(std.data(), bytes.data(), bytes.size());
+                for (float & v : std) { v = std::sqrt(v + 1e-4f); }
+                as = "latent_std";
+                const auto shape = m.shape;
+                m = {};
+                m.values = std::move(std);
+                m.shape  = shape;
+            }
             const std::string end = ".weight";
             const bool bent = part == "cutter_1" && key.find("regular_conv") != std::string::npos;
-            const bool kernel = m.shape.size() == 4 && (part == "cutter" ? m.shape[3] > 1 && key.find("patch_embed") == std::string::npos : part == "cutter_1" && !bent); // a convolution reads it as it is
+            const bool kernel = m.shape.size() == 4 && (part == "vae" || (part == "cutter" ? m.shape[3] > 1 && key.find("patch_embed") == std::string::npos : part == "cutter_1" && !bent)); // a convolution reads it as it is
             const bool matrix = m.shape.size() > 1 && key.size() > end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0;
             m.to = matrix ? GGML_TYPE_F16 : GGML_TYPE_F32;
             std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
@@ -2191,7 +2253,7 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
                 for (size_t i = 1; i < m.shape.size(); i++) { n_in *= m.shape[i]; }
                 ne = { n_in, m.shape[0] };
             }
-            const std::string name = mtmd_tensor_name("v.gen." + part + "." + key);
+            const std::string name = mtmd_tensor_name("v.gen." + (part == "eye_large" ? "eye" : part) + "." + as);
             ggml_tensor * t = ggml_new_tensor(res.meta.get(), m.to, (int) ne.size(), ne.data());
             ggml_set_name(t, name.c_str());
             gguf_add_tensor(g, t);

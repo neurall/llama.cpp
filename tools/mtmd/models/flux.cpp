@@ -353,7 +353,10 @@ int mtmd_graph_flux_vae::n_levels(const std::string & name) const {
     return n;
 }
 
-int mtmd_graph_flux_vae::side() const { return n_channels() == weight("vae.decoder.conv_in.weight")->ne[2] ? 1 : 2; }
+int mtmd_graph_flux_vae::side() const {
+    const std::string first = "vae.decoder.conv_in.weight"; // an encoder without a decoder gives a mean and a variance
+    return n_channels() == (has(first) ? weight(first)->ne[2] : weight(encoder + ".conv_out.weight")->ne[3] / 2) ? 1 : 2;
+}
 
 int mtmd_graph_flux_vae::n_downscale() const { return side() << (n_levels("vae.decoder.up") - 1); }
 

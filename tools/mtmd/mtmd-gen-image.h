@@ -74,6 +74,8 @@ std::pair<int, int> mtmd_gen_image_fit_size(int width, int height, int64_t area)
 // normal noise as torch draws it with a new generator on a CUDA card: Philox4x32-10 with a counter per value, so a seed gives the same noise on every system
 // draw: 0 for the first noise of a seed, then 1, 2 and so on for more of it
 std::vector<float> mtmd_gen_image_philox(uint64_t seed, size_t n, uint32_t draw = 0);
+// what a stage gave, its mean and spread in the log. false: some are no numbers
+bool mtmd_gen_image_numbers(const char * what, const std::vector<float> & x);
 
 // [tokens] per channel to [channels] per token
 std::vector<float> mtmd_gen_image_pack(const std::vector<float> & planes, int n_channels);
@@ -851,11 +853,47 @@ struct mtmd_graph_trellis : mtmd_gen_image_graph {
     // one level: "inp_latent" and "inp_near" to "out": 8 values that say which halves exist (the decoder of the shape), the rows of these halves, and the row before. The last level gives the result
     ggml_cgraph * build_level(const std::string & top, int level, int64_t n_voxels, bool places_only);
 
-private:
+protected:
     ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * normed(const std::string & name, ggml_tensor * x, float eps) const; // name empty: without weights
     ggml_tensor * attention(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const { return attention_of(ctx0, q, k, v); }
+private:
     ggml_tensor * around(const std::string & name, ggml_tensor * x, ggml_tensor * cells) const; // a 3 x 3 x 3 convolution over the voxels
+};
+
+// Idol: the Gaussians of the thing in a picture. Its first encoder is mtmd_graph_trellis::build_eye with 64 patches a side, the second one that of FLUX.2's pictures
+struct mtmd_graph_idol : mtmd_graph_trellis {
+    static constexpr int n_width = 1024;                                             // of a row in all of its networks
+    static constexpr int n_rows = 8192, n_values = 16, n_camera = 5;                 // of the latent, and of the row behind it that tells how the picture was taken
+    static constexpr int n_all_values = n_rows * n_values + n_camera;
+    static constexpr int n_seen = 4101, n_seen_values = 1280, n_fine_values = 128;   // rows of the picture, and their values from each encoder
+    static constexpr int n_each = 32, n_values_each = 15;                            // Gaussians of a point, and the values of one
+
+    using mtmd_graph_trellis::mtmd_graph_trellis;
+
+    static std::vector<float> row_waves(const std::vector<float> & places);   // of the rows of the latent, [n_width, places]
+    static std::vector<float> point_waves(const std::vector<float> & points); // the same for the decoders
+    static std::vector<float> level_waves(int side);                          // side: cells a side of the cube
+    static std::vector<int> shares(const float * scores, int n, float at);    // how many of n points go to each of 8 parts; at: 0 to 1, where the first mark stands
+    static struct splats_fork splats_of(const std::vector<float> & points, const std::vector<float> & made);
+
+    // "inp_latent" [n_all_values], "inp_seen" [n_seen_values, n_seen], "inp_fine" [n_fine_values, n_seen] and waves() in "inp_time" to "out" [n_all_values]
+    // Two passes: each on its lane with inputs of its own, those of the second end in _1, and it gives "out_1"
+    ggml_cgraph * build_velocity(int n_passes);
+    // "inp_points" [3, n], point_waves() in "inp_waves", level_waves() in "inp_level" and "inp_latent" [n_values, n_rows] to "out" [8, n]: a score for each part of a cell, x first
+    ggml_cgraph * build_points(int n);
+    // the same without a level to "out" [n_each * n_values_each, n]
+    ggml_cgraph * build_splats(int n);
+
+private:
+    ggml_tensor * matrix(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * heads(ggml_tensor * y, int i) const;
+    ggml_tensor * head_pairs(ggml_tensor * y, int i) const;
+    ggml_tensor * of_one(const std::string & name, ggml_tensor * y, bool pairs) const;
+    ggml_tensor * mlp(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * layer(const std::string & turns, const std::string & name, ggml_tensor * x, ggml_tensor * mod) const;
+    ggml_tensor * reads(const std::string & name, ggml_tensor * x, ggml_tensor * latent) const;
+    ggml_tensor * point_rows(const std::string & top, int n) const;
 };
 
 // BiRefNet-V2: the mask of the thing in a picture
@@ -1062,6 +1100,9 @@ struct mtmd_gen_image_runner {
     bool has_cutter() const; // a background remover is among the files
     bool object_mask(const std::vector<float> & image, std::vector<float> & mask); // mtmd_graph_birefnet
     bool make_object(const std::vector<float> patches[2], uint64_t seed, const std::function<bool(const char *)> & said, struct voxel_mesh & mesh, std::vector<float> & looks);
+    bool is_idol() const;
+    // the same with a model that makes Gaussians. patches: with 1024 pixels a side; pixels: [3][1024][1024], -1 to 1
+    bool make_splats(const std::vector<float> & patches, const std::vector<float> & pixels, uint64_t seed, const std::function<bool(const char *)> & said, struct splats_fork & splats);
     float upscale_change = 0.5f;
     bool upscale_tiles(const uint8_t * rgba, int width, int height, int n_frames, uint8_t * out);
     bool upscale_restored(const uint8_t * rgba, int width, int height, int n_frames, uint64_t seed, uint8_t * out); // SeedVR2
@@ -1139,7 +1180,7 @@ struct mtmd_gen_image_runner {
         std::vector<std::vector<float>> & out);
 
 private:
-    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {
@@ -1386,7 +1427,16 @@ private:
     const latent_look * look_of(const std::string & name) const;
     void learn(const std::string & name, const std::vector<float> & cells, int n_values, const std::vector<float> & made, int n_out);
     bool show_object(int step, int n_steps, int part, const voxels & at, const std::vector<float> & x, const std::vector<float> & shape, int side);
-    struct object_steps { int n_steps; float shift, guidance, rescale; int side; }; // side: places of the grid
+    struct object_steps { int n_steps; float shift, guidance, rescale; int side; float guided_from = mtmd_graph_trellis::guided_from; }; // side: places of the grid
+    struct object_net { // a network that takes noise to the latent of a thing
+        int part, n_rows;
+        std::string shape;
+        std::function<std::function<ggml_cgraph * ()>(bool with, bool without)> builds; // a pass with the picture, one without, or both, each on its GPU
+        std::function<inputs(const std::string & of, bool with, const std::vector<float> & x, const std::vector<float> & time)> give; // of: the end of the names
+        std::function<std::vector<float>(const std::vector<float> & x)> reads;          // what it reads of x, or empty: x itself
+        std::function<bool(int step, int n_steps, const std::vector<float> & end)> show; // end: where it would arrive from here
+    };
+    bool object_walk(const object_net & net, const object_steps & how, std::vector<float> & x);
     bool object_see(const std::vector<float> & patches, int n_side, std::vector<float> & seen);
     bool object_flow(int part, const voxels & at, const std::vector<float> & seen, const std::vector<float> & beside, const object_steps & how, std::vector<float> & x);
     bool object_places(const std::vector<float> & latent, voxels & at);
