@@ -1,3 +1,4 @@
+#include "../tools/mtmd/object-picture-fork.h"
 #include "../tools/mtmd/voxel-mesh-fork.h"
 
 #include <map>
@@ -14,17 +15,44 @@ static void ball(int n, std::vector<voxel> & at, std::vector<float> & made) {
         if (sum == 0 || sum == 8) { continue; }
         at.push_back({ x, y, z });
         // an edge belongs to the voxel at its low side, the four around it are this one and those behind it: the edge lies at the far corner
-        const bool far = inside(x + 1, y + 1, z + 1);
-        const float edges[3] = { inside(x, y + 1, z + 1) != far ? 1.0f : -1.0f, inside(x + 1, y, z + 1) != far ? 1.0f : -1.0f, inside(x + 1, y + 1, z) != far ? 1.0f : -1.0f };
+        const bool corner = inside(x + 1, y + 1, z + 1);
+        const float edges[3] = { inside(x, y + 1, z + 1) != corner ? 1.0f : -1.0f, inside(x + 1, y, z + 1) != corner ? 1.0f : -1.0f, inside(x + 1, y + 1, z) != corner ? 1.0f : -1.0f };
         for (float v : { 0.0f, 0.0f, 0.0f, edges[0], edges[1], edges[2], 0.0f }) { made.push_back(v); }
     }
 }
 
+// a red box of 20 x 40 at (30, 10), on white, on transparent, and with a hole in the colour of the background
+static void picture() {
+    for (int how = 0; how < 3; how++) {
+        const int w = 100, h = 60;
+        std::vector<unsigned char> rgba;
+        for (int i = 0; i < w * h; i++) {
+            const int x = i % w - 30, y = i / w - 10;
+            const bool box = x >= 0 && x < 20 && y >= 0 && y < 40, hole = how == 2 && x > 5 && x < 10 && y > 5 && y < 10;
+            for (int v : { box && !hole ? 200 : 250, box && !hole ? 0 : 250, box && !hole ? 0 : 250, box || how != 1 ? 255 : 0 }) { rgba.push_back((unsigned char) v); }
+        }
+        const auto cut = object_cut(rgba.data(), w, h);
+        assert(cut.side == 39);
+        auto red = [&](int x, int y) { const float * p = &cut.rgb[3 * ((size_t) y * cut.side + x)]; return p[0] > 0.7f && p[1] < 0.1f; };
+        auto black = [&](int x, int y) { const float * p = &cut.rgb[3 * ((size_t) y * cut.side + x)]; return p[0] + p[1] + p[2] == 0.0f; };
+        assert(red(19, 20) && red(19, 38) && black(2, 20) && black(36, 20));
+        if (how == 2) { assert(!black(17, 8)); } // what the object goes around is a part of it
+        const auto p = object_patches(cut, 32);
+        assert(p.size() == 4 * 768 && std::fabs(p[256] - (0.0f - 0.456f) / 0.224f) < 1e-3f); // the corner is black, its green lies behind 256 values of red
+    }
+    const std::vector<unsigned char> empty(4 * 16 * 16, 255);
+    assert(object_cut(empty.data(), 16, 16).side == 0);
+    const auto same = object_resize(std::vector<float>(30 * 20 * 3, 0.5f), 30, 20, 3, 77, 9);
+    assert(same.size() == 77 * 9 * 3);
+    for (float v : same) { assert(std::fabs(v - 0.5f) < 1e-5f); }
+}
+
 int main() {
+    picture();
     {
         const std::vector<voxel> at = { { 5, 5, 5 }, { 6, 5, 5 }, { 5, 5, 4 }, { 1048575, 0, 0 } };
-        const auto near = voxel_neighbours(at);
-        auto reads = [&](int x, int y, int z, int i) { return near[(x + 1) * 9 + (y + 1) * 3 + z + 1 + 27 * i]; };
+        const auto cells = voxel_neighbours(at);
+        auto reads = [&](int x, int y, int z, int i) { return cells[(x + 1) * 9 + (y + 1) * 3 + z + 1 + 27 * i]; };
         for (int i = 0; i < 4; i++) { assert(reads(0, 0, 0, i) == i); }
         assert(reads(1, 0, 0, 0) == 1 && reads(-1, 0, 0, 1) == 0 && reads(0, 0, -1, 0) == 2 && reads(1, 0, 1, 2) == 1);
         assert(reads(0, 1, 0, 0) == 4 && reads(-1, 0, 0, 3) == 4);

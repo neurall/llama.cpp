@@ -792,7 +792,7 @@ private:
     ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * normed(const std::string & name, ggml_tensor * x, float eps) const; // name empty: without weights
     ggml_tensor * attention(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const; // [head, heads, rows]
-    ggml_tensor * around(const std::string & name, ggml_tensor * x, ggml_tensor * near) const; // a 3 x 3 x 3 convolution over the voxels
+    ggml_tensor * around(const std::string & name, ggml_tensor * x, ggml_tensor * cells) const; // a 3 x 3 x 3 convolution over the voxels
 };
 
 // MAGI 2: clips with sound

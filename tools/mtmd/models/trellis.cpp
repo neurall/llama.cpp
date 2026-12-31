@@ -102,14 +102,14 @@ ggml_tensor * mtmd_graph_trellis::attention(ggml_tensor * q, ggml_tensor * k, gg
 }
 
 // what each voxel reads of the 27 around it is put behind each other, then it is a matrix
-ggml_tensor * mtmd_graph_trellis::around(const std::string & name, ggml_tensor * x, ggml_tensor * near) const {
+ggml_tensor * mtmd_graph_trellis::around(const std::string & name, ggml_tensor * x, ggml_tensor * cells) const {
     const int64_t n_in = x->ne[0], n = x->ne[1];
     const int64_t n_piece = std::max<int64_t>(1, (int64_t(512) << 20) / (27 * n_in * (int64_t) sizeof(float))); // suspect: a piece of 512 MiB, more of them take less memory and more copies
     x = ggml_pad(ctx0, x, 0, 1, 0, 0); // the row of zeros
     ggml_tensor * res = nullptr;
     for (int64_t from = 0; from < n; from += n_piece) {
         const int64_t m = std::min(n_piece, n - from);
-        ggml_tensor * read = ggml_get_rows(ctx0, x, ggml_view_1d(ctx0, near, 27 * m, from * 27 * near->nb[0]));
+        ggml_tensor * read = ggml_get_rows(ctx0, x, ggml_view_1d(ctx0, cells, 27 * m, from * 27 * cells->nb[0]));
         read = linear(name, ggml_reshape_2d(ctx0, read, 27 * n_in, m));
         res = res ? ggml_concat(ctx0, res, read, 1) : read;
     }
@@ -200,16 +200,16 @@ ggml_cgraph * mtmd_graph_trellis::build_structure() {
         const std::string top = "voxels_structure.";
         int64_t n = (int64_t) n_coarse * n_coarse * n_coarse;
         ggml_tensor * x = input(GGML_TYPE_F32, "inp_latent", n_coarse_values, n);
-        ggml_tensor * near[3];
-        for (int i = 0; i < 3; i++) { near[i] = input(GGML_TYPE_I32, ("inp_near_" + std::to_string(i)).c_str(), 27 * (n << 3 * i)); }
-        auto conv = [&](const std::string & norm, const std::string & name, ggml_tensor * y, int level) { return around(top + name, ggml_silu(ctx0, normed(top + norm, y, 1e-5f)), near[level]); };
+        ggml_tensor * cells[3];
+        for (int i = 0; i < 3; i++) { cells[i] = input(GGML_TYPE_I32, ("inp_near_" + std::to_string(i)).c_str(), 27 * (n << 3 * i)); }
+        auto conv = [&](const std::string & norm, const std::string & name, ggml_tensor * y, int level) { return around(top + name, ggml_silu(ctx0, normed(top + norm, y, 1e-5f)), cells[level]); };
         auto block = [&](const std::string & name, int level) { x = ggml_add(ctx0, x, conv(name + "norm2", name + "conv2", conv(name + "norm1", name + "conv1", x, level), level)); };
-        x = around(top + "input_layer", x, near[0]);
+        x = around(top + "input_layer", x, cells[0]);
         for (int i = 0; i < 2; i++) { block("middle_block." + std::to_string(i) + ".", 0); }
         for (int level = 0; level < 3; level++) {
             for (int i = 0; i < 2; i++) { block("blocks." + std::to_string(3 * level + i) + ".", level); }
             if (level < 2) { // the values of the 8 halves of a voxel become their rows
-                x = around(top + "blocks." + std::to_string(3 * level + 2) + ".conv", x, near[level]);
+                x = around(top + "blocks." + std::to_string(3 * level + 2) + ".conv", x, cells[level]);
                 x = ggml_reshape_3d(ctx0, x, 8, x->ne[0] / 8, x->ne[1]);
                 x = ggml_cont_2d(ctx0, ggml_permute(ctx0, x, 1, 0, 2, 3), x->ne[1], 8 * x->ne[2]);
             }
@@ -229,7 +229,7 @@ ggml_cgraph * mtmd_graph_trellis::build_level(const std::string & top, int level
         const int64_t c = T3_LEVELS[level];
         auto name_of = [&](int level, int i) { return top + "blocks." + std::to_string(level) + "." + std::to_string(i) + "."; };
         auto last_of = [&](int level) { int i = 0; while (has(name_of(level, i) + "norm.weight")) { i++; } return i; };
-        ggml_tensor * near = input(GGML_TYPE_I32, "inp_near", 27 * n_voxels);
+        ggml_tensor * cells = input(GGML_TYPE_I32, "inp_near", 27 * n_voxels);
         ggml_tensor * x;
         if (level == 0) {
             x = linear(top + "from_latent", input(GGML_TYPE_F32, "inp_latent", n_latent, n_voxels));
@@ -238,13 +238,13 @@ ggml_cgraph * mtmd_graph_trellis::build_level(const std::string & top, int level
             ggml_tensor * both = input(GGML_TYPE_F32, "inp_latent", c + c_skip, n_voxels);
             ggml_tensor * h    = ggml_cont(ctx0, ggml_view_2d(ctx0, both, c, n_voxels, both->nb[1], 0));
             ggml_tensor * skip = ggml_cont_3d(ctx0, ggml_view_2d(ctx0, both, c_skip, n_voxels, both->nb[1], c * both->nb[0]), 1, c_skip, n_voxels);
-            h = around(name_of(level - 1, last_of(level - 1)) + "conv2", ggml_silu(ctx0, normed("", h, T3_EPS)), near);
+            h = around(name_of(level - 1, last_of(level - 1)) + "conv2", ggml_silu(ctx0, normed("", h, T3_EPS)), cells);
             x = ggml_add(ctx0, h, ggml_reshape_2d(ctx0, ggml_repeat_4d(ctx0, skip, c / c_skip, c_skip, n_voxels, 1), c, n_voxels));
         }
         const int n_blocks = last_of(level);
         for (int i = 0; i < n_blocks; i++) {
             const std::string name = name_of(level, i);
-            ggml_tensor * h = normed(name + "norm", around(name + "conv", x, near), T3_EPS);
+            ggml_tensor * h = normed(name + "norm", around(name + "conv", x, cells), T3_EPS);
             x = ggml_add(ctx0, x, linear(name + "mlp.2", ggml_silu(ctx0, linear(name + "mlp.0", h))));
         }
         if (level + 1 == n_levels) {
@@ -254,7 +254,7 @@ ggml_cgraph * mtmd_graph_trellis::build_level(const std::string & top, int level
         const std::string name = name_of(level, n_blocks);
         out = has(name + "to_subdiv.weight") ? linear(name + "to_subdiv", x) : nullptr;
         if (!places_only) {
-            ggml_tensor * h = ggml_concat(ctx0, around(name + "conv1", ggml_silu(ctx0, normed(name + "norm1", x, T3_EPS)), near), x, 0);
+            ggml_tensor * h = ggml_concat(ctx0, around(name + "conv1", ggml_silu(ctx0, normed(name + "norm1", x, T3_EPS)), cells), x, 0);
             out = out ? ggml_concat(ctx0, out, h, 0) : h;
         }
     });
@@ -319,11 +319,11 @@ bool mtmd_gen_image_runner::object_flow(int part, const std::vector<voxel> & at,
 
 bool mtmd_gen_image_runner::object_places(const std::vector<float> & latent, std::vector<voxel> & at) {
     std::vector<voxel> grid[3];
-    std::vector<int32_t> near[3];
+    std::vector<int32_t> cells[3];
     static constexpr int n = t3::n_coarse;
     for (int i = 0; i < n * n * n; i++) { grid[0].push_back({ i / (n * n), i / n % n, i % n }); }
     for (int level = 0; level < 3; level++) {
-        near[level] = voxel_neighbours(grid[level]);
+        cells[level] = voxel_neighbours(grid[level]);
         for (size_t i = 0; level < 2 && i < 8 * grid[level].size(); i++) { // here the halves along z come first
             const auto & v = grid[level][i / 8];
             grid[level + 1].push_back({ 2 * v[0] + (int) (i >> 2 & 1), 2 * v[1] + (int) (i >> 1 & 1), 2 * v[2] + (int) (i & 1) });
@@ -336,7 +336,7 @@ bool mtmd_gen_image_runner::object_places(const std::vector<float> & latent, std
         ggml_cgraph * gf = g->build_structure();
         graph = std::move(g);
         return gf;
-    }, { { "inp_latent", raw_of(latent) }, { "inp_near_0", raw_of(near[0]) }, { "inp_near_1", raw_of(near[1]) }, { "inp_near_2", raw_of(near[2]) } }, full)) {
+    }, { { "inp_latent", raw_of(latent) }, { "inp_near_0", raw_of(cells[0]) }, { "inp_near_1", raw_of(cells[1]) }, { "inp_near_2", raw_of(cells[2]) } }, full)) {
         return false;
     }
     at.clear();
@@ -352,7 +352,7 @@ bool mtmd_gen_image_runner::object_decode(int part, std::vector<voxel> & at, std
     if (says) { splits.clear(); }
     for (int level = 0; level < t3::n_levels; level++) {
         const bool last = level + 1 == t3::n_levels, places_only = !out && level + 2 == t3::n_levels;
-        const auto near = voxel_neighbours(at);
+        const auto cells = voxel_neighbours(at);
         const size_t n = at.size();
         std::vector<float> made;
         if (!run_part(part, "level " + std::to_string(level) + ", " + std::to_string(n) + " voxels" + (places_only ? ", their halves alone" : ""), [&]() {
@@ -361,7 +361,7 @@ bool mtmd_gen_image_runner::object_decode(int part, std::vector<voxel> & at, std
             ggml_cgraph * gf = g->build_level(top, level, (int64_t) n, places_only);
             graph = std::move(g);
             return gf;
-        }, { { "inp_near", raw_of(near) }, { "inp_latent", raw_of(x) } }, made)) {
+        }, { { "inp_near", raw_of(cells) }, { "inp_latent", raw_of(x) } }, made)) {
             return false;
         }
         if (last) {
