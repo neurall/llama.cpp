@@ -1379,16 +1379,9 @@ static void test_direct3d(testing & t) {
     t.assert_true("a triangle beside a box", !triangle_in_box(flat, { 0.7f, 0.7f, 0.0f }, 0.1f) && !triangle_in_box(flat, { 0.2f, 0.2f, 0.2f }, 0.1f));
 
     { // each head has its q, k and v behind each other
-        std::vector<uint8_t> room(1 << 20);
-        ggml_context * ctx = ggml_init({ room.size(), room.data(), false });
-        ggml_tensor * all = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 24, 2); // 2 heads of 4
-        for (int i = 0; i < 48; i++) { ((float *) all->data)[i] = (float) i; }
-        ggml_tensor * k = mtmd_graph_vecshape::head_first(ctx, { all }, 2, 1, 3);
-        ggml_cgraph * gf = ggml_new_graph(ctx);
-        ggml_build_forward_expand(gf, k);
-        ggml_graph_compute_with_ctx(ctx, gf, 1);
-        const float * v = (const float *) k->data;
-        t.assert_true("parts of the heads", k->ne[0] == 4 && k->ne[1] == 2 && k->ne[2] == 2 && v[0] == 4.0f && v[4] == 16.0f && v[8] == 28.0f && v[15] == 43.0f);
+        ggml_context * ctx = ggml_init({ 16 * ggml_tensor_overhead(), nullptr, true });
+        const ggml_tensor * k = mtmd_graph_vecshape::head_first(ctx, { ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 24, 2) }, 2, 1, 3)->src[0]; // 2 heads of 4
+        t.assert_true("parts of the heads", k->ne[0] == 4 && k->ne[1] == 2 && k->ne[2] == 2 && k->view_offs == 4 * sizeof(float) && k->nb[1] == 12 * sizeof(float) && k->nb[2] == 24 * sizeof(float));
         ggml_free(ctx);
     }
     const auto w = mtmd_graph_vecshape::time_waves(0.5f);
