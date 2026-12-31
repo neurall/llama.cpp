@@ -300,7 +300,7 @@ inline std::string media_page_rules(const json & body) {
     if (asked.size() >= (1 << 20) || !std::regex_search(asked, wanted)) { return ""; }
     std::string res = "How a game, an app or a page runs here: write one complete HTML page, from <!DOCTYPE html> to </html>, in one ```html block. It is shown at once in a frame of this chat that has no network. "
         "three.js is there: <script type=\"module\"> with import * as THREE from 'three'; and, only when needed, GLTFLoader, OrbitControls or PointerLockControls from 'three/addons/loaders/GLTFLoader.js', 'three/addons/controls/OrbitControls.js', "
-        "'three/addons/controls/PointerLockControls.js'. No other library and no other address. Fit the canvas to innerWidth and innerHeight and follow resize. Sounds, music and clips with sound start at the first click or key, not before.";
+        "'three/addons/controls/PointerLockControls.js'. No other library and no other address. Fit the canvas to innerWidth and innerHeight and follow resize. Move and draw in renderer.setAnimationLoop(() => { ...; renderer.render(scene, camera); }), it runs once for each frame. Sounds, music and clips with sound start at the first click or key, not before.";
     if (!files.empty()) {
         res += " These files are there, each is loaded by its bare name as the address, exactly as written here; use the ones that fit:";
         for (const auto & file : files) { res += "\n" + file; }
