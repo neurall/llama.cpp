@@ -2523,6 +2523,7 @@ static void test_magi(testing & t) {
 
     mtmd_model model;
     model.hparams.n_layer = 2;
+    model.hparams.n_embd  = d;
     magi g(model, w.weights);
     ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
     ggml_cgraph * gf = g.build_velocity(n_clip, n_sound, n_text);
