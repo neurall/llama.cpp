@@ -94,12 +94,13 @@ ggml_tensor * mtmd_graph_trellis::normed(const std::string & name, ggml_tensor *
     return name.empty() ? x : ggml_add(ctx0, ggml_mul(ctx0, x, weight(name + ".weight")), weight(name + ".bias"));
 }
 
+static constexpr float T3_SMALL_V = 1.0f / 256.0f; // nothing norms the values: in the fine shape some are above 65504, the largest half precision number. What comes out grows with them, so it is scaled back
+// k and v: as they are, or ready in half precision, v times T3_SMALL_V
 ggml_tensor * mtmd_graph_trellis::attention_of(ggml_context * ctx0, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) {
-    static constexpr float small_v = 1.0f / 256.0f; // nothing norms the values: in the fine shape some are above 65504, the largest half precision number. What comes out grows with them, so it is scaled back
     auto half = [&](ggml_tensor * x) { return ggml_permute(ctx0, x->type == GGML_TYPE_F16 ? x : ggml_cast(ctx0, x, GGML_TYPE_F16), 0, 2, 1, 3); };
-    ggml_tensor * out = ggml_flash_attn_ext(ctx0, ggml_permute(ctx0, q, 0, 2, 1, 3), half(k), half(ggml_scale(ctx0, v, small_v)), nullptr, 1.0f / std::sqrt((float) q->ne[0]), 0.0f, 0.0f);
+    ggml_tensor * out = ggml_flash_attn_ext(ctx0, ggml_permute(ctx0, q, 0, 2, 1, 3), half(k), half(v->type == GGML_TYPE_F16 ? v : ggml_scale(ctx0, v, T3_SMALL_V)), nullptr, 1.0f / std::sqrt((float) q->ne[0]), 0.0f, 0.0f);
     ggml_prec_set_acc(out, GGML_PREC_F32);
-    return ggml_scale(ctx0, ggml_reshape_2d(ctx0, out, out->ne[0] * out->ne[1], q->ne[2]), 1.0f / small_v);
+    return ggml_scale(ctx0, ggml_reshape_2d(ctx0, out, out->ne[0] * out->ne[1], q->ne[2]), 1.0f / T3_SMALL_V);
 }
 
 // what each voxel reads of the 27 around it is put behind each other, then it is a matrix
@@ -202,7 +203,7 @@ ggml_cgraph * mtmd_graph_trellis::build_velocity(const std::string & top, int n_
             ggml_tensor * h = linear(self + "to_qkv", moved(l, normed("", l.x, T3_EPS), 0));
             l.q = rope(of_one(self + "q_rms_norm", heads(h, 0)), l.pos, dims);
             l.k = ggml_cast(ctx0, rope(of_one(self + "k_rms_norm", heads(h, 1)), l.pos, dims), GGML_TYPE_F16);
-            l.v = ggml_cast(ctx0, heads(h, 2), GGML_TYPE_F16);
+            l.v = ggml_cast(ctx0, ggml_scale(ctx0, heads(h, 2), T3_SMALL_V), GGML_TYPE_F16);
             for (auto * t : { l.q, l.k, l.v }) { ggml_build_forward_expand(gf, t); }
         }); }
         for (size_t j = 0; j < n_lanes; j++) { on_lane(j, [&](int, int) {

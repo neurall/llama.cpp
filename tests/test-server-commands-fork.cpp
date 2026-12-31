@@ -421,7 +421,7 @@ int main() {
     }
     {   // what a name alone made stays in the chat: the next one goes on with it. The server's own answers do not
         const auto made = [](const char * file) { return media_answer(std::string("http://127.0.0.1:1") + MEDIA_PAGE, file); };
-        const auto names = [](const std::string & w) { return w == "up2" || w == "rmb" ? 1 : 0; };
+        const auto names = [](const std::string & w) { return w == "up2" || w == "up2." || w == "rmb" || w == "rmb." ? 1 : 0; };
         json b = chat({ {"user", "a fox"}, {"assistant", made("picture-1.png")}, {"user", "rmb."}, {"assistant", made("picture-2.png")}, {"user", "up2."}, {"assistant", made("picture-3.png")}, {"user", "up2."} });
         const auto c = chat_commands_of(b, {}, "..", names);
         assert(c.only && b["messages"].size() == 6 && b["messages"][3]["content"] == made("picture-2.png") && b["messages"][5]["content"] == made("picture-3.png"));
