@@ -304,8 +304,9 @@ inline std::string media_page_rules(const json & body) {
     if (!files.empty()) {
         res += " These files are there, each is loaded by its bare name as the address, exactly as written here; use the ones that fit:";
         for (const auto & file : files) { res += "\n" + file; }
-        res += "\nA picture: new THREE.TextureLoader().load(NAME), colorSpace = THREE.SRGBColorSpace. A sound: new Audio(NAME), music with loop = true. A clip on a screen in the scene: a video element with src = NAME, loop, muted and playsInline, "
-            "play(), then new THREE.VideoTexture(video). An object: new GLTFLoader().load(NAME, o => scene.add(o.scene)).";
+        res += "\nA picture: const texture = new THREE.TextureLoader().load(NAME); texture.colorSpace = THREE.SRGBColorSpace; A sound: const sound = new Audio(NAME); music with sound.loop = true; "
+            "A clip on a screen in the scene: const video = document.createElement('video'); video.src = NAME; video.loop = video.muted = video.playsInline = true; video.play(); const film = new THREE.VideoTexture(video); film.colorSpace = THREE.SRGBColorSpace; "
+            "An object: new GLTFLoader().load(NAME, o => scene.add(o.scene));";
     }
     return res;
 }
