@@ -195,6 +195,14 @@ int main() {
         assert(!coarse().missing.empty()); // an encoder with registers is not the one it learned with
         one("shape/an-eye.safetensors", { { "embeddings.position_embeddings", "1,4,4" }, { "encoder.layer.0.layer_scale1.lambda1", "1024" } });
         assert(coarse().missing.empty() && coarse().path.find("/shape/net.safetensors," + d + "/3d/shape/field.safetensors," + d + "/3d/shape/an-eye.safetensors,") != std::string::npos);
+        // Direct3D goes on from its mesh. Only the names of its files tell its networks apart
+        const auto finer = [&] { for (const auto & m : models_find({ d + "/3d" })) { if (m.name == "Direct3D") { return m; } } return listed_model {}; };
+        assert(finer().name.empty());
+        one("shape/it_1024_bf16.safetensors", { { "decoder.res_blocks.0.compact_proj.weight", "4,4" }, { "decoder.final_layer.linear.weight", "1,4" } });
+        assert(finer().missing == "its other parts");
+        one("shape/it_512_bf16.safetensors", { { "decoder.res_blocks.0.compact_proj.weight", "4,4" }, { "decoder.final_layer.linear.weight", "1,4" } });
+        assert(finer().missing.empty() && finer().path.find("/shape/it_512_bf16.safetensors," + d + "/3d/shape/it_1024_bf16.safetensors," + d + "/3d/idol/an-eye.safetensors") != std::string::npos);
+        assert(coarse().missing.empty() && coarse().path.find("it_512") == std::string::npos);
         std::filesystem::remove_all(d + "/3d");
     }
     {   // music: its network with its sound decoder and its own text model, not the larger language model beside them

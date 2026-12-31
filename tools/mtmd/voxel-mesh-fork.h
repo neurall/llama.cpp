@@ -278,8 +278,8 @@ inline voxel_mesh surface_of_blocks(const std::vector<voxel> & blocks, const std
     voxel_threads(blocks.size(), [&](size_t from, size_t to) {
         std::pair<std::vector<voxel>, std::vector<std::array<float, 8>>> own;
         for (size_t i = from; i < to; i++) {
-            int32_t near[8];
-            for (int c = 0; c < 8; c++) { near[c] = index.find({ blocks[i][0] + (c >> 2), blocks[i][1] + (c >> 1 & 1), blocks[i][2] + (c & 1) }); }
+            int32_t close[8];
+            for (int c = 0; c < 8; c++) { close[c] = index.find({ blocks[i][0] + (c >> 2), blocks[i][1] + (c >> 1 & 1), blocks[i][2] + (c & 1) }); }
             for (int x = 0; x < n_block; x++) { for (int y = 0; y < n_block; y++) { for (int z = 0; z < n_block; z++) {
                 const voxel at = { blocks[i][0] * n_block + x, blocks[i][1] * n_block + y, blocks[i][2] * n_block + z };
                 if (std::max({ at[0], at[1], at[2] }) + 1 >= n_grid - 1) { continue; }
@@ -287,7 +287,7 @@ inline voxel_mesh surface_of_blocks(const std::vector<voxel> & blocks, const std
                 bool there = true, below = false, above = false;
                 for (int c = 0; c < 8 && there; c++) {
                     const int a = x + (c >> 2), b = y + (c >> 1 & 1), d = z + (c & 1);
-                    const int32_t row = near[(a / n_block) << 2 | (b / n_block) << 1 | d / n_block];
+                    const int32_t row = close[(a / n_block) << 2 | (b / n_block) << 1 | d / n_block];
                     there = row >= 0;
                     if (!there) { break; }
                     v[c] = values[row * n_each + ((size_t) (a % n_block) * n_block + b % n_block) * n_block + d % n_block] - level;
@@ -310,7 +310,7 @@ inline voxel_mesh surface_of_blocks(const std::vector<voxel> & blocks, const std
 }
 
 // The surface where a field changes its sign, in the cube from -reach to reach. ask: the values, -1 to 1, of points. It is asked on a grid of n_first points a side,
-// then n_times on one twice as fine, there only near a change of the sign and where values are below `band`
+// then n_times on one twice as fine, there only beside a change of the sign and where values are below `band`
 inline bool surface_of_field(const std::function<bool(const std::vector<std::array<float, 3>> & points, std::vector<float> & values)> & ask, int n_first, int n_times, float reach, float band, voxel_mesh & mesh) {
     std::vector<float> grid;
     int n = n_first;
@@ -328,12 +328,12 @@ inline bool surface_of_field(const std::function<bool(const std::vector<std::arr
             const int steps[3] = { m * m, m, 1 };
             voxel_threads(grid.size(), [&](size_t from, size_t to) {
                 for (size_t i = from; i < to; i++) {
-                    bool near = std::fabs(grid[i]) < band;
-                    for (int axis = 0; axis < 3 && !near; axis++) {
+                    bool close = std::fabs(grid[i]) < band;
+                    for (int axis = 0; axis < 3 && !close; axis++) {
                         const int at = (int) (i / steps[axis] % m);
-                        near = (at > 0 && (grid[i - steps[axis]] < 0.0f) != (grid[i] < 0.0f)) || (at + 1 < m && (grid[i + steps[axis]] < 0.0f) != (grid[i] < 0.0f));
+                        close = (at > 0 && (grid[i - steps[axis]] < 0.0f) != (grid[i] < 0.0f)) || (at + 1 < m && (grid[i + steps[axis]] < 0.0f) != (grid[i] < 0.0f));
                     }
-                    marked[i] = near;
+                    marked[i] = close;
                 }
             });
             std::vector<float> fine((size_t) n * n * n);
@@ -373,6 +373,51 @@ inline bool surface_of_field(const std::function<bool(const std::vector<std::arr
     mesh = surface_of_values(cells, corners);
     for (auto & v : mesh.vertices) { for (float & p : v) { p = p * 2.0f * reach / (n - 1) - reach; } }
     return true;
+}
+
+// the voxels that a mesh between 0 and 1 touches, n_grid of them a side, sorted, x slowest
+inline std::vector<voxel> mesh_voxels(const voxel_mesh & mesh, int n_grid) {
+    std::vector<voxel> res;
+    std::mutex joins;
+    voxel_threads(mesh.faces.size(), [&](size_t from, size_t to) {
+        std::vector<voxel> own;
+        for (size_t i = from; i < to; i++) {
+            const std::array<float, 3> t[3] = { mesh.vertices[mesh.faces[i][0]], mesh.vertices[mesh.faces[i][1]], mesh.vertices[mesh.faces[i][2]] };
+            int lo[3], hi[3];
+            for (int c = 0; c < 3; c++) {
+                lo[c] = std::clamp((int) std::floor(std::min({ t[0][c], t[1][c], t[2][c] }) * n_grid), 0, n_grid - 1);
+                hi[c] = std::clamp((int) std::floor(std::max({ t[0][c], t[1][c], t[2][c] }) * n_grid), 0, n_grid - 1);
+            }
+            for (int x = lo[0]; x <= hi[0]; x++) { for (int y = lo[1]; y <= hi[1]; y++) { for (int z = lo[2]; z <= hi[2]; z++) {
+                if (triangle_in_box(t, { (x + 0.5f) / n_grid, (y + 0.5f) / n_grid, (z + 0.5f) / n_grid }, 0.5f / n_grid)) { own.push_back({ x, y, z }); }
+            } } }
+        }
+        std::sort(own.begin(), own.end());
+        own.erase(std::unique(own.begin(), own.end()), own.end());
+        const std::lock_guard<std::mutex> lock(joins);
+        res.insert(res.end(), own.begin(), own.end());
+    });
+    std::sort(res.begin(), res.end());
+    res.erase(std::unique(res.begin(), res.end()), res.end());
+    return res;
+}
+
+// what lies at a point of space (in voxels), from the values of the voxels around it: `values` has n of each voxel in `index`. The nearest ones where none of the 8 around it is there
+inline void voxel_look(const voxel_index & index, const std::vector<float> & values, int n, const std::array<float, 3> & at, float * out) {
+    std::fill_n(out, n, 0.0f);
+    const int base[3] = { (int) std::floor(at[0] - 0.5f), (int) std::floor(at[1] - 0.5f), (int) std::floor(at[2] - 0.5f) };
+    float sum = 0.0f;
+    for (int reach = 0; reach <= 3 && sum <= 1e-6f; reach++) {
+        for (int x = base[0] - reach; x <= base[0] + 1 + reach; x++) { for (int y = base[1] - reach; y <= base[1] + 1 + reach; y++) { for (int z = base[2] - reach; z <= base[2] + 1 + reach; z++) {
+            const int32_t i = index.find({ x, y, z });
+            if (i < 0) { continue; }
+            const float d[3] = { std::fabs(x + 0.5f - at[0]), std::fabs(y + 0.5f - at[1]), std::fabs(z + 0.5f - at[2]) };
+            const float w = reach == 0 ? (1.0f - d[0]) * (1.0f - d[1]) * (1.0f - d[2]) : 1.0f / (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            sum += w;
+            for (int c = 0; c < n; c++) { out[c] += w * values[(size_t) i * n + c]; }
+        } } }
+    }
+    if (sum > 0.0f) { for (int c = 0; c < n; c++) { out[c] /= sum; } }
 }
 
 // puts the middle of a mesh to 0 and its longest side to `size`

@@ -3959,8 +3959,21 @@ int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const
         }
         voxel_mesh mesh;
         if (!ctx->gen_image->make_shape(object_patches(cut, vecshape::n_side, vecshape::n_patch_side), seed, go_on, mesh)) { return 2; }
+        if (ctx->gen_image->is_direct3d()) {
+            auto grey = object_cut_tight(masked.data(), width, height, 127.0f / 255.0f, 1.0f);
+            for (size_t i = 0; i < grey.rgb.size(); i += 3) { std::swap(grey.rgb[i], grey.rgb[i + 2]); } // it learned from pictures with red and blue swapped
+            if (!ctx->gen_image->make_finer({ object_patches(grey, 512), object_patches(grey, 1024) }, seed, go_on, mesh)) { return 2; }
+        }
         std::vector<float> looks;
         for (size_t i = 0; i < mesh.vertices.size(); i++) { for (float v : { 0.75f, 0.75f, 0.75f, 0.0f, 0.7f, 1.0f }) { looks.push_back(v); } } // grey: it knows no colours
+        if (ctx->gen_image->is_direct3d_coloured()) {
+            mesh_fewer(mesh, looks, n_faces); // the colours lie on the corners that stay
+            const auto dark = object_cut_wide(masked.data(), width, height, 1024, 1.06f);
+            std::vector<float> colours;
+            if (dark.side == 0 || !ctx->gen_image->make_coloured(object_patches(dark, 1024), seed + 3, go_on, mesh, colours)) { return 2; }
+            for (size_t i = 0; i < mesh.vertices.size(); i++) { std::copy_n(&colours[3 * i], 3, &looks[6 * i]); }
+        }
+        for (auto & v : mesh.vertices) { v = { v[0], -v[2], v[1] }; } // its second axis points up, that of a mesh here the third
         return finish(mesh, looks);
     }
     const bool splats = ctx->gen_image->is_idol();

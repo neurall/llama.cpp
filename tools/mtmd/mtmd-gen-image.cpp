@@ -607,6 +607,9 @@ const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
         { "picture encoder of VecShape", 1, { "v.gen.vec_eye." } },
         { "network of VecShape",    2, { "v.gen.vec_flow." } },
         { "decoder of VecShape",    1, { "v.gen.vec_decoder." } },
+        { "network of Direct3D at 512",  2, { "v.gen.fine_512." } },
+        { "network of Direct3D at 1024", 2, { "v.gen.fine_1024." } },
+        { "colour network of Direct3D",  2, { "v.gen.fine_looks." } },
     };
     return parts;
 }
@@ -4472,5 +4475,6 @@ template void mtmd_gen_image_runner::set_lanes(mtmd_graph_trellis & g) const; //
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_idol & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_flito & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_vecshape & g) const;
+template void mtmd_gen_image_runner::set_lanes(mtmd_graph_direct3d & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_birefnet & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_birefnet_1 & g) const;

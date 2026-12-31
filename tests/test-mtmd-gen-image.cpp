@@ -1369,6 +1369,21 @@ static void test_direct3d(testing & t) {
         }
         auto again = surface_of_blocks(blocks, values, n_grid, n_block, 0.0f);
         check("blocks", again, 0.0005f);
+        voxel_mesh cube = ball;
+        mesh_fit(cube, 0.99999f);
+        for (auto & v : cube.vertices) { for (float & x : v) { x += 0.5f; } }
+        const auto at = mesh_voxels(cube, 64);
+        std::vector<float> places;
+        for (const auto & v : at) { for (int c = 0; c < 3; c++) { places.push_back(v[c] + 0.5f); } }
+        const voxel_index index(at);
+        float off = 0.0f;
+        for (const auto & v : cube.vertices) { // the "colour" of each voxel is its place, so what a corner gets must be about its own
+            t.assert_true("each corner lies in a voxel", index.find({ (int) (v[0] * 64), (int) (v[1] * 64), (int) (v[2] * 64) }) >= 0);
+            float got[3];
+            voxel_look(index, places, 3, { v[0] * 64, v[1] * 64, v[2] * 64 }, got);
+            for (int c = 0; c < 3; c++) { off = std::max(off, std::fabs(got[c] - v[c] * 64)); }
+        }
+        t.assert_true("colours of the corners", off < 0.75f && std::is_sorted(at.begin(), at.end()) && at.size() < 64 * 64 * 8);
         mesh_fit(again, 1.9f);
         float most = 0.0f;
         for (const auto & v : again.vertices) { most = std::max(most, std::fabs(v[1])); }
@@ -1384,6 +1399,22 @@ static void test_direct3d(testing & t) {
         t.assert_true("parts of the heads", k->ne[0] == 4 && k->ne[1] == 2 && k->ne[2] == 2 && k->view_offs == 4 * sizeof(float) && k->nb[1] == 12 * sizeof(float) && k->nb[2] == 24 * sizeof(float));
         ggml_free(ctx);
     }
+    // windows of blocks: each block stands in one, with those beside it, and comes back from where it was put
+    for (int moved : { 0, 2 }) {
+        std::vector<std::array<int32_t, 3>> blocks;
+        for (int i = 0; i < 512; i++) { if (i % 3 != 1) { blocks.push_back({ i / 64, i / 8 % 8, i % 8 }); } }
+        const auto s = mtmd_graph_direct3d::windows_of(blocks, 4, moved);
+        bool back = s.order.size() == blocks.size() && s.back.size() == blocks.size(), together = true;
+        for (size_t i = 0; back && i < blocks.size(); i++) { back = s.order[s.back[i]] == (int32_t) i; }
+        size_t from = 0;
+        for (int n : s.sizes) {
+            for (int i = 1; i < n; i++) { for (int c = 0; c < 3; c++) { together = together && (blocks[s.order[from + i]][c] + moved) / 4 == (blocks[s.order[from]][c] + moved) / 4; } }
+            from += n;
+        }
+        t.assert_true("blocks in windows", back && together && from == blocks.size() && s.sizes.size() == (moved ? 27 : 8));
+    }
+    const auto d = mtmd_graph_direct3d::time_waves(0.5f);
+    t.assert_true("waves of its time", d.size() == 1536 && std::fabs(d[0] - std::sin(500.0f)) < 1e-6f && std::fabs(d[768] - std::cos(500.0f)) < 1e-6f);
     const auto w = mtmd_graph_vecshape::time_waves(0.5f);
     t.assert_true("waves of the time", w.size() == 3072 && std::fabs(w[0] - std::sin(0.5f)) < 1e-6f && std::fabs(w[1536] - std::cos(0.5f)) < 1e-6f);
     const std::array<float, 3> point = { 0.1f, -0.2f, 0.3f };

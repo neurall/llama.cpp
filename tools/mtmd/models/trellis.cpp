@@ -1,6 +1,7 @@
 #include "../mtmd-gen-image.h"
 #include "../voxel-mesh-fork.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <numeric>
@@ -118,7 +119,7 @@ ggml_tensor * mtmd_graph_trellis::around(const std::string & name, ggml_tensor *
     return res;
 }
 
-ggml_cgraph * mtmd_graph_trellis::build_eye(int n_side) {
+ggml_cgraph * mtmd_graph_trellis::build_eye(int n_side, const std::vector<int> & after) {
     make_room(1);
     ggml_tensor * out = nullptr;
     lane_rows = 1;
@@ -149,7 +150,12 @@ ggml_cgraph * mtmd_graph_trellis::build_eye(int n_side) {
             ggml_tensor * up = linear(name + "mlp.up_proj", h);
             h = linear(name + "mlp.down_proj", has(name + "mlp.gate_proj.weight") ? ggml_mul(ctx0, ggml_silu(ctx0, linear(name + "mlp.gate_proj", h)), up) : ggml_gelu_erf(ctx0, up)); // the large one has a gate
             x = ggml_add(ctx0, x, ggml_mul(ctx0, h, weight(name + "layer_scale2.lambda1")));
+            if (std::find(after.begin(), after.end(), il + 1) != after.end()) {
+                h   = normed(top + "norm", x, 1e-5f);
+                out = out ? ggml_concat(ctx0, out, h, 0) : h;
+            }
         }
+        if (out) { return; }
         if (has(top + "norm.weight")) { x = normed(top + "norm", x, 1e-5f); } // TRELLIS leaves it out
         out = normed("", x, 1e-5f);
     });
@@ -332,13 +338,13 @@ bool mtmd_gen_image_numbers(const char * what, const std::vector<float> & x) {
 template <typename T>
 static std::pair<const void *, size_t> raw_of(const std::vector<T> & v) { return { v.data(), v.size() * sizeof(T) }; }
 
-bool mtmd_gen_image_runner::object_see(const std::vector<float> & patches, int n_side, std::vector<float> & seen) {
+bool mtmd_gen_image_runner::object_see(const std::vector<float> & patches, int n_side, std::vector<float> & seen, const std::vector<int> & after) {
     std::vector<float> cos, sin;
     t3::eye_places(n_side, cos, sin);
-    const bool ok = run_part(OBJECT_EYE, std::to_string(n_side) + " patches a side", [&]() {
+    const bool ok = run_part(OBJECT_EYE, std::to_string(n_side) + " patches a side" + (after.empty() ? "" : ", rows of " + std::to_string(after.size()) + " layers"), [&]() {
         auto g = std::make_unique<t3>(weights);
         set_lanes(*g);
-        ggml_cgraph * gf = g->build_eye(n_side);
+        ggml_cgraph * gf = g->build_eye(n_side, after);
         graph = std::move(g);
         return gf;
     }, { { "inp_patches", raw_of(patches) }, { "inp_cos", raw_of(cos) }, { "inp_sin", raw_of(sin) } }, seen);
@@ -367,7 +373,7 @@ bool mtmd_gen_image_runner::object_walk(const object_net & net, const object_ste
                 const auto begun = std::chrono::steady_clock::now();
                 const auto time = net.waves ? net.waves(t) : t3::waves(t);
                 const auto rows = net.reads ? net.reads(x) : x;
-                const bool guided = two_passes && t >= how.guided_from, pair = lanes && two_passes; // both cards run on when the guidance has ended: the first one takes as long alone
+                const bool guided = two_passes && t >= how.guided_from && t <= how.guided_to, pair = lanes && two_passes; // both cards run on when the guidance has ended: the first one takes as long alone
                 std::vector<float> v, without;
                 bool ok = true;
                 if (pair) {
@@ -385,10 +391,11 @@ bool mtmd_gen_image_runner::object_walk(const object_net & net, const object_ste
                 if (!mtmd_gen_image_numbers("velocity", v)) { leave(); return false; }
                 if (live && i + 1 < how.n_steps) {
                     auto end = x; // where all noise is gone if it goes on straight from here
-                    for (size_t j = 0; j < x.size(); j++) { end[j] -= t * v[j]; }
+                    for (size_t j = 0; j < x.size(); j++) { end[j] = net.renews ? v[j] : end[j] - t * v[j]; }
                     if (!net.show(i + 1, how.n_steps, end)) { x = std::move(end); leave(); return true; }
                 }
-                for (size_t j = 0; j < x.size(); j++) { x[j] -= (t - levels[i + 1]) * v[j]; }
+                if (net.renews) { net.renews(i, levels[i + 1], v, x); }
+                else { for (size_t j = 0; j < x.size(); j++) { x[j] -= (t - levels[i + 1]) * v[j]; } }
                 LOG_INF("%s: step %d of %d, %s, %s, %.0f ms\n", __func__, i + 1, how.n_steps, net.shape.c_str(), pair ? "a pass on each GPU" : lanes ? "one pass, half of it on each GPU" : guided ? "two passes" : "one pass", ms_since(begun));
             }
             if (!no_room) {

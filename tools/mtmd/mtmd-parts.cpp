@@ -432,6 +432,11 @@ static std::string object_part(const safetensors & file) {
     if (file.tensors.contains("embeddings.register_tokens") && file.tensors.contains("encoder.layer.0.layer_scale1.lambda1")) { return "eye_2"; } // DINOv2 with registers
     if (file.tensors.contains("embeddings.position_embeddings") && size("encoder.layer.0.layer_scale1.lambda1", 0) == 1024) { return "vec_eye"; } // DINOv2 without them
     if (file.tensors.contains("layers.13.skip_linear.weight") && file.tensors.contains("layers.0.cross_attn.query_norm.weight")) { return "vec_flow"; }
+    if (file.tensors.contains("decoder.res_blocks.0.compact_proj.weight")) { // Direct3D: only the names of the files tell the networks apart
+        const std::string name = std::filesystem::u8path(file.path).filename().u8string(), folder = std::filesystem::u8path(file.path).parent_path().filename().u8string();
+        if (size("decoder.final_layer.linear.weight", 0) == 3) { return "fine_looks"; }
+        for (const char * side : { "1536", "1024", "512" }) { if ((name + folder).find(side) != std::string::npos) { return std::string("fine_") + side; } }
+    }
     if (file.tensors.contains("field.coordinate_input.weight") && file.tensors.contains("transformer.0.packed.weight")) { return "vec_decoder"; }
     if (!file.tensors.contains("blocks.0.self_attn.to_qkv.weight") || !file.tensors.contains("blocks.0.modulation")) { return ""; }
     const std::string name = std::filesystem::u8path(file.path).filename().u8string(); // the networks for 512 and for 1024 voxels a side differ in their name alone
@@ -2203,16 +2208,19 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
         }
     }
     files.erase("flow_looks_low"); // shortcut: colours at 1024 voxels a side alone
+    files.erase("fine_1536");
     std::string missing;
+    const bool fine = files.count("fine_512") > 0 || files.count("fine_1024") > 0;
     const bool idol = files.count("flow_idol") > 0, flito = files.count("flito") > 0, vec = files.count("vec_flow") > 0;
-    for (const auto & [part, about] : vec ? std::map<std::string, std::string>{ { "vec_eye", "DINOv2 ViT-L" }, { "vec_decoder", "vae_decoder" } } : flito ? std::map<std::string, std::string>{ { "flito_coarse", "lito_new_ft_voxel" }, { "eye_2", "DINOv2 ViT-L with registers" }, { "voxels_structure", "ss_dec_conv3d_16l8 of TRELLIS" } } : idol ? std::map<std::string, std::string>{ { "eye_large", "DINOv3 ViT-H+" }, { "vae", "the VAE of FLUX.2" }, { "idol_points", "decoder" }, { "idol_splats", "decoder_gs" } } :
+    for (const auto & [part, about] : fine ? std::map<std::string, std::string>{ { "fine_512", "shape_transformers_512" }, { "fine_1024", "shape_transformers_1024" }, { "eye_large", "DINOv3 ViT-H+" }, { "vec_flow", "VecShape's network" }, { "vec_eye", "DINOv2 ViT-L" }, { "vec_decoder", "VecShape's decoder" } } :
+            vec ? std::map<std::string, std::string>{ { "vec_eye", "DINOv2 ViT-L" }, { "vec_decoder", "vae_decoder" } } : flito ? std::map<std::string, std::string>{ { "flito_coarse", "lito_new_ft_voxel" }, { "eye_2", "DINOv2 ViT-L with registers" }, { "voxels_structure", "ss_dec_conv3d_16l8 of TRELLIS" } } : idol ? std::map<std::string, std::string>{ { "eye_large", "DINOv3 ViT-H+" }, { "vae", "the VAE of FLUX.2" }, { "idol_points", "decoder" }, { "idol_splats", "decoder_gs" } } :
             std::map<std::string, std::string>{ { "eye", "DINOv3 ViT-L" }, { "flow_places", "ss_flow_img_dit" }, { "flow_shape_low", "slat_flow_img2shape at 512" },
             { "flow_shape", "slat_flow_img2shape at 1024" }, { "flow_looks", "slat_flow_imgshape2tex at 1024" }, { "voxels_structure", "ss_dec_conv3d_16l8" }, { "voxels_shape", "shape_dec" }, { "voxels_looks", "tex_dec" } }) {
         if (files.count(part) == 0) { missing += (missing.empty() ? "" : ", ") + about; }
     }
     if (files.count("cutter") > 0) { files.erase("cutter_1"); }
     const bool alone = files.size() == 1 && files.begin()->first.rfind("cutter", 0) == 0; // BiRefNet by itself: pictures without their background
-    if (!missing.empty() && !alone) { throw std::runtime_error((vec ? "VecShape is at least three" : flito ? "FLiTo is at least four" : idol ? "Idol is at least five" : "TRELLIS.2 is at least eight") + std::string(" files, these are missing: ") + missing); }
+    if (!missing.empty() && !alone) { throw std::runtime_error((fine ? "Direct3D is at least six" : vec ? "VecShape is at least three" : flito ? "FLiTo is at least four" : idol ? "Idol is at least five" : "TRELLIS.2 is at least eight") + std::string(" files, these are missing: ") + missing); }
     const auto & widest = (alone ? files.begin()->second : files.at(vec ? "vec_flow" : flito ? "flito" : idol ? "flow_idol" : "flow_shape")).tensors;
     const std::string block = vec ? "layers.0." : flito ? FLITO_NETWORK + std::string("shared_blocks.0.") : "blocks.0.";
     const bool first_one = files.count("cutter_1") > 0;
@@ -2224,7 +2232,7 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
     gguf_context * g = res.gguf.get();
     gguf_set_val_str (g, "general.architecture", "clip");
     gguf_set_val_str (g, "general.type", "mmproj");
-    gguf_set_val_str (g, "general.name", alone ? first_one ? "BiRefNet" : "BiRefNet-V2" : vec ? "VecShape" : flito ? "FLiTo" : idol ? "Idol" : "TRELLIS.2");
+    gguf_set_val_str (g, "general.name", alone ? first_one ? "BiRefNet" : "BiRefNet-V2" : fine ? "Direct3D" : vec ? "VecShape" : flito ? "FLiTo" : idol ? "Idol" : "TRELLIS.2");
     gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
     gguf_set_val_str (g, "clip.gen.image.projector_type", "trellis_2");
     gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-6f);

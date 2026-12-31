@@ -363,7 +363,17 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
             if (it != object.end()) { m.path += "," + it->second->path; m.size += it->second->size; }
             else if (part != std::string("cutter_1")) { m.missing = "its other parts"; }
         }
-        res.push_back(std::move(m));
+        res.push_back(m);
+        if (object.count("fine_512") > 0 || object.count("fine_1024") > 0) { // Direct3D makes its mesh finer
+            m.name = "Direct3D";
+            for (const char * part : { "fine_512", "fine_1024", "eye_large" }) {
+                const auto it = object.find(part);
+                if (it != object.end()) { m.path += "," + it->second->path; m.size += it->second->size; }
+                else { m.missing = "its other parts"; }
+            }
+            if (const auto it = object.find("fine_looks"); it != object.end()) { m.path += "," + it->second->path; m.size += it->second->size; } // without it the mesh stays grey
+            res.push_back(std::move(m));
+        }
     }
     for (const char * part : { "cutter", "cutter_1" }) { // they work by themselves too
         if (const auto it = object.find(part); it != object.end()) { res.push_back({ TYPES[9], part == std::string("cutter") ? "BiRefNet-V2" : "BiRefNet", "", it->second->path, "", it->second->size }); }

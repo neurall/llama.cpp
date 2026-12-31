@@ -844,7 +844,8 @@ struct mtmd_graph_trellis : mtmd_gen_image_graph {
     static ggml_tensor * attention_of(ggml_context * ctx0, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v); // [head, heads, rows]
 
     // "inp_patches" [3 * 16 * 16, n_side * n_side] (colour, row, column) and eye_places() to "out" [n_seen_values, 5 + n_side * n_side]
-    ggml_cgraph * build_eye(int n_side);
+    // after: not the last layer, the rows after each of these many layers beside each other
+    ggml_cgraph * build_eye(int n_side, const std::vector<int> & after = {});
     // "inp_latent", "inp_seen" [n_seen_values, n_seen], waves() in "inp_time" and the places of the voxels in "inp_pos_0" to "inp_pos_2" to "out"
     // n_seen: rows of the picture, for each pass. Two passes: each on its lane with inputs of its own, those of the second end in _1, and so does what it gives, "out_1"
     ggml_cgraph * build_velocity(const std::string & top, int n_rows, const std::vector<int> & n_seen);
@@ -919,6 +920,25 @@ struct mtmd_graph_vecshape : mtmd_graph_trellis {
     ggml_cgraph * build_rows();
     // "inp_rows", what build_rows() gave, and point_waves() in "inp_waves" to "out" [n], above 0 on one side of the surface. n_tiles: 2 on two GPUs, the second with names that end in _1
     ggml_cgraph * build_field(int n, int n_tiles);
+};
+
+// Direct3D: makes a mesh finer. Space is divided into blocks of 8^3 voxels, those that the mesh touches are the rows of a network, which reads the picture and makes the distance to the surface in each voxel
+struct mtmd_graph_direct3d : mtmd_graph_trellis {
+    static constexpr int n_block = 8, n_cells = n_block * n_block * n_block; // voxels of a block
+    static constexpr int n_width = 1536, n_seen_width = 5120;                // of a row, and of one of the picture
+    static constexpr int n_most = 180000;                                    // blocks that the network learned to do with
+
+    using mtmd_graph_trellis::mtmd_graph_trellis;
+
+    // the rows of a window stand together: row i of the sorted ones is order[i], back is the other way
+    struct windows { std::vector<int32_t> order, back; std::vector<int> sizes; };
+    static windows windows_of(const std::vector<std::array<int32_t, 3>> & blocks, int side, int moved); // side, moved: in blocks
+    static std::vector<float> time_waves(float t);  // t: 0 noise to 1
+
+    // "inp_latent" [n_cells * values, n], "inp_seen" [n_seen_width, n_seen], time_waves() in "inp_time", the places of the blocks in "inp_pos_0" to "inp_pos_2" and of the windows of either half of the
+    // heads "inp_order_0", "inp_back_0", .._1 to "out", the values without noise. n_seen: rows of the picture for each pass
+    // Two passes: each on its lane with inputs of its own, those of the second end in _1, and it gives "out_1"
+    ggml_cgraph * build_clean(const std::string & top, int n, const std::vector<int> (& sizes)[2], const std::vector<int> & n_seen);
 };
 
 // FLiTo: the Gaussians of the thing in a picture, with colours that change with the direction one looks from. One step of its network makes the latent
@@ -1175,8 +1195,14 @@ struct mtmd_gen_image_runner {
     bool is_idol() const;
     bool is_flito() const;
     bool is_vecshape() const;
+    bool is_direct3d() const; // it begins with VecShape's mesh
+    bool is_direct3d_coloured() const; // its third network is there too
     // VecShape. patches: as mtmd_graph_vecshape::build_seen reads them
     bool make_shape(const std::vector<float> & patches, uint64_t seed, const std::function<bool(const char *)> & said, voxel_mesh & mesh);
+    // looks: red, green and blue of each vertex. patches: at 1024 pixels a side
+    bool make_coloured(const std::vector<float> & patches, uint64_t seed, const std::function<bool(const char *)> & said, const voxel_mesh & mesh, std::vector<float> & looks);
+    // Direct3D, behind make_shape. patches: at 512 and at 1024 pixels a side
+    bool make_finer(const std::vector<float> (& patches)[2], uint64_t seed, const std::function<bool(const char *)> & said, voxel_mesh & mesh);
     // FLiTo. patches: as mtmd_graph_flito::build_seen reads them
     bool make_splats_lit(const std::vector<float> & patches, uint64_t seed, const std::function<bool(const char *)> & said, struct splats_fork & splats);
     // the same with a model that makes Gaussians. patches: with 1024 pixels a side; pixels: [3][1024][1024], -1 to 1
@@ -1258,7 +1284,7 @@ struct mtmd_gen_image_runner {
         std::vector<std::vector<float>> & out);
 
 private:
-    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {
@@ -1505,7 +1531,7 @@ private:
     const latent_look * look_of(const std::string & name) const;
     void learn(const std::string & name, const std::vector<float> & cells, int n_values, const std::vector<float> & made, int n_out);
     bool show_object(int step, int n_steps, int part, const voxels & at, const std::vector<float> & x, const std::vector<float> & shape, int side);
-    struct object_steps { int n_steps; float shift, guidance, rescale; int side; float guided_from = mtmd_graph_trellis::guided_from; }; // side: places of the grid
+    struct object_steps { int n_steps; float shift, guidance, rescale; int side; float guided_from = mtmd_graph_trellis::guided_from, guided_to = 1.0f; }; // side: places of the grid
     struct object_net { // a network that takes noise to the latent of a thing
         int part, n_rows;
         std::string shape;
@@ -1514,9 +1540,12 @@ private:
         std::function<std::vector<float>(float level)> waves;                          // of the time, or empty: those of TRELLIS
         std::function<std::vector<float>(const std::vector<float> & x)> reads;          // what it reads of x, or empty: x itself
         std::function<bool(int step, int n_steps, const std::vector<float> & end)> show; // end: where it would arrive from here
+        std::function<void(int step, float next, std::vector<float> & made, std::vector<float> & x)> renews; // where the network makes the thing itself and not the way to it: x at the level `next`
     };
     bool object_walk(const object_net & net, const object_steps & how, std::vector<float> & x);
-    bool object_see(const std::vector<float> & patches, int n_side, std::vector<float> & seen);
+    bool object_see(const std::vector<float> & patches, int n_side, std::vector<float> & seen, const std::vector<int> & after = {});
+    // taken: which voxels are there, empty: all. The others stay 0
+    bool object_fine(int part, const voxels & blocks, int n_grid, const std::vector<float> & seen, const object_steps & how, uint64_t seed, std::vector<float> & x, const std::vector<uint8_t> & taken = {});
     bool object_flow(int part, const voxels & at, const std::vector<float> & seen, const std::vector<float> & beside, const object_steps & how, std::vector<float> & x);
     bool object_places(const std::vector<float> & latent, voxels & at, bool fine = false); // fine: 64 places a side, else 32
     bool object_decode(int part, voxels & at, std::vector<float> x, std::vector<std::vector<float>> & splits, std::vector<float> * out);
