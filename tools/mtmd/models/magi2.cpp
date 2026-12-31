@@ -133,7 +133,7 @@ ggml_tensor * mtmd_graph_magi::experts(const std::string & name, ggml_tensor * x
         const int64_t width = weight(head + "router.weight")->ne[0];
         ggml_tensor * in     = ggml_cont(ctx0, ggml_view_2d(ctx0, x, width, n, x->nb[1], h * width * x->nb[0]));
         ggml_tensor * score  = ggml_sigmoid(ctx0, ggml_mul_mat(ctx0, weight(head + "router.weight"), in));
-        ggml_tensor * chosen = ggml_argsort_top_k(ctx0, ggml_add(ctx0, score, weight(head + "router.expert_bias")), MG_USED); // [used, rows]
+        ggml_tensor * chosen = ggml_cont(ctx0, ggml_argsort_top_k(ctx0, ggml_add(ctx0, score, weight(head + "router.expert_bias")), MG_USED)); // [used, rows], without gaps
         ggml_tensor * share  = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, score, 1, score->ne[0], n), chosen), MG_USED, n);
         share = ggml_scale(ctx0, ggml_div(ctx0, share, ggml_sum_rows(ctx0, share)), MG_SHARE);
 
