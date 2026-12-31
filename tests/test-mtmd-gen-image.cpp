@@ -2192,6 +2192,7 @@ static void test_stable_audio(testing & t) {
     using sa = mtmd_graph_stable_audio;
     t.assert_equal("whole seconds", 11, sa::seconds_of(126));
     t.assert_equal("12.5 frames are one", 10, sa::seconds_of(125));
+    for (int s : { 1, 5, 6, 7, 190, 384 }) { t.assert_equal("seconds that were asked for", s, sa::seconds_of(mtmd_gen_music_frames(s))); }
     t.assert_equal("latent frames of 10 s and 6 more, an even number", 174, sa::latent_frames(10));
     const auto levels = sa::levels(8);
     t.assert_true("noise levels", levels.size() == 8 && levels[0] == 1.0f && std::fabs(levels[4] - 0.890903f) < 1e-5f && std::fabs(levels[7] - 0.273885f) < 1e-5f);
@@ -2208,6 +2209,11 @@ static void test_stable_audio(testing & t) {
         curve(name + "pre_norm", 128); curve(name + "ff_norm", 128); curve(name + "self_attn.q_norm", 64); curve(name + "self_attn.k_norm", 64);
         matrix(name + "self_attn.to_qkv", 128, 640, false); matrix(name + "self_attn.to_out", 128, 128, false);
         matrix(name + "ff.proj", 128, 192, true); matrix(name + "ff.out", 96, 128, true);
+    }
+    for (auto & [name, x] : w.weights) { // the rows look at some more than at others
+        if (name.find("q_norm.gamma") != std::string::npos || name.find("k_norm.gamma") != std::string::npos) {
+            for (int64_t i = 0; i < ggml_nelements(x); i++) { ((float *) x->data)[i] *= 30.0f; }
+        }
     }
     mtmd_model model;
     auto run = [&](int from, int to) {

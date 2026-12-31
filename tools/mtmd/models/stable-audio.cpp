@@ -14,7 +14,7 @@ static constexpr int   SA_HEAD = 64, SA_TURNED = 32; // values of a head, and th
 static constexpr int   SA_ROWS = 17;                 // of a latent frame in the decoder: the frame itself and 16 that become its sound
 static constexpr int   SA_NEAR = 17;                 // the decoder's rows read so many to each side
 
-int mtmd_graph_stable_audio::seconds_of(int n_frames) { return std::max(1, (int) std::ceil(n_frames / mtmd_graph_ace::rows_a_second)); }
+int mtmd_graph_stable_audio::seconds_of(int n_frames) { return std::max(1, (int) std::ceil((n_frames - 0.5f) / mtmd_graph_ace::rows_a_second)); } // 5 s are 62.5 frames and arrive as 63
 
 int mtmd_graph_stable_audio::latent_frames(int seconds) {
     const int n = ((seconds + n_beyond) * rate + n_each - 1) / n_each;

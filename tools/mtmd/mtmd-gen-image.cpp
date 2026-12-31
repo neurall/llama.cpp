@@ -1070,6 +1070,11 @@ bool mtmd_gen_image_runner::decode_sound(const std::vector<float> & x, std::vect
         }
         if (is_stable_audio()) {
             out.resize(std::min(out.size(), (size_t) 2 * mtmd_graph_stable_audio::rate * mtmd_graph_stable_audio::seconds_of(h3.n_frames)));
+            float most = 0.0f; // the loudness of the model varies, and some sounds are beyond the range of a file
+            for (float v : out) { most = std::max(most, std::fabs(v)); }
+            if (most > 1e-6f) {
+                for (float & v : out) { v /= most; }
+            }
         }
         return true;
     }
