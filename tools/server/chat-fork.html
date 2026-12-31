@@ -107,6 +107,12 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 #things svg { display: block; height: 2.5rem; overflow: visible; --ink: #533a30; stroke: #946f5e; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; transform-origin: 50% 100%; }
 #things text { fill: var(--ink); stroke: none; font: 600 12px system-ui, sans-serif; text-anchor: middle; }
 #things .smile { stroke: var(--ink); }
+#things .cup { fill: #fffaf2; fill-opacity: .3; }
+#things .water { stroke: none; }
+#things .water path { animation: waves 1.4s linear infinite; }
+@keyframes waves { to { transform: translateX(16px); } }
+#things .water circle { fill: #fff; fill-opacity: .75; animation: bubble 1.5s ease-in infinite; animation-delay: calc(var(--i) * -.37s); }
+@keyframes bubble { from { transform: translateY(var(--deep)); } 80% { opacity: 1; } to { transform: translateY(3px); opacity: 0; } }
 #things .eye { fill: var(--ink); stroke: none; transform-box: fill-box; transform-origin: 50% 50%; }
 #gifts button { position: relative; }
 #gifts .fun { z-index: 1; }
@@ -135,12 +141,12 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 #gifts .fun .digger { animation-name: digger; }
 @keyframes digger { 0%, 100% { transform: translateY(24px); } 8%, 40% { transform: none; } 46%, 52% { transform: translateY(24px); } 58%, 92% { transform: translate(0, -5px); } }
 #gifts .dark svg { animation-name: back; }
-#gifts .dark.fun svg > path { animation: dark 3.6s linear; }
+#gifts .dark.fun svg > :is(path, g) { animation: dark 3.6s linear; }
 @keyframes dark { 0%, 12%, 16%, 52%, 100% { filter: none; } 14%, 18%, 50% { filter: brightness(.12); } }
 @keyframes back { 0%, 52%, 100% { transform: none; } 56%, 66% { transform: scale(1.35); } 61% { transform: scale(1.25) rotate(8deg); } 72% { transform: none; } }
 #gifts .dark.fun .eye { animation-name: glow; }
 @keyframes glow { 0%, 12%, 52%, 100% { fill: var(--ink); } 18%, 50% { fill: #fff; stroke: #fff; stroke-width: 1.5; } 32% { transform: scaleY(1); } 34% { transform: scaleY(.1); } 36% { transform: scaleY(1); } }
-#gifts .eaten svg { animation: eaten 3.6s steps(1); }
+#gifts .eaten.fun svg { animation: eaten 3.6s steps(1); }
 @keyframes eaten { 0% { clip-path: inset(-20px); } 12% { clip-path: polygon(-20% -20%, 74% -20%, 66% 0, 78% 14%, 70% 26%, 84% 40%, 120% 44%, 120% 120%, -20% 120%); } 26% { clip-path: polygon(-20% 24%, 38% 14%, 52% 26%, 60% 18%, 66% 34%, 78% 46%, 70% 60%, 80% 120%, -20% 120%); } 40% { clip-path: polygon(22% 40%, 34% 30%, 46% 36%, 56% 26%, 68% 40%, 74% 54%, 64% 66%, 50% 74%, 36% 70%, 24% 60%); } 92%, 100% { clip-path: inset(-20px); } }
 #gifts .squeezed svg { animation-name: squeezed; }
 @keyframes squeezed { 0%, 100% { transform: none; } 10%, 48% { transform: scaleX(.28); } 20% { transform: scaleX(.28) translateY(-3px); } 30% { transform: scaleX(.22); } 40% { transform: scaleX(.3) translateY(-3px); } 54%, 88% { transform: scaleX(1.9); } 70% { transform: scale(1.8, .9); } }
@@ -170,7 +176,7 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 @keyframes look { 0%, 12%, 60%, 100% { transform: none; } 18%, 28% { transform: translate(3px, -3px); } 32%, 44% { transform: translate(-3px, -3px); } 66%, 88% { transform: scale(1.9); } }
 #gifts .zip svg { animation-name: zip; }
 @keyframes zip { 0%, 8%, 24%, 52%, 100% { transform: none; } 3%, 14% { transform: translateX(-5rem) skewX(30deg) scaleX(1.6); } 6%, 18% { transform: translateX(-2rem) skewX(-30deg) scaleX(1.6); } 62%, 88% { transform: rotate(-12deg); } }
-#gifts .blue.fun svg { animation-name: blue; }
+#gifts .blue svg { animation-name: blue; }
 @keyframes blue { 0%, 100% { transform: none; } 12% { transform: rotate(-8deg) scale(1.05); } 18% { transform: rotate(-5deg); } 32%, 38% { transform: rotate(-20deg) scale(1.2); } 42% { transform: translateX(-14px) rotate(34deg) scale(1.15, .8); } 48% { transform: none; } }
 #gifts .fun .screen { animation: screen 3.6s steps(1); }
 @keyframes screen { 0%, 100% { visibility: hidden; } 42% { visibility: visible; } 72% { visibility: hidden; } }
@@ -186,20 +192,14 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 #gifts .shades { visibility: hidden; }
 #gifts .fun .shades { visibility: visible; animation: shades 3.6s ease-out; }
 @keyframes shades { 0%, 8% { transform: translateY(-75px) rotate(-30deg); } 24% { transform: translateY(4px); } 30%, 52% { transform: none; } 58%, 70% { transform: translateY(7px) rotate(5deg); } 78%, 90% { transform: none; } 100% { transform: translateY(-75px) rotate(20deg); } }
-#garden { display: flex; gap: 1.1rem; margin: 0 1.5rem -.9rem auto; }
-#garden svg { height: 4rem; stroke: #946f5e; stroke-width: 1.4; transform-origin: 50% 100%; }
-#garden button:not(.fun) svg { animation: sway 4s ease-in-out infinite alternate; }
-#garden button:nth-child(even):not(.fun) svg { animation-duration: 5.2s; animation-direction: alternate-reverse; }
-@keyframes sway { from { transform: rotate(-5deg); } to { transform: rotate(5deg); } }
-#garden .stem { stroke: #6aa657; stroke-width: 2.6; }
-#gifts .thirst.fun svg { animation: thirst 3.6s ease-in-out; }
-@keyframes thirst { 0%, 100% { transform: none; } 14%, 46% { transform: scaleY(.55) rotate(16deg); } 30% { transform: scaleY(.5) rotate(20deg); } 56% { transform: scaleY(1.35); } 64%, 88% { transform: scaleY(1.2); } }
-#gifts .duck.fun svg { animation: duck 3.6s ease-in-out; }
-@keyframes duck { 0%, 100% { transform: none; } 12%, 46% { transform: scaleY(.45); } 20%, 30%, 40% { transform: scaleY(.45) skewX(6deg); } 25%, 35% { transform: scaleY(.45) skewX(-6deg); } 58%, 90% { transform: none; } }
-#gifts .fun .bee { visibility: visible; animation: bee 3.6s linear; }
-@keyframes bee { 0% { transform: translate(-150px, -30px); } 12% { transform: translate(-90px, -8px); } 24% { transform: translate(-40px, -26px); } 36% { transform: translate(0, -6px); } 50%, 88% { transform: translate(6px, 4px); } 66% { transform: translate(8px, 2px); } 100% { transform: translate(120px, -60px); } }
-#gifts .bald.fun .petal { animation: fall 3.6s ease-in; animation-delay: calc(var(--i) * .24s); }
-@keyframes fall { 0% { transform: none; opacity: 1; } 26% { transform: translate(calc((var(--i) - 2.5) * 5px), 36px); opacity: 1; } 34%, 60% { transform: translate(calc((var(--i) - 2.5) * 5px), 36px); opacity: 0; } 61% { transform: none; opacity: 0; } }
+form:has(> #meadow) { position: relative; }
+#meadow { position: absolute; inset: -4rem -1.2rem -1.2rem; overflow: hidden; pointer-events: none; }
+#meadow + button { position: relative; }
+#meadow i { position: absolute; padding: .3rem; translate: -50% 50%; pointer-events: auto; }
+#meadow svg { display: block; width: .6rem; animation: sway 3s ease-in-out infinite alternate; }
+@keyframes sway { from { transform: rotate(-14deg); } to { transform: rotate(14deg); } }
+#meadow i:hover svg { animation: spin 1.2s ease-in-out infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #gifts * { animation: none !important; transition: none !important; } }
 #home { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-end; column-gap: 1.6rem; margin-bottom: .8rem; }
 #home button { flex-direction: row; align-items: flex-end; gap: .5rem; padding: 0 .3rem; border: 0; }
@@ -231,7 +231,7 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 <dialog id="gifts" aria-label="Support this project">
 <div id="things"></div>
 <p id="story"></p>
-<form method="dialog" style="padding:0;align-items:flex-end"><button autofocus>Close</button><div id="garden"></div></form>
+<form method="dialog" style="padding:0"><div id="meadow"></div><button autofocus>Close</button></form>
 </dialog>
 <script>
 const $ = id => document.getElementById(id), chat = $('chat'), text = $('text'), pick = $('name'), send = $('send');
@@ -1340,27 +1340,57 @@ function perform(b, says) {
     setTimeout(say, gag / 2, says[1]);
     setTimeout(() => { say(''); b.classList.remove('fun'); }, gag);
 }
-setInterval(() => {
-    const all = $('gifts').querySelectorAll('button:has(q)');
-    if (!calm.matches && $('gifts').open && !$('gifts').querySelector('.fun')) all[Math.floor(Math.random() * all.length)].onfocus();
-}, 7000);
 
-const home = add($('things'), 'div');
+// how full an icon is, 0 to 1: its water and its mouth
+function pour(i, share) {
+    const t = gifts.things[i], wide = t.wide || 64, tall = t.tall || 64, b = icons[i];
+    b.querySelector('.water').setAttribute('transform', t.across ? `translate(${share * (wide + 8) - 4} 0) rotate(90)` : `translate(0 ${tall + 4 - share * (tall + 8)})`);
+    b.querySelector('.smile')?.setAttribute('d', `M-3 ${5 - share}Q0 ${2.6 + 3.8 * share} 3 ${5 - share}`);
+}
+// when the page opens each icon fills once, the most wanted first, then all fall back to what they have
+let pouring = 0, quiet = 0;
+function pour_all() {
+    const has = gifts.things.map(t => Math.min(t.got / t.goal, 1)), first = ['House', 'Land', 'Visa'], took = 900, fall = 700;
+    const order = gifts.things.map((t, i) => i).sort((a, b) => (first.indexOf(gifts.things[a].name) + 1 || 9) - (first.indexOf(gifts.things[b].name) + 1 || 9));
+    const starts = [];
+    order.forEach((i, k) => { starts[i] = k < first.length ? k * 650 : first.length * 650 + (k - first.length) * 130; });
+    const full = Math.max(...starts) + took + 600, begun = performance.now(), run = ++pouring;
+    quiet = begun + full + fall; // no gag by itself until then
+    const soft = x => (x = Math.max(0, Math.min(1, x)), x * x * (3 - 2 * x));
+    const step = now => {
+        if (run !== pouring) return;
+        const at = calm.matches ? Infinity : now - begun, back = soft((at - full) / fall);
+        has.forEach((share, i) => pour(i, share + (1 - share) * soft((at - starts[i]) / took) * (1 - back)));
+        if (at < full + fall) requestAnimationFrame(step);
+    };
+    step(begun);
+}
+
+const icons = [], home = add($('things'), 'div');
 home.id = 'home';
 gifts.things.forEach((t, i) => {
-    const wide = t.wide || 64, tall = t.tall || 64, share = Math.min(t.got / t.goal, 1);
-    const b = add(i < 3 ? home : $('things'), 'button');
+    const wide = t.wide || 64, tall = t.tall || 64;
+    const b = icons[i] = add(i < 3 ? home : $('things'), 'button');
     b.type = 'button';
     b.title = t.name + ': ' + t.got + '$ of ' + t.goal + '$';
     b.setAttribute('aria-label', b.title);
     const [x, y, size] = t.face || [];
-    b.innerHTML = `<svg viewBox="0 0 ${wide} ${tall}" fill="none" aria-hidden="true"><linearGradient id="part${i}" ${t.across ? 'x2="1"' : 'x2="0" y1="1"'}><stop offset="${share}" stop-color="${t.color}"/><stop offset="${share}" stop-color="${t.color}" stop-opacity=".5"/></linearGradient>
-        ${t.fun === 'mole' ? '<g class="prop digger"><path d="M79 14V2Q79 -8 88 -8T97 2V14Z" fill="#a98570"/><g fill="#533a30" stroke="none"><circle cx="84.5" cy="-1" r="1.4"/><circle cx="91.5" cy="-1" r="1.4"/></g><circle cx="88" cy="2.5" r="1.8" fill="#f7a8b8"/></g>' : ''}<path d="${t.body}" fill="#fffaf2"/><path d="${t.body}" fill="url(#part${i})"/><path d="${t.lines}"/>${t.more || ''}${t.mark ? `<text x="32" y="28">${t.mark}</text>` : ''}
+    b.innerHTML = `<svg viewBox="0 0 ${wide} ${tall}" fill="none" aria-hidden="true"><clipPath id="cup${i}"><path d="${t.body}"/></clipPath>
+        ${t.fun === 'mole' ? '<g class="prop digger"><path d="M79 14V2Q79 -8 88 -8T97 2V14Z" fill="#a98570"/><g fill="#533a30" stroke="none"><circle cx="84.5" cy="-1" r="1.4"/><circle cx="91.5" cy="-1" r="1.4"/></g><circle cx="88" cy="2.5" r="1.8" fill="#f7a8b8"/></g>' : ''}<path class="cup" d="${t.body}"/>
+        <g clip-path="url(#cup${i})"><g class="water" fill="${t.color}" style="--deep: ${t.across ? wide : tall}px"><path d="M-32 0${'q4 -3 8 0t8 0'.repeat(Math.ceil((t.across ? tall : wide) / 16) + 4)}V${wide + tall}H-32Z"/>${[.18, .4, .62, .82].map((x, k) => `<circle cx="${x * (t.across ? tall : wide)}" r="${1.4 + k % 2}" style="--i: ${k}"/>`).join('')}</g></g><path d="${t.body}" fill="${t.color}" fill-opacity=".16"/><path d="${t.lines}"/>${t.more || ''}${t.mark ? `<text x="32" y="28">${t.mark}</text>` : ''}
         ${t.face ? `<g transform="translate(${x} ${y}) scale(${size})"><path class="smile" d="M-3 4Q0 6.2 3 4"/><circle class="eye" cx="-6" r="1.7"/><circle class="eye" cx="6" r="1.7"/></g>` : ''}${t.prop || ''}</svg><span>${t.got}$</span><q hidden></q>`;
     b.classList.add(t.fun);
     b.onpointerenter = b.onfocus = () => perform(b, t.says);
     b.onclick = () => { perform(b, t.says); tell_goal(t.text + '\n\nGoal: ' + t.how + '.'); };
 });
+// by itself: one of them, then a pause of 3 to 10 seconds
+(function by_itself() {
+    setTimeout(() => {
+        const all = $('gifts').querySelectorAll('#things button, #sun'), free = !calm.matches && performance.now() > quiet && $('gifts').open && !$('gifts').querySelector('.fun');
+        if (free) all[Math.floor(Math.random() * all.length)].onfocus();
+        setTimeout(by_itself, free ? gag : 0);
+    }, 3000 + 7000 * Math.random());
+})();
 // the sun and the flowers only play
 function player(to, name, says, move, inside) {
     const b = add(to, 'button');
@@ -1373,11 +1403,15 @@ function player(to, name, says, move, inside) {
 }
 player($('gifts'), 'Sun', ['You need 1 kW? I have plenty.', 'Buy a solar panel.'], '', `<svg viewBox="0 0 100 100" fill="none" aria-hidden="true"><g class="rays">${[0, 45, 90, 135, 180, 225, 270, 315].map(a => `<path d="M50 8V16" transform="rotate(${a} 50 50)"/>`).join('')}</g><circle cx="50" cy="50" r="24" fill="#ffe07a"/>
     <g class="shades" stroke="#3c2a22" stroke-width="2.5" fill="#3c2a22"><path d="M27 43H73" /><path d="M31 43H48V48Q47 56 39.5 56T31 48ZM52 43H69V48Q68 56 60.5 56T52 48Z"/><path d="M35 47 39 51M56 47 60 51" stroke="#fff"/></g></svg>`).id = 'sun';
-[['#ffffff', 'thirst', ['Water ... please ...', 'That was coffee!']], ['#ffc4d6', 'blue', ['Ah ... ah ... ACHOO!', 'I am allergic to pollen.']], ['#ffffff', 'duck', ['Help, a bee!', 'Oh. It only wants to kiss me.']], ['#d9c8f7', 'bald', ['Loves me, loves me not ...', 'Great. Now I am bald.']]].forEach(([color, move, says]) =>
-    player($('garden'), 'Flower', says, move, `<svg viewBox="0 0 40 64" fill="none" aria-hidden="true"><path class="stem" d="M20 64V28M20 52Q10 52 8 43Q18 42 20 52Q22 45 31 44Q30 53 20 55"/>
-        ${[0, 60, 120, 180, 240, 300].map((a, i) => `<g class="petal" style="--i:${i}"><ellipse cx="20" cy="9.5" rx="5" ry="7" fill="${color}" transform="rotate(${a} 20 20)"/></g>`).join('')}<circle cx="20" cy="20" r="7" fill="#ffd75e"/><circle class="eye" cx="17.5" cy="19" r="1.2"/><circle class="eye" cx="22.5" cy="19" r="1.2"/><path d="M18.5 22.5Q20 23.5 21.5 22.5" stroke="#533a30" stroke-width="1.1"/>
-        ${move === 'duck' ? '<g class="prop bee"><ellipse cx="13" cy="3" rx="3" ry="5" fill="#fff" transform="rotate(20 13 3)"/><ellipse cx="14" cy="10" rx="7" ry="5" fill="#ffd34d"/><path d="M12 5.5V14.5M16 5.5V14.5" stroke="#533a30" stroke-width="2"/></g>' : ''}</svg>`));
-$('dog').onclick = () => { tell_goal(gifts.about); $('gifts').showModal(); };
+// the small ones in the grass, the same three every 10rem: from the left, from the bottom, colour
+for (let i = 0; i < 18; i++) {
+    const [x, y, color] = [[2.2, 2.8, '#fff'], [5, 1.2, '#fff'], [8.5, 1.5, '#ffc4d6']][i % 3];
+    const b = add($('meadow'), 'i');
+    b.innerHTML = `<svg viewBox="-6 -6 12 12" aria-hidden="true" style="animation-delay: ${-i * .7 % 3}s"><g fill="${color}"><circle cx="-3" r="2.6"/><circle cx="3" r="2.6"/><circle cy="-3" r="2.6"/><circle cy="3" r="2.6"/></g><circle r="2" fill="#ffd75e"/></svg>`;
+    b.style.left = x + 10 * Math.floor(i / 3) + 'rem';
+    b.style.bottom = y + 'rem';
+}
+$('dog').onclick = () => { tell_goal(gifts.about); $('gifts').showModal(); pour_all(); };
 
 enter(); // always an empty chat, the old ones are behind +
 ask('moe/names').then(got => got.ok ? got.json() : []).then(list => {
