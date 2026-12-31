@@ -356,7 +356,7 @@ struct gen_image_run {
             if (!load_mmproj(nullptr)) {
                 return false;
             }
-            if (mtmd_gen_image_upscale_factor(ctx.get()) > 1) {
+            if (mtmd_gen_image_upscale_factor(ctx.get()) > 1 || mtmd_support_gen_object(ctx.get())) { // they read a picture alone
                 return true;
             }
             if (!mtmd_gen_image_has_text_encoder(ctx.get())) {

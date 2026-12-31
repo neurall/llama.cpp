@@ -370,7 +370,9 @@ bool mtmd_gen_image_runner::object_decode(int part, std::vector<voxel> & at, std
     if (says) { splits.clear(); }
     for (int level = 0; level < t3::n_levels; level++) {
         const bool last = level + 1 == t3::n_levels, places_only = !out && level + 2 == t3::n_levels;
+        const auto t0 = std::chrono::steady_clock::now();
         const auto cells = voxel_neighbours(at);
+        const double ms_cells = ms_since(t0);
         const size_t n = at.size();
         std::vector<float> made;
         if (!run_part(part, "level " + std::to_string(level) + ", " + std::to_string(n) + " voxels" + (places_only ? ", their halves alone" : ""), [&]() {
@@ -382,8 +384,10 @@ bool mtmd_gen_image_runner::object_decode(int part, std::vector<voxel> & at, std
         }, { { "inp_near", raw_of(cells) }, { "inp_latent", raw_of(x) } }, made)) {
             return false;
         }
+        const double ms_run = ms_since(t0) - ms_cells;
         if (!sound(top.c_str(), made)) { return false; }
         if (last) {
+            LOG_INF("%s: %s level %d: neighbours %.0f ms, graph %.0f ms, all %.0f ms\n", __func__, top.c_str(), level, ms_cells, ms_run, ms_since(t0));
             *out = std::move(made);
             return true;
         }
@@ -408,6 +412,7 @@ bool mtmd_gen_image_runner::object_decode(int part, std::vector<voxel> & at, std
                 std::copy_n(row + 8 * n_h + half * n_skip, n_skip, x.data() + i * (n_h + n_skip) + n_h);
             }
         });
+        LOG_INF("%s: %s level %d: neighbours %.0f ms, graph %.0f ms, all %.0f ms\n", __func__, top.c_str(), level, ms_cells, ms_run, ms_since(t0));
     }
     return false;
 }
