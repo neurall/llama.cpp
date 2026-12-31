@@ -120,6 +120,7 @@ add_library(mtmd
             models/relay-vsr.cpp
             models/kandinsky-imagesr.cpp
             models/hat.cpp
+            models/seedvr2.cpp
             models/trellis.cpp
             models/birefnet.cpp
             models/birefnet-1.cpp

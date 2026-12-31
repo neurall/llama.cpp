@@ -679,6 +679,7 @@ enum projector_type {
     PROJECTOR_TYPE_RELAY_VSR,
     PROJECTOR_TYPE_KANDINSKY_SR,
     PROJECTOR_TYPE_HAT,
+    PROJECTOR_TYPE_SEEDVR2,
     PROJECTOR_TYPE_TRELLIS,
     PROJECTOR_TYPE_STABLE_DIFFUSION,
     PROJECTOR_TYPE_UNKNOWN,
@@ -805,6 +806,7 @@ static std::map<projector_type, std::string> PROJECTOR_TYPE_NAMES = {
     { PROJECTOR_TYPE_RELAY_VSR,         "relay_vsr"},
     { PROJECTOR_TYPE_KANDINSKY_SR,      "kandinsky_sr"},
     { PROJECTOR_TYPE_HAT,               "hat"},
+    { PROJECTOR_TYPE_SEEDVR2,           "seedvr2"},
     { PROJECTOR_TYPE_TRELLIS,           "trellis_2"},
     { PROJECTOR_TYPE_STABLE_DIFFUSION,  "stable_diffusion"},
 };

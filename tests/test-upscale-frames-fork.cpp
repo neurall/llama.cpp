@@ -79,6 +79,29 @@ int main() {
         }
         for (float v : large) { assert(std::fabs(v - 0.4f) < 1e-5f); }
     }
+    {   // windows: each cell lies in one, its place in there is counted from the corner of the window, and the sizes add up
+        using groups = std::vector<std::pair<int, int>>;
+        assert((restore_windows_of(80, 45, 1, 58, false).groups == groups{ { 390, 3 }, { 405, 6 } }));
+        for (const auto & [w, h, t] : { std::array<int, 3>{ 80, 45, 1 }, { 32, 24, 1 }, { 128, 128, 1 }, { 104, 60, 6 }, { 7, 90, 2 }, { 1, 1, 1 } }) {
+            for (bool moved : { false, true }) {
+                const auto p = restore_windows_of(w, h, t, 58, moved);
+                const int n = w * h * t;
+                int at = 0;
+                assert((int) p.order.size() == n && (int) p.pos[2].size() == n);
+                for (int i = 0; i < n; i++) { assert(p.back[p.order[i]] == i); }
+                for (const auto & [size, count] : p.groups) {
+                    for (int k = 0; k < count; k++, at += size) {
+                        const int first = p.order[at];
+                        for (int i = at; i < at + size; i++) {
+                            const int cell = p.order[i];
+                            assert(p.pos[0][i] - 58 == cell / (w * h) - first / (w * h) && p.pos[1][i] == cell / w % h - first / w % h && p.pos[2][i] == cell % w - first % w);
+                        }
+                    }
+                }
+                assert(at == n);
+            }
+        }
+    }
     assert(upscale_level(2, 0.5f) == 0.15f && upscale_level(4, 0.5f) == 0.244f && upscale_level(4, 0.0f) == 0.17f && upscale_level(2, 1.0f) == 0.30f);
     printf("ok\n");
 }

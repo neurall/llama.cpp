@@ -1,8 +1,10 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <vector>
 
 // The pictures on both sides of the upscaler, as values [width, height, colors] from -1 to 1.
@@ -174,6 +176,53 @@ inline std::vector<float> upscale_tile_plain(const uint8_t * rgba, int width, in
     for (size_t i = 0; i < res.size(); i++) {
         const int x = x0 + (int) (i % w), y = y0 + (int) (i / w % h), c = (int) (i / w / h);
         res[i] = rgba[((size_t) mirrored(y, height) * width + mirrored(x, width)) * 4 + c] / 255.0f;
+    }
+    return res;
+}
+
+// SeedVR2: the windows of a clip of w x h x t tokens, in which each cell sees the others and the text. The clip counts as one of 80 x 45 tokens with three windows along each side, larger ones
+// have more of them. moved: by half a window, where there is more than one
+struct restore_windows {
+    std::vector<int32_t> order, back, pos[3];     // the cells window by window, where each cell went, and the frame (behind the text), row and column of each within its window
+    std::vector<std::pair<int, int>> groups;      // {cells of a window, windows}: those of one size follow each other
+};
+inline restore_windows restore_windows_of(int w, int h, int t, int n_text, bool moved) {
+    const double scale = std::sqrt(80.0 * 45.0 / ((double) w * h));
+    struct side { int window; double shift; int n; };
+    auto cut = [&](int length, int window) {
+        const double shift = moved && window < length ? 0.5 : 0.0;
+        return side{ window, shift, shift > 0.0 ? (int) std::ceil((length - shift) / window) + 1 : (length + window - 1) / window };
+    };
+    auto third = [&](int length) { return (int) std::ceil(std::nearbyint(length * scale) / 3.0); };
+    const side x = cut(w, third(w)), y = cut(h, third(h)), z = cut(t, (std::min(t, 30) + 3) / 4);
+    auto range = [](const side & s, int i, int length) { return std::make_pair(std::max(0, (int) ((i - s.shift) * s.window)), std::min(length, (int) ((i - s.shift + 1.0) * s.window))); };
+    std::map<int, std::vector<std::array<int, 6>>> by_size;
+    for (int ix = 0; ix < x.n; ix++) {
+        for (int iy = 0; iy < y.n; iy++) {
+            for (int iz = 0; iz < z.n; iz++) {
+                const auto [x0, x1] = range(x, ix, w); const auto [y0, y1] = range(y, iy, h); const auto [z0, z1] = range(z, iz, t);
+                if (x1 > x0 && y1 > y0 && z1 > z0) { by_size[(x1 - x0) * (y1 - y0) * (z1 - z0)].push_back({ x0, x1, y0, y1, z0, z1 }); }
+            }
+        }
+    }
+    restore_windows res;
+    res.back.assign((size_t) w * h * t, -1);
+    for (const auto & [n, windows] : by_size) {
+        res.groups.push_back({ n, (int) windows.size() });
+        for (const auto & b : windows) {
+            for (int f = b[4]; f < b[5]; f++) {
+                for (int r = b[2]; r < b[3]; r++) {
+                    for (int c = b[0]; c < b[1]; c++) {
+                        const int cell = (f * h + r) * w + c;
+                        res.back[cell] = (int32_t) res.order.size();
+                        res.order.push_back(cell);
+                        res.pos[0].push_back(n_text + f - b[4]);
+                        res.pos[1].push_back(r - b[2]);
+                        res.pos[2].push_back(c - b[0]);
+                    }
+                }
+            }
+        }
     }
     return res;
 }

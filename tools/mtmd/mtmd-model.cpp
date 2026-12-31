@@ -1340,6 +1340,7 @@ struct mtmd_model_loader {
                 case PROJECTOR_TYPE_RELAY_VSR:
                 case PROJECTOR_TYPE_KANDINSKY_SR:
                 case PROJECTOR_TYPE_HAT:
+                case PROJECTOR_TYPE_SEEDVR2:
                 case PROJECTOR_TYPE_TRELLIS:
                 case PROJECTOR_TYPE_STABLE_DIFFUSION:
                     break;
@@ -1932,6 +1933,7 @@ struct mtmd_model_loader {
             model.proj_type != PROJECTOR_TYPE_RELAY_VSR &&
             model.proj_type != PROJECTOR_TYPE_KANDINSKY_SR &&
             model.proj_type != PROJECTOR_TYPE_HAT &&
+            model.proj_type != PROJECTOR_TYPE_SEEDVR2 &&
             model.proj_type != PROJECTOR_TYPE_TRELLIS &&
             model.proj_type != PROJECTOR_TYPE_STABLE_DIFFUSION &&
             model.proj_type != PROJECTOR_TYPE_TINY_VOCA &&
@@ -4147,6 +4149,7 @@ struct mtmd_model_loader {
             case PROJECTOR_TYPE_RELAY_VSR:
             case PROJECTOR_TYPE_KANDINSKY_SR:
             case PROJECTOR_TYPE_HAT:
+            case PROJECTOR_TYPE_SEEDVR2:
             case PROJECTOR_TYPE_TRELLIS:
             case PROJECTOR_TYPE_STABLE_DIFFUSION:
                 {
@@ -5939,6 +5942,7 @@ int mtmd_model::n_mmproj_embd() const {
         case PROJECTOR_TYPE_RELAY_VSR:
         case PROJECTOR_TYPE_KANDINSKY_SR:
         case PROJECTOR_TYPE_HAT:
+        case PROJECTOR_TYPE_SEEDVR2:
         case PROJECTOR_TYPE_TRELLIS:
         case PROJECTOR_TYPE_STABLE_DIFFUSION:
             return hparams.projection_dim;

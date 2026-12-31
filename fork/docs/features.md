@@ -101,6 +101,7 @@ sparky -m network,text-encoder,vae --port 9931 --media-path /pictures
 | Ming-Image 0.2 Design | pictures, also with a transparent background |
 | RelayVSR | pictures and clips 2 or 4 times larger |
 | Kandinsky ImageSR 2.0 | pictures 2 or 4 times larger, with `--scale 2` or `--scale 4` |
+| SeedVR2 3B | pictures and clips 2 or 4 times larger, with `--scale 2` or `--scale 4`; draws what is missing |
 | HAT | pictures and clips 4 times larger, without inventing what is not there |
 | TRELLIS.2 4B | a 3D object (`.glb`) from a picture of one thing; BiRefNet (MIT) removes the background |
 | Wan 2.2 14B | clips from text or from a picture |

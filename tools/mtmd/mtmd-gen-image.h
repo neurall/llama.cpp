@@ -250,7 +250,7 @@ protected:
     ggml_tensor * weight(const std::string & name) const;
     ggml_tensor * product(ggml_tensor * w, ggml_tensor * x) const; // w * x of a layer. Sums in half precision will do: where a pass has many tokens some GPUs are fastest in it
     bool          has(const std::string & name) const;
-    ggml_tensor * conv(ggml_tensor * x, const std::string & name, int stride = 1, int pad = 1) const;
+    virtual ggml_tensor * conv(ggml_tensor * x, const std::string & name, int stride = 1, int pad = 1) const;
     ggml_tensor * input(ggml_type type, const char * name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1) const;
     ggml_cgraph * finish(ggml_tensor * out) const;
     // x: the rows of a lane behind the first layer, and before the last one, in pieces that follow each other
@@ -326,12 +326,24 @@ struct mtmd_graph_flux_vae : mtmd_graph_vae {
     ggml_cgraph * build_encode(int width, int height, int n_frames, bool first, int n_ahead = 0) override;
     ggml_cgraph * build_decode(int width, int height, int n_frames, bool first, int n_ahead = 0) override;
 
-private:
+protected:
     int side() const; // cells of a token in each direction
     int n_levels(const std::string & name) const;
     ggml_tensor * norm(ggml_tensor * x, const std::string & name) const;
     ggml_tensor * resnet(ggml_tensor * x, const std::string & name) const;
     ggml_tensor * middle(ggml_tensor * x, const std::string & name) const;
+};
+
+// that of SeedVR2: the same with convolutions over time, and a clip goes in groups of 4 frames as with the Wan VAE
+struct mtmd_graph_seedvr2_vae : mtmd_graph_flux_vae {
+    using mtmd_graph_flux_vae::mtmd_graph_flux_vae;
+
+    ggml_cgraph * build_encode(int width, int height, int n_frames, bool first, int n_ahead = 0) override;
+    ggml_cgraph * build_decode(int width, int height, int n_frames, bool first, int n_ahead = 0) override;
+
+private:
+    bool begins = true; // the group is the first frame
+    ggml_tensor * conv(ggml_tensor * x, const std::string & name, int stride = 1, int pad = 1) const override;
 };
 
 // the video VAE of LTX 2.3
@@ -624,6 +636,16 @@ private:
     ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * normed(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * folded(const std::string & name, ggml_tensor * x) const;
+};
+
+struct mtmd_graph_seedvr2 : mtmd_gen_image_graph {
+    static constexpr int d_head = 128, n_values = 132; // of a token: 2 x 2 cells with 16 noisy values, 16 of the picture and a mark each
+
+    using mtmd_gen_image_graph::mtmd_gen_image_graph;
+
+    // "inp_latent" [132, cells], "inp_time" [256] and the places of the plans (as they are, and moved) to the direction [64, cells].
+    // n_runs: 2 for two runs of frames at once, each on its lane. The inputs and the output of the second end in _1
+    ggml_cgraph * build(int64_t n_cells, const struct restore_windows plans[2], int n_runs = 1);
 };
 
 struct mtmd_graph_wan : mtmd_gen_image_graph {
@@ -1014,9 +1036,10 @@ struct mtmd_gen_image_runner {
     bool has_text_encoder() const { return is_sd() || is_ming() || is_stable_audio(); }
     bool is_moss_image() const { return model.proj_type == PROJECTOR_TYPE_MOSS_IMAGE; }
     bool is_kandinsky_sr() const { return model.proj_type == PROJECTOR_TYPE_KANDINSKY_SR; }
+    bool is_seedvr2() const { return model.proj_type == PROJECTOR_TYPE_SEEDVR2; }
     bool is_hat() const { return model.proj_type == PROJECTOR_TYPE_HAT; }
-    bool is_upscaler() const { return model.proj_type == PROJECTOR_TYPE_RELAY_VSR || is_kandinsky_sr() || is_hat(); }
-    int  upscale() const { return is_kandinsky_sr() ? upscale_to : is_hat() ? (model.cbx_tensors.count("v.gen.dit.upsample.2.weight") ? 4 : 2) : is_upscaler() ? (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.lq_proj_in.conv1.weight")->ne[2] / 3.0) / 4.0) : 1; } // how many times larger its pictures are
+    bool is_upscaler() const { return model.proj_type == PROJECTOR_TYPE_RELAY_VSR || is_kandinsky_sr() || is_seedvr2() || is_hat(); }
+    int  upscale() const { return is_kandinsky_sr() || is_seedvr2() ? upscale_to : is_hat() ? (model.cbx_tensors.count("v.gen.dit.upsample.2.weight") ? 4 : 2) : is_upscaler() ? (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.lq_proj_in.conv1.weight")->ne[2] / 3.0) / 4.0) : 1; } // how many times larger its pictures are
     // rgba: n_frames pictures of width * height * 4 bytes, out: the same frames, each side upscale() times as long
     bool upscale(const uint8_t * rgba, int width, int height, int n_frames, uint64_t seed, uint8_t * out);
     // how the next pictures are made larger. factor 0: as the model does by itself, change: how much is drawn anew, 0 to 1, below 0: as published. false: it does not do that factor
@@ -1029,6 +1052,7 @@ struct mtmd_gen_image_runner {
     bool make_object(const std::vector<float> patches[2], uint64_t seed, const std::function<bool(const char *)> & said, struct voxel_mesh & mesh, std::vector<float> & looks);
     float upscale_change = 0.5f;
     bool upscale_tiles(const uint8_t * rgba, int width, int height, int n_frames, uint8_t * out);
+    bool upscale_restored(const uint8_t * rgba, int width, int height, int n_frames, uint64_t seed, uint8_t * out); // SeedVR2
     bool upscale_plainly(const uint8_t * rgba, int width, int height, int n_frames, uint8_t * out); // HAT
     bool is_sd()    const { return model.proj_type == PROJECTOR_TYPE_STABLE_DIFFUSION; }
     bool text_changes() const { return is_flux() || is_krea() || is_ideogram() || is_z_image() || is_moss_image() || is_sd(); } // its rows see the noise level, nothing of them is alike in two steps

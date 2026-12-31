@@ -399,7 +399,7 @@ static constexpr const char * ACE_FIRST = "decoder.proj_in.1.weight", * ACE_SOUN
 static constexpr const char * MING_TEXT_FIRST = "proj_directvlm.1.weight";
 static constexpr const char * SA_FIRST = "dit.memory_tokens", * SA_TEXT_FIRST = "te.embed.weight", * SA_SOUND_FIRST = "ae.running_std", * SA_REST_FIRST = "te.padding_embedding", * SA_WORDS = "sa3-tokenizer"; // of Stable Audio 3
 static constexpr const char * MAGI_FIRST = "pre_adapter.video_embedder.weight";
-static constexpr const char * UPSCALER_FIRST = "lq_proj_in.conv1.weight", * KANDINSKY_SR_FIRST = "visual_transformer_blocks.0.xattn_bias_table", * HAT_FIRST = "layers.0.residual_group.overlap_attn.relative_position_bias_table";
+static constexpr const char * UPSCALER_FIRST = "lq_proj_in.conv1.weight", * KANDINSKY_SR_FIRST = "visual_transformer_blocks.0.xattn_bias_table", * HAT_FIRST = "layers.0.residual_group.overlap_attn.relative_position_bias_table", * SEEDVR2_FIRST = "blocks.0.mlp.vid.proj_in_gate.weight";
 
 static int scale_of(const safetensors & file) {
     if (file.tensors.contains(UPSCALER_FIRST)) {
@@ -444,7 +444,7 @@ static part_kind kind_of(const std::string & entry) {
                 return PART_LORA;
             }
         }
-        if (file.tensors.contains(UPSCALER_FIRST) || file.tensors.contains(KANDINSKY_SR_FIRST) || file.tensors.contains(HAT_FIRST)) {
+        if (file.tensors.contains(UPSCALER_FIRST) || file.tensors.contains(KANDINSKY_SR_FIRST) || file.tensors.contains(HAT_FIRST) || file.tensors.contains(SEEDVR2_FIRST)) {
             return PART_UPSCALER;
         }
         if (!object_part(file).empty()) {
@@ -1465,7 +1465,7 @@ mtmd_model_defaults mtmd_models_defaults(const std::string & list) {
         res.makes = "larger";
         for (const auto & path : split_list(list)) {
             const safetensors file(path);
-            if (kind == "kandinsky_sr") { res.scales = { 2, 4 }; }
+            if (kind == "kandinsky_sr" || kind == "seedvr2") { res.scales = { 2, 4 }; }
             else if (kind == "hat" && file.tensors.contains(HAT_FIRST)) { res.scales = { file.tensors.contains("upsample.2.weight") ? 4 : 2 }; }
             else if (const int n = scale_of(file); n > 1) { res.scales = { n }; }
         }
@@ -1654,6 +1654,87 @@ static mtmd_parts open_kandinsky_sr(const safetensors & net, const safetensors &
     }
     // it was trained on the latent of that VAE times 0.3611 alone, without what FLUX.1 takes off before
     for (const auto & [name, value] : { std::make_pair("v.gen.vae.latent_mean", 0.0f), std::make_pair("v.gen.vae.latent_std", 1.0f / 0.3611f) }) {
+        mtmd_parts::made m;
+        m.values.assign(16, value);
+        convert(name, { 16 }, std::move(m));
+    }
+    return res;
+}
+
+// SeedVR2: its VAE is that of FLUX.1 with kernels over time, and gets those names
+static mtmd_parts open_seedvr2(const safetensors & net, const safetensors & vae) {
+    auto shape = [](const safetensors & file, const std::string & key) { return file.tensors.contains(key) ? file.tensors.at(key).at("shape").get<std::vector<int64_t>>() : std::vector<int64_t>(); };
+    const auto in = shape(net, "vid_in.proj.weight"), ffn = shape(net, SEEDVR2_FIRST);
+    if (in != std::vector<int64_t>{ 2560, mtmd_graph_seedvr2::n_values } || ffn.size() != 2 || shape(net, "positive_conditioning").size() != 2) {
+        throw std::runtime_error(net.path + ": of SeedVR2 only the 3B model with its text in the file is supported"); // shortcut: the 7B one has other layers
+    }
+    if (shape(vae, "decoder.conv_in.weight") != std::vector<int64_t>{ 512, 16, 3, 3, 3 } || shape(vae, "decoder.up_blocks.0.upsamplers.0.upscale_conv.weight").size() != 5) {
+        throw std::runtime_error(vae.path + " is not the VAE of SeedVR2");
+    }
+    int n_layer = 0;
+    while (net.tensors.contains("blocks." + std::to_string(n_layer) + ".attn.rope.rope.freqs")) { n_layer++; }
+
+    mtmd_parts res;
+    res.gguf.reset(gguf_init_empty());
+    gguf_context * g = res.gguf.get();
+    gguf_set_val_str (g, "general.architecture", "clip");
+    gguf_set_val_str (g, "general.type", "mmproj");
+    gguf_set_val_str (g, "general.name", "SeedVR2");
+    gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", "seedvr2");
+    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-5f);
+    gguf_set_val_u32 (g, "clip.gen.image.embedding_length",     (uint32_t) in[0]);
+    gguf_set_val_u32 (g, "clip.gen.image.feed_forward_length",  (uint32_t) ffn[0]);
+    gguf_set_val_u32 (g, "clip.gen.image.block_count",          (uint32_t) n_layer);
+    gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", (uint32_t) (in[0] / mtmd_graph_seedvr2::d_head));
+    gguf_set_val_u32 (g, "clip.gen.image.projection_dim",       (uint32_t) in[0]);
+    res.files = { { net.path, 0, file_size(net.path) } }; // the loader opens the first file, though every tensor is converted
+    res.size  = GGML_PAD(res.files[0].size, GRID);
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * (net.tensors.size() + 3 * vae.tensors.size() + 2), nullptr, true }));
+    auto convert = [&](const std::string & name, const std::vector<int64_t> & ne, mtmd_parts::made m) {
+        ggml_tensor * t = ggml_new_tensor(res.meta.get(), m.to, (int) ne.size(), ne.data());
+        ggml_set_name(t, name.c_str());
+        gguf_add_tensor(g, t);
+        res.offsets[name] = res.size;
+        res.converted[res.size] = std::move(m);
+        res.size = GGML_PAD(res.size + ggml_nbytes(t), 64);
+    };
+    for (const auto & [key, info] : net.tensors.items()) {
+        if (key == "negative_conditioning" || key.find(".rope.") != std::string::npos) { continue; } // one step without guidance; the angles are computed
+        mtmd_parts::made m = net.at(key);
+        m.to = m.shape.size() > 1 && key != "positive_conditioning" ? GGML_TYPE_F16 : GGML_TYPE_F32;
+        const std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
+        convert(mtmd_tensor_name("v.gen.dit." + key), ne, std::move(m));
+    }
+    static const std::vector<std::pair<std::regex, std::string>> names = {
+        { std::regex("down_blocks\\.(\\d+)\\.resnets\\.(\\d+)"), "down.$1.block.$2" }, { std::regex("down_blocks\\.(\\d+)\\.downsamplers\\.0"), "down.$1.downsample" },
+        { std::regex("up_blocks\\.0"), "up.3" }, { std::regex("up_blocks\\.1"), "up.2" }, { std::regex("up_blocks\\.2"), "up.1" }, { std::regex("up_blocks\\.3"), "up.0" },
+        { std::regex("(up\\.\\d)\\.resnets\\."), "$1.block." }, { std::regex("upsamplers\\.0\\.upscale_conv"), "upsample.spread" }, { std::regex("upsamplers\\.0"), "upsample" },
+        { std::regex("mid_block\\.resnets\\.0"), "mid.block_1" }, { std::regex("mid_block\\.resnets\\.1"), "mid.block_2" }, { std::regex("mid_block\\.attentions\\.0"), "mid.attn_1" },
+        { std::regex("attn_1\\.group_norm"), "attn_1.norm" }, { std::regex("attn_1\\.to_out\\.0"), "attn_1.proj_out" }, { std::regex("attn_1\\.to_"), "attn_1." },
+        { std::regex("conv_shortcut"), "nin_shortcut" }, { std::regex("conv_norm_out"), "norm_out" },
+    };
+    for (const auto & [key, info] : vae.tensors.items()) {
+        std::string name = "v.gen.vae." + key;
+        for (const auto & [from, to] : names) { name = std::regex_replace(name, from, to); }
+        mtmd_parts::made m = vae.at(key);
+        const auto s = m.shape;
+        if (s.size() == 1) {
+            convert(name, s, std::move(m));
+            continue;
+        }
+        m.to = GGML_TYPE_F16;
+        if (s.size() == 2) { // the attention of its middle: kernels of one cell
+            convert(name, { 1, 1, s[1], s[0] }, std::move(m));
+            continue;
+        }
+        m.how = mtmd_parts::made::FRAME;
+        for (int64_t i = 0; i < s[2]; i++) {
+            m.frame = i;
+            convert(name + (s[2] == 1 ? "" : "." + std::to_string(i)), { s[4], s[3], s[1], s[0] }, m);
+        }
+    }
+    for (const auto & [name, value] : { std::make_pair("v.gen.vae.latent_mean", 0.0f), std::make_pair("v.gen.vae.latent_std", 1.0f / 0.9152f) }) {
         mtmd_parts::made m;
         m.values.assign(16, value);
         convert(name, { 16 }, std::move(m));
@@ -2101,7 +2182,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         }
         const bool turned = kind_of(paths[0]) != PART_UPSCALER;
         const safetensors net(paths[turned]), vae(paths[!turned]);
-        return net.tensors.contains(KANDINSKY_SR_FIRST) ? open_kandinsky_sr(net, vae) : open_upscaler(net, vae);
+        return net.tensors.contains(KANDINSKY_SR_FIRST) ? open_kandinsky_sr(net, vae) : net.tensors.contains(SEEDVR2_FIRST) ? open_seedvr2(net, vae) : open_upscaler(net, vae);
     }
     for (size_t i = 0; paths.size() > 1 && i < paths.size(); i++) {
         if (kind_of(paths[i]) != PART_NETWORK || !is_gguf(paths[i])) { continue; }
