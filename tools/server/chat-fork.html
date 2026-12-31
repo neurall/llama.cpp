@@ -358,7 +358,13 @@ onmessage = async e => {
         const it = new SplatMesh({ fileBytes: new Uint8Array(file) });
         await it.initialized;
         scene.add(it);
-        look(it.getBoundingBox());
+        // a scene around the one who looks, made of a panorama: its Gaussians lie as thick in every direction. One stands inside and turns; a thing is looked at from outside
+        const parts = Array(8).fill(0);
+        it.forEachSplat((i, at) => { parts[(at.x > 0) + 2 * (at.y > 0) + 4 * (at.z > 0)]++; });
+        if (Math.max(...parts) < 1.05 * Math.min(...parts)) {
+            eye.fov = 75; eye.near = .01; eye.position.set(0, 0, .01); eye.updateProjectionMatrix();
+            hand.rotateSpeed = -.4; hand.autoRotateSpeed = -.7;
+        } else look(it.getBoundingBox());
         parent.postMessage({ about: it.numSplats.toLocaleString() + ' Gaussian splats' }, '*');
     }
 };
