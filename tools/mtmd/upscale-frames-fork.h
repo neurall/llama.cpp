@@ -109,15 +109,15 @@ inline std::vector<float> upscale_to_size(const std::vector<float> & in, int w, 
 // what is wider than 32 pixels: five times a blur over 3 pixels that lie 1, 2, 4, 8 and 16 apart
 inline std::vector<float> upscale_broad(std::vector<float> in, int w, int h) {
     std::vector<float> out(in.size());
-    for (int far = 1; far <= 16; far *= 2) {
+    for (int apart = 1; apart <= 16; apart *= 2) {
         for (const bool down : { false, true }) {
             for (size_t c = 0; c < in.size() / ((size_t) w * h); c++) {
                 const float * from = in.data() + c * w * h;
                 float *       to   = out.data() + c * w * h;
                 for (int y = 0; y < h; y++) {
-                    const float * row = from + (size_t) y * w, * above = from + (size_t) std::max(0, y - far) * w, * below = from + (size_t) std::min(h - 1, y + far) * w;
+                    const float * row = from + (size_t) y * w, * above = from + (size_t) std::max(0, y - apart) * w, * below = from + (size_t) std::min(h - 1, y + apart) * w;
                     for (int x = 0; x < w; x++) {
-                        to[(size_t) y * w + x] = 0.5f * row[x] + 0.25f * (down ? above[x] + below[x] : row[std::max(0, x - far)] + row[std::min(w - 1, x + far)]);
+                        to[(size_t) y * w + x] = 0.5f * row[x] + 0.25f * (down ? above[x] + below[x] : row[std::max(0, x - apart)] + row[std::min(w - 1, x + apart)]);
                     }
                 }
             }
