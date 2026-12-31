@@ -1070,6 +1070,56 @@ static void test_separate_files_moss_image(testing & t) {
     for (const auto & path : { net, vae }) { std::remove(path.c_str()); }
 }
 
+// MAGI 2 comes in many files that the first one brings: matrices for each kind of rows and for each head of the experts
+static void test_separate_files_magi(testing & t) {
+    const std::string first = "test-mtmd-parts-magi-00001-of-00002.safetensors", second = "test-mtmd-parts-magi-00002-of-00002.safetensors", vae = "test-mtmd-parts-magi-vae.safetensors";
+    struct piece { std::string name, type; std::vector<int64_t> shape; };
+    auto write = [](const std::string & path, const std::vector<piece> & pieces) { // each value is its number in its tensor
+        std::string header;
+        std::vector<float> data;
+        for (const auto & [name, type, shape] : pieces) {
+            size_t n = 1;
+            std::string sizes;
+            for (int64_t d : shape) { n *= d; sizes += (sizes.empty() ? "" : ",") + std::to_string(d); }
+            n = type == "F32" ? n : n / 4;
+            header += (header.empty() ? "{\"" : ",\"") + name + "\":{\"dtype\":\"" + type + "\",\"shape\":[" + sizes + "],\"data_offsets\":[" + std::to_string(4 * data.size()) + "," + std::to_string(4 * (data.size() + n)) + "]}";
+            for (size_t i = 0; i < n; i++) { data.push_back((float) i); }
+        }
+        return write_safetensors(path, header + "}", data);
+    };
+    const std::string dense = "block.layers.0.mlp.gate_up_proj", experts = "block.layers.1.mlp.moe_mlp.";
+    std::vector<piece> layers = {
+        { dense + ".weight", "U8", { 384, 32 } }, { dense + ".weight_scale", "F8_E4M3", { 384, 4 } }, { dense + ".weight_scale_2", "F32", {} }, { "block.layers.0.attention.q_norm.weight", "F32", { 384 } },
+        { experts + "router.weight", "F32", { 32, 64 } }, { experts + "W_down.weight", "U8", { 32, 128, 32 } }, { experts + "W_down.weight_scale", "F8_E4M3", { 32, 128, 4 } }, { experts + "W_down.weight_scale_2", "F32", { 32 } },
+    };
+    t.assert_true("files written", write(first, { { "pre_adapter.video_embedder.weight", "F32", { 256, 48 } }, { "pre_adapter.text_embedder.weight", "F32", { 256, 40 } } }) && write(second, layers) &&
+        write(vae, { { "conv2.weight", "F32", { 48, 48, 1, 1, 1 } } }));
+    t.assert_true("its first file is a network", mtmd_file_kind_of(first) == MTMD_FILE_NETWORK);
+    const std::string list = first + "," + vae;
+    {
+        const auto parts = mtmd_parts_open(list);
+        auto key = [&](const char * name) { return gguf_find_key(parts.gguf.get(), name); };
+        auto has = [&](const std::string & name, std::vector<int64_t> ne, ggml_type type) {
+            const ggml_tensor * x = ggml_get_tensor(parts.meta.get(), mtmd_tensor_name("v.gen.dit." + name).c_str());
+            return x && x->type == type && std::vector<int64_t>(x->ne, x->ne + ne.size()) == ne && ggml_nelements(x) == std::accumulate(ne.begin(), ne.end(), (int64_t) 1, std::multiplies<int64_t>());
+        };
+        t.assert_equal("kind", std::string("magi_2"), std::string(gguf_get_val_str(parts.gguf.get(), key("clip.gen.image.projector_type"))));
+        t.assert_equal("width of one stream", 64u, gguf_get_val_u32(parts.gguf.get(), key("clip.gen.image.embedding_length")));
+        t.assert_equal("layers of all files", 2u, gguf_get_val_u32(parts.gguf.get(), key("clip.gen.image.block_count")));
+        t.assert_equal("width of the text", 40u, gguf_get_val_u32(parts.gguf.get(), key("clip.gen.image.projection_dim")));
+        t.assert_true("a matrix for each kind of rows", has(dense + ".0.weight", { 64, 128 }, GGML_TYPE_NVFP4) && has(dense + ".2.weight", { 64, 128 }, GGML_TYPE_NVFP4) && has(dense + ".2.scale", { 1 }, GGML_TYPE_F32));
+        t.assert_true("matrices for each head", has(experts + "15.W_down.weight", { 64, 128, 2 }, GGML_TYPE_NVFP4) && has(experts + "15.router.weight", { 64, 2 }, GGML_TYPE_F32) && !has(experts + "16.router.weight", { 64, 2 }, GGML_TYPE_F32));
+        t.assert_true("the scales of a head are its own", values_of(parts, "v.gen.dit." + experts + "3.W_down.scale") == std::vector<float>{ 6.0f, 7.0f });
+        t.assert_true("so is its router", values_of(parts, "v.gen.dit." + experts + "3.router.weight").front() == 3 * 2 * 64);
+        t.assert_true("the norm of the third kind", values_of(parts, "v.gen.dit.block.layers.0.attention.q_norm.2.weight").front() == 256.0f);
+    }
+    layers.erase(layers.begin() + 1);
+    t.assert_true("a matrix without its scales is refused", write(second, layers) && parts_refused(list));
+    std::remove(second.c_str());
+    t.assert_true("a missing file is named", parts_refused(list));
+    for (const auto & path : { first, vae }) { std::remove(path.c_str()); }
+}
+
 static void test_separate_files_kandinsky_sr(testing & t) {
     const std::string net = "test-mtmd-parts-kandinsky-sr.safetensors", vae = "test-mtmd-parts-kandinsky-sr-vae.safetensors";
     auto write = [](const std::string & path, const std::string & about, const std::vector<std::pair<std::string, std::vector<int64_t>>> & tensors) {
@@ -3573,6 +3623,7 @@ int main(int argc, char ** argv) {
     t.test("separate files of Ming-Image", test_separate_files_ming);
     t.test("separate files of MOSS-Image", test_separate_files_moss_image);
     t.test("separate files of Kandinsky ImageSR", test_separate_files_kandinsky_sr);
+    t.test("separate files of MAGI 2", test_separate_files_magi);
     t.test("the Z-Image network in pieces", test_z_image_network_in_pieces);
     t.test("the Ming-Image network in pieces", test_ming_network_in_pieces);
     t.test("the text encoder of Ming-Image", test_ming_text);
