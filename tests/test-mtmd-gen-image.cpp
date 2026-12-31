@@ -2956,6 +2956,22 @@ static void test_h3_network_in_pieces(testing & t) {
     const auto rows = run_text();
     t.assert_equal("values of the text part", (size_t) 192 * 5, rows.size());
 
+    // what is added to the rows grows with the layers, past the largest value of half precision: no such product is summed in it
+    const auto weight_named = [&](const ggml_tensor * x) { for (const auto & [name, one] : w.weights) { if (one == x) { return name; } } return std::string(); };
+    const auto wide = [&](ggml_cgraph * gf) {
+        int n = 0, narrow = 0;
+        for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
+            const ggml_tensor * one = ggml_graph_node(gf, i);
+            const std::string name = one->op == GGML_OP_MUL_MAT ? weight_named(one->src[0]) : "";
+            if (name.find(".mlp.fc2.") == std::string::npos && name.find(".attn.out_proj.") == std::string::npos && name.find("condition_proj") == std::string::npos) { continue; }
+            n++;
+            narrow += ggml_prec_get_acc(one) != GGML_PREC_F32;
+        }
+        t.assert_true("such products are there", n > 0);
+        t.assert_equal("those summed in half precision", 0, narrow);
+    };
+    wide(text.build_text(5));
+
     // some values that attention reads are larger than half precision holds. Larger ones and as much smaller weights behind them give the same rows
     for (const std::string name : { "v.gen.dit.blocks.0.attn.", "v.gen.dit.token_refiner.blocks.0.attn." }) {
         const std::string there = w.weights.count(name + "qkv_proj.weight") > 0 ? name : std::string(name).replace(name.find("dit."), 4, "text.");
