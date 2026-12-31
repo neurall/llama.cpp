@@ -1333,6 +1333,7 @@ struct mtmd_model_loader {
                 case PROJECTOR_TYPE_Z_IMAGE:
                 case PROJECTOR_TYPE_MOSS_IMAGE:
                 case PROJECTOR_TYPE_ACE_STEP:
+                case PROJECTOR_TYPE_STABLE_AUDIO:
                 case PROJECTOR_TYPE_LTX:
                 case PROJECTOR_TYPE_MINIMAX_H3:
                 case PROJECTOR_TYPE_RELAY_VSR:
@@ -1868,6 +1869,7 @@ struct mtmd_model_loader {
             model.proj_type != PROJECTOR_TYPE_Z_IMAGE &&
             model.proj_type != PROJECTOR_TYPE_MOSS_IMAGE &&
             model.proj_type != PROJECTOR_TYPE_ACE_STEP &&
+            model.proj_type != PROJECTOR_TYPE_STABLE_AUDIO &&
             model.proj_type != PROJECTOR_TYPE_LTX &&
             model.proj_type != PROJECTOR_TYPE_MINIMAX_H3 &&
             model.proj_type != PROJECTOR_TYPE_RELAY_VSR &&
@@ -4079,6 +4081,7 @@ struct mtmd_model_loader {
             case PROJECTOR_TYPE_Z_IMAGE:
             case PROJECTOR_TYPE_MOSS_IMAGE:
             case PROJECTOR_TYPE_ACE_STEP:
+            case PROJECTOR_TYPE_STABLE_AUDIO:
             case PROJECTOR_TYPE_LTX:
             case PROJECTOR_TYPE_MINIMAX_H3:
             case PROJECTOR_TYPE_RELAY_VSR:
@@ -5861,6 +5864,7 @@ int mtmd_model::n_mmproj_embd() const {
         case PROJECTOR_TYPE_Z_IMAGE:
         case PROJECTOR_TYPE_MOSS_IMAGE:
         case PROJECTOR_TYPE_ACE_STEP:
+        case PROJECTOR_TYPE_STABLE_AUDIO:
         case PROJECTOR_TYPE_LTX:
         case PROJECTOR_TYPE_MINIMAX_H3:
         case PROJECTOR_TYPE_RELAY_VSR:

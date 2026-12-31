@@ -386,6 +386,7 @@ static bool split_lora(const std::string & key, std::string & base, std::string 
 
 static constexpr const char * ACE_FIRST = "decoder.proj_in.1.weight", * ACE_SOUND_FIRST = "decoder.conv1.weight_v"; // of ACE-Step 1.5
 static constexpr const char * MING_TEXT_FIRST = "proj_directvlm.1.weight";
+static constexpr const char * SA_FIRST = "dit.memory_tokens", * SA_TEXT_FIRST = "te.embed.weight", * SA_SOUND_FIRST = "ae.running_std", * SA_REST_FIRST = "te.padding_embedding", * SA_WORDS = "sa3-tokenizer"; // of Stable Audio 3
 static constexpr const char * UPSCALER_FIRST = "lq_proj_in.conv1.weight", * KANDINSKY_SR_FIRST = "visual_transformer_blocks.0.xattn_bias_table";
 
 static int scale_of(const safetensors & file) {
@@ -428,18 +429,22 @@ static part_kind kind_of(const std::string & entry) {
         if (split_lora(name, base, what) && what != "alpha") {
             return PART_LORA;
         }
-        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "emb_in.image.weight" || name == "txtfusion.projector.weight" || name == "embed_image_indicator.weight" || name == "cap_pad_token" || name == "cap_embedder.1.weight" || name == "video_head_modulation.weight" || name == "patchify_proj.weight" || name == "video_patch_proj.weight" || name == ACE_FIRST || name == SD_FIRST) {
+        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "emb_in.image.weight" || name == "txtfusion.projector.weight" || name == "embed_image_indicator.weight" || name == "cap_pad_token" || name == "cap_embedder.1.weight" || name == "video_head_modulation.weight" || name == "patchify_proj.weight" || name == "video_patch_proj.weight" || name == ACE_FIRST || name == SA_FIRST || name == SD_FIRST) {
             return PART_NETWORK;
         }
-        if (name == MING_TEXT_FIRST) {
+        if (name == MING_TEXT_FIRST || name == SA_TEXT_FIRST) {
             return PART_OWN_TEXT;
         }
-        if (name == ACE_SOUND_FIRST) {
+        if (name == ACE_SOUND_FIRST || name == SA_SOUND_FIRST) {
             return PART_SOUND;
+        }
+        if (name == SA_REST_FIRST) {
+            return PART_TO_ROWS;
         }
     }
     const int64_t key = gguf_find_key(gguf.get(), "general.architecture");
-    return key >= 0 && std::string(gguf_get_val_str(gguf.get(), key)) == "clip" ? PART_PACKED : PART_TEXT;
+    const std::string arch = key >= 0 ? gguf_get_val_str(gguf.get(), key) : "";
+    return arch == "clip" ? PART_PACKED : arch == SA_WORDS ? PART_TO_ROWS : PART_TEXT;
 }
 
 mtmd_file_kind mtmd_file_kind_of(const std::string & path) {
@@ -1598,6 +1603,71 @@ static mtmd_parts open_music(const network & net, const network & sound) {
     return res;
 }
 
+// Stable Audio 3: its network, its text encoder, what stands between them, the tokenizer and the sound decoder, all GGUF
+static mtmd_parts open_stable_audio(const std::vector<std::string> & paths, const std::string & list) {
+    mtmd_parts res;
+    std::vector<network> files;
+    int n_of[4] = {}; // of each kind
+    for (const auto & path : paths) {
+        files.emplace_back(path);
+        const auto & has = files.back().tensors;
+        if (has.empty()) {
+            res.tokenizer_file = path;
+            files.pop_back();
+            continue;
+        }
+        int i = 0;
+        for (const char * first : { SA_FIRST, SA_TEXT_FIRST, SA_REST_FIRST, SA_SOUND_FIRST }) { n_of[i++] += (int) has.count(first); }
+    }
+    if (paths.size() != 5 || res.tokenizer_file.empty() || std::any_of(n_of, n_of + 4, [](int n) { return n != 1; })) {
+        throw std::runtime_error("Stable Audio 3 is its network, its text encoder, its conditioner, its tokenizer and its sound decoder, five GGUF files: " + list);
+    }
+    const network & net = *std::find_if(files.begin(), files.end(), [](const network & n) { return n.tensors.count(SA_FIRST) > 0; });
+    const network & sound = *std::find_if(files.begin(), files.end(), [](const network & n) { return n.tensors.count(SA_SOUND_FIRST) > 0; });
+    auto number = [](const network & n, const char * key) { const int64_t i = gguf_find_key(n.gguf.get(), key); return i < 0 ? 0u : gguf_get_val_u32(n.gguf.get(), i); };
+    if (number(net, "dit.differential") != 1 || number(sound, "sa3.ae.chunk") != 0 || gguf_find_key(net.gguf.get(), "dit.training_base") >= 0) {
+        throw std::runtime_error(net.path + ": of the Stable Audio 3 models only medium is supported"); // shortcut: the small ones have single attentions and another decoder, the base ones need guidance
+    }
+    res.gguf.reset(gguf_init_empty());
+    gguf_context * g = res.gguf.get();
+    const auto levels = mtmd_graph_stable_audio::levels(8);
+    gguf_set_val_str (g, "general.architecture", "clip");
+    gguf_set_val_str (g, "general.type", "mmproj");
+    gguf_set_val_str (g, "general.name", "Stable Audio 3");
+    gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", "stable_audio_3");
+    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-5f);
+    gguf_set_val_u32 (g, "clip.gen.image.embedding_length",     (uint32_t) net.size_of(SA_FIRST, 0));
+    gguf_set_val_u32 (g, "clip.gen.image.feed_forward_length",  (uint32_t) net.size_of("dit.0.ff.out.weight", 0));
+    gguf_set_val_u32 (g, "clip.gen.image.block_count",          (uint32_t) net.blocks("dit."));
+    gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", (uint32_t) (net.size_of(SA_FIRST, 0) / net.size_of("dit.0.self.q_norm.gamma", 0)));
+    gguf_set_val_u32 (g, "clip.gen.image.projection_dim",       (uint32_t) net.size_of("dit.cond_embed.0.weight", 0));
+    gguf_set_val_f32 (g, "clip.gen.image.sampling.cfg_scale", 1.0f);
+    gguf_set_val_str (g, "clip.gen.image.sampling.sampler", "lcm"); // each step goes to the end and back with new noise, as the model was made for
+    gguf_set_val_u32 (g, "clip.gen.image.sampling.steps", (uint32_t) levels.size());
+    gguf_set_val_f32 (g, "clip.gen.image.sampling.flow_shift", 8.0f); // for another number of steps: near to its own levels
+    gguf_set_arr_data(g, KEY_GEN_IMAGE_SIGMAS, GGUF_TYPE_FLOAT32, levels.data(), levels.size());
+
+    size_t n_tensors = 0;
+    for (const auto & n : files) { n_tensors += n.tensors.size(); }
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * n_tensors, nullptr, true }));
+    for (const auto & n : files) {
+        res.files.push_back({ n.path, res.size, file_size(n.path) });
+        res.size = GGML_PAD(res.size + res.files.back().size, GRID);
+        for (const auto & [key, t] : n.tensors) {
+            auto begins = [&](const std::string & with) { return key.rfind(with, 0) == 0; };
+            const bool of_given = begins("ae.enc.") || begins("ae.out_proj.") || key == "ae.bias" || key == "ae.scaling_factor" || (begins("dit.") && key.find(".local.0.weight") != std::string::npos); // shortcut: sounds from text alone
+            if (of_given || key.find(".rope.") != std::string::npos) { continue; }
+            const std::string name = "v.gen." + (begins("te.secs.") ? "dit." + key.substr(3) : begins("te.") ? "text." + key.substr(3) : begins("ae.") ? "sound." + key.substr(3) : key);
+            ggml_tensor * copy = ggml_new_tensor(res.meta.get(), t->type, ggml_n_dims(t), t->ne);
+            ggml_set_name(copy, name.c_str());
+            gguf_add_tensor(g, copy);
+            res.offsets[name] = res.files.back().at + n.offsets.at(key);
+        }
+    }
+    return res;
+}
+
 static mtmd_parts open_model(const std::vector<std::string> & paths, const std::string & list) {
     mtmd_parts res;
     if (mtmd_models_upscale(list)) {
@@ -1611,6 +1681,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     for (size_t i = 0; paths.size() > 1 && i < paths.size(); i++) {
         if (kind_of(paths[i]) != PART_NETWORK) { continue; }
         network net(paths[i]);
+        if (net.tensors.count(SA_FIRST) > 0) { return open_stable_audio(paths, list); }
         if (net.tensors.count(ACE_FIRST) == 0) { continue; }
         if (paths.size() != 2 || kind_of(paths[1 - i]) != PART_SOUND) {
             throw std::runtime_error("ACE-Step is its network, its sound decoder and its text model, all GGUF: " + list);

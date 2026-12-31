@@ -125,6 +125,7 @@ add_library(mtmd
             models/ming-text.cpp
             models/moss-image.cpp
             models/ace-step.cpp
+            models/stable-audio.cpp
             models/krea.cpp
             models/ltx.cpp
             models/ltx-vae.cpp

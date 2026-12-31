@@ -60,6 +60,7 @@ struct file_facts {
     fs::file_time_type time {};
     mtmd_file_kind kind = MTMD_FILE_UNKNOWN;
     bool chats = false, sees = false, hears = false, speaks = false, makes_pictures = false, makes_clips = false, makes_music = false;
+    bool own_text = false; // a network with a text encoder that no text model runs
     bool whole = false; // a network that has its text encoder and VAE in the same file
     int scale = 0;      // of an upscaler's network or decoder: so many times larger
     long long width = 0; // of a text model's rows, of what a projector gives
@@ -82,7 +83,8 @@ static file_facts read_facts(const std::string & path) {
         for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()) && !res.whole; i++) {
             const std::string name = gguf_get_tensor_name(gguf.get(), i);
             res.whole = holds(name, "first_stage_model.");
-            res.makes_music = res.makes_music || name == "decoder.proj_in.1.weight"; // ACE-Step
+            res.makes_music = res.makes_music || name == "decoder.proj_in.1.weight" || name == "dit.memory_tokens"; // ACE-Step, Stable Audio
+            res.own_text = res.own_text || name == "dit.memory_tokens";
             for (const char * of : { "patch_embedding.weight", "patchify_proj.weight", "video_patch_proj.weight" }) { res.makes_clips = res.makes_clips || (holds(name, of) && !holds(name, "audio_")); } // Wan, LTX, MiniMax H3
         }
         return res;
@@ -271,7 +273,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
                 if (x.path == f.path || (x.folder != f.folder && x.folder.rfind(f.folder + "/", 0) != 0 && x.folder.rfind(f.folder + "\\", 0) != 0)) { continue; }
                 const bool writes = x.facts.kind == MTMD_FILE_TEXT || x.facts.kind == MTMD_FILE_TEXT_TO_ROWS || x.facts.kind == MTMD_FILE_OWN_TEXT;
                 if ((writes && text) || (!writes && packed)) { continue; }
-                if (f.facts.makes_music && (writes ? x.facts.width != 1024 : x.facts.kind != MTMD_FILE_SOUND)) { continue; } // the language model that plans songs lies there too
+                if (f.facts.makes_music && (writes ? (f.facts.own_text ? x.facts.kind != MTMD_FILE_OWN_TEXT : x.facts.width != 1024) : x.facts.kind != MTMD_FILE_SOUND && !(f.facts.own_text && x.facts.kind == MTMD_FILE_TO_ROWS))) { continue; } // the language model that plans songs lies there too
                 if (!writes && x.facts.kind != MTMD_FILE_VAE && x.facts.kind != MTMD_FILE_TO_ROWS && x.facts.kind != MTMD_FILE_SOUND) { continue; }
                 text = text || writes;
                 vae  = vae  || x.facts.kind == MTMD_FILE_VAE || (f.facts.makes_music && x.facts.kind == MTMD_FILE_SOUND);

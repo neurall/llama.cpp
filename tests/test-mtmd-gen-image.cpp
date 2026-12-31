@@ -2187,6 +2187,109 @@ static void test_separate_files_ace(testing & t) {
     std::remove(sound.c_str());
 }
 
+// Stable Audio 3: lengths, noise levels, and its decoder in parts, which give the sound of one piece
+static void test_stable_audio(testing & t) {
+    using sa = mtmd_graph_stable_audio;
+    t.assert_equal("whole seconds", 11, sa::seconds_of(126));
+    t.assert_equal("12.5 frames are one", 10, sa::seconds_of(125));
+    t.assert_equal("latent frames of 10 s and 6 more, an even number", 174, sa::latent_frames(10));
+    const auto levels = sa::levels(8);
+    t.assert_true("noise levels", levels.size() == 8 && levels[0] == 1.0f && std::fabs(levels[4] - 0.890903f) < 1e-5f && std::fabs(levels[7] - 0.273885f) < 1e-5f);
+    const auto waves = sa::waves(0.25f);
+    t.assert_true("waves: half a turn and 10000 turns in 1", waves.size() == 256 && std::fabs(waves[0] - std::cos(0.7853982f)) < 1e-6f && std::fabs(waves[128] - std::sin(0.7853982f)) < 1e-6f && std::fabs(waves[127] - 1.0f) < 0.01f);
+
+    small_sound w;
+    auto matrix = [&](const std::string & name, int n_in, int n_out, bool bias) { w.add(name + ".weight", n_in, n_out); if (bias) { w.add(name + ".bias", n_out); } };
+    auto curve  = [&](const std::string & name, int n) { w.add(name + ".alpha", 1); w.add(name + ".gamma", n); w.add(name + ".beta", n); };
+    w.add("running_std", 1); w.add("dec.new_tokens", 128);
+    matrix("in_proj", 256, 128, true); matrix("dec.mapping", 128, 512, true);
+    for (int il = 0; il < 2; il++) {
+        const std::string name = "dec." + std::to_string(il) + ".";
+        curve(name + "pre_norm", 128); curve(name + "ff_norm", 128); curve(name + "self_attn.q_norm", 64); curve(name + "self_attn.k_norm", 64);
+        matrix(name + "self_attn.to_qkv", 128, 640, false); matrix(name + "self_attn.to_out", 128, 128, false);
+        matrix(name + "ff.proj", 128, 192, true); matrix(name + "ff.out", 96, 128, true);
+    }
+    mtmd_model model;
+    auto run = [&](int from, int to) {
+        sa g(model, w.weights);
+        ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+        ggml_cgraph * gf = g.build_sound(to - from);
+        ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
+        ggml_gallocr_alloc_graph(alloc.get(), gf);
+        ggml_tensor * x = ggml_graph_get_tensor(gf, "inp_latent"), * pos = ggml_graph_get_tensor(gf, "inp_pos"), * m = ggml_graph_get_tensor(gf, "inp_mask");
+        for (int64_t i = 0; i < ggml_nelements(x); i++) { ((float *) x->data)[i] = std::sin(0.37f * (i + 256 * from)); }
+        for (int64_t i = 0; i < ggml_nelements(pos); i++) { ((int32_t *) pos->data)[i] = (int32_t) i; }
+        const auto mask = sa::near_rows(to - from);
+        t.assert_equal("the mask has the size of the graph", ggml_nbytes(m), mask.size() * sizeof(mask[0]));
+        std::memcpy(m->data, mask.data(), ggml_nbytes(m));
+        ggml_backend_graph_compute(backend.get(), gf);
+        ggml_tensor * out = ggml_graph_get_tensor(gf, "out");
+        return std::vector<float>((float *) out->data, (float *) out->data + ggml_nelements(out));
+    };
+    const int around = sa(model, w.weights).n_around(), n = 9, each = sa::n_each;
+    t.assert_equal("two layers reach two frames", 2, around);
+    const auto whole = run(0, n), part = run(3, n);
+    t.assert_equal("values of both channels", (size_t) 2 * each * n, whole.size());
+    float inside = 0.0f, before = 0.0f, loud = 0.0f;
+    for (int channel = 0; channel < 2; channel++) {
+        for (int i = 3 * each; i < n * each; i++) {
+            const float a = whole[(size_t) channel * n * each + i], d = std::fabs(a - part[(size_t) channel * (n - 3) * each + i - 3 * each]);
+            float & most = i < (3 + around) * each ? before : inside;
+            most = std::max(most, d);
+            loud = std::max(loud, std::fabs(a));
+        }
+    }
+    t.assert_true("a part is the same as the piece of the whole", loud > 0.0f && inside <= 1e-3f * loud);
+    t.assert_true("nearer to its border it is not", before > 2.0f * inside);
+}
+
+// its five files, two of which are no weights to a text model
+static void test_separate_files_stable_audio(testing & t) {
+    const std::string dir = "test-gen-image-sa-", net = dir + "net.gguf", text = dir + "text.gguf", rest = dir + "rest.gguf", words = dir + "words.gguf", sound = dir + "sound.gguf";
+    auto write = [&](const std::string & path, const char * arch, const std::vector<small_tensor> & tensors, const char * key, uint32_t value) {
+        bool ok = write_gguf(path, arch, tensors, 1.0f);
+        ggml_context * meta = nullptr;
+        gguf_context_ptr old(gguf_init_from_file(path.c_str(), { false, &meta })), g(gguf_init_empty());
+        ggml_context_ptr keep(meta);
+        gguf_set_val_str(g.get(), "general.architecture", arch);
+        gguf_set_val_u32(g.get(), key, value);
+        for (ggml_tensor * x = ggml_get_first_tensor(meta); x; x = ggml_get_next_tensor(meta, x)) {
+            if (gguf_find_tensor(old.get(), x->name) >= 0) { gguf_add_tensor(g.get(), x); }
+        }
+        ok = ok && gguf_write_to_file(g.get(), (path + ".new").c_str(), false);
+        old.reset();
+        std::remove(path.c_str());
+        t.assert_true("file written", ok && std::rename((path + ".new").c_str(), path.c_str()) == 0);
+    };
+    const std::vector<small_tensor> layers = {
+        { "dit.memory_tokens", { 128, 4 } }, { "dit.0.ff.out.weight", { 96, 128 } }, { "dit.0.self.q_norm.gamma", { 64 } }, { "dit.cond_embed.0.weight", { 40, 128 } }, { "dit.0.local.0.weight", { 257, 128 } },
+        { "dit.0.local.0.bias", { 128 } },
+    };
+    write(net, "sa3-dit", layers, "dit.differential", 1);
+    write(sound, "sa3-ae", { { "ae.running_std", { 1 } }, { "ae.in_proj.bias", { 8 } }, { "ae.enc.x", { 8 } }, { "ae.dec.0.rope.inv_freq", { 16 } } }, "sa3.ae.chunk", 0);
+    t.assert_true("files written", write_gguf(text, "sa3-t5gemma", { { "te.embed.weight", { 40, 8 } } }, 1.0f) && write_gguf(rest, "sa3-conditioner", { { "te.padding_embedding", { 40 } }, { "te.secs.weight", { 256, 40 } } }, 1.0f));
+    write(words, "sa3-tokenizer", {}, "tok.bos_id", 2);
+    const std::string list = net + "," + sound + "," + rest + "," + text + "," + words;
+    const auto given = mtmd_models_sort(list);
+    t.assert_true("all of its files go to the music model", given.text.empty() && given.own_text && given.media == list);
+    try {
+        const auto parts = mtmd_parts_open(list);
+        auto key = [&](const char * name) { return gguf_find_key(parts.gguf.get(), name); };
+        t.assert_equal("width of the text", 40u, gguf_get_val_u32(parts.gguf.get(), key("clip.gen.image.projection_dim")));
+        t.assert_equal("each step takes new noise", std::string("lcm"), std::string(gguf_get_val_str(parts.gguf.get(), key("clip.gen.image.sampling.sampler"))));
+        t.assert_equal("the tokenizer is found", words, parts.tokenizer_file);
+        auto there = [&](const char * name) { return ggml_get_tensor(parts.meta.get(), name) != nullptr; };
+        t.assert_true("each part has its weights", there("v.gen.dit.memory_tokens") && there("v.gen.dit.secs.weight") && there("v.gen.dit.0.local.0.bias") && there("v.gen.text.embed.weight") && there("v.gen.text.padding_embedding") && there("v.gen.sound.in_proj.bias"));
+        t.assert_true("what is not read stays out", !there("v.gen.dit.0.local.0.weight") && !there("v.gen.sound.enc.x") && !there("v.gen.sound.dec.0.rope.inv_freq"));
+    } catch (const std::exception & e) {
+        t.assert_true(e.what(), false);
+    }
+    t.assert_true("without its tokenizer it is refused", parts_refused(net + "," + sound + "," + rest + "," + text));
+    write(net, "sa3-dit", layers, "dit.differential", 0);
+    t.assert_true("a small one is refused", parts_refused(list));
+    for (const auto & path : { net, text, rest, words, sound }) { std::remove(path.c_str()); }
+}
+
 // the sound decoder of MiniMax H3 with few channels
 static void test_h3_sound(testing & t) {
     small_sound w;
@@ -3059,6 +3162,8 @@ int main(int argc, char ** argv) {
     t.test("separate files of ACE-Step", test_separate_files_ace);
     t.test("the texts of ACE-Step", test_ace_texts);
     t.test("the sound decoder of ACE-Step", test_ace_sound);
+    t.test("Stable Audio 3", test_stable_audio);
+    t.test("separate files of Stable Audio 3", test_separate_files_stable_audio);
     t.test("the sound decoder of MiniMax H3", test_h3_sound);
     t.test("the picture decoder of MiniMax H3", test_h3_pictures);
     t.test("the noise of Stable Diffusion", test_sd_levels);

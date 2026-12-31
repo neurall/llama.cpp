@@ -583,8 +583,8 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
         two_networks = false;
         return;
     }
-    if (is_ace()) {
-        n_channels = mtmd_graph_ace::n_latent;
+    if (is_music()) {
+        n_channels = is_ace() ? mtmd_graph_ace::n_latent : mtmd_graph_stable_audio::n_latent;
         n_colors = 3;
         n_vae_patch = n_patch = n_time = n_downscale = 1;
         n_seen = 0;
@@ -916,9 +916,25 @@ bool mtmd_gen_image_runner::encode_text_ming(const std::string & prompt, std::ve
     }, { { "inp_tokens", bytes_of(given.tokens) }, { "inp_cos", bytes_of(given.cos) }, { "inp_sin", bytes_of(given.sin) }, { "inp_mask", bytes_of(mask) }, { "inp_place", bytes_of(place) } }, rows);
 }
 
+bool mtmd_gen_image_runner::encode_text_stable_audio(const std::string & prompt, std::vector<float> & rows) {
+    const auto tokens = mtmd_graph_stable_audio::tokens(model.parts->tokenizer_file, prompt);
+    std::vector<int32_t> pos(tokens.size());
+    std::iota(pos.begin(), pos.end(), 0);
+    return run_text(std::to_string(tokens.size()) + " tokens", [&]() {
+        auto g = std::make_unique<mtmd_graph_stable_audio>(model, weights);
+        set_lanes(*g);
+        ggml_cgraph * gf = g->build_text((int) tokens.size());
+        graph = std::move(g);
+        return gf;
+    }, { { "inp_tokens", bytes_of(tokens) }, { "inp_pos", bytes_of(pos) } }, rows);
+}
+
 bool mtmd_gen_image_runner::encode_text(const std::string & prompt, bool negative, int width, int height, std::vector<float> & rows) {
     if (is_ming()) {
         return encode_text_ming(prompt, rows);
+    }
+    if (is_stable_audio()) {
+        return encode_text_stable_audio(prompt, rows);
     }
     static constexpr int n = mtmd_graph_clip::n_places;
     const auto    tokens   = mtmd_gen_image_clip_tokens(prompt);
@@ -1010,30 +1026,50 @@ bool mtmd_gen_image_runner::run_text(const std::string & shape, const std::funct
 }
 
 bool mtmd_gen_image_runner::decode_sound(const std::vector<float> & x, std::vector<float> & out) {
-    if (is_ace()) {
+    if (is_music()) {
         // in parts that overlap by what a value depends on: the same sound as in one piece
-        static constexpr int n_part = 128; // suspect: latent frames of a part, 5 s and about 1 GB of graph; compute it from the room of the card
-        const int n_values = n_channels / 2, n_frames = (int) (x.size() / n_values);
-        const mtmd_graph_ace_sound all(model.cbx_tensors);
-        const int around = all.n_around(), n_each = all.n_per_frame();
+        static constexpr int n_part = 128; // suspect: latent frames of a part, 5 s and about 1 GB of graph (Stable Audio: 12 s); compute it from the room of the card
+        const int n_values = is_ace() ? n_channels / 2 : n_channels, n_frames = (int) (x.size() / n_values);
+        const int around = is_ace() ? mtmd_graph_ace_sound(model.cbx_tensors).n_around() : mtmd_graph_stable_audio(model, model.cbx_tensors).n_around();
+        const int n_each = is_ace() ? mtmd_graph_ace_sound(model.cbx_tensors).n_per_frame() : mtmd_graph_stable_audio::n_each;
         out.assign((size_t) 2 * n_frames * n_each, 0.0f);
         for (int from = 0; from < n_frames;) {
             const int a = std::max(0, from - around), b = std::min(n_frames, a + n_part), to = b == n_frames ? b : b - around;
             const std::vector<float> latent(x.begin() + (size_t) a * n_values, x.begin() + (size_t) b * n_values);
             std::vector<float> part;
+            std::vector<ggml_fp16_t> mask;
+            std::vector<int32_t> pos;
+            inputs inp = { { "inp_latent", bytes_of(latent) } };
+            if (is_stable_audio()) {
+                mask = mtmd_graph_stable_audio::near_rows(b - a);
+                pos.resize((size_t) std::lround(std::sqrt((double) mask.size())));
+                std::iota(pos.begin(), pos.end(), 0);
+                inp.push_back({ "inp_mask", bytes_of(mask) });
+                inp.push_back({ "inp_pos",  bytes_of(pos) });
+            }
             if (!run_part(SOUND, std::to_string(b - a) + " frames of sound", [&]() {
+                if (is_stable_audio()) {
+                    auto g = std::make_unique<mtmd_graph_stable_audio>(model, weights);
+                    set_lanes(*g);
+                    ggml_cgraph * gf = g->build_sound(b - a);
+                    graph = std::move(g);
+                    return gf;
+                }
                 auto g = std::make_unique<mtmd_graph_ace_sound>(weights);
                 set_lanes(*g);
                 ggml_cgraph * gf = g->build(b - a);
                 graph = std::move(g);
                 return gf;
-            }, { { "inp_latent", bytes_of(latent) } }, part)) {
+            }, inp, part)) {
                 return false;
             }
             for (size_t i = (size_t) from * n_each; i < (size_t) to * n_each; i++) {
                 for (size_t channel = 0; channel < 2; channel++) { out[2 * i + channel] = part[channel * part.size() / 2 + i - (size_t) a * n_each]; }
             }
             from = to;
+        }
+        if (is_stable_audio()) {
+            out.resize(std::min(out.size(), (size_t) 2 * mtmd_graph_stable_audio::rate * mtmd_graph_stable_audio::seconds_of(h3.n_frames)));
         }
         return true;
     }
@@ -1491,7 +1527,7 @@ bool mtmd_gen_image_runner::decode_h3(const std::vector<float> & latent, int wid
 
 bool mtmd_gen_image_runner::decode(const std::vector<float> & latent, int width, int height, int n_frames, uint8_t * rgba) {
     std::vector<float> pixels;
-    if (is_ace()) {
+    if (is_music()) {
         std::vector<float> sound;
         return decode_sound(latent, sound);
     }
@@ -2317,7 +2353,7 @@ bool mtmd_gen_image_runner::enter_plan(int n_before) {
     const bool   cells   = by_cells();
     const char * o       = llama_moe_get_opt(cells ? "media-frames" : "media-split");
     const int    hand    = o ? atoi(o) : -1;
-    if (is_ace()) {
+    if (is_music()) {
         return false; // shortcut: music on one GPU, see mtmd_graph_ace::build_velocity
     }
     if (!cells && stage.tokens.empty()) {
@@ -2708,6 +2744,16 @@ ggml_cgraph * mtmd_gen_image_runner::build_network_video(int n_tokens, int n_giv
         graph = std::move(g);
         return gf;
     }
+    if (is_stable_audio()) {
+        GGML_ASSERT(n_given == 0 && n_passes == 1);
+        auto g = std::make_unique<mtmd_graph_stable_audio>(model, weights);
+        g->n_layers = n_layers;
+        set_lanes(*g);
+        ggml_cgraph * gf = inputs_on_card(g->build_velocity(n_tokens));
+        count_ops(gf);
+        graph = std::move(g);
+        return gf;
+    }
     auto g = std::make_unique<mtmd_graph_wan>(model, weights);
     g->split = split != nullptr;
     g->net   = stage.part == NETWORK_HIGH ? "dit_high" : "dit";
@@ -2834,7 +2880,7 @@ bool mtmd_gen_image_runner::compute_network(const std::function<ggml_cgraph * ()
     text_now = key;
     const double allowed = mtmd_step_reuse_allowed(n_steps);
     // shortcut: not with the matrices divided over cards; add their parts of the rows when that way is picked
-    const bool may = allowed > 0.0 && again && !is_sd() && !is_ace() && !no_middles && !all_steps && model.hparams.n_layer > 2 && !split && !card.on_cpu && (lanes || card.pooled());
+    const bool may = allowed > 0.0 && again && !is_sd() && !is_music() && !no_middles && !all_steps && model.hparams.n_layer > 2 && !split && !card.on_cpu && (lanes || card.pooled());
     kept_middle * m = may ? middle_of(key, n_rows, is_ltx() && sound_rows() > 0 ? (int) mtmd_graph_ltx::sound_rows_wide((int64_t) sound_rows() * n_passes, sound_width(), model.hparams.n_embd) : 0) : nullptr;
     if (!m) {
         no_middles = no_middles || may;
@@ -3021,7 +3067,7 @@ bool mtmd_gen_image_runner::velocity(const std::vector<float> & latent, const st
 bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, int n_given, const std::vector<int32_t> pos[3], const std::vector<std::pair<const float *, int>> & texts, float time,
         std::vector<std::vector<float>> & out) {
     const int    n_tokens = (int) pos[0].size();
-    const size_t n_text   = (size_t) text_width() * (is_h3() || is_ace() ? h3.n_text : text_most()); // values
+    const size_t n_text   = (size_t) text_width() * (is_h3() || is_music() ? h3.n_text : text_most()); // values
     const size_t n_sound  = is_h3() ? (size_t) 2 * h3.n_sound_steps * n_channels * n_patch * n_patch : 0;
     const auto   freqs    = is_ltx() ? mtmd_gen_image_ltx_freqs(3, model.hparams.n_embd) : std::vector<float>();
     const size_t n_beside = is_ltx() ? (size_t) sound_rows() * mtmd_gen_image_ltx_sound_values : 0; // values of the sound before those of the clip
@@ -3073,7 +3119,16 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
             if (near_rows.size() != (size_t) n_tokens * n_tokens) { near_rows = mtmd_graph_ace::near_rows(n_tokens); }
             inp.push_back({ "inp_mask", bytes_of(near_rows) });
         }
-        for (int i = 0; i < (is_ace() ? 1 : 3) && !is_ltx() && !is_h3(); i++) {
+        std::vector<float> level, length;
+        if (is_stable_audio()) {
+            level  = mtmd_graph_stable_audio::waves(time);
+            length = mtmd_graph_stable_audio::waves(mtmd_graph_stable_audio::seconds_of(h3.n_frames) / (float) mtmd_graph_stable_audio::n_seconds_most);
+            inp[2] = { "inp_time", bytes_of(level) };
+            inp.push_back({ "inp_seconds", bytes_of(length) });
+            at[0].resize(n_tokens + model.cbx_tensors.at("v.gen.dit.memory_tokens")->ne[1]);
+            std::iota(at[0].begin(), at[0].end(), 0);
+        }
+        for (int i = 0; i < (is_music() ? 1 : 3) && !is_ltx() && !is_h3(); i++) {
             inp.push_back({ "inp_pos_" + std::to_string(i), bytes_of(at[i]) });
         }
         if (is_h3()) {

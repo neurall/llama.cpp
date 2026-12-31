@@ -128,7 +128,7 @@ ggml_cgraph * mtmd_graph_ace::build_velocity(int n_rows, int n_text) {
     return finish(out);
 }
 
-std::vector<ggml_fp16_t> mtmd_graph_ace::near_rows(int n) {
+std::vector<ggml_fp16_t> mtmd_graph_ace::near_rows(int n, int window) {
     const ggml_fp16_t never = ggml_fp32_to_fp16(-INFINITY);
     std::vector<ggml_fp16_t> res((size_t) n * n, ggml_fp32_to_fp16(0.0f));
     for (int q = 0; q < n; q++) {

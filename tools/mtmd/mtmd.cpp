@@ -3174,7 +3174,7 @@ bool mtmd_support_gen_video(const mtmd_context * ctx) {
 }
 
 bool mtmd_support_gen_music(const mtmd_context * ctx) {
-    return ctx->gen_image && ctx->gen_image->is_ace();
+    return ctx->gen_image && ctx->gen_image->is_music();
 }
 
 int32_t mtmd_gen_music_frames(int32_t seconds) {
@@ -3407,7 +3407,7 @@ int32_t mtmd_gen_image_reads_layers(const mtmd_context * ctx) {
 
 static bool gen_image_size_ok(const mtmd_gen_image_runner & runner, const mtmd_gen_image_params * params) {
     const int multiple = runner.size_multiple();
-    return params->width > 0 && params->height > 0 && params->width % multiple == 0 && params->height % multiple == 0 && params->n_frames > 0 && ((!runner.is_h3() && !runner.is_ace()) || runner.frames_ok(params->n_frames)); // else the request says what is wrong
+    return params->width > 0 && params->height > 0 && params->width % multiple == 0 && params->height % multiple == 0 && params->n_frames > 0 && ((!runner.is_h3() && !runner.is_music()) || runner.frames_ok(params->n_frames)); // else the request says what is wrong
 }
 
 void mtmd_gen_image_prepare(mtmd_context * ctx, const mtmd_gen_image_params * params) try {
@@ -3514,7 +3514,11 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         LOG_ERR("%s: this music model needs a description and lyrics, and was made for a guidance of 1\n", __func__);
         return 1;
     }
-    if (is_video && !runner.is_h3() && !runner.is_ace() && std::max(input->n_text, guided ? input->n_text_neg : 0) > (size_t) runner.text_most()) {
+    if (runner.is_stable_audio() && (guided || input->n_text != (size_t) mtmd_graph_stable_audio::n_text)) {
+        LOG_ERR("%s: this music model was made for a guidance of 1\n", __func__);
+        return 1;
+    }
+    if (is_video && !runner.is_h3() && !runner.is_music() && std::max(input->n_text, guided ? input->n_text_neg : 0) > (size_t) runner.text_most()) {
         LOG_ERR("%s: the model reads at most %d rows of text\n", __func__, runner.text_most());
         return 1;
     }
@@ -3543,7 +3547,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     const int n_channels = runner.n_channels, n_downscale = runner.n_downscale;
     const int lw = w / n_downscale, lh = h / n_downscale, lt = runner.latent_frames(params->n_frames); // latent cells and frames
     const size_t n_noise = (size_t) lw * lh * lt * n_channels;
-    if (runner.is_h3() || runner.is_ltx() || runner.is_ace()) {
+    if (runner.is_h3() || runner.is_ltx() || runner.is_music()) {
         runner.h3_begin(runner.is_ace() ? mtmd_graph_ace::text_rows((int) input->n_text) : (int) input->n_text, params->n_frames, lh / runner.n_patch, lw / runner.n_patch);
     }
     const size_t n_sound = (size_t) runner.sound_rows() * n_channels * runner.n_patch * runner.n_patch; // values of x before the clip: a row of sound is as wide as one of the clip
@@ -3785,15 +3789,15 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         for (size_t j = 0; j < anew.size(); j++) { if (anew[j] == 0) { x[j] = init[j]; } }
         LOG_INF("%s: seed %u: %d steps with %d model calls in %d ms\n", __func__, seed, n_steps, n_calls, (int) (ggml_time_ms() - t_steps));
 
-        if ((n_sound > 0 || runner.is_ace()) && runner.has_sound()) {
+        if ((n_sound > 0 || runner.is_music()) && runner.has_sound()) {
             const int64_t t_sound = ggml_time_ms();
             runner.sounds.emplace_back();
-            if (!runner.decode_sound({ x.begin(), runner.is_ace() ? x.end() : x.begin() + n_sound }, runner.sounds.back())) {
+            if (!runner.decode_sound({ x.begin(), runner.is_music() ? x.end() : x.begin() + n_sound }, runner.sounds.back())) {
                 return 2;
             }
             LOG_INF("%s: %.2f s of sound decoded in %d ms\n", __func__, runner.sounds.back().size() / 2.0 / runner.sound_rate(), (int) (ggml_time_ms() - t_sound));
         }
-        if (runner.is_ace()) {
+        if (runner.is_music()) {
             continue;
         }
         x.erase(x.begin(), x.begin() + n_sound);
