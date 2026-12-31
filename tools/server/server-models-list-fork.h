@@ -54,6 +54,7 @@ struct named_model {
     std::vector<std::string> also;        // more names for it: fl3 for flux3
     std::string oai, token, model;        // or a model of another server that speaks as OpenAI's: its address up to /v1, what it lets in, its name there
     std::vector<std::string> needs;       // other entries of the list whose files it needs too
+    std::string usual;                    // what it does by itself, as GET /moe/defaults answers, for the time before its files are here
     std::string title;                    // for people: the comment above it up to its first comma
 };
 // [licence] in models.ini: minimax-h3 = MiniMax H3 Community | https://... | Not allowed in the EU. The key is a part of the file's address or path

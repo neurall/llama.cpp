@@ -82,8 +82,10 @@ pre { background: var(--box); padding: .7rem; border-radius: .5rem; overflow-x: 
 code { font-family: ui-monospace, monospace; font-size: .9em; background: var(--box); border-radius: .25rem; }
 table { border-collapse: collapse; margin: .4rem 0; white-space: normal; }
 td, th { border: 1px solid var(--line); padding: .15rem .5rem; text-align: left; }
-.grid table { table-layout: fixed; width: 100%; }
-.grid td { vertical-align: top; overflow-wrap: anywhere; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .6rem; }
+.grid .page { width: 100%; margin: .4rem 0; }
+.grid .page iframe { height: min(60dvh, 26rem); }
+.grid > div { border: 1px solid var(--line); border-radius: .5rem; padding: .4rem .6rem; min-width: 0; overflow-wrap: anywhere; }
 .both { display: block; position: relative; width: fit-content; max-width: 100%; }
 .both > .was { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; margin: 0; opacity: 0; pointer-events: none; }
 .both > video.was { clip-path: inset(0 0 3.5rem); } /* the controls below stay in sight */
@@ -353,7 +355,7 @@ function show(to, words, ended, now) {
     blocks(words).forEach((part, i) => {
         if (i % 2) return ended && is_page(part) ? page(to, part, now) : add(to, 'pre', part);
         let table = null;
-        for (const line of part.replace(/^\u2063/, '').split(/(?<=\n)/)) {
+        for (const line of part.split(/(?<=\n)/)) {
             if (!/^\|.*\|\s*$/.test(line)) { table = null; inline(to, line.replace(/^#+ (.*)/, '**$1**')); continue; }
             if (/^[|\s:-]+$/.test(line)) continue;
             const row = add(table ??= add(to, 'table'), 'tr');
@@ -390,7 +392,8 @@ function before_after(to, was) {
         both.onpointerenter = now.onplay = now.onpause = now.onseeked = same;
     }
 }
-const bubble = (m, at) => { const e = add(chat, 'div'); e.className = m.role; if (m.grid) e.classList.add('grid'); if (m.role === 'user') { e.textContent = m.shown ?? m.content; for (const url of pictures(m)) add(e, 'img').src = url; } else show(e, m.content, true); if (m.larger) before_after(e, original(said, at)); return e; };
+// now: it was made just now, so objects and pages in it start
+const bubble = (m, at, now) => { const e = add(chat, 'div'); e.className = m.role; if (m.cells) { e.classList.add('grid'); for (const c of m.cells) { const cell = add(e, 'div'); add(cell, 'b', c.name); const to = add(cell, 'div'); show(to, c.content, true, now); if (c.larger) before_after(to, original(said, at)); } return e; } if (m.role === 'user') { e.textContent = m.shown ?? m.content; for (const url of pictures(m)) add(e, 'img').src = url; } else show(e, m.content, true); if (m.larger) before_after(e, original(said, at)); return e; };
 const down = () => { chat.scrollTop = chat.scrollHeight; };
 // Every chat has its own entry, sparky-chats lists them, the last one used first. A browser keeps about 5 MB: a chat that does not fit is kept without the pictures that were added
 const past = () => load('sparky-chats', []);
@@ -409,7 +412,7 @@ function enter(which) {
     given = [];
     preview();
     chat.replaceChildren();
-    said.forEach(bubble);
+    said.forEach((m, at) => bubble(m, at));
     down();
     $('chats').close();
     text.focus();
@@ -527,6 +530,7 @@ function live_view(to, enough, other) {
         }
         pen.putImageData(out, 0, 0);
     };
+    take.hidden = !!comparing;
     good.onclick = () => { good.disabled = true; enough(); };
     take.title = 'Drops this one and begins again with the same words and another seed';
     take.onclick = other;
@@ -592,32 +596,34 @@ const agreed = [], agree = limits => new Promise(done => { // yes or no to the l
     box.onclose = () => done(box.returnValue === 'yes');
     box.showModal();
 });
-// "hat svr2 supir --scale 4": the names and what stands behind them, when each one makes a picture larger
-function compared(words) {
-    const [, some, options = ''] = /^\.?((?:@?\w[\w-]*[\s,]+)+@?\w[\w-]*)((?:\s+--?[a-z][\w-]*(?:\s+[\w.]*\w)?)*)\.?$/i.exec(words) || [], all = new Set(some?.toLowerCase().split(/[\s,]+/));
-    return all.size > 1 && [...all].every(n => type_of(n).startsWith('Larger')) ? { all: [...all], options } : null;
+// "sd krea --seed 7. a fox", "hat svr2 supir": several models that all do the same, options behind the names count for each
+let comparing = null;
+function compared(words, added) {
+    const [, some, options = '', prompt = ''] = /^\.?((?:@?\w[\w-]*[ \t,]+)+@?\w[\w-]*)((?:[ \t]+--?[a-z][\w-]*(?:[ \t]+[\w.]*\w)?)*)[ \t]*(?:\.(?=\s|$)|\n|$)\s*([^]*)$/i.exec(words) || [], all = [...new Set(some?.toLowerCase().split(/[\s,]+/))];
+    const takes_last = n => /^(Larger|3D|Pictures without)/.test(type_of(n)); // the last picture is all it needs
+    return all.length > 1 && all.every(n => type_of(n) && (prompt || added.length || takes_last(n))) ? { all, options, prompt } : null;
 }
-// each of them makes the same picture larger, then all results become one answer, side by side
-async function compare(words, { all: ups, options }, added) {
-    const all = said, as = id, since = all.length, first = chat.children.length, cells = [];
+// one after the other, each knows what was said before and nothing of the others. Then all results become one answer, side by side
+async function compare(words, { all: ups, options, prompt }, added) {
+    const all = said, as = id, since = all.length, first = chat.children.length, cells = [], picked = pick.value, now = comparing = {};
+    let content = '';
     for (const name of ups) {
         const at = all.length;
-        running = run(name + options + '.', added, name, {}, since);
-        const made = await running, answer = all.length > at + 1 ? all.at(-1).content : '';
+        if (name[0] === '@') pick.value = name; // a model of another server has no dot
+        running = run(name[0] === '@' ? prompt : name + options + '. ' + prompt, added, name, {}, since);
+        const larger = await running && type_of(name).startsWith('Larger');
         if (id !== as) return;
-        if (!made && !answer) break; // stopped
-        cells.push('**' + name + '** ' + answer.replace(/\u2063/g, '').replace(/\s*\n\s*/g, ' ').replace(/\|/g, '/'));
+        if (all.length > at + 1) { content = all.at(-2).content; cells.push({ name, content: all.at(-1).content, ...(larger && { larger }) }); }
+        if (comparing !== now) break; // stopped
     }
+    comparing = null;
+    if (picked) { pick.value = picked; keep('sparky-name', picked); settings(); }
     if (cells.length < 2) return;
     all.splice(since);
     while (chat.children.length > first) chat.lastChild.remove();
-    const wide = cells.length < 4 ? cells.length : Math.ceil(Math.sqrt(cells.length));
-    let grid = '';
-    for (let i = 0; i < cells.length; i += wide) grid += '| ' + cells.slice(i, i + wide).join(' | ') + ' |\n';
-    all.push({ role: 'user', shown: words, content: added.length ? [{ type: 'text', text: ups[0] + '.' }, ...added.map(url => ({ type: 'image_url', image_url: { url } }))] : ups[0] + '.' }); // to the server one name is a command, several are parts of one model
-    told = '';
-    all.push({ role: 'assistant', content: '\u2063' + grid, larger: true, grid: true });
-    all.slice(since).forEach((m, i) => bubble(m, since + i));
+    const own = cells.every(c => c.content.startsWith('\u2063')) ? '\u2063' : ''; // the server's own answers are not read by the models
+    all.push({ role: 'user', shown: words, content }, { role: 'assistant', content: own + cells.map(c => c.name + ':\n\n' + c.content.replace(/^\u2063/, '')).join('\n\n'), cells });
+    all.slice(since).forEach((m, i) => bubble(m, since + i, true));
     down();
     save();
 }
@@ -631,7 +637,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     const now_runs = stop = new AbortController();
     send.textContent = 'Stop';
     let answer = '', thought = '', wrong = '', phase = '', made = '', limits = null;
-    if (draws_for(name)) { drawing = { words, added, name }; text.value ||= words; }
+    if (draws_for(name) && !comparing) { drawing = { words, added, name }; text.value ||= words; }
     const seen = live_view(place, () => ask('moe/enough', JSON.stringify({ id: made })), () => retake(true));
     const fix = fixing ? 'Fix ' + fixing.size + ' · ' + [...fixing].at(-1).slice(0, 80) + ' · ' : '', bad = [];
     doing = null;
@@ -708,7 +714,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
 $('form').onsubmit = e => {
     fixing = null;
     e.preventDefault();
-    if (stop) return tweaked() ? void retake() : stop.abort();
+    if (stop) { if (tweaked()) return void retake(); comparing = null; return stop.abort(); }
     let words = text.value.trim();
     const asks = /^\.?paint(?:$|\.(?:\s+|$))/i.exec(words); // the drawing opens, what follows the dot stays as the message
     if (asks) { text.value = words.slice(asks[0].length); return paint(true); }
@@ -716,7 +722,7 @@ $('form').onsubmit = e => {
         if (shapes.length) given.push(drawn());
         paint(false);
     }
-    if (words || given.length) { const added = given; const name = meant(); text.value = ''; given = []; preview(); used(words); offer(); settings(); const ups = compared(words); if (ups) compare(words, ups, added); else ask_for(words, added, name, {}); }
+    if (words || given.length) { const added = given; const name = meant(); text.value = ''; given = []; preview(); used(words); offer(); settings(); const ups = compared(words, added); if (ups) compare(words, ups, added); else ask_for(words, added, name, {}); }
 };
 
 function preview() {
@@ -852,7 +858,7 @@ async function settings(again) {
     if (name === shown_for && !again) return;
     shown_for = name;
     const type = type_of(name), to = $('fields');
-    if (!type.startsWith('Text') && !defaults[name] && models.find(m => m.name === name)?.here) {
+    if (!type.startsWith('Text') && !defaults[name]) {
         const got = await ask('moe/defaults?name=' + encodeURIComponent(name)).catch(() => null);
         defaults[name] = got?.ok ? await got.json() : {};
         if (shown_for !== name) return;
@@ -904,12 +910,12 @@ async function settings(again) {
             now();
         }
         if (clip || type === 'Music') number('seconds', 'seconds', own.seconds ? Math.round(own.seconds) : clip ? '' : 60, 1, 600, 1, 'Length');
-        number('steps', 'steps', own.steps, 1, 1000, 1, 'More take longer');
+        if (own.steps || type !== 'Music') number('steps', 'steps', own.steps, 1, 1000, 1, 'More take longer');
         if (type !== 'Music') {
             slider('guidance', 'cfg_scale', own.cfg_scale || 1, 1, 15, .1, 'How closely it keeps to the words; above 1 each step is computed twice');
             list('denoiser', 'sampling_method', own.sampling_method, (own.samplers || []).map(s => [s, s]), 'How the noise is taken away');
-            list('noise', 'scheduler', own.scheduler, [['', 'its own'], ...(own.schedules || []).map(s => [s, s])], 'How the noise falls over the steps');
-            number('shift', 'flow_shift', own.flow_shift || '', 0, 20, .1, 'Above 1 more steps work on the large shapes, empty: by the size');
+            list('noise', 'scheduler', own.scheduler, [...(own.scheduler ? [] : [['', 'its own']]), ...(own.schedules || []).map(s => [s, s])], 'How the noise falls over the steps');
+            number('shift', 'flow_shift', own.flow_shift || (clip ? 1 : ''), 0, 20, .1, 'Above 1 more steps work on the large shapes, empty: by the size').placeholder = 'by size';
         }
         number('seed', 'seed', '', 0, 4294967294, 1, 'The same number makes the same again, empty: random').placeholder = 'random';
         if (type !== 'Music' && upscalers().length) {
