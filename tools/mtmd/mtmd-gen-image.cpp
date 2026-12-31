@@ -2684,6 +2684,9 @@ ggml_cgraph * mtmd_gen_image_runner::build_network(const std::vector<size_t> & w
         g->n_chunks = n_chunks;
         g->n_layers = n_layers;
         g->mid = mid;
+        for (size_t i : which) {
+            g->n_texts.push_back(layouts[i]->n_prefix);
+        }
         set_lanes(*g);
         ggml_cgraph * gf = inputs_on_card(g->build_velocity(layout.n_prefix, layout.n_tokens() - layout.n_prefix, (int) which.size()));
         count_ops(gf);
@@ -2793,16 +2796,14 @@ mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of(const std::vector
     this->n_text  = n_text;
     running next;
     next.part    = NETWORK;
-    // where the text changes with the noise level passes run together only with prompts of one length
-    const bool alike = !text_changes() || std::all_of(layouts.begin(), layouts.end(), [&](const auto * l) { return l->n_tokens() == layouts[0]->n_tokens(); });
-    next.choices = network_choices(/* with_kept */ !text_changes(), /* with_together */ layouts.size() > 1 && alike);
+    next.choices = network_choices(/* with_kept */ !text_changes(), /* with_together */ layouts.size() > 1);
     std::vector<size_t> both;
     for (size_t i = 0; i < layouts.size(); i++) {
         next.graphs.push_back([=]() { return build_network({ i }); });
         next.tokens.emplace_back(layouts[i]->n_tokens(), text_changes() ? 0 : layouts[i]->n_prefix);
         both.push_back(i);
     }
-    if (layouts.size() > 1 && alike) {
+    if (layouts.size() > 1) {
         next.together.push_back([=]() { return build_network(both); });
     }
     next.copies = [this](int n) { return build_network(std::vector<size_t>(n, 0)); };

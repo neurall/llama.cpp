@@ -26,7 +26,7 @@ ggml_cgraph * mtmd_graph_z_image::build_velocity(int n_text, int n_image, int n_
     auto normed = [&](ggml_tensor * x, const std::string & name, float eps) { return ggml_mul(ctx0, ggml_rms_norm(ctx0, x, eps), weight("dit." + name + ".weight")); };
 
     ggml_tensor * inp_x    = input(GGML_TYPE_F32, "inp_latent", weight("dit.x_embedder.weight")->ne[0], n_passes * n_image);
-    ggml_tensor * inp_text = input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, n_passes * n_text);
+    ggml_tensor * inp_text = input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, text_before(n_passes));
     ggml_tensor * inp_time = input(GGML_TYPE_F32, "inp_time", 2); // the second one is of models that see their prompt as free of noise
     ggml_tensor * inp_pos[3];
     for (int i = 0; i < 3; i++) {
@@ -53,7 +53,7 @@ ggml_cgraph * mtmd_graph_z_image::build_velocity(int n_text, int n_image, int n_
                 ggml_tensor * given = rows(c.image ? inp_x : inp_text, at, at + n);
                 auto of_text = [&](ggml_tensor * x) { return linear("cap_embedder.1", normed(x, "cap_embedder.0", eps)); };
                 if (ming && !c.image) {
-                    const int in_pass = at % n_text, n_first = std::clamp(n_asked - in_pass, 0, n); // of the piece, the rows that asked
+                    const int in_pass = at - text_before(c.pass), n_first = std::clamp(n_asked - in_pass, 0, n); // of the piece, the rows that asked
                     c.x = nullptr;
                     if (n_first > 0) {
                         c.x = of_text(ggml_cont(ctx0, ggml_view_2d(ctx0, given, weight("dit.cap_embedder.0.weight")->ne[0], n_first, given->nb[1], 0)));

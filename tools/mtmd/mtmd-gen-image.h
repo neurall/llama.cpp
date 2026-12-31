@@ -380,6 +380,8 @@ struct mtmd_graph_rows : mtmd_gen_image_graph {
 
     mtmd_graph_rows(const mtmd_model & model, const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights), model(model) {}
 
+    std::vector<int> n_texts; // rows of text of each pass: a prompt and what the picture must not show are seldom of one length. Empty: as many as the graph is built for
+
 protected:
     struct piece_t { // rows of one pass, counted from the first one of the lane
         int pass, from, to;
@@ -393,7 +395,9 @@ protected:
         std::vector<piece_t> pieces;
         ggml_tensor * k = nullptr, * v = nullptr; // of the layer that is built, [head size, heads, rows]
     };
-    int n_text = 0, n_tokens = 0; // of a pass
+    int n_image = 0, n_tokens = 0; // of a pass: rows of the picture, all rows of the longest one
+    int text_before(int pass) const;                                            // rows of text of the passes before it
+    int first_of(int pass) const { return text_before(pass) + pass * n_image; } // its first row
     std::vector<lane_t> ls;
     // The attention adds up its values in half precision, each with a weight of 1/8 at most (FATTN_KQ_MAX_OFFSET): many rows that are alike can pass its largest number, 65504. true: the values
     // go in times mtmd_half_sum_scale. For models with large values

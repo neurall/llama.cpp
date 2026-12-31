@@ -1428,6 +1428,7 @@ struct small_network {
     mtmd_gen_image_weights weights;
     mtmd_model model;
     int n_unread = 0; // of the last run
+    std::map<std::string, int64_t> starts; // the number that an input begins with, where the passes before are not as long
 
     small_network(int n_embd, int n_head, int n_layer, bool no_alloc) : ctx(ggml_init({ no_alloc ? (size_t) 1 << 21 : (size_t) 1 << 26, nullptr, no_alloc })) {
         model.hparams.n_embd = n_embd; model.hparams.n_head = n_head; model.hparams.n_layer = n_layer; model.hparams.projection_dim = 8; model.hparams.eps = 1e-6f;
@@ -1482,7 +1483,7 @@ struct small_network {
             if (!t) { // Krea 2 has two axes
                 continue;
             }
-            const int64_t first = std::string(name) == "inp_time" ? 0 : ggml_nelements(t) / (to - from) * from; // each pass has its own numbers
+            const int64_t first = std::string(name) == "inp_time" ? 0 : starts.count(name) ? starts[name] : ggml_nelements(t) / (to - from) * from; // each pass has its own numbers
             for (int64_t i = 0; i < ggml_nelements(t); i++) {
                 if (t->type == GGML_TYPE_I32) { ((int32_t *) t->data)[i] = (int32_t) ((first + i) * (std::strlen(name) > 8 ? name[8] - '0' + 1 : 911) % (std::strlen(name) > 8 ? 7 : 4099)); } else { ((float *) t->data)[i] = std::cos(0.37f * (first + i)); }
             }
@@ -1853,6 +1854,7 @@ struct small_z_image : small_network {
 
 struct small_moss_image : small_network {
     int n_text, n_image;
+    std::vector<int> n_texts;
 
     small_moss_image(int n_embd, int n_ff, int n_layer, int n_text, int n_image) : small_network(n_embd, n_embd / 128, n_layer, false), n_text(n_text), n_image(n_image) {
         model.hparams.projection_dim = 8;
@@ -1891,6 +1893,7 @@ struct small_moss_image : small_network {
         mtmd_graph_moss_image g(model, weights);
         g.n_chunks = n_chunks;
         g.first_pass = first_pass < 0 ? from : first_pass;
+        g.n_texts = n_texts;
         return compute(g, [&] { return g.build_velocity(n_text, n_image, to - from); }, from, to, borders);
     }
 };
@@ -3029,6 +3032,17 @@ static void test_moss_image_network_in_pieces(testing & t) {
     for (const auto & borders : std::vector<std::vector<int>>{ {}, { 32, 64 }, { 12, 64 }, { 20, 64 } }) {
         w.same(t, "two passes, " + std::to_string(borders.size()) + " GPUs", both, w.run(1, 0, 2, borders));
     }
+    w.n_texts = { 7 };
+    w.starts  = { { "inp_text", 8 * 12 }, { "inp_pos_0", 32 }, { "inp_pos_1", 32 }, { "inp_pos_2", 32 } };
+    const auto shorter = w.run(1, 1, 2);
+    both.resize(first.size());
+    both.insert(both.end(), shorter.begin(), shorter.end());
+    w.n_texts = { 12, 7 };
+    w.starts.clear();
+    for (const auto & borders : std::vector<std::vector<int>>{ {}, { 32, 59 }, { 12, 59 }, { 20, 59 }, { 36, 59 } }) {
+        w.same(t, "a prompt of 12 rows and one of 7, " + std::to_string(borders.size()) + " GPUs", both, w.run(1, 0, 2, borders));
+        w.same(t, "the same in 4 pieces", both, w.run(4, 0, 2, borders));
+    }
     const auto layout = mtmd_gen_image_layout_moss_image(3, 2, 5);
     t.assert_true("places of the text", layout.n_prefix == 3 && layout.n_tokens() == 13 && layout.pos[0][2] == 4 && layout.pos[1][2] == 0 && layout.pos[2][2] == 0);
     t.assert_true("places of the picture: around its middle, in halves", layout.pos[0][3] == 6 && layout.pos[1][3] == -1 && layout.pos[2][3] == -4 && layout.pos[0][12] == 6 && layout.pos[1][12] == 1 && layout.pos[2][12] == 4);
@@ -3404,6 +3418,39 @@ static void test_one_file_sd(testing & t) {
     }
 }
 
+// most children of 1.5 are published like this, and only the GGUF form was read: "has no picture generation model"
+static void test_one_file_sd_safetensors(testing & t) {
+    const std::vector<small_tensor> tensors = {
+        { "model.diffusion_model.input_blocks.0.0.weight", { 3, 3, 4, 32 } }, { "model.diffusion_model.input_blocks.1.1.proj_in.weight", { 1, 1, 32, 32 } },
+        { "model.diffusion_model.input_blocks.4.1.transformer_blocks.0.attn2.to_k.weight", { 768, 2 } }, { "first_stage_model.decoder.conv_in.weight", { 3, 3, 4, 8 } },
+        { "cond_stage_model.transformer.text_model.embeddings.token_embedding.weight", { 768, 3 } }, { "cond_stage_model.logit_scale", { 1 } }, { "model_ema.decay", { 1 } },
+    };
+    std::string header = "{";
+    std::vector<float> data;
+    for (const auto & x : tensors) { // the sizes stand in the other order
+        std::string shape;
+        int64_t n = 1;
+        for (const int64_t ne : x.ne) { shape = std::to_string(ne) + (shape.empty() ? "" : ",") + shape; n *= ne; }
+        const size_t from = 4 * data.size();
+        for (int64_t i = 0; i < n; i++) { data.push_back((float) (i % 100)); }
+        header += std::string(from ? "," : "") + "\"" + x.name + R"(":{"dtype":"F32","shape":[)" + shape + R"(],"data_offsets":[)" + std::to_string(from) + "," + std::to_string(4 * data.size()) + "]}";
+    }
+    const std::string path = "test-mtmd-parts-sd15-lcm.safetensors";
+    t.assert_true("file written", write_safetensors(path, header + "}", data));
+    const auto given = mtmd_models_sort(path);
+    t.assert_true("it is a model of its own", given.text.empty() && given.media == path);
+    const auto parts = mtmd_parts_open(path);
+    gguf_context * g = parts.gguf.get();
+    t.assert_equal("kind", std::string("stable_diffusion"), std::string(gguf_get_val_str(g, gguf_find_key(g, "clip.gen.image.projector_type"))));
+    t.assert_equal("steps of its name", 4u, gguf_get_val_u32(g, gguf_find_key(g, "clip.gen.image.sampling.steps")));
+    t.assert_equal("only what the model needs, and the two scales", (int64_t) 7, gguf_get_n_tensors(g));
+    const ggml_tensor * m = ggml_get_tensor(parts.meta.get(), "v.gen.dit.input_blocks.4.1.t.0.attn2.to_k.weight");
+    t.assert_true("a matrix the right way round", m && m->ne[0] == 768 && m->ne[1] == 2);
+    const auto conv = values_of(parts, "v.gen.vae.decoder.conv_in.weight");
+    t.assert_true("a kernel is converted", conv.size() == 288 && conv[101] == 1.0f && conv[287] == 87.0f);
+    std::remove(path.c_str());
+}
+
 // only the name of a file tells that it was made for few steps: without that it ran 20 of them, with guidance
 static void test_few_steps_sd(testing & t) {
     const std::vector<small_tensor> tensors = {
@@ -3659,6 +3706,7 @@ int main(int argc, char ** argv) {
     t.test("the noise of Stable Diffusion", test_sd_levels);
     t.test("the tokens of CLIP", test_clip_tokens);
     t.test("one file of Stable Diffusion", test_one_file_sd);
+    t.test("one safetensors file of Stable Diffusion", test_one_file_sd_safetensors);
     t.test("a model of few steps is known by its name", test_few_steps_sd);
     t.test("weights straight from the drive", test_read_from_drive);
     return t.summary();

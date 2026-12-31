@@ -419,7 +419,7 @@ static part_kind kind_of(const std::string & entry) {
         if (file.tensors.contains(UPSCALER_FIRST) || file.tensors.contains(KANDINSKY_SR_FIRST)) {
             return PART_UPSCALER;
         }
-        if (file.tensors.contains(MAGI_FIRST)) {
+        if (file.tensors.contains(MAGI_FIRST) || file.tensors.contains(std::string("model.diffusion_model.") + SD_FIRST)) {
             return PART_NETWORK;
         }
         if (file.tensors.contains(MAGI_SOUND_FIRST) || (file.tensors.size() == 2 && file.tensors.contains("mean") && file.tensors.contains("std"))) {
@@ -867,6 +867,11 @@ static size_t file_size(const std::string & path) {
     return std::filesystem::file_size(std::filesystem::u8path(path));
 }
 
+static bool is_gguf(const std::string & path) {
+    char magic[4] = {};
+    return std::ifstream(std::filesystem::u8path(path), std::ios::binary).read(magic, 4) && std::memcmp(magic, "GGUF", 4) == 0;
+}
+
 struct network {
     network() = default; // none: MAGI 2 comes as safetensors
     std::string path;
@@ -876,12 +881,41 @@ struct network {
     std::map<std::string, size_t> offsets; // in the file
 
     explicit network(const std::string & path) : path(path) {
+        if (!is_gguf(path)) {
+            open_safetensors();
+            return;
+        }
         open_gguf(path, gguf, meta);
         int64_t i = 0;
         for (ggml_tensor * t = ggml_get_first_tensor(meta.get()); t; t = ggml_get_next_tensor(meta.get(), t), i++) {
             const std::string name = no_prefix(gguf_get_tensor_name(gguf.get(), i));
             tensors[name] = t;
             offsets[name] = gguf_get_data_offset(gguf.get()) + gguf_get_tensor_offset(gguf.get(), i);
+        }
+    }
+    // Stable Diffusion 1.5 as its authors and most of its children publish it: the same names as in a GGUF, beside what only training needs
+    void open_safetensors() {
+        const safetensors file(path);
+        meta.reset(ggml_init({ ggml_tensor_overhead() * (file.tensors.size() + 1), nullptr, true }));
+        for (const auto & [key, info] : file.tensors.items()) {
+            const bool own = key.rfind("model.diffusion_model.", 0) == 0 || key.rfind("first_stage_model.", 0) == 0 || key.rfind("cond_stage_model.transformer.", 0) == 0;
+            if (!own || key.find("position_ids") != std::string::npos) {
+                continue;
+            }
+            const std::string dtype = info.at("dtype");
+            const ggml_type type = dtype == "F32" ? GGML_TYPE_F32 : dtype == "F16" ? GGML_TYPE_F16 : dtype == "BF16" ? GGML_TYPE_BF16 : GGML_TYPE_COUNT;
+            auto ne = info.at("shape").get<std::vector<int64_t>>();
+            std::reverse(ne.begin(), ne.end());
+            if (type == GGML_TYPE_COUNT || ne.empty() || ne.size() > 4) {
+                throw std::runtime_error(path + ": " + key + " is " + dtype + " with " + std::to_string(ne.size()) + " sizes, which cannot be read");
+            }
+            ggml_tensor * t = ggml_new_tensor(meta.get(), type, (int) ne.size(), ne.data());
+            const size_t from = info.at("data_offsets")[0].get<size_t>(), to = info.at("data_offsets")[1].get<size_t>();
+            if (to < from || to > file.size - file.data || to - from != ggml_nbytes(t)) {
+                throw std::runtime_error(path + ": " + key + " does not fit its place in the file");
+            }
+            tensors[no_prefix(key)] = t;
+            offsets[no_prefix(key)] = file.data + from;
         }
     }
     int64_t size_of(const std::string & name, int dim) const {
@@ -909,11 +943,6 @@ struct network {
         return res;
     }
 };
-
-static bool is_gguf(const std::string & path) {
-    char magic[4] = {};
-    return std::ifstream(std::filesystem::u8path(path), std::ios::binary).read(magic, 4) && std::memcmp(magic, "GGUF", 4) == 0;
-}
 
 // the network for low noise levels first, the one for high ones may follow
 static std::vector<network> open_networks(std::vector<std::string> paths) {

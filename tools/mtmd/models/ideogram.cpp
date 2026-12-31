@@ -23,7 +23,7 @@ ggml_cgraph * mtmd_graph_ideogram::build_velocity(int n_text, int n_image, int n
 
     const int64_t n_values = weight("dit.input_proj.weight")->ne[0], n_states = model.hparams.projection_dim;
     ggml_tensor * inp_x    = input(GGML_TYPE_F32, "inp_latent", n_values, n_passes * n_image);
-    ggml_tensor * inp_text = input(GGML_TYPE_F32, "inp_text", n_states, n_passes * n_text);
+    ggml_tensor * inp_text = input(GGML_TYPE_F32, "inp_text", n_states, text_before(n_passes));
     ggml_tensor * inp_time = input(GGML_TYPE_F32, "inp_time", 2); // the second one is of models that see their prompt as free of noise
     ggml_tensor * inp_pos[3];
     for (int i = 0; i < 3; i++) {

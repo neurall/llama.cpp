@@ -1,5 +1,6 @@
 #include "../mtmd-gen-image.h"
 
+#include <numeric>
 #include <array>
 #include <cmath>
 
@@ -11,12 +12,18 @@
 //
 
 void mtmd_graph_rows::rows_begin(int n_text, int n_image, int n_passes) {
-    this->n_text = n_text;
-    n_tokens  = n_text + n_image;
-    lane_rows = n_passes * n_tokens;
+    if (n_texts.empty()) {
+        n_texts.assign(n_passes, n_text);
+    }
+    GGML_ASSERT((int) n_texts.size() == n_passes);
+    this->n_image = n_image;
+    n_tokens  = *std::max_element(n_texts.begin(), n_texts.end()) + n_image;
+    lane_rows = first_of(n_passes);
     make_room(lanes_of(lane_rows).size(), n_chunks);
     ls.assign(lanes_of(lane_rows).size(), {});
 }
+
+int mtmd_graph_rows::text_before(int pass) const { return std::accumulate(n_texts.begin(), n_texts.begin() + pass, 0); }
 
 ggml_tensor * mtmd_graph_rows::rows(ggml_tensor * x, int64_t from, int64_t to) const {
     return to - from == x->ne[1] ? x : ggml_view_2d(ctx0, x, x->ne[0], to - from, x->nb[1], from * x->nb[1]);
@@ -25,9 +32,10 @@ ggml_tensor * mtmd_graph_rows::rows(ggml_tensor * x, int64_t from, int64_t to) c
 std::vector<mtmd_graph_rows::piece_t> mtmd_graph_rows::cut(const lane_t & l, int size, bool apart) const {
     std::vector<piece_t> res;
     for (int a = l.from; a < l.to;) {
-        const int  pass = a / n_tokens;
-        const bool image = a - pass * n_tokens >= n_text;
-        const int  b = std::min({ l.to, pass * n_tokens + (apart && !image ? n_text : n_tokens), a + size });
+        int pass = 0;
+        while (a >= first_of(pass + 1)) { pass++; }
+        const bool image = a >= first_of(pass) + n_texts[pass];
+        const int  b = std::min({ l.to, apart && !image ? first_of(pass) + n_texts[pass] : first_of(pass + 1), a + size });
         piece_t c = {};
         c.pass = pass; c.from = a - l.from; c.to = b - l.from; c.image = image;
         res.push_back(c);
@@ -57,7 +65,7 @@ void mtmd_graph_rows::lane_begins(lane_t & l, int from, int to, ggml_tensor * co
 }
 
 int mtmd_graph_rows::row_of(const lane_t & l, const piece_t & c) const {
-    return l.from + c.from - c.pass * n_tokens - (c.image ? n_text : 0) + c.pass * (c.image ? n_tokens - n_text : n_text);
+    return l.from + c.from - (c.image ? text_before(c.pass + 1) : c.pass * n_image);
 }
 
 ggml_tensor * mtmd_graph_rows::turned(const lane_t & l, const piece_t & c, ggml_tensor * x, const int dims[3], float base, float scale) const {
@@ -104,7 +112,8 @@ ggml_tensor * mtmd_graph_rows::of_lanes(int first, int end, ggml_tensor * lane_t
 void mtmd_graph_rows::attend(lane_t & l, const std::function<void(piece_t & c, ggml_tensor * out)> & then, bool apart) const {
     // the keys or values of all rows that a piece sees, from each lane that has some
     auto seen_by = [&](const piece_t & c, ggml_tensor * lane_t::* which) {
-        const int first = c.pass * n_tokens + (apart && c.image ? n_text : 0), end = c.pass * n_tokens + (apart && !c.image ? n_text : n_tokens);
+        const int picture = first_of(c.pass) + n_texts[c.pass];
+        const int first = apart && c.image ? picture : first_of(c.pass), end = apart && !c.image ? picture : first_of(c.pass + 1);
         return ggml_permute(ctx0, of_lanes(first, end, which), 0, 2, 1, 3);
     };
     ggml_tensor * k = nullptr, * v = nullptr;
@@ -202,7 +211,7 @@ ggml_cgraph * mtmd_graph_flux::build_velocity(int n_text, int n_image, int n_pas
     std::vector<mods_t> ms(ls.size());
 
     ggml_tensor * inp_x    = input(GGML_TYPE_F32, "inp_latent", weight("dit.img_in.weight")->ne[0], n_passes * n_image);
-    ggml_tensor * inp_text = input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, n_passes * n_text);
+    ggml_tensor * inp_text = input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, text_before(n_passes));
     ggml_tensor * inp_time = input(GGML_TYPE_F32, "inp_time", 2); // the second one is of models that see their prompt as free of noise
     ggml_tensor * inp_pos[3];
     for (int i = 0; i < 3; i++) {
@@ -472,7 +481,7 @@ ggml_cgraph * mtmd_graph_flux3::build_velocity(int n_text, int n_image, int n_pa
     std::vector<mods_t> ms(ls.size());
 
     ggml_tensor * inp_x    = input(GGML_TYPE_F32, "inp_latent", weight("dit.emb_in.image.weight")->ne[0], n_passes * n_image);
-    ggml_tensor * inp_text = input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, n_passes * n_text);
+    ggml_tensor * inp_text = input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, text_before(n_passes));
     ggml_tensor * inp_time = input(GGML_TYPE_F32, "inp_time", 3);
     ggml_tensor * inp_pos[3];
     for (int i = 0; i < 3; i++) {
