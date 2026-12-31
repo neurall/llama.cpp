@@ -2759,7 +2759,25 @@ static void test_magi(testing & t) {
                     std::memcpy(both.here[card]->data, before.data() + (card == 0 ? 0 : (size_t) 4 * d * border), ggml_nbytes(both.here[card]));
                 }
             }
+            std::map<const ggml_tensor *, size_t> card_of;
+            both.place = [&](size_t card, ggml_tensor * x) { card_of[x] = card; };
             ggml_cgraph * part = both.build_velocity(n_clip, n_sound, n_text);
+            // a card sends in the order of its work: no experts of it between a value and the first node of another card that reads it
+            int late = 0;
+            std::map<const ggml_tensor *, int> at;
+            std::set<std::pair<const ggml_tensor *, size_t>> sent;
+            for (int i = 0; border > 0 && i < ggml_graph_n_nodes(part); i++) {
+                const ggml_tensor * node = ggml_graph_node(part, i);
+                at[node] = i;
+                for (const ggml_tensor * src : node->src) {
+                    if (!src || at.count(src) == 0 || card_of.count(src) == 0 || card_of.count(node) == 0 || card_of[src] == card_of[node] || !sent.insert({ src, card_of[node] }).second) { continue; }
+                    for (int k = at[src] + 1; k < i; k++) {
+                        const ggml_tensor * between = ggml_graph_node(part, k);
+                        late += between->op == GGML_OP_MUL_MAT_ID && card_of.count(between) > 0 && card_of[between] == card_of[src];
+                    }
+                }
+            }
+            if (border > 0) { t.assert_true("a card sends before its next experts, border at row " + std::to_string(border), !sent.empty() && late == 0); }
             ggml_gallocr_ptr place(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
             ggml_gallocr_alloc_graph(place.get(), part);
             for (const auto & [name, values] : { std::pair<const char *, const std::vector<float> *>{ "inp_rows", &before }, { "inp_cos", &places.cos }, { "inp_sin", &places.sin } }) {

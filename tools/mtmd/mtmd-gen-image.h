@@ -788,6 +788,7 @@ private:
     std::array<int, 3> n_all = {}, n_of = {}; // rows of the clip, the sound and the text, all and those of the lane that is built. The first and the last layers have weights for each kind
     void each(const std::function<void(size_t j)> & f); // on each lane
     ggml_tensor * joined(const parts_t & x, int dim) const;
+    parts_t exchanged(const std::vector<parts_t> & x, int dim); // x: [reads][writes], what each lane reads of all
     ggml_tensor * first_rows() const;
     ggml_tensor * heads(const std::string & name, ggml_tensor * x, int from_head, int to_head) const;
     ggml_tensor * rows(ggml_tensor * x, int64_t from, int64_t n) const;

@@ -109,6 +109,21 @@ ggml_tensor * mtmd_graph_magi::joined(const parts_t & x, int dim) const {
     return res;
 }
 
+// A card's queue keeps its order: what another card reads of it has to be sent before its next long work, not behind it. So all parts come first in the graph, then all copies
+mtmd_graph_magi::parts_t mtmd_graph_magi::exchanged(const std::vector<parts_t> & x, int dim) {
+    parts_t res(x.size());
+    if (x.size() > 1) {
+        for (const parts_t & reads : x) {
+            for (ggml_tensor * t : reads) { ggml_build_forward_expand(gf, t); }
+        }
+    }
+    each([&](size_t j) { res[j] = joined(x[j], dim); });
+    if (x.size() > 1) {
+        for (ggml_tensor * t : res) { ggml_build_forward_expand(gf, t); }
+    }
+    return res;
+}
+
 mtmd_graph_magi::parts_t mtmd_graph_magi::attention(const std::string & name, parts_t x, const parts_t & c, const parts_t & s) {
     const int64_t n = lane_rows, n_heads = weight(name + ".sinks")->ne[0];
     parts_t open(x.size()), q(x.size()), k(x.size()), v(x.size());
@@ -132,16 +147,17 @@ mtmd_graph_magi::parts_t mtmd_graph_magi::attention(const std::string & name, pa
         k[j] = turned(normed(name + ".k_norm", part(n_heads, n_kv)));
         v[j] = ggml_cont(ctx0, part(n_heads + n_kv, n_kv));
     });
+    const parts_t keys = exchanged(std::vector<parts_t>(x.size(), k), 2), values = exchanged(std::vector<parts_t>(x.size(), v), 2);
     each([&](size_t j) { // its rows ask those of all cards
         // One more key has a fixed closeness for each head and no value. It is 1 in a place where all others are 0, and there each q has that closeness
         const float scale = 1.0f / std::sqrt((float) MG_HEAD);
         const int64_t own = x[j]->ne[1];
         ggml_tensor * close = ggml_pad(ctx0, ggml_scale(ctx0, ggml_reshape_3d(ctx0, weight(name + ".sinks"), 1, n_heads, 1), 1.0f / scale), MG_WIDE - MG_HEAD - 1, 0, 0, 0);
         ggml_tensor * ask = ggml_concat(ctx0, q[j], ggml_repeat_4d(ctx0, close, MG_WIDE - MG_HEAD, n_heads, own, 1), 0);
-        ggml_tensor * key = ggml_pad(ctx0, joined(k, 2), MG_WIDE - MG_HEAD, 0, 1, 0);
+        ggml_tensor * key = ggml_pad(ctx0, keys[j], MG_WIDE - MG_HEAD, 0, 1, 0);
         ggml_tensor * place = ggml_view_3d(ctx0, key, 1, n_kv, 1, key->nb[1], key->nb[2], n * key->nb[2] + MG_HEAD * key->nb[0]);
         key = ggml_acc(ctx0, key, ggml_scale_bias(ctx0, ggml_cont(ctx0, place), 0.0f, 1.0f), key->nb[1], key->nb[2], key->nb[3], n * key->nb[2] + MG_HEAD * key->nb[0]);
-        ggml_tensor * val = ggml_scale(ctx0, ggml_pad(ctx0, joined(v, 2), MG_WIDE - MG_HEAD, 0, 1, 0), mtmd_half_sum_scale((int) n));
+        ggml_tensor * val = ggml_scale(ctx0, ggml_pad(ctx0, values[j], MG_WIDE - MG_HEAD, 0, 1, 0), mtmd_half_sum_scale((int) n));
         auto half = [&](ggml_tensor * y) { return ggml_permute(ctx0, ggml_cast(ctx0, y, GGML_TYPE_F16), 0, 2, 1, 3); };
         ggml_tensor * out = ggml_flash_attn_ext(ctx0, ggml_permute(ctx0, ask, 0, 2, 1, 3), half(key), half(val), nullptr, scale, 0.0f, 0.0f);
         ggml_prec_set_acc(out, GGML_PREC_F32);
@@ -168,11 +184,13 @@ mtmd_graph_magi::parts_t mtmd_graph_magi::experts(const std::string & name, part
             in[i][j] = n_cards == 1 ? x[j] : ggml_cont(ctx0, ggml_view_2d(ctx0, x[j], count * width, x[j]->ne[1], x[j]->nb[1], first * width * x[j]->nb[0]));
         }
     });
+    const parts_t read = exchanged(in, 1);
     each([&](size_t j) {
-        ggml_tensor * res = heads(name, joined(in[j], 1), first_head(j, n_cards, n_heads), first_head(j + 1, n_cards, n_heads));
+        ggml_tensor * res = heads(name, read[j], first_head(j, n_cards, n_heads), first_head(j + 1, n_cards, n_heads));
         for (size_t i = 0, at = 0; i < n_cards; at += x[i++]->ne[1]) { done[i][j] = n_cards == 1 ? res : ggml_cont(ctx0, rows(res, at, x[i]->ne[1])); }
     });
-    each([&](size_t j) { x[j] = linear(name + ".merge_linear", joined(done[j], 0)); });
+    const parts_t answers = exchanged(done, 0);
+    each([&](size_t j) { x[j] = linear(name + ".merge_linear", answers[j]); });
     return x;
 }
 
