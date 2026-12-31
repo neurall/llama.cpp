@@ -2025,6 +2025,7 @@ bool mtmd_gen_image_runner::decode_h3(const std::vector<float> & latent, int wid
 std::string mtmd_gen_image_runner::look_name() const {
     std::string name = PROJECTOR_TYPE_NAMES.at(model.proj_type) + "-" + std::to_string(n_channels);
     if (is_sd()) { name += "-" + std::to_string(model.hparams.projection_dim); } // its versions have different decoders
+    if (is_h3_image()) { name += "-image"; } // its decoder is not that of the clips
     return name;
 }
 
