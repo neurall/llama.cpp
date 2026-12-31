@@ -53,7 +53,8 @@ ggml_tensor * mtmd_graph_hat::normed(const std::string & name, ggml_tensor * x) 
 ggml_tensor * mtmd_graph_hat::folded(const std::string & name, ggml_tensor * x) const { // [w, h, values], a convolution that keeps the size
     ggml_tensor * k = weight(name + ".weight");
     const int pad = (int) k->ne[0] / 2;
-    x = ggml_conv_2d(ctx0, k, x, 1, 1, pad, pad, 1, 1);
+    // the values grow from group to group, beyond the range of half precision in which a convolution reads them
+    x = ggml_scale(ctx0, ggml_conv_2d_direct(ctx0, k, ggml_scale(ctx0, x, 1.0f / conv_range), 1, 1, pad, pad, 1, 1), conv_range);
     return ggml_add(ctx0, x, ggml_reshape_3d(ctx0, weight(name + ".bias"), 1, 1, x->ne[2]));
 }
 
