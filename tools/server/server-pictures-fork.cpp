@@ -304,6 +304,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         auto job = std::make_shared<work>();
         if (upscales.load()) {
             job->larger = body.contains("larger") ? body.at("larger").get<std::string>() : media_to_enlarge(body).first;
+            if (job->larger.empty()) { job->larger = media_last(body, "object").first; } // a mesh for bones
             if (job->larger.compare(0, 5, "data:") != 0 && !media_kind(job->larger)) { throw std::invalid_argument("this model needs a picture (one that makes it larger, also a clip), as data: or by the name it got here"); }
         } else {
             job->prompt = picture_prompt_of(body);
@@ -314,7 +315,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         const auto keep = [&](const std::string & url) {
             const size_t data = url.find(";base64,");
             if (url.compare(0, 5, "data:") != 0 || data == std::string::npos) { throw std::invalid_argument("a picture comes as data:, not by its address"); }
-            const std::string file = params.media_path + media_new_name("picture-", ".png");
+            const std::string file = params.media_path + (url.compare(0, 11, "data:model/") == 0 ? media_new_name("object-", ".glb") : media_new_name("picture-", ".png"));
             std::ofstream out(std::filesystem::u8path(file), std::ios::binary);
             out << base64::decode(url.substr(data + 8));
             if (!out) { throw std::runtime_error("failed to write " + file); }
@@ -525,7 +526,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 const auto build = [&]() {
                     const bool cut = mtmd_gen_object_cuts_only(run.ctx.get());
                     file  = cut ? media_new_name("picture-", ".png", media_words("cut out")) : media_new_name("object-", mtmd_gen_object_ending(run.ctx.get()));
-                    about = cut ? "without its background" : "seed " + std::to_string(run.o.seed);
+                    about = cut ? "without its background" : mtmd_gen_object_bones_only(run.ctx.get()) ? "with bones" : "seed " + std::to_string(run.o.seed);
                     error = object_file(run.ctx.get(), job->larger, params.media_path + file, run.o.seed, [&](const std::string & part) {
                         std::lock_guard<std::mutex> lock(mutex);
                         job->told += part + "\n";

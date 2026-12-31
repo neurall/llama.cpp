@@ -2065,7 +2065,8 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             if (mtmd_models_make(files) == MTMD_MAKES_PICTURES) {
                 body["media_url"] = media_url_fork(params, req);
                 if (mtmd_models_upscale(files) || mtmd_models_object(files)) { // up2. alone is a request: it takes the last picture or clip
-                    auto [file, made_here] = media_to_enlarge(body);
+                    const bool bones = mtmd_object_part(files) == "bones";
+                    auto [file, made_here] = bones ? media_last(body, "object") : media_to_enlarge(body);
                     const json * words = mtmd_object_part(files).rfind("cutter", 0) == 0 ? chat_last_text(body) : nullptr; // "brn2. the red fox": that one stays, without words the main thing
                     if (const std::string thing = words ? string_strip(words->get<std::string>()) : ""; !thing.empty() && !file.empty()) {
                         const std::string data = look_at(file, made_here);
@@ -2079,13 +2080,13 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                         // shortcut: the whole file goes to the model in the request, a clip of some GB would need its path there
                         const std::string data = chat_media_allowed(file, local, readable) ? media_read(file) : "";
                         if (data.empty()) { throw std::invalid_argument("there is no file " + file); }
-                        file = "data:image/any;base64," + base64::encode(data);
+                        file = (bones ? "data:model/gltf-binary;base64," : "data:image/any;base64,") + base64::encode(data);
                     }
                     if (!file.empty()) {
                         body["larger"] = file;
                         return nullptr;
                     }
-                    if (!c.only) { throw std::invalid_argument("there is no picture or clip in this chat for this model"); }
+                    if (!c.only) { throw std::invalid_argument(bones ? "there is no 3D object in this chat for this model" : "there is no picture or clip in this chat for this model"); }
                 }
             } else {
                 // a question about frames: those that the answer names are shown below it
