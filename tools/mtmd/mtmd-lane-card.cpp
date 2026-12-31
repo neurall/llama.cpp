@@ -302,7 +302,7 @@ ggml_cgraph * mtmd_lane_cards::alloc(const build_t & build, const std::string & 
             continue; // this graph has nothing for the card: the first frame of a clip
         }
         lent[j] = llama_media_lend_fork(sched.get(), backends[j], sizes[j], &was[j]);
-        if (!lent[j]) {
+        if (!lent[j] && (j == 0 || is_laid)) { // else the scheduler takes the room of its graph by itself
             done();
             return nullptr;
         }
