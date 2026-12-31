@@ -135,6 +135,107 @@ inline voxel_mesh voxel_surface(const std::vector<voxel> & at, const std::vector
     return res;
 }
 
+// The same surface with about n_faces triangles: all vertices in a cell of a coarser grid become one. It lies where the planes of the triangles around it meet, so edges and corners stay.
+// shortcut: cells of one size everywhere; joining edge by edge spends fewer triangles on flat parts, do it when an object of a few thousand is asked for
+inline void mesh_fewer(voxel_mesh & mesh, std::vector<float> & looks, size_t n_faces) {
+    if (mesh.faces.size() <= n_faces) { return; }
+    float least[3], size = 0.0f;
+    for (int c = 0; c < 3; c++) {
+        float most = -std::numeric_limits<float>::max();
+        least[c] = std::numeric_limits<float>::max();
+        for (const auto & v : mesh.vertices) { least[c] = std::min(least[c], v[c]); most = std::max(most, v[c]); }
+        size = std::max(size, most - least[c]);
+    }
+    double area = 0.0;
+    struct plane { float n[3], d; }; // n is as long as twice the area
+    std::vector<plane> planes(mesh.faces.size());
+    for (size_t i = 0; i < planes.size(); i++) {
+        const auto & f = mesh.faces[i];
+        const float * a = mesh.vertices[f[0]].data(), * b = mesh.vertices[f[1]].data(), * c = mesh.vertices[f[2]].data();
+        const float u[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, v[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+        plane & p = planes[i];
+        for (int k = 0; k < 3; k++) { p.n[k] = u[(k + 1) % 3] * v[(k + 2) % 3] - u[(k + 2) % 3] * v[(k + 1) % 3]; }
+        p.d = p.n[0] * a[0] + p.n[1] * a[1] + p.n[2] * a[2];
+        area += 0.5 * std::sqrt(p.n[0] * p.n[0] + p.n[1] * p.n[1] + p.n[2] * p.n[2]);
+    }
+    float cell = (float) std::sqrt(3.0 * area / n_faces); // a surface at any angle passes 1.5 cells for each square of the cell's side, with two triangles each
+    std::vector<uint32_t> of(mesh.vertices.size());
+    std::vector<std::array<uint32_t, 3>> faces;
+    size_t n_cells = 0;
+    for (int again = 0; again < 5; again++) {
+        std::vector<std::pair<uint64_t, uint32_t>> cells(of.size());
+        for (size_t i = 0; i < of.size(); i++) {
+            uint64_t key = 0;
+            for (int c = 0; c < 3; c++) { key = key << 21 | (uint64_t) std::min(2097151.0f, (mesh.vertices[i][c] - least[c]) / cell); }
+            cells[i] = { key, (uint32_t) i };
+        }
+        std::sort(cells.begin(), cells.end());
+        n_cells = 0;
+        for (size_t i = 0; i < cells.size(); i++) {
+            n_cells += i > 0 && cells[i].first != cells[i - 1].first;
+            of[cells[i].second] = (uint32_t) n_cells;
+        }
+        n_cells++;
+        std::vector<std::pair<std::array<uint32_t, 3>, std::array<uint32_t, 3>>> left; // sorted to find doubles, and as it turns
+        for (const auto & f : mesh.faces) {
+            const std::array<uint32_t, 3> t = { of[f[0]], of[f[1]], of[f[2]] };
+            if (t[0] == t[1] || t[1] == t[2] || t[0] == t[2]) { continue; }
+            auto key = t;
+            std::sort(key.begin(), key.end());
+            left.push_back({ key, t });
+        }
+        std::sort(left.begin(), left.end());
+        faces.clear();
+        for (size_t i = 0; i < left.size(); i++) {
+            if (i == 0 || left[i].first != left[i - 1].first) { faces.push_back(left[i].second); }
+        }
+        if (faces.size() <= n_faces + n_faces / 10 && faces.size() + n_faces / 5 >= n_faces) { break; }
+        if (again == 4) { break; } // the cell of the last try is that of the vertices
+        cell *= (float) std::sqrt((double) faces.size() / n_faces);
+    }
+    struct sums { double a[6] = {}, b[3] = {}, at[3] = {}; float looks[6] = {}; uint32_t n = 0; };
+    std::vector<sums> all(n_cells);
+    for (size_t i = 0; i < of.size(); i++) {
+        sums & s = all[of[i]];
+        s.n++;
+        for (int c = 0; c < 3; c++) { s.at[c] += mesh.vertices[i][c]; }
+        for (int c = 0; c < 6; c++) { s.looks[c] += looks[6 * i + c]; }
+    }
+    for (size_t i = 0; i < planes.size(); i++) {
+        const plane & p = planes[i];
+        const double length = std::sqrt((double) p.n[0] * p.n[0] + (double) p.n[1] * p.n[1] + (double) p.n[2] * p.n[2]);
+        if (length <= 0.0) { continue; }
+        for (uint32_t v : mesh.faces[i]) {
+            sums & s = all[of[v]];
+            const double w = 1.0 / length; // n n^T / length: a plane counts by its area
+            for (int k = 0, r = 0; r < 3; r++) { for (int c = r; c < 3; c++) { s.a[k++] += w * p.n[r] * p.n[c]; } }
+            for (int c = 0; c < 3; c++) { s.b[c] += w * p.n[c] * p.d; }
+        }
+    }
+    voxel_mesh res;
+    res.faces = std::move(faces);
+    res.vertices.resize(n_cells);
+    looks.assign(6 * n_cells, 0.0f);
+    for (size_t i = 0; i < n_cells; i++) {
+        const sums & s = all[i];
+        double m[3];
+        for (int c = 0; c < 3; c++) { m[c] = s.at[c] / s.n; }
+        const double pull = 0.02 * (s.a[0] + s.a[3] + s.a[5]) + 1e-30; // suspect: how much the middle of the old vertices counts, where the planes leave the place open
+        const double A[3][3] = { { s.a[0] + pull, s.a[1], s.a[2] }, { s.a[1], s.a[3] + pull, s.a[4] }, { s.a[2], s.a[4], s.a[5] + pull } };
+        const double b[3] = { s.b[0] + pull * m[0], s.b[1] + pull * m[1], s.b[2] + pull * m[2] };
+        auto det = [](const double (&x)[3][3]) { return x[0][0] * (x[1][1] * x[2][2] - x[1][2] * x[2][1]) - x[0][1] * (x[1][0] * x[2][2] - x[1][2] * x[2][0]) + x[0][2] * (x[1][0] * x[2][1] - x[1][1] * x[2][0]); };
+        const double d = det(A);
+        for (int c = 0; c < 3; c++) {
+            double x[3][3];
+            for (int r = 0; r < 3; r++) { for (int k = 0; k < 3; k++) { x[r][k] = k == c ? b[r] : A[r][k]; } }
+            const double at = d != 0.0 ? det(x) / d : m[c];
+            res.vertices[i][c] = (float) std::clamp(at, m[c] - cell, m[c] + cell);
+        }
+        for (int c = 0; c < 6; c++) { looks[6 * i + c] = s.looks[c] / s.n; }
+    }
+    mesh = std::move(res);
+}
+
 // A GLB file. looks: 6 values from 0 to 1 a vertex: red, green, blue as on a screen, metal, rough, alpha.
 // shortcut: a colour a vertex and one metal and roughness for all; a texture needs the surface laid out flat, do it when smaller files are asked for
 inline bool write_glb(const std::string & path, const voxel_mesh & mesh, const std::vector<float> & looks) {

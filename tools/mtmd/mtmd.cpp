@@ -3864,6 +3864,11 @@ int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const
     if (!ctx->gen_image->make_object(patches, seed, [&](const char * part) { return !said || said(part, user); }, mesh, looks)) {
         return 2;
     }
+    static constexpr size_t n_faces = 500000; // suspect: enough for its colours, which lie on the corners, and a browser turns it smoothly
+    const size_t n_before = mesh.faces.size();
+    const int64_t t0 = ggml_time_ms();
+    mesh_fewer(mesh, looks, n_faces);
+    LOG_INF("%s: %zu of %zu triangles stay, %d ms\n", __func__, mesh.faces.size(), n_before, (int) (ggml_time_ms() - t0));
     return write_glb(path, mesh, looks) ? 0 : 3;
 } catch (const std::exception & e) {
     LOG_ERR("%s: %s\n", "mtmd_gen_object", e.what());

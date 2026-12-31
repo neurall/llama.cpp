@@ -83,6 +83,26 @@ int main() {
     std::printf("ball: %zu voxels, %zu triangles, area %.3f\n", at.size(), mesh.faces.size(), area);
     assert(area > 1.4 && area < 2.4); // 1.539 for the true ball, more for one of steps
 
+    { // a finer ball with fewer triangles: still round, still closed enough to have the same area
+        std::vector<voxel> many;
+        std::vector<float> m;
+        ball(96, many, m);
+        auto fine = voxel_surface(many, m, 96);
+        std::vector<float> c(6 * fine.vertices.size(), 0.25f);
+        const size_t before = fine.faces.size();
+        mesh_fewer(fine, c, before);
+        assert(fine.faces.size() == before);
+        mesh_fewer(fine, c, before / 10);
+        assert(fine.faces.size() < before / 8 && fine.faces.size() > before / 14 && c.size() == 6 * fine.vertices.size() && std::fabs(c[7] - 0.25f) < 1e-5f);
+        for (const auto & f : fine.faces) {
+            for (uint32_t v : f) {
+                const auto & p = fine.vertices[v];
+                assert(std::fabs(std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) - 0.35f) < 0.03f);
+            }
+        }
+        std::printf("fewer: %zu of %zu triangles\n", fine.faces.size(), before);
+    }
+
     const auto path = (std::filesystem::temp_directory_path() / "test-voxel-mesh-fork.glb").string();
     std::vector<float> looks;
     for (size_t i = 0; i < at.size(); i++) { for (float v : { 1.0f, 0.5f, 0.0f, 0.0f, 0.8f, 1.0f }) { looks.push_back(v); } }
