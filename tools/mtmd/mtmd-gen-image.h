@@ -466,6 +466,9 @@ struct mtmd_graph_moss_image : mtmd_graph_rows {
     int first_pass = 0; // of those in the graph, among the passes of the step: the one with the prompt, then the one without
     // as mtmd_graph_krea, with the places of mtmd_gen_image_layout_moss_image: "inp_pos_0" of the token in the text, "inp_pos_1" and "inp_pos_2" of its row and column
     ggml_cgraph * build_velocity(int n_text, int n_image, int n_passes = 1);
+    // x: [head size, heads, rows]. Value i of a head turns with the one half a head behind it; a quarter of the pairs each by the index of a picture to edit (0), the place in the text, the row
+    // and the column, which are given in halves
+    static ggml_tensor * turned_by(ggml_context * ctx, ggml_tensor * x, ggml_tensor * const pos[3]);
 };
 // in halves: the middle of the picture is the place 0 of rows and columns
 mtmd_gen_image_layout mtmd_gen_image_layout_moss_image(int n_text, int rows, int cols);

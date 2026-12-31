@@ -2,17 +2,29 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 // MOSS-Image: one row of layers with shared matrices over the prompt and the picture, behind two layers of the prompt alone. All layers take the same scales from the noise level. The
 // prompt comes as what the text model gives out behind its last norm, the VAE is the one of FLUX.2. Ported from stable-diffusion.cpp.
+
+ggml_tensor * mtmd_graph_moss_image::turned_by(ggml_context * ctx, ggml_tensor * x, ggml_tensor * const pos[3]) {
+    const int n = (int) x->ne[0] / 8; // pairs that one place turns
+    int sections[4] = { n, n, n, n };
+    // The rope takes one row of falling frequencies for all places, here each place starts anew: base 1 makes them all alike and the divisors do the rest. Those of the first place, the index of
+    // a picture to edit, are so large that nothing turns
+    ggml_tensor * of_place = ggml_exp(ctx, ggml_scale(ctx, ggml_arange(ctx, 0.0f, (float) n, 1.0f), std::log(10000.0f) / n));
+    ggml_tensor * divisors = ggml_fill(ctx, ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n), 1e30f);
+    for (int i = 0; i < 3; i++) { divisors = ggml_concat(ctx, divisors, of_place, 0); }
+    ggml_tensor * places = pos[0];
+    for (int i = 0; i < 3; i++) { places = ggml_concat(ctx, places, pos[i], 0); }
+    return ggml_rope_multi(ctx, x, places, divisors, 8 * n, sections, GGML_ROPE_TYPE_MROPE, 0, 1.0f, 0.5f, 0.0f, 1.0f, 0.0f, 0.0f);
+}
 
 ggml_cgraph * mtmd_graph_moss_image::build_velocity(int n_text, int n_image, int n_passes) {
     const int64_t n_embd = model.hparams.n_embd;
     const int64_t n_head = model.hparams.n_head;
     const int64_t d_head = n_embd / n_head;
     const float   eps    = 1e-6f;
-    static constexpr int rope_dims[3] = { 32, 32, 32 }; // of the place in the text, the row and the column. The first 32 are the index of a picture to edit
-    GGML_ASSERT(d_head == 4 * 32);
 
     large_values = true;
     rows_begin(n_text, n_image, n_passes);
@@ -67,7 +79,11 @@ ggml_cgraph * mtmd_graph_moss_image::build_velocity(int n_text, int n_image, int
 
     auto heads = [&](ggml_tensor * qkv, int i) { return ggml_view_3d(ctx0, qkv, d_head, n_head, qkv->ne[1], d_head * sizeof(float), qkv->nb[1], i * n_embd * sizeof(float)); };
     auto keep_of = [&](lane_t & l, piece_t & c, const std::string & name, ggml_tensor * qkv, bool asks) {
-        auto asked = [&](int i, const char * norm) { return turned(l, c, normed(heads(qkv, i), name + norm), rope_dims, 10000.0f, 0.5f); };
+        ggml_tensor * pos[3];
+        for (int i = 0; i < 3; i++) {
+            pos[i] = c.to - c.from == l.to - l.from ? l.pos[i] : ggml_view_1d(ctx0, l.pos[i], c.to - c.from, c.from * sizeof(int32_t));
+        }
+        auto asked = [&](int i, const char * norm) { return turned_by(ctx0, normed(heads(qkv, i), name + norm), pos); };
         keep(l, c, asks ? asked(0, ".q_norm") : nullptr, asked(1, ".k_norm"), heads(qkv, 2));
     };
 

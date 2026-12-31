@@ -2285,6 +2285,32 @@ static void test_z_image_network_in_pieces(testing & t) {
     t.assert_true("places of its padding", layout.pos[0][68] == 0 && layout.pos[1][68] == 0 && layout.pos[2][95] == 0);
 }
 
+// value i of a head turns with the one half a head behind it, not with its neighbour
+static void test_moss_image_turns(testing & t) {
+    ggml_context_ptr ctx(ggml_init({ (size_t) 16 << 20, nullptr, /*.no_alloc =*/ false }));
+    ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+    const int d = 128, n_rows = 3, places[3][n_rows] = { { 4, 6, 6 }, { 0, -1, 31 }, { 0, -4, 5 } }; // in halves
+    ggml_tensor * x = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, d, 1, n_rows), * pos[3];
+    for (int i = 0; i < d * n_rows; i++) { ((float *) x->data)[i] = std::sin(0.7f * i); }
+    for (int i = 0; i < 3; i++) {
+        pos[i] = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, n_rows);
+        std::copy(places[i], places[i] + n_rows, (int32_t *) pos[i]->data);
+    }
+    ggml_tensor * y = mtmd_graph_moss_image::turned_by(ctx.get(), x, pos);
+    ggml_cgraph * gf = ggml_new_graph(ctx.get());
+    ggml_build_forward_expand(gf, y);
+    ggml_backend_graph_compute(backend.get(), gf);
+    double worst = 0.0;
+    for (int r = 0; r < n_rows; r++) {
+        const float * in = (const float *) x->data + r * d, * out = (const float *) y->data + r * d;
+        for (int i = 0; i < d / 2; i++) {
+            const double angle = i < 16 ? 0.0 : 0.5 * places[i / 16 - 1][r] * std::pow(10000.0, -(i % 16) / 16.0), c = std::cos(angle), s = std::sin(angle);
+            worst = std::max({ worst, std::fabs(out[i] - (c * in[i] - s * in[i + d / 2])), std::fabs(out[i + d / 2] - (s * in[i] + c * in[i + d / 2])) });
+        }
+    }
+    t.assert_true("as the formula says", worst < 1e-4);
+}
+
 static void test_moss_image_network_in_pieces(testing & t) {
     small_moss_image w(256, 96, 24, 12, 20);
     const auto first = w.run(1), second = w.run(1, 1, 2);
@@ -2892,6 +2918,7 @@ int main(int argc, char ** argv) {
     t.test("separate files of Z-Image", test_separate_files_z_image);
     t.test("separate files of MOSS-Image", test_separate_files_moss_image);
     t.test("the Z-Image network in pieces", test_z_image_network_in_pieces);
+    t.test("the turned heads of MOSS-Image", test_moss_image_turns);
     t.test("the MOSS-Image network in pieces", test_moss_image_network_in_pieces);
     t.test("the noise levels of Ideogram", test_ideogram_schedule);
     t.test("the FLUX.3 network in pieces", test_flux3_network_in_pieces);
