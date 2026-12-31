@@ -1778,9 +1778,11 @@ struct test_stream_mix_fork : public test_case {
     std::string vars() override { return VARS_TO_STR3(width, n_rows, all); }
     bool run_whole_graph() override { return true; }
     ggml_tensor * build_graph(ggml_context * ctx) override {
-        auto rows = [&](int64_t n) { return ggml_scale(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, n_rows), 1.5f); };
+        // one tensor computed before the first node of the mixing: an input that is computed between its nodes would end the group
+        ggml_tensor * in = ggml_scale(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 5 * width + 20, n_rows), 1.5f), * res = nullptr;
+        auto cut  = [&](int64_t n, int64_t at) { return ggml_view_2d(ctx, in, n, n_rows, in->nb[1], at * in->nb[0]); };
         auto part = [&](ggml_tensor * x, int64_t n, int64_t i) { return ggml_view_2d(ctx, x, n, n_rows, x->nb[1], i * n * x->nb[0]); };
-        ggml_tensor * x = rows(4 * width), * f = rows(all ? 16 : 4), * add = rows(width), * back = rows(4), * res = nullptr;
+        ggml_tensor * x = cut(4 * width, 0), * add = cut(width, 4 * width), * f = cut(16, 5 * width), * back = cut(4, 5 * width + 16);
         for (int i = 0; i < (all ? 4 : 1); i++) {
             ggml_tensor * sum = nullptr;
             for (int j = 0; j < 4; j++) {
