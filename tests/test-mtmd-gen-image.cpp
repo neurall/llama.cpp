@@ -2467,6 +2467,12 @@ static void test_layers_rolling(testing & t) {
     t.assert_true("as far from each other as they can be", apart && some[0] >= 2 && some.back() <= 37 && some[0] + 38 - some.back() >= 7);
     t.assert_equal("a little is missing: two take turns", 2, (int) mtmd_layers_rolling(layers, 7, 254, 253).size());
     t.assert_equal("hardly any RAM: every one", 36, (int) mtmd_layers_rolling(layers, 7, 254, 3).size());
+    // 4 layers without a place, another card of 24 with 2 of work: three move there, the last one keeps the place in RAM and nothing is read in the steps
+    t.assert_equal("three fit beside the graph", 3, (int) mtmd_layers_moving({ 9, 16, 24, 31 }, 7, 24, 2).size());
+    t.assert_true("a larger graph: two, and the two left are apart", mtmd_layers_moving({ 9, 16, 24, 31 }, 7, 24, 4) == std::vector<int>({ 9, 24 }));
+    t.assert_equal("one always stays", 1, (int) mtmd_layers_moving({ 9, 16 }, 7, 100, 2).size());
+    t.assert_true("nothing to move", mtmd_layers_moving({ 9 }, 7, 100, 2).empty() && mtmd_layers_moving({}, 7, 100, 2).empty());
+    t.assert_true("no room for the graph", mtmd_layers_moving({ 9, 16, 24 }, 7, 3, 4).empty());
 }
 
 // The published formulas of MAGI 2, one row and one value after the other. All matrices lie as [outputs][inputs]

@@ -1111,10 +1111,27 @@ private:
     // these passes in one graph
     ggml_cgraph * build_network(const std::vector<size_t> & which);
     bool run_passes(size_t from, size_t to, const std::vector<float> & latent, const std::vector<const float *> & texts, float time, std::vector<std::vector<float>> & out, bool & no_room);
+    using inputs = std::vector<std::pair<std::string, std::pair<const void *, size_t>>>;
     // MAGI 2: more weights than RAM. Some layers (model.rolling) take turns in one place in RAM: the network runs in parts, and while the layers between them compute the next one is read
     std::vector<std::pair<int, int>> magi_parts() const; // layers [from, to) of each graph; a layer that takes turns is one of its own
     ggml_cgraph * build_magi(int n_clip, int from, int to);
     bool velocity_magi(const std::vector<float> & x, const std::vector<std::pair<const float *, int>> & texts, float time, std::vector<std::vector<float>> & out);
+    // Some of those layers need no turn: one lies on the first card (the stage's kept part), others on another card, which computes them. What is left takes turns; a single one keeps the place
+    struct magi_guest {
+        std::unique_ptr<mtmd_backends> backends;
+        ggml_context_ptr        ctx;
+        ggml_backend_buffer_ptr buf; // behind the backend: it goes first
+        mtmd_gen_image_weights  weights;
+        std::set<int>           layers;
+    };
+    std::vector<std::unique_ptr<magi_guest>> guests;
+    bool guests_asked = false; // for this stage
+    bool guests_fail  = false; // a card had no room after all
+    void take_guests(int n_clip);
+    bool lies_here(int layer) const; // on the first card
+    std::vector<int> in_turn() const;
+    ggml_cgraph * build_guest(magi_guest & g, int n_clip, int layer);
+    bool compute_guest(magi_guest & g, int n_clip, int layer, const inputs & inp, std::vector<float> & out);
     void roll_begin(int layer);
     void roll_wait(int layer);
     int               rolled = -1; // the layer that lies in that place, or is on its way there
@@ -1139,7 +1156,6 @@ private:
     // each: takes the result of a group instead of `out`; the first group may come again
     bool run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out, bool cpu, bool & no_room, const std::function<void(size_t i_group, const std::vector<float> & part)> & each = nullptr);
 
-    using inputs = std::vector<std::pair<std::string, std::pair<const void *, size_t>>>;
     bool run_part(int part, const std::string & shape, const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out);
     // no_room: set when the pool holds something for the stage but has no room for the graph, which did not run then
     // more: other results of the graph, by name and with their size

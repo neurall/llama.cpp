@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <set>
 #include <string>
 #include <memory>
 #include <vector>
@@ -156,6 +157,20 @@ static inline std::vector<int> mtmd_layers_rolling(const std::vector<int> & laye
     const size_t n = std::min(layers.size(), std::max<size_t>(2, (all - ram + each - 1) / each + 1)); // one place stays taken
     std::vector<int> res;
     for (size_t i = 0; i < n; i++) { res.push_back(layers[(2 * i + 1) * layers.size() / (2 * n)]); }
+    return res;
+}
+
+// Of these layers that take turns, those that move to another card for good: as many as have room beside `work` bytes of a graph, but one keeps the place in RAM. The ones left are as far
+// from each other as they can be. room: free bytes of that card
+static inline std::vector<int> mtmd_layers_moving(const std::vector<int> & turns, size_t each, size_t room, size_t work) {
+    const size_t fit = each == 0 || room <= work ? 0 : (room - work) / each;
+    const size_t n   = turns.size() < 2 ? 0 : std::min(fit, turns.size() - 1), left = turns.size() - n;
+    std::set<size_t> stay;
+    for (size_t i = 0; i < left; i++) { stay.insert((2 * i + 1) * turns.size() / (2 * left)); }
+    std::vector<int> res;
+    for (size_t i = 0; i < turns.size(); i++) {
+        if (!stay.count(i)) { res.push_back(turns[i]); }
+    }
     return res;
 }
 
