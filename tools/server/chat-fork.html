@@ -373,7 +373,6 @@ function enter(which) {
     if (stop) { stop.abort(); stop = null; send.textContent = 'Enter'; }
     id = which || Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     ({ said, told } = load('sparky-chat-' + id, { said: [], told: '' }));
-    keep('sparky-now', id);
     given = [];
     preview();
     chat.replaceChildren();
@@ -1187,7 +1186,7 @@ gifts.things.forEach((t, i) => {
 });
 $('dog').onclick = () => { tell_goal(gifts.about); document.querySelectorAll('.left').forEach(b => b.classList.remove('left')); $('gifts').showModal(); };
 
-enter(load('sparky-now', ''));
+enter(); // always an empty chat, the old ones are behind +
 ask('moe/names').then(got => got.ok ? got.json() : []).then(list => {
     loras = list.filter(m => m.type === 'LoRA').map(m => m.name);
     list = list.filter(m => m.type !== 'LoRA');
