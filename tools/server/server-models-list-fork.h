@@ -56,6 +56,18 @@ struct named_model {
     std::vector<std::string> needs;       // other entries of the list whose files it needs too
     std::string title;                    // for people: the comment above it up to its first comma
 };
+// [licence] in models.ini: minimax-h3 = MiniMax H3 Community | https://... | Not allowed in the EU. The key is a part of the file's address or path
+struct model_licence {
+    std::string key, name, url;
+    std::string limit; // what the user must agree to before it is loaded from the web, "" = nothing
+};
+std::vector<model_licence> models_licences(const std::string & file);
+// the licences of these files or addresses, each once; a file that no key fits adds none. The longest key wins
+std::vector<model_licence> licences_of(const std::vector<model_licence> & table, const std::vector<std::string> & files);
+std::string licences_line(const std::vector<model_licence> & licences); // "Research only: SUPIR, Apache 2.0"
+std::string licence_repo(const std::string & url);                       // OWNER/NAME of an address of huggingface.co, "" = another
+// of a model that the table does not know: by its tags on huggingface.co. Any that is not known as free has a limit
+model_licence licence_of_tags(const std::string & repo, const std::string & licence, const std::string & name, const std::string & link);
 std::vector<named_model> models_ini_read(const std::string & folder);
 std::vector<named_model> models_ini_file(const std::string & file);
 std::vector<std::string> models_needed(const std::string & file, const std::string & name); // the addresses of this entry and of what it needs, also of one without a type

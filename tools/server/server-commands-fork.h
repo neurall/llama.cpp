@@ -142,6 +142,27 @@ inline void chat_apply(chat_state & state, std::vector<std::string> words) {
     for (const auto & [k, v] : now.fields.items()) { state.fields[k] = v; }
 }
 
+// --agree behind a name says yes to the licence of what is downloaded. It leaves the messages; true: one had it, and in the last one it counts
+inline bool chat_take_agree(json & body) {
+    static const std::regex word("\\s--agree(?=[\\s.]|$)");
+    if (!body.contains("messages") || !body["messages"].is_array()) { return false; }
+    bool any = false, last = false;
+    const auto take = [&](json & text) {
+        const std::string all = text.get<std::string>(), rest = std::regex_replace(all, word, "");
+        if (rest == all) { return; }
+        text = rest;
+        any = last = true;
+    };
+    for (auto & m : body["messages"]) {
+        if (json_value(m, "role", std::string()) != "user" || !m.contains("content")) { continue; }
+        last = false;
+        if (m["content"].is_string()) { take(m["content"]); }
+        if (m["content"].is_array())  { for (auto & part : m["content"]) { if (part.is_object() && part.contains("text") && part["text"].is_string()) { take(part["text"]); } } }
+    }
+    if (last) { body["agreed"] = json::array({ "*" }); }
+    return any;
+}
+
 inline bool chat_is_url(const std::string & word) { return word.compare(0, 8, "https://") == 0 || word.compare(0, 7, "http://") == 0; }
 
 inline bool chat_is_rules(const std::string & word) { return word == "rules" || word == "teach"; }
@@ -159,6 +180,12 @@ inline const std::map<std::string, std::string> & chat_own_commands() {
         { "sau", "set audio" }, { "aau", "append audio" }, { "getmask", "getmask" }, { "setmask", "setmask" }, { "rma", "add oai" }, { "rmd", "remove" },
     };
     return res;
+}
+
+// "to spz", "to spz dog.ply": a sentence may begin with "to", so the format has to follow
+inline bool chat_is_to(const std::vector<std::string> & words) {
+    const auto same = [](std::string w, const char * as) { for (char & c : w) { c = (char) std::tolower((unsigned char) c); } return w == as; };
+    return words.size() > 1 && words.size() < 4 && same(words[0], "to") && same(words[1], "spz") && (words.size() == 2 || (words[2].size() > 4 && same(words[2].substr(words[2].size() - 4), ".ply")));
 }
 
 // an option that a chat may give
@@ -182,12 +209,6 @@ inline int chat_line_command(std::string & text, std::string & command, const st
     const size_t line = std::min(text.find('\n', start), text.size());
     const auto lowered = [](std::string w) { for (char & c : w) { c = (char) std::tolower((unsigned char) c); } return w; }; // a phone begins a line with a capital
     const auto exact = [&](const std::string & w) { return named && named(lowered(w) + "."); };
-// "to spz", "to spz dog.ply": a sentence may begin with "to", so the format has to follow
-inline bool chat_is_to(const std::vector<std::string> & words) {
-    const auto same = [](std::string w, const char * as) { for (char & c : w) { c = (char) std::tolower((unsigned char) c); } return w == as; };
-    return words.size() > 1 && words.size() < 4 && same(words[0], "to") && same(words[1], "spz") && (words.size() == 2 || (words[2].size() > 4 && same(words[2].substr(words[2].size() - 4), ".ply")));
-}
-
     size_t end = line, word = start;
     bool option = false; // the names stand in front of the options
     char quote = 0;
@@ -224,6 +245,8 @@ inline bool chat_is_to(const std::vector<std::string> & words) {
     }
     if (const auto own = chat_own_commands().find(first); own != chat_own_commands().end()) {
         found = (first == "frm" && words.size() == 1 ? "s" : own->second) + found.substr(first.size());
+    } else if (chat_is_to(words)) {
+        found = "to spz" + found.substr(6);
     } else if (words[0][0] == '-') { // nothing but options, each with its value
         for (size_t i = 0; i < words.size(); i += 2) { if (i + 1 >= words.size() || !chat_option_known(words[i])) { return 0; } }
     } else {
@@ -245,8 +268,6 @@ inline bool chat_is_to(const std::vector<std::string> & words) {
 // named: a word without a switch is the short name of a model, the same as -m WORD. prompt: what is left is the prompt and holds no other command
 inline bool chat_command_of(std::string & text, std::string & command, const std::string & sep, const std::function<int(const std::string &)> & named = nullptr, bool * prompt = nullptr) {
     if (prompt && *prompt) { return false; }
-    } else if (chat_is_to(words)) {
-        found = "to spz" + found.substr(6);
     if (const int kind = chat_line_command(text, command, named)) {
         if (prompt) { *prompt = kind == 2; }
         return true;
@@ -731,6 +752,11 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
                         sound = true;
                         continue;
                     }
+                    if (chat_is_to(words)) {
+                        if (i + 1 == messages.size()) { res.to = { words.begin() + 1, words.end() }; }
+                        cut = "Make a file of the format spz of it.";
+                        continue;
+                    }
                     if (words[0] == "getmask" || words[0] == "setmask") { // "getmask red fox" and "getmask. red fox"
                         cut = words[0] == "getmask" ? "Make a mask of" : "Cut out";
                         std::string thing = string_join(std::vector<std::string>(words.begin() + 1, words.end()), " ");
@@ -752,11 +778,6 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
                             teach = false;
                             if (!text.empty()) { text = "@" + words[0] + " " + text; }
                             continue;
-                    if (chat_is_to(words)) {
-                        if (i + 1 == messages.size()) { res.to = { words.begin() + 1, words.end() }; }
-                        cut = "Make a file of the format spz of it.";
-                        continue;
-                    }
                         }
                     }
                     if (words[0] == "add" || words[0] == "remove") {
@@ -959,11 +980,12 @@ struct chat_live {
     }
 };
 
-inline void chat_answer(server_http_res & res, const json & body, const std::string & model, const std::string & text) {
+inline void chat_answer(server_http_res & res, const json & body, const std::string & model, const std::string & text, const json & more = json::object()) {
     const bool stream = json_value(body, "stream", false);
     json choice = { {"index", 0}, {"finish_reason", "stop"} };
     choice[stream ? "delta" : "message"] = { {"role", "assistant"}, {"content", text} };
-    const json answer = { {"id", gen_chatcmplid()}, {"object", stream ? "chat.completion.chunk" : "chat.completion"}, {"created", std::time(nullptr)}, {"model", model}, {"choices", json::array({ choice })} };
+    json answer = { {"id", gen_chatcmplid()}, {"object", stream ? "chat.completion.chunk" : "chat.completion"}, {"created", std::time(nullptr)}, {"model", model}, {"choices", json::array({ choice })} };
+    for (const auto & [k, v] : more.items()) { answer[k] = v; }
     res.status = 200;
     res.data = stream ? "data: " + safe_json_to_str(answer) + "\n\ndata: [DONE]\n\n" : safe_json_to_str(answer);
     if (stream) { res.content_type = "text/event-stream"; }

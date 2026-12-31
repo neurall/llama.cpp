@@ -468,5 +468,13 @@ int main() {
         std::string text = "\"Hello\" said Tom. He left.", command;
         assert(chat_line_command(text, command, names[2]) == 0 && text == "\"Hello\" said Tom. He left.");
     }
+    { // yes to a licence: the user's last message alone counts, and no message keeps the word
+        json one = { {"messages", json::array({ { {"role", "user"}, {"content", "supir --agree. "} } })} };
+        assert(chat_take_agree(one) && one["agreed"][0] == "*" && one["messages"][0]["content"] == "supir. ");
+        json old = { {"messages", json::array({ { {"role", "user"}, {"content", "supir --agree. "} }, { {"role", "assistant"}, {"content", "say x --agree."} }, { {"role", "user"}, {"content", "yue2. a song"} } })} };
+        assert(chat_take_agree(old) && !old.contains("agreed") && old["messages"][1]["content"] == "say x --agree." && !chat_take_agree(old));
+        json none = { {"messages", json::array({ { {"role", "user"}, {"content", "I --agreed to it"} } })} };
+        assert(!chat_take_agree(none));
+    }
     printf("ok\n");
 }

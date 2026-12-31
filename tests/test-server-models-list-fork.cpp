@@ -231,6 +231,22 @@ int main() {
     const auto k = models_ini_read(d);
     assert(k.size() == 2 && k[0].acronym == "muse" && !k[0].lora && k[0].files.size() == 2 && k[0].urls[1] == "https://h/1/v.safetensors" && k[1].lora && k[1].files[0] == d + "/p.safetensors");
     assert(models_place(d, k, "https://h/1/a.gguf", "a.gguf") == d + "/a.gguf" && models_place(d, k, "https://h/2/a.gguf", "a.gguf") == d + "/2-a.gguf" && models_place(d, k, "https://h/b.gguf", "b.gguf") == d + "/b.gguf");
+    { // licences: the longest key counts, a strict one asks
+        const auto table = models_licences(KNOWN_MODELS_FILE);
+        const std::string hf = "https://huggingface.co/";
+        const auto line = [&](const std::string & file) { return licences_line(licences_of(table, { file })); };
+        assert(line(hf + "Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/x.gguf") == "Apache 2.0" && line("/m/q/Qwen3.8-Flash-Next-IQ3_S.gguf") == "Qwen Community 1.0");
+        assert(line("/m/image/minimax-h3/minimax_h3_video_vae_fp16.safetensors") == "Not allowed in the EU, the UK, South Korea and the USA: MiniMax H3 Community");
+        assert(licences_of(table, { "C:\\m\\minimax-h3-image\\vae\\a.safetensors" }).at(0).name == "MiniMax H3 Image Community" && line("/supir/a/b/c/other.gguf").empty());
+        assert(licences_of(table, { "/m/hy/Hy4.1-flash-GSQ.gguf", "/m/hy/Hy4.1-flash-GSQ-2.gguf" }).size() == 1);
+        for (const auto & l : table) { assert(!l.name.empty() && l.url.rfind("https://", 0) == 0); }
+        for (const auto & e : models_known(KNOWN_MODELS_FILE)) { // no model of the shipped list is without one
+            for (const auto & url : e.urls) { if (line(url).empty()) { printf("no licence: %s %s\n", e.acronym.c_str(), url.c_str()); assert(false); } }
+        }
+        assert(licence_repo(hf + "a/b/resolve/main/c.gguf") == "a/b" && licence_repo("https://h/a/b/resolve/main/c").empty());
+        assert(licence_of_tags("a/b", "apache-2.0", "", "").limit.empty() && !licence_of_tags("a/b", "", "", "").limit.empty() && licence_of_tags("a/b", "cc-by-nc-4.0", "", "").limit == "Not for commercial use");
+        assert(licence_of_tags("a/b", "other", "own-one", "LICENSE").url == hf + "a/b" && !licence_of_tags("a/b", "other", "own-one", "").limit.empty());
+    }
     // projectors as they lie on a real disk
     const auto fits = [](const char * text, long long width, const char * folder, const char * name, const char * of, long long w = 0) { return eyes_points({ text, "/m/x", width, "" }, { name, folder, w ? w : width, of }); };
     assert(fits("Qwen3.8-27B-IQ4_NL", 5120, "/p/q27", "mmproj-BF16", "Qwen3.8 27B") == 4 && fits("Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS", 2048, "/p/qwen4", "mmproj-BF16", "Qwen4-35B-A3B") == 4);

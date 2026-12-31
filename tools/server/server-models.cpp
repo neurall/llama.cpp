@@ -1536,6 +1536,40 @@ static const std::vector<named_model> & chat_known_models() {
     return known;
 }
 
+static const std::vector<model_licence> & chat_licences() {
+    static const auto res = models_licences(beside_program("models.ini"));
+    return res;
+}
+
+// the licences of these addresses that a user must agree to first. agreed: the names of those they said yes to, "*" = to all
+static std::vector<model_licence> chat_limits(const std::vector<std::string> & urls, const std::vector<std::string> & agreed) {
+    std::vector<model_licence> res;
+    if (std::find(agreed.begin(), agreed.end(), "*") != agreed.end()) { return res; }
+    std::set<std::string> asked;
+    for (const auto & url : urls) {
+        auto found = licences_of(chat_licences(), { url });
+        const std::string repo = licence_repo(url);
+        if (found.empty() && !repo.empty() && asked.insert(repo).second) { // an address that a user gave
+            std::string licence, name, link;
+            try {
+                common_remote_params asks;
+                asks.timeout = 15;
+                const auto [status, data] = common_remote_get_content("https://huggingface.co/api/models/" + repo, asks);
+                const json said = json::parse_no_throw(std::string(data.begin(), data.end()));
+                const json card = said.is_object() ? json_value(said, "cardData", json::object()) : json::object();
+                licence = json_value(card, "license", std::string());
+                name    = json_value(card, "license_name", std::string());
+                link    = json_value(card, "license_link", std::string());
+            } catch (const std::exception & e) { SRV_WRN("licence of %s: %s\n", repo.c_str(), e.what()); } // then it counts as one that names none
+            found.push_back(licence_of_tags(repo, licence, name, link));
+        }
+        for (const auto & l : found) {
+            if (!l.limit.empty() && std::find(agreed.begin(), agreed.end(), l.name) == agreed.end() && std::none_of(res.begin(), res.end(), [&](const model_licence & r) { return r.name == l.name; })) { res.push_back(l); }
+        }
+    }
+    return res;
+}
+
 // a model that is loaded from the web when it is named: { its name, its addresses with commas between them }, by one or the other
 static std::pair<std::string, std::string> chat_known(const std::string & word, const std::string & url = "") {
     const std::string name = models_known_name(word);
@@ -1779,6 +1813,24 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             chat_answer(*res, body, shown, media_answer(media_url_fork(params, req), made, preview));
             return res;
         }
+        if (!c.to.empty()) {
+            auto [file, file_here] = media_last(body, "object");
+            if (c.to.size() > 1) { file = c.to[1]; file_here = media_kind(file) != nullptr; }
+            if (file.empty()) { throw std::invalid_argument("there is no 3D object in this chat yet: make one, or name a .ply file"); }
+            if (file.size() > 4 && file.compare(file.size() - 4, 4, ".spz") == 0) { throw std::invalid_argument(file + " has this format already"); }
+            if (file.size() < 5 || file.compare(file.size() - 4, 4, ".ply") != 0) { throw std::invalid_argument(file + " is a mesh: only a .ply file of Gaussians becomes .spz"); }
+            if (!file_here && !chat_media_allowed(file, local, readable)) { throw std::invalid_argument("this server may not read " + file); }
+            const std::string from = file_here ? params.media_path + file : file, data = media_read(from);
+            if (data.empty()) { throw std::invalid_argument(file + " cannot be read"); }
+            const std::string made = media_new_name("object-", ".spz"), packed = splats_to_spz(splats_of_ply(data));
+            std::ofstream out(std::filesystem::u8path(params.media_path + made), std::ios::binary);
+            out.write(packed.data(), (std::streamsize) packed.size());
+            out.close();
+            if (!out) { throw std::invalid_argument("failed to write " + params.media_path + made); }
+            auto res = std::make_unique<server_http_res>(); // without CHAT_OWN: it is the last object of the chat now
+            chat_answer(*res, body, shown, media_answer(media_url_fork(params, req), made) + string_format("\n\n%.1f MB, the .ply had %.1f MB", packed.size() / 1e6, data.size() / 1e6));
+            return res;
+        }
         const auto look_at = [&](const std::string & file, bool made_here) { // the bytes of a picture that a chat names
             const size_t inside = file.compare(0, 5, "data:") == 0 ? file.find(";base64,") : std::string::npos;
             return inside != std::string::npos ? base64::decode(file.substr(inside + 8)) : made_here ? media_read(params.media_path + file) : chat_media_allowed(file, local, readable) ? media_read(file) : "";
@@ -1813,24 +1865,6 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             if (c.mask[0] == "setmask") {
                 const std::string mask = media_last_mask(body, words);
                 if (mask.empty()) { throw std::invalid_argument("this chat has no mask" + (thing.empty() ? "" : " of " + thing) + " yet: `getmask " + (thing.empty() ? "NAME" : thing) + ".` makes it"); }
-        if (!c.to.empty()) {
-            auto [file, file_here] = media_last(body, "object");
-            if (c.to.size() > 1) { file = c.to[1]; file_here = media_kind(file) != nullptr; }
-            if (file.empty()) { throw std::invalid_argument("there is no 3D object in this chat yet: make one, or name a .ply file"); }
-            if (file.size() > 4 && file.compare(file.size() - 4, 4, ".spz") == 0) { throw std::invalid_argument(file + " has this format already"); }
-            if (file.size() < 5 || file.compare(file.size() - 4, 4, ".ply") != 0) { throw std::invalid_argument(file + " is a mesh: only a .ply file of Gaussians becomes .spz"); }
-            if (!file_here && !chat_media_allowed(file, local, readable)) { throw std::invalid_argument("this server may not read " + file); }
-            const std::string from = file_here ? params.media_path + file : file, data = media_read(from);
-            if (data.empty()) { throw std::invalid_argument(file + " cannot be read"); }
-            const std::string made = media_new_name("object-", ".spz"), packed = splats_to_spz(splats_of_ply(data));
-            std::ofstream out(std::filesystem::u8path(params.media_path + made), std::ios::binary);
-            out.write(packed.data(), (std::streamsize) packed.size());
-            out.close();
-            if (!out) { throw std::invalid_argument("failed to write " + params.media_path + made); }
-            auto res = std::make_unique<server_http_res>(); // without CHAT_OWN: it is the last object of the chat now
-            chat_answer(*res, body, shown, media_answer(media_url_fork(params, req), made) + string_format("\n\n%.1f MB, the .ply had %.1f MB", packed.size() / 1e6, data.size() / 1e6));
-            return res;
-        }
                 const std::string made = media_new_name("picture-", ".png", media_words("cut out " + (thing.empty() ? "" : thing)));
                 if (const auto wrong = media_cut(data, media_read(params.media_path + mask), params.media_path + made); !wrong.empty()) { throw std::invalid_argument(wrong); }
                 chat_answer(*res, body, shown, shows("picture", made));
@@ -2168,7 +2202,7 @@ static server_http_res_ptr chat_download(const chat_downloads & wanted, const js
             } catch (const std::exception & e) { s->error = e.what(); }
             if (!s->error.empty() || status < 200 || status >= 400) {
                 std::lock_guard<std::mutex> lock(s->mutex);
-                s->error = url + " was not loaded: " + (!s->error.empty() ? s->error : hf && (status == 401 || status == 403) ? "its owner wants you to accept a licence first, on " + url.substr(0, url.find("/resolve/")) + " . Then start sparky with your access token, HF_TOKEN=hf_..." :
+                s->error = url + " was not loaded: " + (!s->error.empty() ? s->error : hf && (status == 401 || status == 403) ? "its owner gives it only to those who asked. Ask for access on " + url.substr(0, url.find("/resolve/")) + " , make a token on https://huggingface.co/settings/tokens and start sparky with it, HF_TOKEN=hf_..." :
                     status > 0 ? "the server there answers " + std::to_string(status) : "no connection, or it was cut");
                 break;
             }
@@ -3925,13 +3959,14 @@ void server_models_routes::init_routes() {
         json list = json::array();
         std::set<std::string> here;
         const auto title = [](const std::string & name) { for (const auto & e : chat_known_models()) { if (e.acronym == models_alias(name)) { return e.title; } } return std::string(); }; // for a page that speaks and listens
-        const auto put = [&](const std::string & name, const std::string & type, bool there) { if (here.insert(name).second) { list.push_back({ {"name", name}, {"type", type}, {"here", there}, {"title", title(name)} }); } };
+        const auto put = [&](const std::string & name, const std::string & type, bool there, const std::string & licence) { if (here.insert(name).second) { list.push_back({ {"name", name}, {"type", type}, {"here", there}, {"title", title(name)}, {"licence", licence} }); } };
+        const auto licence = [](const std::vector<std::string> & files) { return licences_line(licences_of(chat_licences(), files)); };
         if (common_chat_commands_fork()) {
-            for (const auto & m : models_find(model_folders_looked(params.models_dir, chat_download_folder()))) { if (m.missing.empty()) { put(m.acronym, m.clips ? "Clips" : m.type, true); } }
-            for (const auto & e : chat_remotes(params)) { put("@" + e.acronym, "Text", true); }
-            for (const auto & e : chat_known_models()) { put(e.acronym, e.type, false); }
+            for (const auto & m : models_find(model_folders_looked(params.models_dir, chat_download_folder()))) { if (m.missing.empty()) { put(m.acronym, m.clips ? "Clips" : m.type, true, licence(string_split<std::string>(m.path, ','))); } }
+            for (const auto & e : chat_remotes(params)) { put("@" + e.acronym, "Text", true, ""); }
+            for (const auto & e : chat_known_models()) { put(e.acronym, e.type, false, licence(e.urls)); }
             for (const auto & [task, model] : models_aliases()) { // by the name of the task too
-                for (const auto & m : json(list)) { if (m.at("name") == model) { put(task, m.at("type").get<std::string>(), m.at("here").get<bool>()); } }
+                for (const auto & m : json(list)) { if (m.at("name") == model) { put(task, m.at("type").get<std::string>(), m.at("here").get<bool>(), m.at("licence").get<std::string>()); } }
             }
         }
         auto res = std::make_unique<server_http_res>();
@@ -3945,6 +3980,11 @@ void server_models_routes::init_routes() {
             return proxy_post(req);
         }
         json body = json::parse(req.body);
+        if (!json_value(body, "of_model", false) && chat_take_agree(body)) { // the user's own word alone: a model cannot say it
+            server_http_req one = req;
+            one.body = safe_json_to_str(body);
+            return post_chat_fork(one);
+        }
         if (json_value(body, "teach", false)) { // from the command line
             server_http_req one = req;
             body.erase("teach");
@@ -3996,6 +4036,19 @@ void server_models_routes::init_routes() {
         };
         auto res = chat_commands_run(models, models.bin_path, params, req, body, more, wanted, ask);
         if (!wanted.files.empty()) {
+            std::vector<std::string> urls;
+            for (const auto & f : wanted.files) { urls.push_back(f.url); }
+            if (const auto limits = chat_limits(urls, json_value(body, "agreed", std::vector<std::string>())); !limits.empty()) {
+                std::string why;
+                json asks = json::array();
+                for (const auto & l : limits) {
+                    why += "\n- " + l.name + ": " + l.limit + ". Read it on " + l.url;
+                    asks.push_back({ {"name", l.name}, {"limit", l.limit}, {"url", l.url} });
+                }
+                auto no = std::make_unique<server_http_res>();
+                chat_answer(*no, body, shown, std::string(CHAT_OWN) + CHAT_NOT_DONE + "nothing was downloaded, `" + wanted.files[0].name + "` has a strict licence." + why + "\n\nWhen it allows what you do, say yes with --agree behind the name: `" + wanted.files[0].name + " --agree.`", { {"licence", asks} });
+                return no;
+            }
             return chat_download(wanted, body, shown, req.should_stop, [this, asked = req] { return post_chat_fork(asked); });
         }
         if (res) {

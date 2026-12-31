@@ -456,6 +456,62 @@ std::vector<named_model> models_ini_file(const std::string & file) { return read
 
 std::vector<named_model> models_ini_read(const std::string & folder) { return read_ini(fs::u8path(folder) / "models.ini"); }
 
+std::vector<model_licence> models_licences(const std::string & file) {
+    std::vector<model_licence> res;
+    std::ifstream in(fs::u8path(file));
+    bool mine = false;
+    for (std::string line; std::getline(in, line);) {
+        line = trimmed(line);
+        if (line.empty() || line[0] == ';') { continue; }
+        if (line[0] == '[') { mine = line == "[licence]"; continue; }
+        const size_t is = line.find('=');
+        if (!mine || is == std::string::npos) { continue; }
+        auto parts = string_split<std::string>(line.substr(is + 1), '|');
+        parts.resize(3);
+        res.push_back({ trimmed(line.substr(0, is)), trimmed(parts[0]), trimmed(parts[1]), trimmed(parts[2]) });
+    }
+    return res;
+}
+
+std::vector<model_licence> licences_of(const std::vector<model_licence> & table, const std::vector<std::string> & files) {
+    const auto plain = [](std::string s) { // FLUX.3-klein and flux.3_klein
+        s = lower(s);
+        s.erase(std::remove_if(s.begin(), s.end(), [](char c) { return c == '-' || c == '_' || c == ' '; }), s.end());
+        return s;
+    };
+    std::vector<model_licence> res;
+    for (const auto & file : files) {
+        size_t from = file.size(); // the file and the two folders above it: what lies further up names no model
+        for (int i = 0; i < 3 && from != 0 && from != std::string::npos; i++) { from = file.find_last_of("/\\", from - 1); }
+        const std::string repo = licence_repo(file), name = plain(repo.empty() ? file.substr(from == std::string::npos ? 0 : from) : file.substr(file.find(repo)));
+        const model_licence * best = nullptr;
+        for (const auto & l : table) { if (name.find(plain(l.key)) != std::string::npos && (!best || plain(l.key).size() > plain(best->key).size())) { best = &l; } }
+        if (best && std::none_of(res.begin(), res.end(), [&](const model_licence & l) { return l.name == best->name; })) { res.push_back(*best); }
+    }
+    return res;
+}
+
+std::string licences_line(const std::vector<model_licence> & licences) {
+    std::string res;
+    for (const auto & l : licences) { res += (res.empty() ? "" : ", ") + (l.limit.empty() ? "" : l.limit + ": ") + l.name; }
+    return res;
+}
+
+std::string licence_repo(const std::string & url) {
+    static const std::string host = "https://huggingface.co/";
+    const size_t end = url.find("/resolve/");
+    return url.rfind(host, 0) == 0 && end != std::string::npos ? url.substr(host.size(), end - host.size()) : "";
+}
+
+model_licence licence_of_tags(const std::string & repo, const std::string & licence, const std::string & name, const std::string & link) {
+    static const std::vector<std::string> open = { "apache-2.0", "mit", "bsd", "bsd-2-clause", "bsd-3-clause", "isc", "unlicense", "cc0-1.0", "cc-by-4.0", "cc-by-sa-4.0", "openrail", "openrail++", "creativeml-openrail-m", "bigscience-openrail-m" };
+    model_licence res { repo, name.empty() ? licence : name, link.rfind("https://", 0) == 0 ? link : "https://huggingface.co/" + repo, "" };
+    if (std::find(open.begin(), open.end(), licence) != open.end()) { return res; }
+    res.limit = licence.empty() ? "Names no licence" : licence.find("-nc") != std::string::npos ? "Not for commercial use" : "A licence of its own, it may bar countries or kinds of use";
+    if (res.name.empty()) { res.name = repo; }
+    return res;
+}
+
 // the addresses of an entry and of all that it needs, each once
 static void add_needed(const std::vector<named_model> & all, const std::string & name, std::set<std::string> & seen, std::vector<std::string> & urls) {
     if (!seen.insert(name).second) { return; }
