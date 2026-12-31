@@ -1,8 +1,11 @@
 #pragma once
 
+#include "ggml.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <string>
+#include <memory>
 #include <vector>
 
 // !!! Internal header, to be used by mtmd only !!!
@@ -129,6 +132,19 @@ static inline std::vector<bool> mtmd_stage_from_drive(const std::vector<mtmd_sta
         }
         res[best] = true;
         sum -= stages[best].all_weights();
+    }
+    return res;
+}
+
+// The tensors of `places` are now copies that keep their place in memory while others move the originals; they live as long as the result
+static inline std::shared_ptr<ggml_context> mtmd_tensors_of_their_own(std::vector<std::pair<ggml_tensor *, size_t>> & places) {
+    std::shared_ptr<ggml_context> res(ggml_init({ ggml_tensor_overhead() * (places.size() + 1), nullptr, true }), ggml_free);
+    for (auto & [t, offset] : places) {
+        ggml_tensor * own = ggml_dup_tensor(res.get(), t);
+        ggml_set_name(own, t->name);
+        own->buffer = t->buffer;
+        own->data   = t->data;
+        t = own;
     }
     return res;
 }

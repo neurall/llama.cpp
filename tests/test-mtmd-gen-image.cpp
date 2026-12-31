@@ -2391,6 +2391,17 @@ static void test_magi_sound(testing & t) {
     t.assert_true("the layers of attention give what the formulas give", std::sqrt(diff / all) < 1e-4);
 }
 
+static void test_read_beside_a_move(testing & t) {
+    ggml_context_ptr ctx(ggml_init({ 1 << 16, nullptr, true }));
+    ggml_tensor * w = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 8, 4);
+    char in_ram[128], on_card[128];
+    w->data = in_ram;
+    std::vector<std::pair<ggml_tensor *, size_t>> places = { { w, 7 } };
+    const auto own = mtmd_tensors_of_their_own(places);
+    w->data = on_card; // another thread takes the weight to the card
+    t.assert_true("the read still writes to the RAM", places[0].first->data == in_ram && places[0].second == 7 && ggml_nbytes(places[0].first) == ggml_nbytes(w));
+}
+
 static void test_layers_rolling(testing & t) {
     std::vector<int> layers(36);
     std::iota(layers.begin(), layers.end(), 2);
@@ -3588,6 +3599,7 @@ int main(int argc, char ** argv) {
     t.test("Stable Audio 3", test_stable_audio);
     t.test("MAGI 2", test_magi);
     t.test("the sound of MAGI 2", test_magi_sound);
+    t.test("a read beside a move", test_read_beside_a_move);
     t.test("layers that take turns in RAM", test_layers_rolling);
     t.test("separate files of Stable Audio 3", test_separate_files_stable_audio);
     t.test("the sound decoder of MiniMax H3", test_h3_sound);
