@@ -105,14 +105,16 @@ for (const store of ['localStorage', 'sessionStorage']) try { window[store]; } c
 const leave = () => parent.postMessage({ leave: true }, '*');
 addEventListener('keydown', e => { if (e.key === 'Escape') leave(); }, true);
 document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement) leave(); });
-addEventListener('error', e => parent.postMessage({ wrong: e.message ? e.message + (e.lineno ? ', line ' + e.lineno : '') : 'A file of this page did not load: ' + (e.target.src || e.target.href || '').slice(0, 100) }, '*'), true);
+addEventListener('error', e => parent.postMessage({ wrong: e.message ? e.message + (e.lineno ? ', line ' + e.lineno : '') : 'A file of this page did not load: ' + (e.target.src || e.target.href || '').slice(0, 100), line: /^about:srcdoc/.test(e.filename) ? e.lineno : 0 }, '*'), true);
 addEventListener('unhandledrejection', e => parent.postMessage({ wrong: String(e.reason) }, '*'));
 <\/script>`;
-async function inside(html) {
+// alone: for a file of its own, outside of the chat
+async function inside(html, alone) {
     const files = {};
     for (const [, name] of html.matchAll(/\b((?:picture|clip|sound|object)-[\w-]+\.\w+)/g)) files[name] ??= fetch('media?file=' + name).then(got => got.ok ? got.blob() : null).then(b => b && new Promise(done => { const r = new FileReader(); r.onload = () => done(r.result); r.readAsDataURL(b); }));
     for (const name in files) files[name] = await files[name];
     html = html.replace(/(?:[\w:.\/-]*media\?file=|\.\/|\/)?\b((?:picture|clip|sound|object)-[\w-]+\.\w+)/g, (all, name) => files[name] || all);
+    if (alone) return html;
     return /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, m => m + INSIDE) : INSIDE + html;
 }
 // three.js and the renderer for Gaussian splats, for the viewer and for games: put into the frame as well, whatever address a page asks for
@@ -182,6 +184,12 @@ function page(to, code, now) {
     add(more, 'summary', 'Code');
     add(more, 'pre', code);
 }
+// "Fix it": the error goes to the model, its next page starts at once and goes the same way, until one runs or an error comes for the second time
+let fixing = null;
+function fix(error) {
+    (fixing ??= new Set()).add(error);
+    run('The page above stops with this error: ' + error + ' Find the cause and write the whole page again, corrected.');
+}
 // file: the address of an object that the viewer shows
 function play(to, code, now, file) {
     const box = add(to, 'div'), go = add(box, 'button', file ? 'Show in 3D' : 'Run');
@@ -193,9 +201,22 @@ function play(to, code, now, file) {
         f.allow = 'fullscreen; autoplay; gamepad';
         f.title = 'The page of this answer. Click it to play, Esc leaves it';
         wrong.className = 'wrong';
-        f.told = async said => { if (said.about) about.textContent = said.about; else if (said.ready && file) { f.wear = () => f.contentWindow.postMessage({ back: getComputedStyle(document.documentElement).getPropertyValue('--box'), light: document.documentElement.hasAttribute('data-light') }, '*'); f.wear(); const b = await (await fetch(file)).arrayBuffer(); f.contentWindow.postMessage(b, '*', [b]); } else if (said.leave) { if (!document.fullscreenElement) { f.blur(); text.focus({ preventScroll: true }); } } else if (said.wrong && !wrong.textContent) wrong.textContent = said.wrong; };
+        f.told = async said => { if (said.about) about.textContent = said.about; else if (said.ready && file) { f.wear = () => f.contentWindow.postMessage({ back: getComputedStyle(document.documentElement).getPropertyValue('--box'), light: document.documentElement.hasAttribute('data-light') }, '*'); f.wear(); const b = await (await fetch(file)).arrayBuffer(); f.contentWindow.postMessage(b, '*', [b]); } else if (said.leave) { if (!document.fullscreenElement) { f.blur(); text.focus({ preventScroll: true }); } } else if (said.wrong && !wrong.textContent) {
+            const line = said.line ? f.srcdoc.split('\n')[said.line - 1].trim() : '', error = (String(said.wrong).replace(/, line \d+$/, '').slice(0, 300) + (line && line.length < 300 ? ', in: ' + line : '')).replace(/\s+/g, ' ') + '.';
+            wrong.textContent = said.wrong + ' ';
+            if (file) return;
+            add(wrong, 'button', 'Fix it').onclick = () => { if (!stop) fix(error); };
+            if (now && fixing && !stop && !fixing.has(error)) fix(error);
+        } };
         big.onclick = () => { f.requestFullscreen(); f.focus(); };
         again.onclick = go.onclick;
+        if (!file) add(about, 'button', 'Save').onclick = async () => {
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(new Blob([await with_three(await inside(code, true))], { type: 'text/html' }));
+            a.download = (/<title>([^<]+)/i.exec(code)?.[1] || 'page').trim().replace(/[^\w -]/g, '') + '.html';
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+        };
         f.srcdoc = await with_three(await inside(code)); // in this order: the search for names does not end in megabytes of library
     };
     if (now) go.onclick();
@@ -232,6 +253,7 @@ function save(all = said, as = id, name = told) {
     keep('sparky-chats', [{ id: as, title: (all[0].shown || 'Pictures').slice(0, 80), at: Date.now() }, ...past().filter(c => c.id !== as)]);
 }
 function enter(which) {
+    fixing = null;
     if (stop) { stop.abort(); stop = null; send.textContent = 'Enter'; }
     id = which || Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     ({ said, told } = load('sparky-chat-' + id, { said: [], told: '' }));
@@ -327,6 +349,7 @@ async function run(words, added = []) {
 }
 
 $('form').onsubmit = e => {
+    fixing = null;
     e.preventDefault();
     if (stop) return stop.abort();
     const words = text.value.trim();
