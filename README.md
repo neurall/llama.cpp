@@ -38,14 +38,16 @@ Same machine for both, stock with its default settings. Speeds in tokens per sec
 
 1. Download `sparky-b….zip` from the [latest release](https://github.com/neurall/Sparky/releases/latest) and unpack it. The same zip serves Linux and Windows. NVIDIA cards need only their driver, the CUDA files are inside.
 2. Run `sparky` (`sparky.exe` on Windows). **No switches needed, everything is set automatically.**
-3. **Ctrl+click the link** it prints: `Chat page: http://localhost:9931/`. The chat page opens in your browser.
-4. Begin a message with the model you want. Sparky finds models in the folder it was started from, loads a file you name, or downloads one:
+3. **Ctrl+click the link** it prints: `Chat page: http://localhost:9931/`. The chat page opens in your browser. Pick a model beside Enter and write; the page remembers your pick.
+4. Or name the model in the message. This works in every OpenAI-compatible chat program too. Sparky finds models in the folder it was started from, loads a file you name, or downloads one:
 
 ```text
-.. models ..                                         what is here
-.. gemma .. Hello                                    a model by its short name
-.. -m /models/model.gguf .. Hello                    a model by its file
-.. https://huggingface.co/….gguf .. Hello            downloads it, then answers
+mls                                                  what is here
+sd.fox                                               a model by its short name, a dot, then what you want
+cat                                                  the next message goes to the same model
+g4. Hello                                            another model
+-m /models/model.gguf. Hello                         a model by its file
+https://huggingface.co/….gguf. Hello                 downloads it, then answers
 ```
 
 <!-- chat -->
@@ -55,26 +57,26 @@ Draw, describe, erase, replace, make a clip and search it, in one conversation. 
 
 | you | Sparky |
 |---|---|
-| `.. sd-xl --seed 7 .. a red fox sitting in the snow, a big blue ball beside it on the left, forest behind` | <img src="fork/docs/img/chat-1.jpg" width="240"> |
-| `.. gemma-4 .. Describe the picture in one sentence.` | A red fox sits in a snowy forest with a large blue ball beside it on the right. |
+| `sdxl --seed 7. a red fox sitting in the snow, a big blue ball beside it on the left, forest behind` | <img src="fork/docs/img/chat-1.jpg" width="240"> |
+| `g4. Describe the picture in one sentence.` | A red fox sits in a snowy forest with a large blue ball beside it on the right. |
 | Where is the ball? Answer with one box only: left%,top%,right%,bottom% of the picture. | [602, 625, 902, 854] |
-| `.. sd-xl --mask 58%,58%,94%,90% .. smooth snow, forest behind` | <img src="fork/docs/img/chat-2.jpg" width="240"> |
-| `.. gemma-4 .. Is there still a ball in the picture? Yes or no.` | No |
-| `.. sd-xl --mask 58%,58%,94%,90% .. an old wooden barrel standing in the snow` | <img src="fork/docs/img/chat-3.jpg" width="240"> |
-| `.. gemma-4 .. Describe the picture in one sentence.` | A red fox stands in a snowy forest next to an old wooden barrel. |
-| `.. ltx-2.3 --video-frames 97 .. A red fox sits in the snow. Then it jumps up and runs out of the picture to the right.` | <img src="fork/docs/img/chat-4.webp" width="240"> |
-| `.. gemma-4 .. What happens in the clip? One sentence.` | A red fox sits in a snowy forest before jumping up and running out of the frame to the right. |
+| `sdxl --mask 58%,58%,94%,90%. smooth snow, forest behind` | <img src="fork/docs/img/chat-2.jpg" width="240"> |
+| `g4. Is there still a ball in the picture? Yes or no.` | No |
+| `sdxl --mask 58%,58%,94%,90%. an old wooden barrel standing in the snow` | <img src="fork/docs/img/chat-3.jpg" width="240"> |
+| `g4. Describe the picture in one sentence.` | A red fox stands in a snowy forest next to an old wooden barrel. |
+| `ltx23 --video-frames 97. A red fox sits in the snow. Then it jumps up and runs out of the picture to the right.` | <img src="fork/docs/img/chat-4.webp" width="240"> |
+| `g4. What happens in the clip? One sentence.` | A red fox sits in a snowy forest before jumping up and running out of the frame to the right. |
 | In which frame does the fox start to run? | The fox starts to run in frame 77. |
 
 More that works in a chat ([all commands](fork/docs/features.md#commands-in-a-chat)):
 
 | message | what happens |
 |---|---|
-| `.. rules @qwen .. make a picture book of three pages` | a text model learns which models are here and directs them: it draws, looks and describes, step by step |
-| `.. set audio ..` | puts the last sound of the chat on its last clip; `.. append audio ..` mixes it in |
-| `.. extract 3 .. What changed?` | shows a model the first, middle and last frame of the clip |
+| `rls q4. make a picture book of three pages` | a text model learns which models are here and directs them: it draws, looks and describes, step by step |
+| `sau` | puts the last sound of the chat on its last clip; `aau` mixes it in |
+| `xtr 3. What changed?` | shows a model the first, middle and last frame of the clip |
 | `ask @olmo how much is 1+1` | one model asks another and answers with the result |
-| `.. add oai https://api.example.com/v1 TOKEN gpt ..` | adds a model of another server, then `@gpt …` talks to it |
+| `rma https://api.example.com/v1 TOKEN gpt` | adds a model of another server, then `@gpt …` talks to it |
 
 <!-- /chat -->
 <details>

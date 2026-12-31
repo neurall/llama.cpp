@@ -442,6 +442,13 @@ std::string models_new_name(std::vector<listed_model> there, const std::string &
     return there.back().acronym;
 }
 
+// a name as people write it: sd-xl
+static std::string brief(const std::string & name) {
+    std::string s = lower(name);
+    string_replace_all(s, "stable-diffusion", "sd");
+    return s;
+}
+
 std::string models_place(const std::string & folder, const std::vector<named_model> & known, const std::string & url, const std::string & file) {
     std::set<std::string> taken;
     for (const auto & k : known) {
@@ -457,34 +464,46 @@ std::string models_place(const std::string & folder, const std::vector<named_mod
 }
 
 void models_name(std::vector<listed_model> & models) {
-    // the begins of a name at its - and _
-    const auto begins = [](const std::string & name) {
-        std::vector<std::string> res;
-        std::string s = lower(name);
-        string_replace_all(s, "stable-diffusion", "sd");
-        for (size_t at = 0; at != std::string::npos;) {
-            at = s.find_first_of("-_ ", at + 1);
-            res.push_back(s.substr(0, at));
+    // Short and no word of a language, because a message that begins with it is a command: the consonants of the name, as few as tell it from the others, and its
+    // numbers. gemma-4-31B: g4, beside another gemma 4: g431
+    const auto shorts = [](const std::string & name) {
+        std::string letters, number;
+        std::vector<std::string> numbers;
+        const std::string s = brief(name);
+        for (size_t i = 0; i <= s.size(); i++) {
+            const char c = i < s.size() ? s[i] : '-';
+            if (std::isdigit((unsigned char) c)) { number += c; continue; }
+            if (c == '.' && !number.empty()) { continue; } // 3.6 is 36
+            if (!number.empty()) { numbers.push_back(std::exchange(number, "")); }
+            if (c >= 'a' && c <= 'z' && !strchr("aeiouy", c)) { letters += c; }
         }
+        if (letters.empty()) { letters = "x"; }
+        std::vector<std::string> res;
+        std::string behind = numbers.empty() ? "" : numbers[0];
+        for (size_t i = 0; i < std::max<size_t>(numbers.size(), 1); i++) {
+            if (i > 0) { behind += numbers[i]; }
+            for (size_t k = 1; k <= std::min<size_t>(letters.size(), 3); k++) { if (k + behind.size() > 1) { res.push_back(letters.substr(0, k) + behind); } }
+        }
+        for (size_t k = 4; k <= letters.size(); k++) { res.push_back(letters.substr(0, k) + behind); }
+        if (res.empty()) { res.push_back(letters + "1"); }
         return res;
     };
-    std::map<std::string, int> used;
+    std::map<std::string, int> used, given;
+    for (const auto & k : g_known) { given[k.acronym]++; for (const auto & a : k.also) { given[a]++; } }
     for (const auto & m : models) {
-        for (const auto & b : begins(m.name)) { used[b]++; }
+        if (!m.acronym.empty()) { given[m.acronym]++; continue; }
+        for (const auto & b : shorts(m.name)) { used[b]++; }
     }
-    std::map<std::string, int> given;
-    for (const auto & m : models) { if (!m.acronym.empty()) { given[m.acronym]++; } }
     for (auto & m : models) {
         if (!m.acronym.empty()) { continue; }
-        const auto all = begins(m.name);
+        const auto all = shorts(m.name);
         m.acronym = all.back();
         for (const auto & b : all) {
-            if (used[b] == 1 && b.size() > 2 && !given.count(b)) {
+            if (used[b] == 1 && !given.count(b)) {
                 m.acronym = b;
                 break;
             }
         }
-        std::replace(m.acronym.begin(), m.acronym.end(), ' ', '-');
         const int n = ++given[m.acronym]; // the same name in two folders
         if (n > 1) { m.acronym += "-" + std::to_string(n); }
     }
@@ -505,7 +524,10 @@ std::vector<listed_model> models_meant(const std::vector<listed_model> & models,
         if ((m.type == TYPES[4]) != loras) { continue; }
         if (!loras && known(w) && known(m.acronym) && m.acronym.rfind(w, 0) == 0) { continue; } // wan22 is not wan22i: it is loaded from the web
         if (m.acronym == w || lower(m.name) == w) { return { m }; }
-        if (m.acronym.rfind(w, 0) == 0 || lower(m.name).rfind(w, 0) == 0) { begins.push_back(m); }
+        std::string joined = brief(m.name);
+        const bool begin = joined.rfind(w, 0) == 0;
+        joined.erase(std::remove(joined.begin(), joined.end(), '-'), joined.end()); // sdxl
+        if (begin || m.acronym.rfind(w, 0) == 0 || lower(m.name).rfind(w, 0) == 0 || joined.rfind(w, 0) == 0) { begins.push_back(m); }
         else if (w.size() > 2 && holds(lower(m.name), w.c_str()))         { inside.push_back(m); }
     }
     return begins.empty() ? inside : begins;

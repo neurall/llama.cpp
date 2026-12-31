@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sparky</title>
+<link rel="icon" href="data:,">
+<style>
+:root { color-scheme: dark; --back: #14161a; --box: #1f232a; --line: #333944; --text: #e4e6ea; --dim: #8d95a3; --mark: #f5a524; }
+:root[data-light] { color-scheme: light; --back: #fff; --box: #f0f1f4; --line: #cdd2da; --text: #1b1e24; --dim: #5d6574; --mark: #a35f00; }
+* { box-sizing: border-box; }
+body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: var(--back); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+main { flex: 1; overflow-y: auto; padding: 1rem; }
+main > div { max-width: 48rem; margin: 0 auto 1rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+.user { background: var(--box); border-radius: .75rem; padding: .5rem .9rem; }
+.wrong { color: #ff8a80; }
+form { max-width: 50rem; width: 100%; margin: 0 auto; padding: .5rem 1rem 1rem; display: flex; gap: .5rem; align-items: flex-end; }
+textarea, select, button { font: inherit; color: inherit; background: var(--box); border: 1px solid var(--line); border-radius: .6rem; padding: .5rem .7rem; }
+textarea { flex: 1; min-width: 0; resize: none; field-sizing: content; max-height: 40dvh; }
+select { max-width: 8rem; }
+button { cursor: pointer; }
+#send { background: var(--mark); border-color: var(--mark); color: var(--back); }
+:focus-visible { outline: 2px solid var(--mark); outline-offset: 1px; }
+img, video { display: block; max-width: 100%; max-height: 70dvh; border-radius: .5rem; margin: .3rem 0; }
+audio { display: block; width: 100%; margin: .3rem 0; }
+pre { background: var(--box); padding: .7rem; border-radius: .5rem; overflow-x: auto; white-space: pre; margin: .4rem 0; }
+code { font-family: ui-monospace, monospace; font-size: .9em; background: var(--box); border-radius: .25rem; }
+table { border-collapse: collapse; margin: .4rem 0; white-space: normal; }
+td, th { border: 1px solid var(--line); padding: .15rem .5rem; text-align: left; }
+a { color: var(--mark); }
+details { color: var(--dim); }
+nav { position: fixed; top: .2rem; left: .2rem; z-index: 1; }
+nav button { background: none; border: 0; padding: .2rem .35rem; font-size: .8rem; line-height: 1; color: var(--text); opacity: .35; }
+nav button:hover, nav button:focus-visible { opacity: 1; }
+</style>
+</head>
+<body>
+<nav><button id="light" title="Dark or light" aria-label="Dark or light">◐</button></nav>
+<main id="chat" aria-live="polite"></main>
+<form id="form">
+<button type="button" id="fresh" title="New chat" aria-label="New chat">+</button>
+<textarea id="text" rows="1" placeholder="Message" aria-label="Message" autofocus></textarea>
+<select id="name" aria-label="Model" hidden></select>
+<button id="send">Enter</button>
+</form>
+<script>
+const $ = id => document.getElementById(id), chat = $('chat'), text = $('text'), pick = $('name'), send = $('send');
+const load = (key, or) => { try { return JSON.parse(localStorage.getItem(key)) ?? or; } catch { return or; } };
+const keep = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} };
+let said = load('sparky-chat', []), told = load('sparky-told', ''), names = [], loras = [], stop = null;
+
+function add(to, tag, words) { const e = document.createElement(tag); if (words !== undefined) e.textContent = words; to.append(e); return e; }
+
+// a file made here is shown as what it is; every other address is a link, and only http: a model could send words of the chat away in the address of a picture
+function link(to, words, url, shown) {
+    if (!/^(https?:|\/)/i.test(url)) return to.append(words);
+    if (shown && words === 'clip') return; // the small preview of the clip that follows
+    const here = new URL(url, location).origin === location.origin;
+    const tag = !here ? 'a' : /\.(mp4|webm|mov)$/i.test(url) ? 'video' : /\.(wav|mp3|flac|ogg)$/i.test(url) ? 'audio' : shown ? 'img' : 'a', e = add(to, tag);
+    if (tag === 'a') { e.href = url; e.textContent = words; e.target = '_blank'; e.rel = 'noopener noreferrer'; return; }
+    e.src = url;
+    if (tag === 'img') e.alt = words; else e.controls = true;
+}
+
+function inline(to, line) {
+    let at = 0;
+    for (const m of line.matchAll(/`([^`]+)`|\*\*(.+?)\*\*|\[!\[([^\]]*)\]\(([^)\s]+)\)\]\(([^)\s]+)\)|(!?)\[([^\]]*)\]\(([^)\s]+)\)/g)) {
+        to.append(line.slice(at, m.index));
+        at = m.index + m[0].length;
+        if (m[1]) add(to, 'code', m[1]);
+        else if (m[2]) inline(add(to, 'b'), m[2]);
+        else if (m[4]) link(to, m[3], m[5], true);
+        else link(to, m[7], m[8], !!m[6]);
+    }
+    to.append(line.slice(at));
+}
+
+function show(to, words) {
+    to.replaceChildren();
+    words.split(/^```.*\n?/m).forEach((part, i) => {
+        if (i % 2) return add(to, 'pre', part);
+        let table = null;
+        for (const line of part.split(/(?<=\n)/)) {
+            if (!/^\|.*\|\s*$/.test(line)) { table = null; inline(to, line.replace(/^#+ (.*)/, '**$1**')); continue; }
+            if (/^[|\s:-]+$/.test(line)) continue;
+            const row = add(table ??= add(to, 'table'), 'tr');
+            line.trim().slice(1, -1).split('|').forEach(cell => inline(add(row, 'td'), cell.trim()));
+        }
+    });
+}
+
+const bubble = m => { const e = add(chat, 'div'); e.className = m.role; if (m.role === 'user') e.textContent = m.shown ?? m.content; else show(e, m.content); return e; };
+const down = () => { chat.scrollTop = chat.scrollHeight; };
+const save = () => { keep('sparky-chat', said); keep('sparky-told', told); };
+
+async function ask(url, body, signal) {
+    const go = () => fetch(url, { method: body ? 'POST' : 'GET', body, signal, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + load('sparky-key', '') } });
+    let got = await go();
+    if (got.status === 401) { const key = prompt('API key of this server'); if (key) { keep('sparky-key', key); got = await go(); } }
+    return got;
+}
+
+// a name that is typed goes before the one that is picked, and is picked from then on. The server keeps the model of a chat, so a name is sent when it changes
+function command(words) {
+    const [typed, ...more] = words.toLowerCase().split('\n')[0].split(/\.| -/)[0].trim().split(/ +/);
+    if (names.includes(typed) && more.every(w => loras.includes(w))) { pick.value = told = typed; keep('sparky-name', typed); return words; }
+    const name = pick.value;
+    if (!name) return words;
+    if (name[0] === '@') return name + ' ' + words;
+    if (name === told) return words;
+    told = name;
+    return name + '.\n' + words;
+}
+
+async function run(words) {
+    const all = said, mine = { role: 'user', content: command(words), shown: words };
+    all.push(mine);
+    bubble(mine);
+    const place = add(chat, 'div', '…');
+    down();
+    stop = new AbortController();
+    send.textContent = 'Stop';
+    let answer = '', thought = '', wrong = '';
+    const draw = () => {
+        const near = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
+        show(place, answer);
+        if (thought) { const d = document.createElement('details'); add(d, 'summary', 'Thinking'); d.append(thought); d.open = !answer; place.prepend(d); }
+        if (near) down();
+    };
+    try {
+        const got = await ask('v1/chat/completions', JSON.stringify({ stream: true, messages: all.map(({ role, content }) => ({ role, content })) }), stop.signal);
+        if (!got.ok) throw new Error((await got.json().catch(() => ({}))).error?.message || 'HTTP ' + got.status);
+        const read = got.body.pipeThrough(new TextDecoderStream()).getReader();
+        for (let rest = '';;) {
+            const { done, value } = await read.read();
+            if (done) break;
+            const lines = (rest + value).split('\n');
+            rest = lines.pop();
+            for (const line of lines) {
+                if (!line.startsWith('data: {')) continue;
+                const data = JSON.parse(line.slice(6)), delta = data.choices?.[0]?.delta;
+                if (data.error) throw new Error(data.error.message);
+                answer += delta?.content || '';
+                thought += delta?.reasoning_content || '';
+            }
+            draw();
+        }
+    } catch (e) { if (e.name !== 'AbortError') wrong = e.message; }
+    draw();
+    if (answer) all.push({ role: 'assistant', content: answer });
+    else { all.pop(); if (!wrong) place.textContent = 'Stopped.'; } // nothing came: the message is not part of the chat
+    if (wrong) add(place, 'div', wrong).className = 'wrong';
+    stop = null;
+    send.textContent = 'Enter';
+    if (said !== all) return; // a new chat began
+    if (!answer || answer.startsWith('\u2063Not done')) told = ''; // the server did not take the name either
+    save();
+}
+
+$('form').onsubmit = e => {
+    e.preventDefault();
+    if (stop) return stop.abort();
+    const words = text.value.trim();
+    if (words) { text.value = ''; run(words); }
+};
+text.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!stop) $('form').requestSubmit(); } };
+pick.onchange = () => { keep('sparky-name', pick.value); text.focus(); };
+$('fresh').onclick = () => { if (stop) stop.abort(); said = []; told = ''; chat.replaceChildren(); save(); text.focus(); };
+
+const light = on => { document.documentElement.toggleAttribute('data-light', on); keep('sparky-light', on); };
+light(load('sparky-light', false));
+$('light').onclick = () => light(!document.documentElement.hasAttribute('data-light'));
+
+said.forEach(bubble);
+down();
+ask('moe/names').then(got => got.ok ? got.json() : []).then(list => {
+    loras = list.filter(m => m.type === 'LoRA').map(m => m.name);
+    list = list.filter(m => m.type !== 'LoRA');
+    names = list.map(m => m.name);
+    if (!list.length) return;
+    for (const [title, here] of [['Here', true], ['Downloads first', false]]) {
+        const some = list.filter(m => m.here === here), group = document.createElement('optgroup');
+        group.label = title;
+        for (const m of some) { const o = add(group, 'option', m.name); o.value = m.name; o.title = m.type; }
+        if (some.length) pick.append(group);
+    }
+    const last = load('sparky-name', '');
+    pick.value = names.includes(last) ? last : (list.find(m => m.here && m.type.startsWith('Text')) || list[0]).name;
+    pick.hidden = false;
+}).catch(() => {});
+</script>
+</body>
+</html>

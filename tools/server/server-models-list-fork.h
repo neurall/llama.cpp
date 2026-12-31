@@ -1,5 +1,5 @@
 #pragma once
-// fork: the model files of some folders, for a chat (.. models ..): what each one is, its size and a short name that loads it (.. olmoe .. text)
+// fork: the model files of some folders, for a chat (mls): what each one is, its size and a short name that loads it (olm. text)
 
 #include <string>
 #include <vector>
@@ -7,7 +7,7 @@
 struct listed_model {
     std::string type;    // a group of the list: "Text", "Speech" ...
     std::string name;    // of the file, without its ending and the number of a shard
-    std::string acronym; // the shortest begin of the name that no other has
+    std::string acronym; // its short name: no word of a language, and no other has it
     std::string path;    // the value of -m or --lora: more files behind commas
     std::string missing; // a picture model whose other files do not lie beside it, "" = complete
     unsigned long long size = 0; // of all its files

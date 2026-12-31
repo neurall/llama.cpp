@@ -45,29 +45,32 @@ sparky -sint --models-dir /models --port 9931   # a server for a folder of model
 A server started with `-sint` carries out commands that stand at the start of a chat message. It is off by default, and on when `sparky` is
 started without options. The commands work from the built-in page and from every program that can chat.
 
-A command stands between two separators. The separator is `..`; `-ssep "::"` changes it. More than one command can follow each other. The
-rest of the message goes to the model, which never sees the commands. A setting holds for the rest of that chat.
+**A line that begins with a short name is a command, up to its first single dot. The rest is the prompt:** `sd.fox`. Spaces around the dot do not matter, and a
+command alone on its line needs no dot. The next messages go to the same model, so after `sd.fox` just `cat` draws a cat. A dot inside a number, a file name, an address or quotes does not end the command.
+Another line that begins with a short name is another command. The model never sees the commands. A setting holds for the rest of that chat.
+
+Short names are no words of any language, so no sentence begins with one. `mls` lists them. The form of before, `.. sd .. a fox`, still works; `-ssep "::"` changes its separator.
 
 | message | what happens |
 |---|---|
-| `.. models ..`, `.. loras ..` | lists the models or LoRAs in the folder, with their short names |
-| `.. gemma-4 .. Hello` | loads the model with this short name. It gets the whole chat so far |
-| `.. -m /models/a.gguf .. Hello` | the same with a file name |
-| `.. sdxl pixel balloon .. a fox` | a model and two LoRAs by their short names |
-| `.. --lora pixel ..`, `.. reload ..` | adds a LoRA; loads the model again without LoRAs |
-| `.. https://huggingface.co/….gguf .. Hello` | downloads a model or a LoRA, shows the progress in the chat and gives it a short name |
-| `.. stats ..` | free RAM and VRAM, and which models are loaded |
-| `.. unload gemma-4 ..` | takes a model out of memory. A name is needed |
-| `.. --temp 0.2 -n 500 ..` | settings of this chat: `--temp`, `--top-p`, `--top-k`, `--min-p`, `--repeat-penalty`, `--seed`, `-n`; for pictures `-W`, `-H`, `--steps`, `--cfg-scale`, `--flow-shift`, `--sampling-method`, `--scheduler`, `--negative-prompt`, `--video-frames`, `--fps` |
-| `.. --image /pictures/a.png .. What is this?` | gives a file to a model that reads it; also `--audio` and `--video` |
-| `.. --mask FILE .. a red hat` | changes only a part of the picture. White in the mask is drawn again. Instead of a file: a box `left,top,right,bottom` in pixels or percent, or `auto` with an editing model |
-| `.. extract 3 .. What changed?` | the first, middle and last frame of the last clip. `25%` is every fourth frame, `100%` all |
-| `.. frame 45 ..`, `.. s ..` | shows one frame (the first is 1), or the frame that the last answer named |
-| `.. set audio ..`, `.. append audio ..` | puts the last sound of the chat on its last clip, or mixes it in. Makes a new clip; needs ffmpeg |
+| `mls`, `lrs` | lists the models or LoRAs in the folder, with their short names |
+| `g4. Hello` | loads the model with this short name. It gets the whole chat so far |
+| `-m /models/a.gguf. Hello` | the same with a file name |
+| `sdxl px bl. a fox` | a model and two LoRAs by their short names |
+| `--lora px`, `rld` | adds a LoRA; loads the model again without LoRAs |
+| `https://huggingface.co/….gguf. Hello` | downloads a model or a LoRA, shows the progress in the chat and gives it a short name |
+| `sts` | free RAM and VRAM, and which models are loaded |
+| `unl g4` | takes a model out of memory. A name is needed |
+| `--temp 0.2 -n 500` | settings of this chat: `--temp`, `--top-p`, `--top-k`, `--min-p`, `--repeat-penalty`, `--seed`, `-n`; for pictures `-W`, `-H`, `--steps`, `--cfg-scale`, `--flow-shift`, `--sampling-method`, `--scheduler`, `--negative-prompt`, `--video-frames`, `--fps` |
+| `--image /pictures/a.png. What is this?` | gives a file to a model that reads it; also `--audio` and `--video` |
+| `--mask FILE. a red hat` | changes only a part of the picture. White in the mask is drawn again. Instead of a file: a box `left,top,right,bottom` in pixels or percent, or `auto` with an editing model |
+| `xtr 3. What changed?` | the first, middle and last frame of the last clip. `25%` is every fourth frame, `100%` all |
+| `frm 45`, `frm` | shows one frame (the first is 1), or the frame that the last answer named |
+| `sau`, `aau` | puts the last sound of the chat on its last clip, or mixes it in. Makes a new clip; needs ffmpeg |
 | `@olmo how much is 1+1` | this message goes to another model |
 | `ask @olmo how much is 1+1` | the model of the chat gets olmo's answer and replies |
-| `.. rules @qwen .. make a picture book` | tells a text model which models are here. The commands it writes in its answer then run, in their order |
-| `.. add oai https://api.example.com/v1 TOKEN gpt ..` | adds a model of another server with an OpenAI-compatible interface; `none` for no token. Then `@gpt ...` talks to it. `.. remove gpt ..` takes it out |
+| `rls q4. make a picture book` | tells a text model which models are here. The commands it writes in its answer then run, in their order |
+| `rma https://api.example.com/v1 TOKEN gpt` | adds a model of another server with an OpenAI-compatible interface; `none` for no token. Then `@gpt ...` talks to it. `rmd gpt` takes it out |
 
 - **What one model made reaches the next one.** Let one model draw and another describe the picture.
 - **Several models stay loaded** when they fit in the free memory. When a new one does not fit, the one used longest ago goes first.
@@ -124,16 +127,16 @@ On the server: `/v1/audio/speech` makes speech from text, `/v1/audio/transcripti
 | model | short name | makes |
 |---|---|---|
 | Qwen3-TTS 1.7B | `q3tts` | speech in ten languages |
-| Chatterbox | `cbox` | speech in 23 languages |
-| ACE-Step 1.5 | `ace` | music and songs from a description and words, up to 10 minutes |
-| YuE 2 | `yue` | songs with words |
+| Chatterbox | `cbx` | speech in 23 languages |
+| ACE-Step 1.5 | `as15` | music and songs from a description and words, up to 10 minutes |
+| YuE 2 | `yu2` | songs with words |
 | Stable Audio 3 | `sa3` | music and sounds, up to 384 s |
 
 In a chat:
 
 ```
-.. q3tts .. Good morning, the train leaves at nine.
-.. sa3 --seconds 20 .. rain on a tin roof, distant thunder
+q3tts. Good morning, the train leaves at nine.
+sa3 --seconds 20. rain on a tin roof, distant thunder
 ```
 
 - **A voice to copy:** `--audio FILE` gives it to Qwen3-TTS or Chatterbox. It stays for the next messages.

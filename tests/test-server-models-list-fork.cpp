@@ -18,13 +18,13 @@ int main() {
     }
     m.push_back({ "LoRA", "pixel-art-xl", "", "/l/pixel-art-xl.safetensors", "", 1ull << 20 });
     models_name(m);
-    const char * want[] = { "olmoe", "gemma-4-12b", "gemma-4-31b", "qwen3.6-35b", "qwen3.6-27b-q4", "qwen3.6-27b-q8", "same", "same-2", "sd-xl", "sd-v1", "pixel" };
+    const char * want[] = { "l1", "g412", "g431", "q3635", "q36274", "q36278", "sm", "sm-2", "s10", "s1", "px" };
     for (size_t i = 0; i < m.size(); i++) { if (m[i].acronym != want[i]) { printf("%s\n", m[i].acronym.c_str()); } assert(m[i].acronym == want[i]); }
     const auto n = [&](const char * word, bool loras = false) { return models_meant(m, word, loras).size(); };
     assert(n("olmo") == 1 && n("OLMoE") == 1 && n("gemma") == 2 && n("gemma-4-31b") == 1 && n("31b") == 1 && n("27b") == 2 && n("same") == 1 && n("so") == 0 && n("pixel") == 0 && n("sd") == 2 && n("sdxl") == 1 && n("stable-diffusion-xl") == 1 && n("") == 0);
     assert(n("pixel", true) == 1 && n("olmo", true) == 0);
     const std::string t = models_table(m);
-    assert(t.find("**Text**") == 0 && t.find("| 1.0 GiB | `olmoe` | /m/OLMoE") != std::string::npos && t.find("| 1 MiB | `pixel` |") != std::string::npos);
+    assert(t.find("**Text**") == 0 && t.find("| 1.0 GiB | `l1` | /m/OLMoE") != std::string::npos && t.find("| 1 MiB | `px` |") != std::string::npos);
     assert(model_folders("").empty() && model_folders("/a,/b").size() == 2);
     // a plain start names no folder: what a chat downloaded is found by its name the next time
     assert((model_folders_looked("", "/dl") == std::vector<std::string> { ".", "/dl" }) && (model_folders_looked("/a", "/dl") == std::vector<std::string> { "/a" }));
@@ -37,13 +37,13 @@ int main() {
     std::filesystem::remove_all(dir);
     std::filesystem::create_directory(dir);
     const std::string d = dir.string();
-    assert(models_new_name(m, "gemma-4-12b-it-Q8_0.gguf", false) == "gemma-4-12b-it-q8" && models_new_name(m, "Muse-9B-00001-of-00002.gguf", false) == "muse" && models_new_name({}, "pixel-art-xl.safetensors", true) == "pixel");
-    assert(models_new_name({ { "Text", "muse", "muse" } }, "muse.gguf", false) == "muse-2");
+    assert(models_new_name(m, "gemma-4-12b-it-Q8_0.gguf", false) == "g4" && models_new_name(m, "Muse-9B-00001-of-00002.gguf", false) == "m9" && models_new_name({}, "pixel-art-xl.safetensors", true) == "px");
+    assert(models_new_name({ { "Text", "muse", "ms" } }, "muse.gguf", false) == "ms-2");
     models_ini_add(d, { "muse", false, { d + "/a.gguf", d + "/v.safetensors" }, { "https://h/1/a.gguf", "https://h/1/v.safetensors" } });
     models_ini_add(d, { "pixel", true, { d + "/p.safetensors" }, { "https://h/p.safetensors" } });
-    named_model far;
-    far.acronym = "gpt"; far.oai = "https://h/v1"; far.token = "sk-a=b,c"; far.model = "big";
-    models_ini_add(d, far);
+    named_model far_one;
+    far_one.acronym = "gpt"; far_one.oai = "https://h/v1"; far_one.token = "sk-a=b,c"; far_one.model = "big";
+    models_ini_add(d, far_one);
     assert(models_ini_read(d).back().token == "sk-a=b,c" && models_ini_read(d).back().oai == "https://h/v1" && models_ini_read(d).back().model == "big");
     assert(!models_ini_drop(d, "muse") && models_ini_drop(d, "gpt") && !models_ini_drop(d, "gpt")); // only a remote one
     {   // names for models that are not here: the shipped list, and what is not whole in one

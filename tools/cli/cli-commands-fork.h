@@ -1,5 +1,5 @@
 #pragma once
-// fork: -p without a model is read like a message of the chat page: sparky -p "draw a fox", sparky -p ".. sdxl .. a red fox". The server with all its models
+// fork: -p without a model is read like a message of the chat page: sparky -p "draw a fox", sparky -p "sdxl. a red fox". The server with all its models
 // runs for this one message, text goes to the terminal and what is made into the folder one stands in (another one: --media-path, a name: -o)
 
 #include <cstring>

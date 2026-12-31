@@ -1,5 +1,6 @@
 #pragma once
-// fork: options inside a chat message, .. -m other.gguf --lora style .. (-ssep names another separator).
+// fork: commands in a chat message. A line that begins with the short name of a model is one, up to its first single dot: sd.fox or sd --seed 7. a red fox
+// What stands behind the dot is the prompt. The form of before, .. sd --seed 7 .. a red fox, is still read (-ssep names another separator).
 // On with -sint only. A chat program sends its whole history with each request, so the commands of the earlier messages are read again:
 // what a chat has set stays for that chat and nothing is kept on the server. The model never sees them. The request field "params" is read as a last command
 
@@ -148,9 +149,79 @@ inline bool chat_is_file(const std::string & word) {
     return chat_is_url(word) || ((ends(".gguf") || ends(".safetensors")) && word.find_first_of("/\\") != std::string::npos);
 }
 
-// a text that begins with the separator and an option: its command, and the text without it. A table, a pipe of a shell or <|im_start|> is none
-// named: a word without a switch is the short name of a model, the same as -m WORD
-inline bool chat_command_of(std::string & text, std::string & command, const std::string & sep, const std::function<int(const std::string &)> & named = nullptr) {
+// the server's own commands: no word of a language, so that no sentence begins with one
+inline const std::map<std::string, std::string> & chat_own_commands() {
+    static const std::map<std::string, std::string> res = {
+        { "mls", "models" }, { "lrs", "loras" }, { "sts", "stats" }, { "unl", "unload" }, { "rld", "reload" }, { "rls", "rules" }, { "xtr", "extract" }, { "frm", "frame" },
+        { "sau", "set audio" }, { "aau", "append audio" }, { "rma", "add oai" }, { "rmd", "remove" },
+    };
+    return res;
+}
+
+// an option that a chat may give
+inline bool chat_option_known(const std::string & word) {
+    char * argv[] = { nullptr, const_cast<char *>(word.c_str()), const_cast<char *>("1"), nullptr };
+    int argc = 3;
+    bool picture = false;
+    try { picture_flags_of(argc, argv); picture = argc == 1; } catch (const std::exception &) { picture = true; }
+    return picture || word == "--tts-lang" || chat_model_option(word) || chat_media_option(word) || chat_number_options().count(word);
+}
+
+// The first line of a text as a command: "sd.fox", "sd --seed 7. a fox", or "sd" alone on its line. It ends at the first single dot; one inside a number, a file name,
+// an address or quotes is none. named: asked with a dot behind the word, "sd.", it knows whole short names only.
+// 0: no command, the text stays. 1: one, and text is what the next lines hold. 2: one, and text is its prompt
+inline int chat_line_command(std::string & text, std::string & command, const std::function<int(const std::string &)> & named) {
+    const size_t start = text.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) { return 0; }
+    const size_t line = std::min(text.find('\n', start), text.size());
+    const auto lowered = [](std::string w) { for (char & c : w) { c = (char) std::tolower((unsigned char) c); } return w; }; // a phone begins a line with a capital
+    const auto exact = [&](const std::string & w) { return named && named(lowered(w) + "."); };
+    size_t end = line, word = start;
+    bool option = false; // the names stand in front of the options
+    char quote = 0;
+    for (size_t i = start; i < line; i++) {
+        const char c = text[i];
+        if (quote) { quote = c == quote ? 0 : quote; continue; }
+        if (c == ' ' || c == '\t') { word = i + 1; continue; }
+        if ((c == '"' || c == '\'') && i == word) { quote = c; continue; }
+        option = option || (c == '-' && i == word);
+        if (c != '.' || i == word || text[i - 1] == '.') { continue; }
+        const char next = i + 1 < line ? text[i + 1] : ' ';
+        if (next == '.') { continue; }
+        const std::string before = text.substr(word, i - word);
+        const bool number = before.find_first_not_of("0123456789.,%-") == std::string::npos;
+        if (strchr(" \t\r", next) || (number && !std::isdigit((unsigned char) next)) || (!option && (exact(before) || (word == start && chat_own_commands().count(lowered(before)))))) { end = i; break; }
+    }
+    const bool dot = end < line;
+    std::vector<std::string> words;
+    std::string found = text.substr(start, end - start);
+    try { words = chat_words(found); } catch (const std::exception &) { return 0; }
+    if (words.empty() || words[0].empty()) { return 0; }
+    const std::string first = chat_is_file(words[0]) ? words[0] : lowered(words[0]);
+    if (const auto own = chat_own_commands().find(first); own != chat_own_commands().end()) {
+        found = (first == "frm" && words.size() == 1 ? "s" : own->second) + found.substr(first.size());
+    } else if (words[0][0] == '-') { // nothing but options, each with its value
+        for (size_t i = 0; i < words.size(); i += 2) { if (i + 1 >= words.size() || !chat_option_known(words[i])) { return 0; } }
+    } else {
+        for (size_t i = 0; i < words.size() && (words[i].empty() || words[i][0] != '-'); i++) {
+            for (const auto & one : string_split<std::string>(words[i], ',')) { if (!one.empty() && !exact(one) && !(dot && chat_is_file(one))) { return 0; } }
+        }
+        if (!chat_is_file(words[0])) { found = first + found.substr(first.size()); }
+    }
+    const size_t rest = text.find_first_not_of(" \t\r\n", std::min(end + 1, text.size()));
+    command = found;
+    text = rest == std::string::npos ? "" : text.substr(rest);
+    return dot && rest != std::string::npos && rest < line ? 2 : 1;
+}
+
+// The command a text begins with, and the text without it. Between two separators, or a line of its own (chat_line_command). A table, a pipe of a shell or <|im_start|> is none
+// named: a word without a switch is the short name of a model, the same as -m WORD. prompt: what is left is the prompt and holds no other command
+inline bool chat_command_of(std::string & text, std::string & command, const std::string & sep, const std::function<int(const std::string &)> & named = nullptr, bool * prompt = nullptr) {
+    if (prompt && *prompt) { return false; }
+    if (const int kind = chat_line_command(text, command, named)) {
+        if (prompt) { *prompt = kind == 2; }
+        return true;
+    }
     const char * space = " \t\r\n";
     const size_t start = text.find_first_not_of(space);
     if (start == std::string::npos || text.compare(start, sep.size(), sep) != 0) { return false; }
@@ -197,11 +268,7 @@ inline bool chat_command_of(std::string & text, std::string & command, const std
             }
         }
     } else {
-        char * argv[] = { nullptr, const_cast<char *>(word.c_str()), const_cast<char *>("1"), nullptr };
-        int argc = 3;
-        bool picture = false;
-        try { picture_flags_of(argc, argv); picture = argc == 1; } catch (const std::exception &) { picture = true; }
-        known = picture || word == "--tts-lang" || chat_model_option(word) || chat_media_option(word) || chat_number_options().count(word);
+        known = chat_option_known(word);
     }
     if (!known) { return false; }
     command = text.substr(from, end - from);
@@ -283,7 +350,7 @@ inline std::string chat_download_line(size_t done, size_t total, size_t here, do
 }
 
 // The clip whose frames are asked about: made by the message right before the last one, and the last one says "frame". "" for none.
-// Later questions get no picture by themselves, .. s .. shows it. After chat_commands_of: a command alone in between does not count
+// Later questions get no picture by themselves, frm. shows it. After chat_commands_of: a command alone in between does not count
 // a chat needs the eyes of its model: a message says describe, asks for a frame or brings a file. Once they were needed they stay
 inline std::string chat_frames_asked(const json & body);
 inline bool chat_looks(const json & body) {
@@ -355,55 +422,43 @@ struct chat_stream_more {
     }
 };
 
-// What a text model writes as a command, ".. sdxl .. a red fox", in the order it stands there: { the command with the text behind it, why it is not done or "" }.
-// The text ends with the line or at the next command. In backticks it is an example. A model says what it read somewhere, so it gets names and settings only: no file
-// or folder, no address, no add and no remove. One that repeats itself is heard once
-inline std::vector<std::pair<std::string, std::string>> chat_commands_in(const std::string & said, const std::string & sep, const std::function<int(const std::string &)> & named) {
+// What a text model writes as a command, "sd. a red fox", in the order it stands there: { the line, why it is not done or "" }.
+// It is a line that begins with a short name, has its dot, and stands behind an empty line, another command or nothing: a sentence that happens to begin with such a name
+// is none. In a block of code it is an example. A model says what it read somewhere, so it gets names and settings only: no file or folder, no address, no add and no
+// remove. One that repeats itself is heard once
+inline std::vector<std::pair<std::string, std::string>> chat_commands_in(const std::string & said, const std::function<int(const std::string &)> & named) {
     std::vector<std::pair<std::string, std::string>> res;
-    bool fence = false;
+    bool fence = false, open = true;
     for (std::string line : string_split<std::string>(said, '\n')) {
-        if (const size_t at = line.find_first_not_of(" \t"); at != std::string::npos && line.compare(at, 3, "```") == 0) { fence = !fence; continue; }
-        if (fence) { continue; }
         string_replace_all(line, "**", ""); // bold
-        // a model forgets the first separator at times: "sd-v1 .. a red fox" (Qwen3.6). A line that begins with the name of a model is meant
-        if (const size_t at = line.find_first_not_of(" \t"), end = line.find_first_of(" \t", at); end != std::string::npos) {
-            const size_t next = line.find_first_not_of(" \t", end);
-            const bool settings = next != std::string::npos && line[next] == '-' && line.find(" " + sep + " ", next) != std::string::npos; // "ace --seconds 20 .. a song"
-            if (next != std::string::npos && (settings || line.compare(next, sep.size(), sep) == 0) && named(line.substr(at, end - at)) != 0) { line.insert(at, sep + " "); }
-        }
-        const auto begins = [&](size_t i) { // a command stands here, not in backticks
-            std::string text = line.substr(i), command;
-            return line.compare(i, sep.size(), sep) == 0 && (i == 0 || strchr(" \t*_:(>-", line[i - 1])) && std::count(line.begin(), line.begin() + i, '`') % 2 == 0 && chat_command_of(text, command, sep, named);
-        };
-        for (size_t i = 0; i < line.size(); i++) {
-            if (!begins(i)) { continue; }
-            std::string text = line.substr(i), command, why;
-            while (chat_command_of(text, command, sep, named)) { // several in front of one text
-                const auto words = chat_words(command);
-                for (const auto & one : words) { if (one.find_first_of("/\\") != std::string::npos) { why = "a model may not name a file or an address"; } }
-                if (words[0] == "add" || words[0] == "remove" || chat_is_rules(words[0])) { why = "a model may not " + words[0] + " models"; }
-            }
-            size_t end = line.size() - text.size();
-            while (end < line.size() && !(end > i && begins(end))) { end++; }
-            std::string whole = line.substr(i, end - i);
-            whole.erase(whole.find_last_not_of(" \t\r*_") + 1);
-            if (std::none_of(res.begin(), res.end(), [&](const auto & r) { return r.first == whole; })) { res.push_back({ whole, why }); }
-            i = end - 1;
-        }
+        line = string_strip(line);
+        if (line.compare(0, 3, "```") == 0) { fence = !fence; open = false; continue; }
+        if (fence) { continue; }
+        if (line.empty()) { open = true; continue; }
+        std::string text = line, command, why;
+        const int kind = open && line[0] != '-' ? chat_line_command(text, command, named) : 0;
+        open = kind == 2 || (kind == 1 && line.back() == '.');
+        if (!open) { continue; }
+        const auto words = chat_words(command);
+        for (const auto & one : words) { if (one.find_first_of("/\\") != std::string::npos) { why = "a model may not name a file or an address"; } }
+        if (words[0] == "add" || words[0] == "remove" || chat_is_rules(words[0])) { why = "a model may not " + words[0] + " models"; }
+        if (std::none_of(res.begin(), res.end(), [&](const auto & r) { return r.first == line; })) { res.push_back({ line, why }); }
     }
     return res;
 }
 
 // an answer without the commands in it, and without the copies of them that stand above what each gave
-inline std::string chat_without_commands(std::string said, const std::vector<std::pair<std::string, std::string>> & commands) {
-    for (const auto & [command, why] : commands) {
-        string_replace_all(said, "`" + command + "`", "");
-        string_replace_all(said, command, "");
-        said.insert(0, "\n"); // a line that was written without the first separator
-        string_replace_all(said, "\n" + command.substr(command.find(' ') + 1), "\n");
-        said.erase(0, 1);
+inline std::string chat_without_commands(const std::string & said, const std::vector<std::pair<std::string, std::string>> & commands) {
+    std::string res;
+    for (const auto & line : string_split<std::string>(said, '\n')) {
+        std::string bare = line;
+        string_replace_all(bare, "**", "");
+        bare = string_strip(bare);
+        const bool gone = std::any_of(commands.begin(), commands.end(), [&](const auto & c) { return bare == c.first || bare == "`" + c.first + "`"; });
+        res += (gone ? "" : line) + "\n";
     }
-    return said;
+    if (!res.empty()) { res.pop_back(); }
+    return res;
 }
 
 // add oai ADDRESS [TOKEN] NAME [MODEL] -> add, ADDRESS up to /v1, TOKEN or "", NAME, MODEL or ""; remove NAME
@@ -488,7 +543,7 @@ inline json * chat_last_text(json & body) {
     return nullptr;
 }
 
-// What a text model is told by .. rules @NAME ..: which command it writes for what. text: rules.ini, a plain file that anyone may change, with .. for the separator
+// What a text model is told by rls NAME.: which command it writes for what. text: rules.ini, a plain file that anyone may change, with .. for the separator
 // and {models} for the lines with the names of the models. "describe" and "frame" may not stand in it: they load a projector or ask for a part of a clip (chat_looks, chat_frames_asked)
 inline std::string chat_rules(std::string text, const std::string & sep, const std::string & models) {
     string_replace_all(text, "\r", "");
@@ -502,7 +557,7 @@ inline std::string chat_rules(std::string text, const std::string & sep, const s
     return text.substr(0, text.find_last_not_of(" \t\n") + 1);
 }
 
-// .. rules @far .. text for a model of another server: "@far RULES text", so it stands in what is said to that model. false: something else
+// rls far. text for a model of another server: "@far RULES text", so it stands in what is said to that model. false: something else
 inline bool chat_teach_far(std::string & text, const std::string & sep, const std::function<int(const std::string &)> & named, const std::string & rules) {
     std::string rest = text, command;
     if (!chat_command_of(rest, command, sep, named)) { return false; }
@@ -514,11 +569,12 @@ inline bool chat_teach_far(std::string & text, const std::string & sep, const st
     return true;
 }
 
-// A message from the command line: a text model that answers it is told which command draws, speaks or looks (.. rules ..). A message that names no model goes to
+// A message from the command line: a text model that answers it is told which command draws, speaks or looks (rls.). A message that names no model goes to
 // `name`. is_text: this name or file is a text model. One that names a picture model, asks for a list or teaches by itself stays as it is
 inline std::string chat_taught(const std::string & text, const std::string & sep, const std::function<int(const std::string &)> & named, const std::function<bool(const std::string &)> & is_text, const std::string & name) {
     std::string rest = text, command, model;
-    while (chat_command_of(rest, command, sep, named)) {
+    bool prompt = false;
+    while (chat_command_of(rest, command, sep, named, &prompt)) {
         auto words = chat_words(command);
         if (chat_is_rules(words[0])) { return text; }
         words = chat_lists(words, named);
@@ -528,11 +584,10 @@ inline std::string chat_taught(const std::string & text, const std::string & sep
         }
     }
     if (rest.empty() || rest[rest.find_first_not_of(" \t\r\n")] == '@' || (model.empty() ? name.empty() : !is_text(model))) { return text; }
-    const std::string teach = sep + " rules " + sep + " ";
-    return model.empty() ? sep + " " + name + " " + sep + " " + teach + text : text.substr(0, text.size() - rest.size()) + teach + rest;
+    return model.empty() ? name + ".\nrls.\n" + text : text.substr(0, text.size() - rest.size()) + "\nrls.\n" + rest;
 }
 
-// reads the commands of a chat request and takes them out of it. named: 1 a model, 2 a LoRA, 3 a model of another server. rules: stands in front of the text behind .. rules @NAME ..
+// reads the commands of a chat request and takes them out of it. named: 1 a model, 2 a LoRA, 3 a model of another server. rules: stands in front of the text behind rls NAME.
 inline chat_commands chat_commands_of(json & body, chat_state start, const std::string & sep, const std::function<int(const std::string &)> & named = nullptr, const std::function<std::string()> & rules = nullptr) {
     chat_commands res;
     res.state = std::move(start);
@@ -565,8 +620,8 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
                 }
             }
             std::string text = place && place->is_string() ? place->get<std::string>() : "", command;
-            bool found = false, sound = false;
-            while (chat_command_of(text, command, sep, named)) {
+            bool found = false, sound = false, prompt = false;
+            while (chat_command_of(text, command, sep, named, &prompt)) {
                 found = true;
                 try {
                     std::vector<std::string> words = chat_words(command);

@@ -3,6 +3,7 @@
 #include "server-http.h"
 #include "server-common.h"
 #include "ui.h"
+#include "server-chat-page-fork.h"
 
 #include <cpp-httplib/httplib.h>
 
@@ -520,6 +521,11 @@ bool server_http_context::init_listener(const common_params & params) {
                 return false;
             }
         } else {
+            // fork: the small page (chat-fork.html); the large one stays at /index.html
+            srv->Get(params.api_prefix + "/", [](const httplib::Request &, httplib::Response & res) {
+                res.set_header("Cache-Control", "no-cache");
+                res.set_content(CHAT_PAGE, "text/html; charset=utf-8");
+            });
 #if defined(LLAMA_UI_HAS_ASSETS)
             static auto handle_gzip_header = [](const httplib::Request & req, httplib::Response & res) {
                 if (!llama_ui_use_gzip()) {
@@ -585,7 +591,6 @@ bool server_http_context::init_listener(const common_params & params) {
             };
 
             // main index file -- revalidated, so a new build is picked up on the next load
-            srv->Get(params.api_prefix + "/",           serve_asset_cached("index.html", true, cache_revalidate));
             srv->Get(params.api_prefix + "/index.html", serve_asset_cached("index.html", true, cache_revalidate));
 
             // All remaining assets registered directly from the embedded asset table.
@@ -600,7 +605,8 @@ bool server_http_context::init_listener(const common_params & params) {
             };
 
             for (const auto & a : llama_ui_get_assets()) {
-                if (a.name == "index.html") continue;  // served at "/" and "/index.html" above
+                if (a.name == "index.html") continue;  // served at "/index.html" above
+                if (a.name == "service-worker.js" || a.name == "sw.js") continue; // fork: below, the worker would show the large page at "/"
                 if (no_cache_names.count(a.name)) {
                     SRV_DBG("serve nocache for %s\n", a.name.c_str());
                     srv->Get(params.api_prefix + "/" + a.name, serve_asset_nocache(a.name));
@@ -616,14 +622,14 @@ bool server_http_context::init_listener(const common_params & params) {
     // a browser that used the built-in UI keeps its service worker, so it shows the old UI even after the UI is replaced or disabled
     // answer the worker's update check with a worker that removes itself; a worker file in public_path is served first
     // sw.js is the worker path of older UI builds, service-worker.js the current one
-    if (!params.ui || !params.public_path.empty()) {
+    {
         const auto serve_sw_remove = [](const httplib::Request &, httplib::Response & res) {
             static constexpr const char * sw_remove_js = R"(
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil((async () => {
     await self.registration.unregister();
     for (const key of await caches.keys()) await caches.delete(key);
-    for (const c of await self.clients.matchAll({ type: 'window' })) c.navigate(c.url);
+    for (const c of await self.clients.matchAll({ type: 'window' })) if (new URL(c.url).pathname.endsWith('/')) c.navigate(c.url); // the large page asks for its worker at each load
 })()));
 )";
             res.set_header("Cache-Control", "no-cache");

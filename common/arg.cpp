@@ -4100,7 +4100,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_MODELS_PRESET"));
     add_opt(common_arg(
         {"-sint", "--chat-commands"},
-        "options at the start of a chat message are carried out: .. -m other.gguf --lora style --steps 8 .. text. A chat can so change the model, its LoRAs and its settings\n"
+        "a chat message that begins with the short name of a model is a command up to its first dot: sd --steps 8. a red fox. A chat can so change the model, its LoRAs and its settings\n"
         "while it goes on; off by default. Files outside --models-dir only when no other computer reaches the server",
         [](common_params & params) {
             g_chat_commands_fork = true;
@@ -4109,7 +4109,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_examples({LLAMA_EXAMPLE_SERVER}));
     add_opt(common_arg(
         {"-ssep", "--chat-separator"}, "TEXT",
-        "what stands before and after the options in a chat message (default: \"..\"), for example -ssep \"::\" for :: -m other.gguf :: text; used with -sint",
+        "the older form of a chat command, options between two separators (default: \"..\"), for example -ssep \"::\" for :: -m other.gguf :: text; used with -sint",
         [](common_params &, const std::string & value) {
             const std::string sep = string_strip(value);
             if (sep.empty() || sep[0] == '-' || sep.find_first_of(" \t\r\n\"'") != std::string::npos) {
