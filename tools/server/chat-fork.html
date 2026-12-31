@@ -634,13 +634,17 @@ function wav(samples) {
     samples.forEach((v, i) => b.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 32767, true));
     return b.buffer;
 }
-const say = words => new Promise(done => { // by the voice of the browser: no model has to wait for it
-    if (!window.speechSynthesis) return done();
+let saying = 0;
+const say = words => new Promise(end => { // by the voice of the browser: no model has to wait for it
+    if (!window.speechSynthesis) return end();
+    let over = false;
+    const done = () => { if (!over) saying--; over = true; end(); };
+    saying++;
     const u = new SpeechSynthesisUtterance(words);
     u.lang = 'en-US';
     u.onend = u.onerror = done;
     speechSynthesis.speak(u);
-    setTimeout(done, 5000);
+    setTimeout(done, 5000); // a browser without a voice never ends
 });
 let ear = null;
 // what a model writes down of the samples; without samples it is loaded, from the web when it is not here
@@ -709,9 +713,14 @@ async function listen() {
     const part = n => { const all = new Float32Array(n.reduce((a, c) => a + c.length, 0)); n.reduce((at, c) => (all.set(c, at), at + c.length), 0); return all; };
     let kept = [], voiced = 0, quiet = 0, floor = .01, told = 0; // blocks of the phrase, how many of them are speech, how many are silent at its end
     const tap = new AudioWorkletNode(box, 'tap'), BLOCK = 128 / RATE;
+    const over = () => {
+        const all = voiced * BLOCK > .12 ? part(kept) : null;
+        kept = []; voiced = quiet = told = 0;
+        if (all) last = last.then(() => hear(of, all)).then(done).catch(e => end(e.name === 'AbortError' ? '' : e.message));
+    };
     tap.port.onmessage = ({ data }) => {
         if (ear !== me) return;
-        if (window.speechSynthesis?.speaking) { kept = []; voiced = quiet = 0; return; } // it does not hear itself
+        if (saying) { if (voiced) over(); kept = []; return; } // it does not hear itself: what was said until now is a phrase
         const loud = Math.sqrt(data.reduce((a, v) => a + v * v, 0) / data.length), talks = loud > Math.max(.006, floor * 3);
         floor += (loud < floor ? .05 : .0005) * (loud - floor);
         kept.push(data);
@@ -719,10 +728,8 @@ async function listen() {
         quiet = talks ? 0 : quiet + 1;
         if (!voiced) { if (kept.length * BLOCK > .4) kept.shift(); return; }
         mic.className = quiet * BLOCK < .3 ? 'talk' : '';
-        if (quiet * BLOCK > .8 || kept.length * BLOCK > 28) { // the phrase is over
-            const all = voiced * BLOCK > .12 ? part(kept) : null;
-            kept = []; voiced = quiet = told = 0;
-            if (all) last = last.then(() => hear(of, all)).then(done).catch(e => end(e.name === 'AbortError' ? '' : e.message));
+        if (quiet * BLOCK > .8 || kept.length * BLOCK > 28) {
+            over();
         } else if (!busy && (kept.length - told) * BLOCK > .5 && voiced * BLOCK > .3) {
             const mine = kept;
             busy = true;
