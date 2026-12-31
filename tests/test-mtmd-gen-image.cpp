@@ -1564,6 +1564,7 @@ struct small_network {
     mtmd_gen_image_weights weights;
     mtmd_model model;
     int n_unread = 0; // of the last run
+    int window = 0; // rows that a layer with a window reads to each side
     std::map<std::string, int64_t> starts; // the number that an input begins with, where the passes before are not as long
 
     small_network(int n_embd, int n_head, int n_layer, bool no_alloc) : ctx(ggml_init({ no_alloc ? (size_t) 1 << 21 : (size_t) 1 << 26, nullptr, no_alloc })) {
@@ -1623,6 +1624,10 @@ struct small_network {
             for (int64_t i = 0; i < ggml_nelements(t); i++) {
                 if (t->type == GGML_TYPE_I32) { ((int32_t *) t->data)[i] = (int32_t) ((first + i) * (std::strlen(name) > 8 ? name[8] - '0' + 1 : 911) % (std::strlen(name) > 8 ? 7 : 4099)); } else { ((float *) t->data)[i] = std::cos(0.37f * (first + i)); }
             }
+        }
+        if (ggml_tensor * t = window > 0 ? ggml_graph_get_tensor(gf, "inp_mask") : nullptr) {
+            const auto mask = mtmd_graph_ace::near_rows((int) t->ne[0], window);
+            ggml_backend_tensor_set(t, mask.data(), 0, ggml_nbytes(t));
         }
         ggml_backend_graph_compute(backend.get(), gf);
         ggml_tensor * out = ggml_graph_get_tensor(gf, "out");
@@ -2303,6 +2308,54 @@ static void test_ace_sound(testing & t) {
         }
     }
     t.assert_true("a part is the same as the piece of the whole", loud > 0.0f && most <= 1e-4f * loud);
+}
+
+// the network of ACE-Step: every second layer reads the rows near to each, all read the texts
+struct small_ace : small_network {
+    static constexpr int n_rows = 40, n_text = 6;
+    small_ace(int n_embd, int n_head, int n_layer) : small_network(n_embd, n_head, n_layer, false) {
+        window = 7;
+        auto linear = [&](const std::string & name, int n_in, int n_out) { add(name + ".weight", n_in, n_out); add(name + ".bias", n_out); };
+        linear("condition_embedder", 8, n_embd);
+        linear("proj_in.1", 6 * 64, n_embd);
+        add("silence", 64, 2 * n_rows + 6);
+        for (const std::string name : { "time_embed", "time_embed_r" }) {
+            linear(name + ".linear_1", 256, n_embd);
+            linear(name + ".linear_2", n_embd, n_embd);
+            linear(name + ".time_proj", n_embd, 6 * n_embd);
+        }
+        for (int il = 0; il < n_layer; il++) {
+            const std::string name = "layers." + std::to_string(il);
+            add(name + ".scale_shift_table", n_embd, 6);
+            for (const char * norm : { ".self_attn_norm", ".cross_attn_norm", ".mlp_norm" }) { add(name + norm + ".weight", n_embd); }
+            for (const char * attn : { ".self_attn", ".cross_attn" }) {
+                for (const char * m : { ".q_proj", ".k_proj", ".v_proj", ".o_proj" }) { add(name + attn + m + ".weight", n_embd, n_embd); }
+                for (const char * m : { ".q_norm", ".k_norm" }) { add(name + attn + m + ".weight", n_embd / n_head); }
+            }
+            add(name + ".mlp.gate_proj.weight", n_embd, 2 * n_embd);
+            add(name + ".mlp.up_proj.weight", n_embd, 2 * n_embd);
+            add(name + ".mlp.down_proj.weight", 2 * n_embd, n_embd);
+        }
+        add("norm_out.weight", n_embd);
+        add("scale_shift_table", n_embd, 2);
+        add("proj_out.1.weight", 128, n_embd);
+        add("proj_out.1.bias", 64);
+    }
+    std::vector<float> run(const std::vector<int> & borders = {}) {
+        mtmd_graph_ace g(model, weights);
+        return compute(g, [&] { return g.build_velocity(n_rows, n_text); }, 0, 1, borders);
+    }
+};
+
+static void test_ace_network_on_gpus(testing & t) {
+    small_ace w(64, 4, 4);
+    const auto whole = w.run();
+    t.assert_equal("values", (size_t) 128 * small_ace::n_rows, whole.size());
+    for (const auto & borders : std::vector<std::vector<int>>{ { 20, 40 }, { 3, 40 }, { 33, 40 }, { 9, 25, 40 } }) {
+        w.same(t, std::to_string(borders.size()) + " GPUs, the first one up to row " + std::to_string(borders[0]), whole, w.run(borders));
+    }
+    w.window = 40;
+    t.assert_true("the window matters", w.run() != whole);
 }
 
 // ACE-Step: what the prompt says to its text model, and the rows that a layer with a window reads
@@ -3937,6 +3990,7 @@ int main(int argc, char ** argv) {
     t.test("the MiniMax H3 network in pieces", test_h3_network_in_pieces);
     t.test("separate files of ACE-Step", test_separate_files_ace);
     t.test("the texts of ACE-Step", test_ace_texts);
+    t.test("the ACE-Step network on several GPUs", test_ace_network_on_gpus);
     t.test("the sound decoder of ACE-Step", test_ace_sound);
     t.test("published NVFP4 numbers", test_nvfp4_tiles);
     t.test("Stable Audio 3", test_stable_audio);
