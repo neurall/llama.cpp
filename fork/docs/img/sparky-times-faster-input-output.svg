@@ -1,0 +1,209 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1094" role="img" aria-label="How many times faster Sparky is than llama.cpp and stable-diffusion.cpp" font-family="Segoe UI,Helvetica,Arial,sans-serif">
+<defs><linearGradient id="p"><stop offset="0" stop-color="#f59e0b"/><stop offset="1" stop-color="#f43f5e"/></linearGradient><linearGradient id="a"><stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/></linearGradient><linearGradient id="c"><stop offset="0" stop-color="#a3e635"/><stop offset="1" stop-color="#10b981"/></linearGradient><linearGradient id="dp"><stop offset="0" stop-color="#fde047"/><stop offset="1" stop-color="#f59e0b"/></linearGradient><linearGradient id="da"><stop offset="0" stop-color="#c4b5fd"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient><linearGradient id="clip"><stop offset="0" stop-color="#5eead4"/><stop offset="1" stop-color="#14b8a6"/></linearGradient><linearGradient id="sound"><stop offset="0" stop-color="#93c5fd"/><stop offset="1" stop-color="#6366f1"/></linearGradient></defs>
+<rect width="1200" height="1094" rx="18" fill="#0f172a"/>
+<text x="36" y="54" font-size="30" fill="#f8fafc" font-weight="700">Sparky: how many times faster than llama.cpp and stable-diffusion.cpp</text>
+<text x="36" y="82" font-size="15" fill="#94a3b8">Same machine, same model file. The best measured row of each model. Kimi: llama.cpp read a shorter prompt.</text>
+<rect x="24" y="104" width="720" height="926" rx="12" fill="#1e293b"/>
+<rect x="756" y="104" width="420" height="926" rx="12" fill="#1e293b"/>
+<text x="40" y="133" font-size="19" fill="#f1f5f9" font-weight="700">Text models</text>
+<text x="40" y="153" font-size="13" fill="#e2e8f0">times faster than llama.cpp</text>
+<text x="236" y="133" font-size="16" fill="#fbbf24" font-weight="700">Input</text>
+<text x="236" y="153" font-size="12.5" fill="#94a3b8">tokens per second (i/s)</text>
+<text x="482" y="133" font-size="16" fill="#38bdf8" font-weight="700">Output</text>
+<text x="482" y="153" font-size="12.5" fill="#94a3b8">tokens per second (o/s)</text>
+<text x="772" y="133" font-size="19" fill="#f1f5f9" font-weight="700">Pictures and clips</text>
+<text x="772" y="153" font-size="13" fill="#e2e8f0">times faster than stable-diffusion.cpp, both as loaded servers</text>
+<text x="1162" y="132" font-size="12.5" fill="#e2e8f0" text-anchor="end">bright: 1 GPU, dark: 2 GPUs</text>
+<text x="40" y="193" font-size="13.5" fill="#e2e8f0">Kimi K3.1 Pro</text>
+<rect x="236" y="178" width="150.0" height="15" rx="4" fill="url(#p)"/>
+<text x="392" y="190" font-size="14" fill="#f8fafc" font-weight="700">52x</text>
+<text x="236" y="204" font-size="10.5" fill="#94a3b8">1.49 → 77.2 i/s</text>
+<rect x="482" y="178" width="65.4" height="15" rx="4" fill="url(#a)"/>
+<text x="553.4" y="190" font-size="14" fill="#f8fafc" font-weight="700">9.8x</text>
+<text x="482" y="204" font-size="10.5" fill="#94a3b8">0.31 → 3.03 o/s</text>
+<text x="40" y="227" font-size="13.5" fill="#e2e8f0">MiMo 2.6 Flash</text>
+<rect x="236" y="212" width="72.7" height="15" rx="4" fill="url(#p)"/>
+<text x="314.7" y="224" font-size="14" fill="#f8fafc" font-weight="700">25x</text>
+<text x="236" y="238" font-size="10.5" fill="#94a3b8">49.4 → 1,241 i/s</text>
+<rect x="482" y="212" width="35.4" height="15" rx="4" fill="url(#a)"/>
+<text x="523.4" y="224" font-size="14" fill="#f8fafc" font-weight="700">5.3x</text>
+<text x="482" y="238" font-size="10.5" fill="#94a3b8">6.83 → 36.13 o/s</text>
+<text x="40" y="261" font-size="13.5" fill="#e2e8f0">DeepSeek 4.1 Flash</text>
+<rect x="236" y="246" width="15.3" height="15" rx="4" fill="url(#p)"/>
+<text x="257.3" y="258" font-size="14" fill="#f8fafc" font-weight="700">5.3x</text>
+<text x="236" y="272" font-size="10.5" fill="#94a3b8">81 → 427 i/s</text>
+<rect x="482" y="246" width="150.0" height="15" rx="4" fill="url(#a)"/>
+<text x="638" y="258" font-size="14" fill="#f8fafc" font-weight="700">22x</text>
+<text x="482" y="272" font-size="10.5" fill="#94a3b8">1.47 → 32.95 o/s</text>
+<text x="40" y="295" font-size="13.5" fill="#e2e8f0">Ling 3.2 Flash</text>
+<rect x="236" y="280" width="61.8" height="15" rx="4" fill="url(#p)"/>
+<text x="303.8" y="292" font-size="14" fill="#f8fafc" font-weight="700">21x</text>
+<text x="236" y="306" font-size="10.5" fill="#94a3b8">36.6 → 782 i/s</text>
+<rect x="482" y="280" width="23.3" height="15" rx="4" fill="url(#a)"/>
+<text x="511.3" y="292" font-size="14" fill="#f8fafc" font-weight="700">3.5x</text>
+<text x="482" y="306" font-size="10.5" fill="#94a3b8">5.51 → 19.17 o/s</text>
+<text x="40" y="329" font-size="13.5" fill="#e2e8f0">GLM 5.4</text>
+<rect x="236" y="314" width="61.4" height="15" rx="4" fill="url(#p)"/>
+<text x="303.4" y="326" font-size="14" fill="#f8fafc" font-weight="700">21x</text>
+<text x="236" y="340" font-size="10.5" fill="#94a3b8">24.3 → 515 i/s</text>
+<rect x="482" y="314" width="13.7" height="15" rx="4" fill="url(#a)"/>
+<text x="501.7" y="326" font-size="14" fill="#f8fafc" font-weight="700">2.0x</text>
+<text x="482" y="340" font-size="10.5" fill="#94a3b8">6.69 → 13.65 o/s</text>
+<text x="40" y="363" font-size="13.5" fill="#e2e8f0">GLM 5.3 Flash</text>
+<rect x="236" y="348" width="60.4" height="15" rx="4" fill="url(#p)"/>
+<text x="302.4" y="360" font-size="14" fill="#f8fafc" font-weight="700">21x</text>
+<text x="236" y="374" font-size="10.5" fill="#94a3b8">41.7 → 870 i/s</text>
+<rect x="482" y="348" width="10.4" height="15" rx="4" fill="url(#a)"/>
+<text x="498.4" y="360" font-size="14" fill="#f8fafc" font-weight="700">1.6x</text>
+<text x="482" y="374" font-size="10.5" fill="#94a3b8">12.53 → 19.56 o/s</text>
+<text x="40" y="397" font-size="13.5" fill="#e2e8f0">Ergo</text>
+<rect x="236" y="382" width="42.9" height="15" rx="4" fill="url(#p)"/>
+<text x="284.9" y="394" font-size="14" fill="#f8fafc" font-weight="700">15x</text>
+<text x="236" y="408" font-size="10.5" fill="#94a3b8">25.5 → 378 i/s</text>
+<rect x="482" y="382" width="84.0" height="15" rx="4" fill="url(#a)"/>
+<text x="572" y="394" font-size="14" fill="#f8fafc" font-weight="700">13x</text>
+<text x="482" y="408" font-size="10.5" fill="#94a3b8">0.84 → 10.54 o/s</text>
+<text x="40" y="431" font-size="13.5" fill="#e2e8f0">ERNIE 5.5 Flash</text>
+<rect x="236" y="416" width="38.6" height="15" rx="4" fill="url(#p)"/>
+<text x="280.6" y="428" font-size="14" fill="#f8fafc" font-weight="700">13x</text>
+<text x="236" y="442" font-size="10.5" fill="#94a3b8">116 → 1,549 i/s</text>
+<rect x="482" y="416" width="12.0" height="15" rx="4" fill="url(#a)"/>
+<text x="500" y="428" font-size="14" fill="#f8fafc" font-weight="700">1.8x</text>
+<text x="482" y="442" font-size="10.5" fill="#94a3b8">18.05 → 32.22 o/s</text>
+<text x="40" y="465" font-size="13.5" fill="#e2e8f0">Qwen3.8 Flash Next</text>
+<rect x="236" y="450" width="31.7" height="15" rx="4" fill="url(#p)"/>
+<text x="273.7" y="462" font-size="14" fill="#f8fafc" font-weight="700">11x</text>
+<text x="236" y="476" font-size="10.5" fill="#94a3b8">177 → 1,934 i/s</text>
+<rect x="482" y="450" width="12.0" height="15" rx="4" fill="url(#a)"/>
+<text x="500" y="462" font-size="14" fill="#f8fafc" font-weight="700">1.8x</text>
+<text x="482" y="476" font-size="10.5" fill="#94a3b8">29.14 → 52.31 o/s</text>
+<text x="40" y="499" font-size="13.5" fill="#e2e8f0">NemoChonk Flash 422B</text>
+<rect x="236" y="484" width="23.9" height="15" rx="4" fill="url(#p)"/>
+<text x="265.9" y="496" font-size="14" fill="#f8fafc" font-weight="700">8.3x</text>
+<text x="236" y="510" font-size="10.5" fill="#94a3b8">146 → 1,204 i/s</text>
+<rect x="482" y="484" width="71.0" height="15" rx="4" fill="url(#a)"/>
+<text x="559" y="496" font-size="14" fill="#f8fafc" font-weight="700">11x</text>
+<text x="482" y="510" font-size="10.5" fill="#94a3b8">3.43 → 36.39 o/s</text>
+<text x="40" y="533" font-size="13.5" fill="#e2e8f0">Inkling 2 Mini</text>
+<rect x="236" y="518" width="8.2" height="15" rx="4" fill="url(#p)"/>
+<text x="250.2" y="530" font-size="14" fill="#f8fafc" font-weight="700">2.8x</text>
+<text x="236" y="544" font-size="10.5" fill="#94a3b8">197 → 556 i/s</text>
+<rect x="482" y="518" width="64.8" height="15" rx="4" fill="url(#a)"/>
+<text x="552.8" y="530" font-size="14" fill="#f8fafc" font-weight="700">9.7x</text>
+<text x="482" y="544" font-size="10.5" fill="#94a3b8">3.78 → 36.59 o/s</text>
+<text x="40" y="567" font-size="13.5" fill="#e2e8f0">Qwen3-Next 80B</text>
+<rect x="236" y="552" width="24.4" height="15" rx="4" fill="url(#p)"/>
+<text x="266.4" y="564" font-size="14" fill="#f8fafc" font-weight="700">8.4x</text>
+<text x="236" y="578" font-size="10.5" fill="#94a3b8">617 → 5,208 i/s</text>
+<rect x="482" y="552" width="11.8" height="15" rx="4" fill="url(#a)"/>
+<text x="499.8" y="564" font-size="14" fill="#f8fafc" font-weight="700">1.8x</text>
+<text x="482" y="578" font-size="10.5" fill="#94a3b8">83.58 → 147 o/s</text>
+<text x="40" y="601" font-size="13.5" fill="#e2e8f0">Hy 4.1 Flash</text>
+<rect x="236" y="586" width="19.9" height="15" rx="4" fill="url(#p)"/>
+<text x="261.9" y="598" font-size="14" fill="#f8fafc" font-weight="700">6.9x</text>
+<text x="236" y="612" font-size="10.5" fill="#94a3b8">252 → 1,728 i/s</text>
+<rect x="482" y="586" width="11.9" height="15" rx="4" fill="url(#a)"/>
+<text x="499.9" y="598" font-size="14" fill="#f8fafc" font-weight="700">1.8x</text>
+<text x="482" y="612" font-size="10.5" fill="#94a3b8">33.53 → 59.6 o/s</text>
+<text x="40" y="635" font-size="13.5" fill="#e2e8f0">NemoChonk Nano 95B</text>
+<rect x="236" y="620" width="11.6" height="15" rx="4" fill="#9a3412"/>
+<rect x="236" y="620" width="11.1" height="15" rx="4" fill="url(#p)"/>
+<text x="253.6" y="632" font-size="14" fill="#f8fafc" font-weight="700">3.8x, 2 GPUs 4.0x</text>
+<text x="236" y="646" font-size="10.5" fill="#94a3b8">632 → 2,425, 2 GPUs 2,531 i/s</text>
+<rect x="482" y="620" width="9.2" height="15" rx="4" fill="#1e40af"/>
+<rect x="482" y="620" width="7.9" height="15" rx="4" fill="url(#a)"/>
+<text x="497.2" y="632" font-size="14" fill="#f8fafc" font-weight="700">1.2x, 2 GPUs 1.4x</text>
+<text x="482" y="646" font-size="10.5" fill="#94a3b8">61.26 → 72.6, 2 GPUs 83.94 o/s</text>
+<text x="40" y="669" font-size="13.5" fill="#e2e8f0">Hy4 Flash</text>
+<rect x="236" y="654" width="9.7" height="15" rx="4" fill="url(#p)"/>
+<text x="251.7" y="666" font-size="14" fill="#f8fafc" font-weight="700">3.4x</text>
+<text x="236" y="680" font-size="10.5" fill="#94a3b8">329 → 1,105 i/s</text>
+<rect x="482" y="654" width="9.4" height="15" rx="4" fill="url(#a)"/>
+<text x="497.4" y="666" font-size="14" fill="#f8fafc" font-weight="700">1.4x</text>
+<text x="482" y="680" font-size="10.5" fill="#94a3b8">28.2 → 39.37 o/s</text>
+<text x="40" y="703" font-size="13.5" fill="#e2e8f0">Qwen3.6 35B-A3B</text>
+<rect x="236" y="688" width="7.7" height="15" rx="4" fill="url(#p)"/>
+<text x="249.7" y="700" font-size="14" fill="#f8fafc" font-weight="700">2.7x</text>
+<text x="236" y="714" font-size="10.5" fill="#94a3b8">875 → 2,336 i/s</text>
+<rect x="482" y="688" width="9.7" height="15" rx="4" fill="url(#a)"/>
+<text x="497.7" y="700" font-size="14" fill="#f8fafc" font-weight="700">1.5x</text>
+<text x="482" y="714" font-size="10.5" fill="#94a3b8">42.84 → 62.26 o/s</text>
+<text x="40" y="737" font-size="13.5" fill="#e2e8f0">Qwen4 35B-A3B</text>
+<rect x="236" y="722" width="4.5" height="15" rx="4" fill="url(#p)"/>
+<text x="246.5" y="734" font-size="14" fill="#f8fafc" font-weight="700">1.5x</text>
+<text x="236" y="748" font-size="10.5" fill="#94a3b8">3,928 → 6,050 i/s</text>
+<rect x="482" y="722" width="8.2" height="15" rx="4" fill="url(#a)"/>
+<text x="496.2" y="734" font-size="14" fill="#f8fafc" font-weight="700">1.2x</text>
+<text x="482" y="748" font-size="10.5" fill="#94a3b8">122 → 149 o/s</text>
+
+<rect x="772" y="173" width="9" height="13" rx="2" fill="url(#c)"/><rect x="781" y="173" width="9" height="13" rx="2" fill="#0f766e"/>
+<text x="796" y="184" font-size="12.5" fill="#e2e8f0">Pictures</text>
+<rect x="870" y="173" width="9" height="13" rx="2" fill="url(#clip)"/><rect x="879" y="173" width="9" height="13" rx="2" fill="#155e75"/>
+<text x="894" y="184" font-size="12.5" fill="#e2e8f0">Clips</text>
+<rect x="950" y="173" width="9" height="13" rx="2" fill="url(#sound)"/><rect x="959" y="173" width="9" height="13" rx="2" fill="#3730a3"/>
+<text x="974" y="184" font-size="12.5" fill="#e2e8f0">Clips with sound</text>
+<text x="772" y="216" font-size="13.5" fill="#e2e8f0">Wan 2.2 14B, text to clip</text>
+<rect x="772" y="225" width="320.0" height="20" rx="4" fill="#155e75"/>
+<rect x="772" y="225" width="163.3" height="20" rx="4" fill="url(#clip)"/>
+<text x="927.3" y="240" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.2x</text>
+<text x="1098" y="240" font-size="14" fill="#f8fafc" font-weight="700">2.4x</text>
+<text x="772" y="259" font-size="11" fill="#94a3b8">72.77 s → 59.8 s with 1 GPU, 30.41 s with 2 GPUs</text>
+<text x="772" y="287" font-size="13.5" fill="#e2e8f0">Krea 2 Turbo</text>
+<rect x="772" y="296" width="269.1" height="20" rx="4" fill="#0f766e"/>
+<rect x="772" y="296" width="141.9" height="20" rx="4" fill="url(#c)"/>
+<text x="905.9" y="311" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.1x</text>
+<text x="1047.1" y="311" font-size="14" fill="#f8fafc" font-weight="700">2.0x</text>
+<text x="772" y="330" font-size="11" fill="#94a3b8">12.62 s → 11.88 s with 1 GPU, 6.27 s with 2 GPUs</text>
+<text x="772" y="358" font-size="13.5" fill="#e2e8f0">Stable Diffusion XL</text>
+<rect x="772" y="367" width="266.4" height="20" rx="4" fill="#0f766e"/>
+<rect x="772" y="367" width="159.3" height="20" rx="4" fill="url(#c)"/>
+<text x="923.3" y="382" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.2x</text>
+<text x="1044.4" y="382" font-size="14" fill="#f8fafc" font-weight="700">2.0x</text>
+<text x="772" y="401" font-size="11" fill="#94a3b8">8.8 s → 7.38 s with 1 GPU, 4.42 s with 2 GPUs</text>
+<text x="772" y="429" font-size="13.5" fill="#e2e8f0">Stable Diffusion 2.1</text>
+<rect x="772" y="438" width="265.1" height="20" rx="4" fill="#0f766e"/>
+<rect x="772" y="438" width="166.0" height="20" rx="4" fill="url(#c)"/>
+<text x="930" y="453" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.2x</text>
+<text x="1043.1" y="453" font-size="14" fill="#f8fafc" font-weight="700">2.0x</text>
+<text x="772" y="472" font-size="11" fill="#94a3b8">3.82 s → 3.08 s with 1 GPU, 1.93 s with 2 GPUs</text>
+<text x="772" y="500" font-size="13.5" fill="#e2e8f0">Stable Diffusion 1.5</text>
+<rect x="772" y="509" width="259.7" height="20" rx="4" fill="#0f766e"/>
+<rect x="772" y="509" width="154.0" height="20" rx="4" fill="url(#c)"/>
+<text x="918" y="524" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.1x</text>
+<text x="1037.7" y="524" font-size="14" fill="#f8fafc" font-weight="700">1.9x</text>
+<text x="772" y="543" font-size="11" fill="#94a3b8">2 s → 1.74 s with 1 GPU, 1.03 s with 2 GPUs</text>
+<text x="772" y="571" font-size="13.5" fill="#e2e8f0">FLUX.3 klein</text>
+<rect x="772" y="580" width="249.0" height="20" rx="4" fill="#0f766e"/>
+<rect x="772" y="580" width="166.0" height="20" rx="4" fill="url(#c)"/>
+<text x="930" y="595" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.2x</text>
+<text x="1027" y="595" font-size="14" fill="#f8fafc" font-weight="700">1.9x</text>
+<text x="772" y="614" font-size="11" fill="#94a3b8">10.45 s → 8.43 s with 1 GPU, 5.63 s with 2 GPUs</text>
+<text x="772" y="642" font-size="13.5" fill="#e2e8f0">FLUX.2 klein 4B</text>
+<rect x="772" y="651" width="223.6" height="20" rx="4" fill="#0f766e"/>
+<rect x="772" y="651" width="155.3" height="20" rx="4" fill="url(#c)"/>
+<text x="919.3" y="666" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.2x</text>
+<text x="1001.6" y="666" font-size="14" fill="#f8fafc" font-weight="700">1.7x</text>
+<text x="772" y="685" font-size="11" fill="#94a3b8">2.84 s → 2.45 s with 1 GPU, 1.7 s with 2 GPUs</text>
+<text x="772" y="713" font-size="13.5" fill="#e2e8f0">LTX 2.5, with sound</text>
+<rect x="772" y="722" width="219.6" height="20" rx="4" fill="#3730a3"/>
+<rect x="772" y="722" width="167.4" height="20" rx="4" fill="url(#sound)"/>
+<text x="931.4" y="737" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.3x</text>
+<text x="997.6" y="737" font-size="14" fill="#f8fafc" font-weight="700">1.6x</text>
+<text x="772" y="756" font-size="11" fill="#94a3b8">13.5 s → 10.79 s with 1 GPU, 8.22 s with 2 GPUs</text>
+<text x="772" y="784" font-size="13.5" fill="#e2e8f0">MiniMax H3, with sound</text>
+<rect x="772" y="793" width="208.9" height="20" rx="4" fill="#3730a3"/>
+<rect x="772" y="793" width="143.3" height="20" rx="4" fill="url(#sound)"/>
+<text x="907.3" y="808" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.1x</text>
+<text x="986.9" y="808" font-size="14" fill="#f8fafc" font-weight="700">1.6x</text>
+<text x="772" y="827" font-size="11" fill="#94a3b8">29.93 s → 27.88 s with 1 GPU, 19.17 s with 2 GPUs</text>
+<text x="772" y="855" font-size="13.5" fill="#e2e8f0">LTX 2.3, with sound</text>
+<rect x="772" y="864" width="195.5" height="20" rx="4" fill="#3730a3"/>
+<rect x="772" y="864" width="154.0" height="20" rx="4" fill="url(#sound)"/>
+<text x="918" y="879" font-size="14" fill="#052e16" font-weight="700" text-anchor="end">1.1x</text>
+<text x="973.5" y="879" font-size="14" fill="#f8fafc" font-weight="700">1.5x</text>
+<text x="772" y="898" font-size="11" fill="#94a3b8">12.6 s → 10.98 s with 1 GPU, 8.64 s with 2 GPUs</text>
+<text x="772" y="934" font-size="13.5" fill="#f1f5f9" font-weight="700">Also supported, speed being measured again</text>
+<text x="772" y="958" font-size="13.5" fill="#e2e8f0">Wan 2.2 14B, picture to clip</text>
+<text x="36" y="1054" font-size="14" fill="#f1f5f9" font-weight="700">Uses one or several GPUs, NVIDIA or AMD, on Linux and Windows. Planned: NVIDIA and AMD cards mixed in one computer.</text>
+<text x="36" y="1077" font-size="12.5" fill="#94a3b8">Each column has its own scale. Rows with 2 GPUs: stable-diffusion.cpp ran on one. Tests, builds, answers: fork/docs/perf-history.md; all rows: fork/bench/readme-gains.csv.</text>
+</svg>

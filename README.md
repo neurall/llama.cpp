@@ -6,9 +6,9 @@
 
 **Run large AI models on the hardware you already have.** Sparky keeps the busy parts of a model on your graphics cards, computes the rest on the processor at the same time, and decides by itself what goes where. Text, pictures, video clips and speech, in one program.
 
-[Download](https://github.com/neurall/sparky/releases/latest) · [Start](#start) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
+[Download](https://github.com/neurall/Sparky/releases/latest) · [Start](#start) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
 
-![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp](fork/docs/img/sparky-times-faster-with-sound.svg)
+![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp](fork/docs/img/sparky-times-faster-input-output.svg)
 
 ## Text models against stock llama.cpp
 
@@ -36,7 +36,7 @@ Same machine for both, stock with its default settings. Speeds in tokens per sec
 
 ## Start
 
-1. Download `sparky-b….zip` from the [latest release](https://github.com/neurall/sparky/releases/latest) and unpack it. The same zip serves Linux and Windows. NVIDIA cards without CUDA 13: unpack the `cudart-` archive for your system into the same folder.
+1. Download `sparky-b….zip` from the [latest release](https://github.com/neurall/Sparky/releases/latest) and unpack it. The same zip serves Linux and Windows. NVIDIA cards without CUDA 13: unpack the `cudart-` archive for your system into the same folder.
 2. Run `sparky` (`sparky.exe` on Windows). **No switches needed, everything is set automatically.**
 3. **Ctrl+click the link** it prints: `Chat page: http://localhost:9931/`. The chat page opens in your browser.
 4. Begin a message with the model you want. Sparky finds models in the folder it was started from, loads a file you name, or downloads one:
@@ -51,7 +51,7 @@ Same machine for both, stock with its default settings. Speeds in tokens per sec
 <!-- chat -->
 ## One chat, every kind of model
 
-Draw, describe, erase, replace, make a clip and search it, in one conversation. Every model gets what the others made. This chat ran on two RTX 3090 with Stable Diffusion XL, Gemma 4 31B and LTX 2.3; the answers are unchanged.
+Draw, describe, erase, replace, make a clip and search it, in one conversation. Every model gets what the others made.
 
 | you | Sparky |
 |---|---|
@@ -146,15 +146,7 @@ curl http://127.0.0.1:9931/v1/chat/completions -H "Content-Type: application/jso
 - **Several users at once** share the memory, each with the model's full context length as long as it fits (`-np N`).
 - **Draft models** beside the model are found, measured, and unloaded when they do not pay.
 
-## Models that fit the card
-
-With a draft model and copying, on RTX 3090 cards: a code review of 12,700 to 15,800 tokens and an answer of 1,024. Stock is b13515, on two cards the faster of its two modes. Speeds in tokens per second, stock → Sparky.
-
-| model | cards | answering | whole request | perplexity (ppl), stock / Sparky | Sparky build | stock build |
-|---|---|---|---|---|---|---|
-| Qwen3.8 27B | 1 | 44.3 → 89.7 (**2.0x**) | 32.4 → 20.6 s (**1.57x**) | 1.6360 / 1.6360 | b19745 | b13515 |
-| Qwen3.8 27B | 2 | 60.9 → 81.5 (**1.3x**) | 24.6 → 18.1 s (**1.36x**) | 1.6360 / 1.6360 | b19745 | b13515 |
-| Muse Glimmer 30B | 1 | 46.2 → 54.7 (**1.2x**) | 30.7 → 27.7 s (**1.11x**) | 1.741 / 1.740 | b19751 | b13515 |
+## Dense models
 
 Muse Glimmer 30B on an RTX 4060 laptop with 8 GB reads a prompt of about 13,000 tokens at **447 tokens/s**, stock at 269 (**1.65x**).
 
@@ -209,8 +201,8 @@ None are needed. Three that are useful to know:
 
 Sparky stands on the shoulders of two giants: [llama.cpp](https://github.com/ggml-org/llama.cpp) by Georgi Gerganov and contributors, and [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) by leejet and contributors. Without them it would not exist.
 
-- [@csantiago78](https://github.com/csantiago78): the first expert cache ([#27861](https://github.com/ggml-org/llama.cpp/pull/27861)), the starting point of ours. [More work of others that Sparky builds on](fork/docs/features.md#how-the-parts-work).
-- [@homeofe](https://github.com/homeofe): AVX2 code for IQ3_S and IQ3_XXS, and measurements on small cards.
+- [@csantiago78](https://github.com/csantiago78): the first expert cache ([#27861](https://github.com/ggml-org/llama.cpp/pull/27861)), the starting point of ours. [Features](fork/docs/features.md).
+- [@homeofe](https://github.com/homeofe): measurements on small cards.
 - [@MichaelDietzel](https://github.com/MichaelDietzel), [@Volunteer-1](https://github.com/Volunteer-1) and [@yuffx](https://github.com/yuffx): tests, build reports and explanations.
 - [Strata](https://github.com/Niko1221/Strata) by [@Niko1221](https://github.com/Niko1221) and contributors: thanks for sharing ideas.
 

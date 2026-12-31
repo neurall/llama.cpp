@@ -68,10 +68,6 @@ prompt,"Qwen4 35B-A3B IQ4_XS, 1 card at 370 W",TR,12k/1k,i/s,3928.5,6049.5,1.54,
 answer,"Qwen4 35B-A3B IQ4_XS, 1 card at 370 W",TR,12k/1k,o/s,122.2,148.63,1.22,b19611,b13515
 prompt,"Qwen3.6 35B-A3B 2-bit, 1 card at 370 W",TR,12k/1k,i/s,5188.7,7401.7,1.43,b19611,b13515
 answer,"Qwen3.6 35B-A3B 2-bit, 1 card at 370 W",TR,12k/1k,o/s,164.92,168.23,1.02,b19611,b13515
-answer,Qwen3.8 27B,"TR, 1 card(s)",13k-16k/1k,o/s,44.3,89.7,2.02,b19745,b13515
-answer,Qwen3.8 27B,"TR, 2 card(s)",13k-16k/1k,o/s,60.9,81.5,1.34,b19745,b13515
-answer,Muse Glimmer 30B,"TR, 1 card(s)",13k-16k/1k,o/s,46.2,54.7,1.18,b19751,b13515
-answer,Muse Glimmer 30B,"TR, 2 card(s)",13k-16k/1k,o/s,65.9,67.0,1.02,b19748,b13515
 picture,Stable Diffusion 1.5,one GPU,"512x512, 20",s,2.0,1.74,1.15,b20502,stable-diffusion.cpp 1352
 picture,Stable Diffusion 1.5,two GPUs,"512x512, 20",s,2.0,1.03,1.94,b20502,stable-diffusion.cpp 1352
 picture,Stable Diffusion 2.1,one GPU,"768x768, 20",s,3.82,3.08,1.24,b20502,stable-diffusion.cpp 1352
