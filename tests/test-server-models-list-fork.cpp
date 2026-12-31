@@ -129,6 +129,13 @@ int main() {
         one("cut/model.safetensors", { { "bb.model.patch_embed.proj.weight", "4,3,4,4" }, { "squeeze_module.0.conv_in.weight", "4,4,3,3" } });
         const auto more = models_find({ d + "/3d" });
         assert(more.size() == 2 && more[1].type == "Pictures without background" && more[1].path == d + "/3d/cut/model.safetensors" && more[1].missing.empty() && more[0].missing.empty() && more[0].path == here[0].path + "," + d + "/3d/cut/model.safetensors"); // a background remover belongs to it and may be missing
+        one("cut1/model.safetensors", { { "bb.patch_embed.proj.weight", "4,3,4,4" }, { "squeeze_module.0.conv_in.weight", "4,4,3,3" } });
+        models_known_use(models_known(KNOWN_MODELS_FILE));
+        for (const auto & m : models_find({ d + "/3d" })) { // both files are called model.safetensors
+            if (m.type == "Pictures without background") { assert(m.acronym == (m.path == d + "/3d/cut/model.safetensors" ? "brn2" : "brn1")); }
+            if (m.type == "3D objects") { assert(m.path == more[0].path && m.acronym == "trl2"); } // with the newer one
+        }
+        models_known_use({});
         std::filesystem::remove_all(d + "/3d");
     }
     {   // music: its network with its sound decoder and its own text model, not the larger language model beside them

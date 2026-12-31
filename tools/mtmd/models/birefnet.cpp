@@ -74,15 +74,9 @@ ggml_tensor * cutter::folded(const std::string & name, ggml_tensor * x, int side
     ggml_tensor * w = weight(name + ".weight");
     const int pad = (int) w->ne[0] / 2 * apart;
     if (small != 1.0f) { x = ggml_scale(ctx0, x, small); }
-    if (w->ne[2] == 1) { // each value by itself: the rows can stay as they are
-        x = ggml_permute(ctx0, ggml_reshape_3d(ctx0, x, x->ne[0], side, side), 2, 0, 1, 3);
-        x = ggml_permute(ctx0, ggml_conv_2d_dw_direct(ctx0, w, x, 1, 1, pad, pad, apart, apart), 1, 2, 0, 3);
-        x = ggml_reshape_2d(ctx0, x, x->ne[0], (int64_t) side * side);
-    } else {
-        x = ggml_reshape_3d(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, x)), side, side, x->ne[0]);
-        x = ggml_conv_2d_direct(ctx0, w, x, 1, 1, pad, pad, apart, apart);
-        x = ggml_cont(ctx0, ggml_transpose(ctx0, ggml_reshape_2d(ctx0, x, (int64_t) side * side, x->ne[2])));
-    }
+    x = ggml_reshape_3d(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, x)), side, side, x->ne[0]);
+    x = w->ne[2] == 1 ? ggml_conv_2d_dw_direct(ctx0, w, x, 1, 1, pad, pad, apart, apart) : ggml_conv_2d_direct(ctx0, w, x, 1, 1, pad, pad, apart, apart);
+    x = ggml_cont(ctx0, ggml_transpose(ctx0, ggml_reshape_2d(ctx0, x, (int64_t) side * side, x->ne[2])));
     if (small != 1.0f) { x = ggml_scale(ctx0, x, 1.0f / small); }
     return has(name + ".bias") ? ggml_add(ctx0, x, weight(name + ".bias")) : x;
 }

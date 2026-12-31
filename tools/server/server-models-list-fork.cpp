@@ -381,7 +381,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         if (std::any_of(res.begin(), res.end(), [&](const listed_model & m) { return m.acronym == k.acronym; })) { continue; }
         for (auto & m : res) {
             const std::string first = file_of(m.path.substr(0, m.path.find(',')));
-            if (m.acronym.empty() && m.missing.empty() && pictures(m.type) == pictures(k.type) && (m.type == TYPES[8]) == (k.type == TYPES[8]) && (m.type == TYPES[9]) == (k.type == TYPES[9]) && m.type != TYPES[4] && std::any_of(k.urls.begin(), k.urls.end(), [&](const std::string & u) { return file_of(u) == first; })) {
+            if (m.acronym.empty() && m.missing.empty() && pictures(m.type) == pictures(k.type) && (m.type == TYPES[8]) == (k.type == TYPES[8]) && (m.type == TYPES[9] || k.type == TYPES[9] ? m.type == k.type && m.name == k.title : true) && m.type != TYPES[4] && std::any_of(k.urls.begin(), k.urls.end(), [&](const std::string & u) { return file_of(u) == first; })) {
                 m.acronym = k.acronym;
                 break;
             }
