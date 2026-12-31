@@ -4925,6 +4925,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     }
 
     if (llama_model_classifier_free_guidance(model)) {
+        params.sampling.backend_sampling = false; // the scores of two sequences are mixed on the host: a token picked on the card comes from one of them alone
         params.kv_unified   = true;
         cparams.kv_unified  = true;
         cparams.n_seq_max  *= 2;
