@@ -3963,8 +3963,11 @@ int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const
     const auto finish = [&](voxel_mesh & mesh, std::vector<float> & looks) {
         const size_t n_before = mesh.faces.size();
         const int64_t t0 = ggml_time_ms();
+        static constexpr float hole = 0.03f; // of a thing as large as 1, as the authors of TRELLIS.2 do it
+        size_t n_closed = mesh_mend(mesh, looks, hole);
         mesh_fewer(mesh, looks, n_faces);
-        LOG_INF("%s: %zu of %zu triangles stay, %d ms\n", "mtmd_gen_object", mesh.faces.size(), n_before, (int) (ggml_time_ms() - t0));
+        n_closed += mesh_mend(mesh, looks, hole);
+        LOG_INF("%s: %zu of %zu triangles stay, %zu holes closed, %d ms\n", "mtmd_gen_object", mesh.faces.size(), n_before, n_closed, (int) (ggml_time_ms() - t0));
         return write_glb(path, mesh, looks) ? 0 : 3;
     };
     if (ctx->gen_image->is_scene()) {

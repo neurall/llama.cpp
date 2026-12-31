@@ -134,6 +134,33 @@ int main() {
     std::printf("ball: %zu voxels, %zu triangles, area %.3f\n", at.size(), mesh.faces.size(), area);
     assert(area > 1.4 && area < 2.4); // 1.539 for the true ball, more for one of steps
 
+    { // holes: small ones are closed, the large one is an opening
+        voxel_mesh torn = mesh;
+        std::vector<float> c(6 * torn.vertices.size(), 0.25f);
+        const auto opened = [](const voxel_mesh & m) {
+            std::map<std::pair<uint32_t, uint32_t>, int> n;
+            for (const auto & f : m.faces) { for (int i = 0; i < 3; i++) { n[std::minmax(f[i], f[(i + 1) % 3])]++; } }
+            return std::count_if(n.begin(), n.end(), [](const auto & e) { return e.second == 1; });
+        };
+        assert(mesh_mend(torn, c, 0.2f) == 0);
+        torn.faces.erase(std::remove_if(torn.faces.begin(), torn.faces.end(), [&](const auto & f) { return torn.vertices[f[0]][2] > 0.3f; }), torn.faces.end());
+        const auto wide = opened(torn);
+        const size_t n_all = torn.faces.size();
+        torn.faces.erase(torn.faces.begin() + n_all / 2);
+        torn.faces.erase(torn.faces.begin() + 10, torn.faces.begin() + 12);
+        assert(opened(torn) > wide);
+        const size_t n_closed = mesh_mend(torn, c, 0.5f);
+        assert((n_closed == 2 || n_closed == 3) && opened(torn) == wide && c.size() == 6 * torn.vertices.size() && std::fabs(c.back() - 0.25f) < 1e-6f);
+        // the new triangles look outside, as those around them
+        for (size_t i = n_all - 3; i < torn.faces.size(); i++) {
+            const auto & f = torn.faces[i];
+            const auto & p = torn.vertices[f[0]], & q = torn.vertices[f[1]], & r = torn.vertices[f[2]];
+            const float n[3] = { (q[1] - p[1]) * (r[2] - p[2]) - (q[2] - p[2]) * (r[1] - p[1]), (q[2] - p[2]) * (r[0] - p[0]) - (q[0] - p[0]) * (r[2] - p[2]), (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]) };
+            const float out = n[0] * p[0] + n[1] * p[1] + n[2] * p[2], old = [&] { const auto & g = torn.faces[0]; const auto & a = torn.vertices[g[0]], & b = torn.vertices[g[1]], & d = torn.vertices[g[2]];
+                return a[0] * ((b[1] - a[1]) * (d[2] - a[2]) - (b[2] - a[2]) * (d[1] - a[1])) + a[1] * ((b[2] - a[2]) * (d[0] - a[0]) - (b[0] - a[0]) * (d[2] - a[2])) + a[2] * ((b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0])); }();
+            assert(out * old > 0);
+        }
+    }
     { // a finer ball with fewer triangles: still round, still closed enough to have the same area
         std::vector<voxel> many;
         std::vector<float> m;

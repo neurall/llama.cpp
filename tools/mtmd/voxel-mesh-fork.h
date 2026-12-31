@@ -10,6 +10,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -440,6 +441,59 @@ inline std::vector<std::array<float, 3>> mesh_normals(const voxel_mesh & mesh) {
         for (int i = 0; length > 0.0f && i < 3; i++) { for (int c = 0; c < 3; c++) { res[f[i]][c] += n[c] / length / 6.0f; } }
     }
     return res;
+}
+
+// closes holes: a line of a triangle that no other triangle has borders one, and where such lines make a ring no longer than `most` a new corner in its middle joins all of it. How many
+// looks: 6 values a corner, or none
+inline size_t mesh_mend(voxel_mesh & mesh, std::vector<float> & looks, float most) {
+    struct line { uint64_t key; uint32_t a, b; }; // a to b as its triangle goes
+    std::vector<line> lines;
+    lines.reserve(mesh.faces.size() * 3);
+    for (const auto & f : mesh.faces) {
+        for (int k = 0; k < 3; k++) {
+            const uint32_t a = f[k], b = f[(k + 1) % 3];
+            lines.push_back({ (uint64_t) std::min(a, b) << 32 | std::max(a, b), a, b });
+        }
+    }
+    std::sort(lines.begin(), lines.end(), [](const line & x, const line & y) { return x.key < y.key; });
+    std::map<uint32_t, std::vector<size_t>> at; // the open lines of a corner
+    std::vector<line> open;
+    for (size_t i = 0, n; i < lines.size(); i += n) {
+        for (n = 1; i + n < lines.size() && lines[i + n].key == lines[i].key; n++) {}
+        if (n == 1) { at[lines[i].a].push_back(open.size()); at[lines[i].b].push_back(open.size()); open.push_back(lines[i]); }
+    }
+    std::vector<bool> used(open.size());
+    const bool looked = looks.size() == mesh.vertices.size() * 6;
+    size_t n_closed = 0;
+    for (size_t first = 0; first < open.size(); first++) {
+        std::vector<uint32_t> ring = { open[first].a };
+        double length = 0.0;
+        // a corner where two holes meet has more than two open lines: which of them go together is not known, so the way ends there
+        for (size_t i = first; !used[i]; ) {
+            used[i] = true;
+            const uint32_t from = ring.back(), to = open[i].a == from ? open[i].b : open[i].a;
+            const auto & p = mesh.vertices[from], & q = mesh.vertices[to];
+            length += std::sqrt((double) (p[0] - q[0]) * (p[0] - q[0]) + (double) (p[1] - q[1]) * (p[1] - q[1]) + (double) (p[2] - q[2]) * (p[2] - q[2]));
+            const auto & next = at[to];
+            if (next.size() != 2) { ring.clear(); break; }
+            if (to == ring[0]) { break; }
+            ring.push_back(to);
+            i = next[0] == i ? next[1] : next[0];
+        }
+        if (ring.size() < 3 || length > most) { continue; }
+        const uint32_t middle = (uint32_t) mesh.vertices.size();
+        std::array<float, 3> sum = {};
+        std::array<float, 6> look = {};
+        for (uint32_t v : ring) {
+            for (int c = 0; c < 3; c++) { sum[c] += mesh.vertices[v][c] / ring.size(); }
+            for (int c = 0; c < 6 && looked; c++) { look[c] += looks[(size_t) v * 6 + c] / ring.size(); }
+        }
+        mesh.vertices.push_back(sum);
+        if (looked) { looks.insert(looks.end(), look.begin(), look.end()); }
+        for (size_t k = 0; k < ring.size(); k++) { mesh.faces.push_back({ ring[(k + 1) % ring.size()], ring[k], middle }); } // against the triangle beside the first line
+        n_closed++;
+    }
+    return n_closed;
 }
 
 // The same surface with about n_faces triangles: all vertices in a cell of a coarser grid become one. It lies where the planes of the triangles around it meet, so edges and corners stay.
