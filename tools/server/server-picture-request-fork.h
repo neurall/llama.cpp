@@ -160,10 +160,10 @@ inline gen_image_options picture_options_of(const json & body, gen_image_options
 // next message holds both
 static constexpr const char * MEDIA_PAGE = "/media?file=";
 
-// "image", "audio" or "video" for a name that was made here, nullptr for every other: no folder, no other file. The random end keeps the names from being
+// "image", "audio", "video" or "object" for a name that was made here, nullptr for every other: no folder, no other file. The random end keeps the names from being
 // guessed, the page asks for no key
 inline const char * media_kind(const std::string & name) {
-    static const std::vector<std::array<const char *, 3>> known = { { "picture-", ".png", "image" }, { "picture-", ".jpg", "image" }, { "clip-", ".mp4", "video" }, { "clip-", ".gif", "preview" }, { "sound-", ".wav", "audio" }, { "mask-", ".png", "mask" } };
+    static const std::vector<std::array<const char *, 3>> known = { { "picture-", ".png", "image" }, { "picture-", ".jpg", "image" }, { "clip-", ".mp4", "video" }, { "clip-", ".gif", "preview" }, { "sound-", ".wav", "audio" }, { "mask-", ".png", "mask" }, { "object-", ".glb", "object" }, { "object-", ".ply", "object" } };
     for (const auto & [start, end, kind] : known) {
         const size_t a = std::strlen(start), b = std::strlen(end);
         if (name.size() > a + b && name.compare(0, a, start) == 0 && name.compare(name.size() - b, b, end) == 0 &&
@@ -221,7 +221,8 @@ inline std::vector<std::string> media_names(const std::string & text) {
         const size_t end = std::min(text.find_first_not_of(in, at), text.size());
         std::string word = text.substr(at, end - at);
         while (!word.empty() && word.back() == '.') { word.pop_back(); } // end of a sentence
-        if (media_kind(word) && std::strcmp(media_kind(word), "preview") != 0 && std::strcmp(media_kind(word), "mask") != 0) { res.push_back(word); }
+        const std::string kind = media_kind(word) ? media_kind(word) : "";
+        if (kind == "image" || kind == "video" || kind == "audio") { res.push_back(word); } // what a model can be given
         at = end;
     }
     return res;

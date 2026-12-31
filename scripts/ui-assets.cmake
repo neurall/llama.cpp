@@ -175,6 +175,9 @@ function(emit_files dist_dir)
     # validation, compression and embedding.
     set(assets "")
     if(EXISTS "${dist_dir}/index.html")
+        # fork: three.js and the renderer for Gaussian splats, which the small page puts into its frames
+        file(GLOB lib3d "${LLAMA_SOURCE_DIR}/vendor/lib3d/*.js")
+        file(COPY ${lib3d} DESTINATION "${dist_dir}/lib3d")
         file(GLOB_RECURSE assets
             LIST_DIRECTORIES false
             RELATIVE "${dist_dir}"
