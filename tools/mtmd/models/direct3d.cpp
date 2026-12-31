@@ -1,5 +1,6 @@
 #include "../mtmd-gen-image.h"
 #include "../voxel-mesh-fork.h"
+#include "llama-fork.h"
 
 #include <algorithm>
 #include <chrono>
@@ -374,6 +375,12 @@ bool mtmd_gen_image_runner::make_shape(const std::vector<float> & patches, uint6
 bool mtmd_gen_image_runner::is_direct3d_coloured() const { return is_direct3d() && model.cbx_tensors.count("v.gen.fine_looks.x_embedder.weight") > 0; }
 bool mtmd_gen_image_runner::is_direct3d() const { return is_vecshape() && model.cbx_tensors.count("v.gen.fine_512.x_embedder.weight") > 0; }
 
+// of the finer shapes and of the colours. Fewer are faster and less exact
+static int fine_steps() {
+    const char * o = llama_moe_get_opt("object-steps");
+    return o ? std::clamp(std::atoi(o), 1, 100) : 15;
+}
+
 // n_grid: voxels a side
 bool mtmd_gen_image_runner::object_fine(int part, const std::vector<voxel> & blocks, int n_grid, const std::vector<float> & seen, const object_steps & how, uint64_t seed, std::vector<float> & x, const std::vector<uint8_t> & taken) {
     const std::string top = mtmd_gen_image_parts()[part].prefixes[0].substr(6); // behind v.gen.
@@ -436,7 +443,7 @@ bool mtmd_gen_image_runner::make_finer(const std::vector<float> (& patches)[2], 
         }
         std::vector<float> seen, x;
         if (!said("looking at the picture") || !object_see(patches[i], s.n_grid / 16, seen, { 4, 8, 16, 32 })) { return false; }
-        if (!said(i == 0 ? "finer shape" : "finest shape") || !object_fine(s.part, blocks, s.n_grid, seen, { 15, 1.0f, 4.0f, 0.0f, 0, 0.1f, 0.9f }, seed + i + 1, x)) { return false; }
+        if (!said(i == 0 ? "finer shape" : "finest shape") || !object_fine(s.part, blocks, s.n_grid, seen, { fine_steps(), 1.0f, 4.0f, 0.0f, 0, 0.1f, 0.9f }, seed + i + 1, x)) { return false; }
         mesh = surface_of_blocks(blocks, x, s.n_grid, direct3d::n_block, s.level); // shortcut: holes stay, close them when a thing is seen with some
         LOG_INF("%s: %zu triangles from %zu blocks of a grid of %d, %.0f ms\n", __func__, mesh.faces.size(), blocks.size(), s.n_grid, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count());
         if (mesh.faces.empty()) { LOG_ERR("%s: no surface came out\n", __func__); return false; }
@@ -465,7 +472,7 @@ bool mtmd_gen_image_runner::make_coloured(const std::vector<float> & patches, ui
     LOG_INF("%s: %zu voxels on the surface, in %zu blocks\n", __func__, at.size(), blocks.size());
     std::vector<float> seen, x;
     if (!said("looking at the picture") || !object_see(patches, n_grid / 16, seen, { 4, 8, 16, 32 })) { return false; }
-    if (!said("colours") || !object_fine(FINE_LOOKS, blocks, n_grid, seen, { 15, 2.0f, 2.0f, 0.0f, 0, 0.1f, 0.9f }, seed, x, taken)) { return false; }
+    if (!said("colours") || !object_fine(FINE_LOOKS, blocks, n_grid, seen, { fine_steps(), 2.0f, 2.0f, 0.0f, 0, 0.1f, 0.9f }, seed, x, taken)) { return false; }
     std::vector<float> values(3 * at.size());
     for (size_t i = 0; i < at.size(); i++) { for (int c = 0; c < 3; c++) { values[3 * i + c] = 0.5f * x[3 * slots[i] + c] + 0.5f; } }
     const voxel_index surface(at);

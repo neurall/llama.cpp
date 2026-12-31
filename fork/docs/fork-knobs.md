@@ -125,6 +125,7 @@ For `sparky -m FILES -p "..."` when FILES are those of a picture model. Size, st
 | `vram-frac=F` | all | this program uses at most this share of a card (0 to 1), for several programs on one card |
 | `ram-margin-mb=N` | 4096 | MiB of RAM left to the system |
 | `unpin-freed=1` | `0` | the text model's RAM goes back to the system after each picture, for people who run other programs beside Sparky; `0` = it stays pinned for the next one, which is faster |
+| `object-steps=N` | 15 | Direct3D: steps of each of its finer shapes and of its colours. Fewer are faster and less exact |
 | `object-cut=N` | automatic | 3D objects: how the background of the picture is removed. Automatic = by BiRefNet, without its file by colour with a limit calculated from the picture; `0` = not at all; above 0 = by colour with this limit (about 1 to 8, higher cuts more) |
 | `rampool=0\|1` | automatic | experts of a model larger than the free RAM: the often used ones are kept in a RAM pool, the others are read from the SSD |
 | `one-card=0` | automatic | uses all cards although one alone would be faster for a dense model |
