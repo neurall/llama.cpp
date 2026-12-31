@@ -466,6 +466,11 @@ bool server_http_context::init_listener(const common_params & params) {
                 }
             }
         }
+        const bool media = req.method == "GET" && req.path == "/media";
+        if (media) { // fork: games of the chat page run in a frame without an origin, WebGL takes pictures and clips only with this header. Who knows the random name may read the file
+            res.headers.erase("Access-Control-Allow-Origin");
+            res.set_header("Access-Control-Allow-Origin", "*");
+        }
         // If this is OPTIONS request, skip validation because browsers don't include Authorization header
         if (req.method == "OPTIONS") {
             res.set_header("Access-Control-Allow-Credentials", cors_credentials ? "true" : "false");
@@ -474,7 +479,7 @@ bool server_http_context::init_listener(const common_params & params) {
             res.set_content("", "text/html"); // blank response, no data
             return httplib::Server::HandlerResponse::Handled; // skip further processing
         }
-        if (!request_origin_is_allowed(cors_origins, req, frontend_paths.count(req.path) > 0)) {
+        if (!(media && request_host_is_allowed(cors_origins, req)) && !request_origin_is_allowed(cors_origins, req, frontend_paths.count(req.path) > 0)) {
             SRV_WRN("(CORS) rejected cross-origin request: %s %s, host = '%s', origin = '%s', sec-fetch-site = '%s'\n",
                     req.method.c_str(), req.path.c_str(), req.get_header_value("Host").c_str(),
                     req.get_header_value("Origin").c_str(), req.get_header_value("Sec-Fetch-Site").c_str());

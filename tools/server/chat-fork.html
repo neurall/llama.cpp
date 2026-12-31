@@ -117,13 +117,20 @@ function inline(to, line) {
     to.append(line.slice(at));
 }
 
-// A page that a model wrote runs in a frame without our origin: it reads neither the chat nor the key, and has no network. The files made here that it names are put into it
-const INSIDE = `<meta http-equiv="Content-Security-Policy" content="default-src data: blob: 'unsafe-inline' 'unsafe-eval'"><script>
+// A page that a model wrote runs in a frame without our origin: it reads neither the chat nor the key, and has no network but the files made here. Those come with a CORS header: WebGL takes no
+// picture or clip of another origin without one, and the page has to ask for it
+const MEDIA = new URL('media', location.href).href;
+const INSIDE = `<meta http-equiv="Content-Security-Policy" content="default-src data: blob: 'unsafe-inline' 'unsafe-eval' ${MEDIA}"><script>
 { // no name of ours in the way of one of the page
 for (const store of ['localStorage', 'sessionStorage']) try { window[store]; } catch {
     const kept = new Map();
     Object.defineProperty(window, store, { value: { getItem: k => kept.get(String(k)) ?? null, setItem: (k, v) => { kept.set(String(k), String(v)); }, removeItem: k => { kept.delete(String(k)); }, clear: () => kept.clear(), key: i => [...kept.keys()][i] ?? null, get length() { return kept.size; } } });
 }
+for (const kind of [HTMLImageElement, HTMLMediaElement]) {
+    const src = Object.getOwnPropertyDescriptor(kind.prototype, 'src');
+    Object.defineProperty(kind.prototype, 'src', { ...src, set(name) { this.crossOrigin ??= 'anonymous'; src.set.call(this, name); } });
+}
+window.Audio = function (name) { const a = document.createElement('audio'); a.preload = 'auto'; if (name !== undefined) a.src = name; return a; };
 const leave = () => parent.postMessage({ leave: true }, '*');
 addEventListener('keydown', e => { if (e.key === 'Escape') leave(); }, true);
 document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement) leave(); });
@@ -140,12 +147,14 @@ console.error = (...a) => {
 <\/script>`;
 // alone: for a file of its own, outside of the chat
 async function inside(html, alone) {
+    const names = /(?:[\w:.\/-]*media\?file=|\.\/|\/)?\b((?:picture|clip|sound|object)-[\w-]+\.\w+)/g, framed = html => /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, m => m + INSIDE) : INSIDE + html;
+    // a rule for a frame cannot name an address like [::1]: there the files are put into the page, as in a file of its own
+    if (!alone && location.hostname[0] !== '[') return framed(html.replace(names, (all, name) => MEDIA + '?file=' + name).replace(/<(img|video|audio)\b(?![^>]*crossorigin)/gi, '<$1 crossorigin="anonymous"'));
     const files = {};
     for (const [, name] of html.matchAll(/\b((?:picture|clip|sound|object)-[\w-]+\.\w+)/g)) files[name] ??= fetch('media?file=' + name).then(got => got.ok ? got.blob() : null).then(b => b && new Promise(done => { const r = new FileReader(); r.onload = () => done(r.result); r.readAsDataURL(b); }));
     for (const name in files) files[name] = await files[name];
-    html = html.replace(/(?:[\w:.\/-]*media\?file=|\.\/|\/)?\b((?:picture|clip|sound|object)-[\w-]+\.\w+)/g, (all, name) => files[name] || all);
-    if (alone) return html;
-    return /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, m => m + INSIDE) : INSIDE + html;
+    html = html.replace(names, (all, name) => files[name] || all);
+    return alone ? html : framed(html);
 }
 // three.js and the renderer for Gaussian splats, for the viewer and for games: put into the frame as well, whatever address a page asks for
 const LIB = { three: 'three.module.js', 'three/core': 'three.core.js', '@sparkjsdev/spark': 'spark.module.min.js' };
