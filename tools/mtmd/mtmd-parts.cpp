@@ -471,7 +471,8 @@ static std::vector<std::string> split_list(const std::string & list) {
     std::vector<std::string> res;
     std::stringstream in(list);
     for (std::string path; std::getline(in, path, ',');) {
-        if (!path.empty()) {
+        static const std::regex later("-(?!00001-)\\d{5}-of-\\d{5}\\.safetensors$"); // found through the first file of the model
+        if (!path.empty() && !std::regex_search(path, later)) {
             res.push_back(path);
         }
     }
