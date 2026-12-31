@@ -99,7 +99,7 @@ sparky -m network,text-encoder,vae --port 9931 --media-path /pictures
 | Ming-Image 0.2 Design | pictures, also with a transparent background |
 | RelayVSR | pictures and clips 2 or 4 times larger |
 | Kandinsky ImageSR 2.0 | pictures 2 or 4 times larger, with `--scale 2` or `--scale 4` |
-| TRELLIS.2 4B | a 3D object (`.glb`) from a picture of one thing on a plain or transparent background |
+| TRELLIS.2 4B | a 3D object (`.glb`) from a picture of one thing; BiRefNet (MIT) removes the background |
 | Wan 2.2 14B | clips from text or from a picture |
 | LTX 2.3, LTX 2.5 | clips with sound, when the sound decoder is among the files |
 | MAGI 2 | clips with sound; needs 256 GB of RAM and is slow |
@@ -112,8 +112,9 @@ The licences are the models' own. Read them before commercial use.
 - **Server:** a chat message is answered with the picture or with a link to the clip. The files stay in `--media-path DIR`, else in the
   working folder. Size, steps and the other picture options at the start of the server are the defaults of its requests. Requests run one after another.
 - **From a picture:** `-i FILE` starts from a picture (`--strength`, default 0.75) and is the first frame of a Wan clip.
-- **3D objects:** `sparky -m FILES -i PICTURE -o OBJECT.glb`, in the chat `t3d.` after a picture. The background is cut off by its colour:
-  take a strong one that the thing does not have, blue or green (no white robot on white). The first use of `t3d` downloads 13.6 GB. Its picture encoder DINOv3
+- **3D objects:** `sparky -m FILES -i PICTURE -o OBJECT.glb`, in the chat `t3d.` after a picture. BiRefNet removes the background;
+  `-o CUT.png` writes only the picture without it. A picture with transparent parts is taken as it is. Without the BiRefNet file the background is cut off by its colour:
+  take a strong one that the thing does not have, blue or green. The first use of `t3d` downloads 14.1 GB. Its picture encoder DINOv3
   needs its licence accepted on huggingface.co and sparky started with `HF_TOKEN=hf_...`.
 - **Masks:** `--mask FILE` draws only the white part again; everything outside stays as it was.
 - **LoRAs:** `--lora A,B` mixes one or more LoRAs into the weights while they load. `--lora-scaled A:0.8,B:1` sets their strength.

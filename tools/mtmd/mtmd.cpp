@@ -3847,13 +3847,55 @@ bool mtmd_gen_image_upscale_how(mtmd_context * ctx, int32_t factor, float change
 
 bool mtmd_support_gen_object(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->is_object(); }
 
+// rgba with what is background as transparent. A picture that has transparent parts says it itself, else a network tells it, without one its colour. false: stopped or failed
+static bool object_masked(mtmd_context * ctx, int width, int height, const unsigned char * rgba, std::vector<unsigned char> & out, bool (*said)(const char *, void *), void * user) {
+    const size_t n = (size_t) width * height;
+    out.assign(rgba, rgba + 4 * n);
+    const char * o = llama_moe_get_opt("object-cut"); // 0: nothing is cut off, above: by colour with this limit
+    const float level = o ? (float) std::atof(o) : -1.0f;
+    for (size_t i = 0; i < n; i++) { if (rgba[4 * i + 3] != 255) { return true; } }
+    if (level == 0.0f) { return true; }
+    if (said && !said("cutting it out", user)) { return false; }
+    const int64_t t0 = ggml_time_ms();
+    const bool seen = level < 0.0f && ctx->gen_image->has_cutter();
+    std::vector<float> mask;
+    if (seen) {
+        static constexpr int side = mtmd_graph_birefnet::n_side;
+        if (!ctx->gen_image->object_mask(object_seen(rgba, width, height, side), mask)) { return false; }
+        mask = object_resize(mask, side, side, 1, width, height);
+    } else {
+        mask = object_mask_by_colour(rgba, width, height, level);
+    }
+    double sum = 0.0;
+    for (size_t i = 0; i < n; i++) { out[4 * i + 3] = (unsigned char) (255.0f * mask[i] + 0.5f); sum += mask[i]; }
+    LOG_INF("%s: the thing is %.1f %% of the picture, cut out by %s in %d ms\n", __func__, 100.0 * sum / n, seen ? "the background remover" : "its colour", (int) (ggml_time_ms() - t0));
+    return true;
+}
+
+int32_t mtmd_gen_object_cut(mtmd_context * ctx, int32_t width, int32_t height, const unsigned char * rgba, unsigned char * out) try {
+    if (!mtmd_support_gen_object(ctx) || width <= 0 || height <= 0 || std::max(width, height) > 16384) {
+        return 1;
+    }
+    std::lock_guard<std::mutex> lock(ctx->compute_mutex);
+    const gen_image_end end { *ctx->gen_image };
+    std::vector<unsigned char> masked;
+    if (!object_masked(ctx, width, height, rgba, masked, nullptr, nullptr)) { return 2; }
+    std::copy(masked.begin(), masked.end(), out);
+    return 0;
+} catch (const std::exception & e) {
+    LOG_ERR("%s: %s\n", "mtmd_gen_object_cut", e.what());
+    return 2;
+}
+
 int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const unsigned char * rgba, uint32_t seed, const char * path, bool (*said)(const char *, void *), void * user) try {
     if (!mtmd_support_gen_object(ctx) || width <= 0 || height <= 0 || std::max(width, height) > 16384) {
         return 1;
     }
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
     const gen_image_end end { *ctx->gen_image };
-    const auto cut = object_cut(rgba, width, height);
+    std::vector<unsigned char> masked;
+    if (!object_masked(ctx, width, height, rgba, masked, said, user)) { return 2; }
+    const auto cut = object_cut(masked.data(), width, height);
     if (cut.side == 0) {
         LOG_ERR("%s: there is nothing in the picture but its background\n", __func__);
         return 2;

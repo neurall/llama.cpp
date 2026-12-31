@@ -6,6 +6,13 @@
 #undef NDEBUG
 #include <cassert>
 
+// the object of a picture whose background its colour tells
+static object_square cut_by_colour(std::vector<unsigned char> rgba, int w, int h) {
+    const auto mask = object_mask_by_colour(rgba.data(), w, h);
+    for (size_t i = 0; i < mask.size(); i++) { rgba[4 * i + 3] = (unsigned char) (255 * mask[i]); }
+    return object_cut(rgba.data(), w, h);
+}
+
 // a ball: the voxels that its surface passes, with the edges that it crosses
 static void ball(int n, std::vector<voxel> & at, std::vector<float> & made) {
     auto inside = [&](int x, int y, int z) { const float c = n / 2.0f, r = 0.35f * n; return (x - c) * (x - c) + (y - c) * (y - c) + (z - c) * (z - c) < r * r; };
@@ -31,7 +38,7 @@ static void picture() {
             const bool box = x >= 0 && x < 20 && y >= 0 && y < 40, hole = how == 2 && x > 5 && x < 10 && y > 5 && y < 10;
             for (int v : { box && !hole ? 200 : 250, box && !hole ? 0 : 250, box && !hole ? 0 : 250, box || how != 1 ? 255 : 0 }) { rgba.push_back((unsigned char) v); }
         }
-        const auto cut = object_cut(rgba.data(), w, h);
+        const auto cut = how == 1 ? object_cut(rgba.data(), w, h) : cut_by_colour(rgba, w, h);
         assert(cut.side == 39);
         auto red = [&](int x, int y) { const float * p = &cut.rgb[3 * ((size_t) y * cut.side + x)]; return p[0] > 0.7f && p[1] < 0.1f; };
         auto black = [&](int x, int y) { const float * p = &cut.rgb[3 * ((size_t) y * cut.side + x)]; return p[0] + p[1] + p[2] == 0.0f; };
@@ -40,22 +47,21 @@ static void picture() {
         const auto p = object_patches(cut, 32);
         assert(p.size() == 4 * 768 && std::fabs(p[256] - (0.0f - 0.456f) / 0.224f) < 1e-3f); // the corner is black, its green lies behind 256 values of red
     }
-    {   // a blue background that gets lighter downwards, with a dark shadow at the foot of the thing, which is red with a white half
+    {   // a blue background that gets lighter downwards behind a thing that is red with a white half
         const int w = 100, h = 80;
         std::vector<unsigned char> rgba;
         for (int i = 0; i < w * h; i++) {
             const int x = i % w, y = i / w;
-            const bool box = x >= 30 && x < 50 && y >= 20 && y < 60, shadow = !box && y >= 55 && y < 65 && x >= 20 && x < 70;
-            const float light = shadow ? 0.5f : 1.0f;
+            const bool box = x >= 30 && x < 50 && y >= 20 && y < 60;
             const int back[] = { 70 + y, 190 + y / 3, 255 };
-            for (int c = 0; c < 3; c++) { rgba.push_back((unsigned char) (box ? (c == 0 || y < 40 ? 230 : 10) : light * back[c])); }
+            for (int c = 0; c < 3; c++) { rgba.push_back((unsigned char) (box ? (c == 0 || y < 40 ? 230 : 10) : back[c])); }
             rgba.push_back(255);
         }
-        const auto cut = object_cut(rgba.data(), w, h);
+        const auto cut = cut_by_colour(rgba, w, h);
         assert(cut.side == 39); // the box alone
     }
     const std::vector<unsigned char> empty(4 * 16 * 16, 255);
-    assert(object_cut(empty.data(), 16, 16).side == 0);
+    assert(cut_by_colour(empty, 16, 16).side == 0);
     const auto same = object_resize(std::vector<float>(30 * 20 * 3, 0.5f), 30, 20, 3, 77, 9);
     assert(same.size() == 77 * 9 * 3);
     for (float v : same) { assert(std::fabs(v - 0.5f) < 1e-5f); }

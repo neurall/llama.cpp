@@ -596,6 +596,7 @@ const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
         { "decoder of the places",  1, { "v.gen.voxels_structure." } },
         { "decoder of the shape",   1, { "v.gen.voxels_shape." } },
         { "decoder of the colours", 1, { "v.gen.voxels_looks." } },
+        { "background remover",     1, { "v.gen.cutter." } }, // may be missing
     };
     return parts;
 }
@@ -3917,3 +3918,4 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
 }
 
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_trellis & g) const; // models/trellis.cpp builds these
+template void mtmd_gen_image_runner::set_lanes(mtmd_graph_birefnet & g) const;

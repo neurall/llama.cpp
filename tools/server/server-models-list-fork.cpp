@@ -296,7 +296,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         res.push_back(std::move(m));
     }
     // a 3D model is many files, in folders of their own as they are published: the first of each part
-    static const std::vector<std::string> object_parts = { "eye", "flow_places", "flow_shape_low", "flow_shape", "flow_looks", "voxels_structure", "voxels_shape", "voxels_looks" };
+    static const std::vector<std::string> object_parts = { "eye", "flow_places", "flow_shape_low", "flow_shape", "flow_looks", "voxels_structure", "voxels_shape", "voxels_looks", "cutter" };
     std::map<std::string, const found_file *> object;
     for (const auto & f : files) {
         if (f.facts.kind == MTMD_FILE_OBJECT) { object.insert({ mtmd_object_part(f.path), &f }); }
@@ -305,6 +305,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         listed_model m { TYPES[8], object["flow_shape"]->name };
         for (const auto & part : object_parts) {
             const auto it = object.find(part);
+            if (it == object.end() && part == "cutter") { continue; } // the background is cut off by its colour then
             if (it == object.end()) { m.missing = "its other parts"; continue; }
             m.path += (m.path.empty() ? "" : ",") + it->second->path;
             m.size += it->second->size;

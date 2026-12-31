@@ -24,11 +24,16 @@ inline int upscale_portion(size_t bytes_of_frame) {
     return n < 31 ? 16 : (int) std::min<size_t>((n - 1) / 15, 16) * 15 + 1;
 }
 
-// a 3D object from a picture. "": done, else what went wrong
+// a 3D object from a picture, as .png only the picture without its background. "": done, else what went wrong
 inline std::string object_file(mtmd_context * ctx, const std::string & in, const std::string & out, uint32_t seed, const std::function<bool(const std::string &)> & said) {
     int w = 0, h = 0;
     const std::unique_ptr<unsigned char, void (*)(void *)> rgba(mtmd_helper_picture_rgba(in.c_str(), &w, &h), std::free);
     if (!rgba) { return in + " cannot be read as a picture"; }
+    if (upscale_ending(out) == ".png") {
+        std::vector<unsigned char> cut((size_t) w * h * 4);
+        if (mtmd_gen_object_cut(ctx, w, h, rgba.get(), cut.data()) != 0) { return "the background was not cut off, the log says why"; }
+        return write_result(out, w, h, 1, 0, cut.data()) ? "" : "failed to write " + out;
+    }
     bool stopped = false;
     struct told { const std::function<bool(const std::string &)> & said; bool & stopped; } user { said, stopped };
     const int res = mtmd_gen_object(ctx, w, h, rgba.get(), seed, out.c_str(), [](const char * part, void * p) {

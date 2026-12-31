@@ -795,6 +795,32 @@ private:
     ggml_tensor * around(const std::string & name, ggml_tensor * x, ggml_tensor * cells) const; // a 3 x 3 x 3 convolution over the voxels
 };
 
+// BiRefNet: the mask of the thing in a picture
+struct mtmd_graph_birefnet : mtmd_gen_image_graph {
+    static constexpr int n_side = 1024; // of the picture that it sees
+
+    explicit mtmd_graph_birefnet(const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights) {}
+
+    struct inputs_t { std::map<std::string, std::vector<float>> values; std::map<std::string, std::vector<int32_t>> places; }; // by name
+    static inputs_t inputs_of(const std::vector<float> & image); // [3][n_side][n_side], normed as for the encoder of the 3D objects
+
+    // to "out" [n_side, n_side], 0 = background to 1
+    ggml_cgraph * build();
+
+protected:
+    std::map<std::string, ggml_tensor *> read; // inputs that several operations read
+    ggml_tensor * given(ggml_type type, const std::string & name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1);
+    ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * normed(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * folded(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * evened(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * sized(ggml_tensor * x, int64_t side) const;
+    ggml_tensor * layer(const std::string & name, ggml_tensor * x, int side, int n_head, bool moved);
+    void          see(ggml_tensor * image, ggml_tensor * seen[4]);
+    ggml_tensor * bent(const std::string & name, ggml_tensor * x);
+    ggml_tensor * block(const std::string & name, ggml_tensor * x);
+};
+
 // MAGI 2: clips with sound
 struct mtmd_graph_magi : mtmd_gen_image_graph {
     static constexpr double fps = 12.5;    // shortcut: it knows 25 frames a second too, with twice the rows
@@ -940,6 +966,8 @@ struct mtmd_gen_image_runner {
     int  upscale_to = 2;
     // a 3D object. patches: the picture as mtmd_graph_trellis::build_eye reads it, with 512 and with 1024 pixels a side. said: before each part of the work, false stops
     // looks: of each vertex red, green, blue, metal, rough, alpha, 0 to 1
+    bool has_cutter() const; // a background remover is among the files
+    bool object_mask(const std::vector<float> & image, std::vector<float> & mask); // mtmd_graph_birefnet
     bool make_object(const std::vector<float> patches[2], uint64_t seed, const std::function<bool(const char *)> & said, struct voxel_mesh & mesh, std::vector<float> & looks);
     float upscale_change = 0.5f;
     bool upscale_tiles(const uint8_t * rgba, int width, int height, int n_frames, uint8_t * out);
@@ -1008,7 +1036,7 @@ struct mtmd_gen_image_runner {
         std::vector<std::vector<float>> & out);
 
 private:
-    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {

@@ -43,54 +43,95 @@ inline std::vector<float> object_resize(const std::vector<float> & in, int w, in
     return along(along(in, w, to_w, h, false), h, to_h, to_w, true);
 }
 
+// how far each pixel is from the background: the largest step in colour that a way to it from the edge has to take. What a thing encloses is as far as the thing.
+// The edge says what the background is: its middle colour and how it strays, much with light and shadow and little across. A step is counted in that measure, as log2(1 + step)
+inline std::vector<float> object_from_edge(const unsigned char * rgba, int w, int h) {
+    std::vector<size_t> edge;
+    for (int i = 0; i < w; i++) { edge.push_back(i); edge.push_back((size_t) (h - 1) * w + i); }
+    for (int i = 0; i < h; i++) { edge.push_back((size_t) i * w); edge.push_back((size_t) i * w + w - 1); }
+    double middle[3];
+    for (int c = 0; c < 3; c++) {
+        std::nth_element(edge.begin(), edge.begin() + edge.size() / 2, edge.end(), [&](size_t a, size_t b) { return rgba[4 * a + c] < rgba[4 * b + c]; });
+        middle[c] = rgba[4 * edge[edge.size() / 2] + c];
+    }
+    // the half that is closest to the middle: the thing may reach the edge
+    auto apart = [&](size_t i) { double sum = 0.0; for (int c = 0; c < 3; c++) { sum += (rgba[4 * i + c] - middle[c]) * (rgba[4 * i + c] - middle[c]); } return sum; };
+    std::nth_element(edge.begin(), edge.begin() + edge.size() / 2, edge.end(), [&](size_t a, size_t b) { return apart(a) < apart(b); });
+    double m[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }; // one step of 8 bits is no difference
+    const size_t n_half = edge.size() / 2 + 1;
+    for (size_t k = 0; k < n_half; k++) {
+        for (int a = 0; a < 3; a++) { for (int b = 0; b < 3; b++) { m[a][b] += (rgba[4 * edge[k] + a] - middle[a]) * (rgba[4 * edge[k] + b] - middle[b]) / n_half; } }
+    }
+    double inv[3][3];
+    auto minor = [&](int a, int b) { return m[(a + 1) % 3][(b + 1) % 3] * m[(a + 2) % 3][(b + 2) % 3] - m[(a + 1) % 3][(b + 2) % 3] * m[(a + 2) % 3][(b + 1) % 3]; };
+    const double det = m[0][0] * minor(0, 0) + m[0][1] * minor(0, 1) + m[0][2] * minor(0, 2);
+    for (int a = 0; a < 3; a++) { for (int b = 0; b < 3; b++) { inv[a][b] = minor(b, a) / det; } }
+
+    static constexpr int n_levels = 512; // of log2(1 + step): up to 8.8
+    static constexpr float per_level = 9.0f / n_levels;
+    const size_t n = (size_t) w * h;
+    std::vector<int> own(n), reached(n, n_levels);
+    for (size_t i = 0; i < n; i++) {
+        double sum = 0.0;
+        for (int a = 0; a < 3; a++) { for (int b = 0; b < 3; b++) { sum += (rgba[4 * i + a] - middle[a]) * inv[a][b] * (rgba[4 * i + b] - middle[b]); } }
+        own[i] = std::min(n_levels - 1, (int) (std::log2(1.0 + std::sqrt(std::max(0.0, sum))) / per_level));
+    }
+    std::vector<std::vector<size_t>> next(n_levels);
+    auto take = [&](size_t i, int from) {
+        const int level = std::max(own[i], from);
+        if (level < reached[i]) { reached[i] = level; next[level].push_back(i); }
+    };
+    for (size_t i : edge) { take(i, 0); }
+    for (int level = 0; level < n_levels; level++) {
+        while (!next[level].empty()) {
+            const size_t i = next[level].back();
+            next[level].pop_back();
+            if (reached[i] < level) { continue; }
+            if (i % w > 0)              { take(i - 1, level); }
+            if (i % w + 1 < (size_t) w) { take(i + 1, level); }
+            if (i >= (size_t) w)        { take(i - w, level); }
+            if (i + w < n)              { take(i + w, level); }
+        }
+    }
+    std::vector<float> res(n);
+    for (size_t i = 0; i < n; i++) { res[i] = reached[i] * per_level; }
+    return res;
+}
+
+// the value that parts them best into two groups (Otsu); all are one group when they are equal
+inline float object_split(const std::vector<float> & x) {
+    static constexpr int n_bins = 512;
+    const float top = *std::max_element(x.begin(), x.end());
+    if (top <= 0.0f) { return top; }
+    std::vector<double> count(n_bins);
+    double all = 0.0;
+    for (float v : x) { const int b = std::min(n_bins - 1, (int) (v / top * n_bins)); count[b]++; all += b; }
+    double n_low = 0.0, low = 0.0, best = -1.0;
+    int first = 0, last = 0; // between two groups with nothing between them each value is as good: the middle
+    for (int b = 0; b + 1 < n_bins; b++) {
+        n_low += count[b]; low += b * count[b];
+        const double n_high = x.size() - n_low;
+        if (n_low == 0.0 || n_high == 0.0) { continue; }
+        const double d = low / n_low - (all - low) / n_high, between = n_low * n_high * d * d;
+        if (between > best * (1.0 + 1e-12)) { best = between; first = last = b; } else if (between >= best * (1.0 - 1e-12)) { last = b; }
+    }
+    return best < 0.0 ? top : ((first + last) / 2 + 1) * top / n_bins;
+}
+
+// 1 = the thing, 0 = background: what hangs together with the edge and looks like it. level: how far, as in object_from_edge(); below 0 = calculated from the picture
+// shortcut: colour cannot tell a dark shadow from the thing; a network that cuts it out can
+inline std::vector<float> object_mask_by_colour(const unsigned char * rgba, int w, int h, float level = -1.0f) {
+    auto res = object_from_edge(rgba, w, h);
+    const float limit = level >= 0.0f ? level : object_split(res);
+    for (float & v : res) { v = v <= limit ? 0.0f : 1.0f; }
+    return res;
+}
+
+// the thing, which is what is not transparent
 inline object_square object_cut(const unsigned char * rgba, int w, int h) {
     const size_t n = (size_t) w * h;
     std::vector<float> x(n * 4);
-    bool solid = true;
-    for (size_t i = 0; i < 4 * n; i++) {
-        x[i]  = rgba[i] / 255.0f;
-        solid = solid && (i % 4 != 3 || rgba[i] == 255);
-    }
-    if (solid) { // shortcut: what has the colour of the edge and hangs together with it is background. A picture with a real scene behind the object needs a model that cuts it out
-        std::vector<int> edge[3];
-        auto each_edge = [&](auto && f) {
-            for (int i = 0; i < w; i++) { f((size_t) i); f((size_t) (h - 1) * w + i); }
-            for (int i = 0; i < h; i++) { f((size_t) i * w); f((size_t) i * w + w - 1); }
-        };
-        each_edge([&](size_t i) { for (int c = 0; c < 3; c++) { edge[c].push_back(rgba[4 * i + c]); } });
-        int middle[3];
-        for (int c = 0; c < 3; c++) {
-            std::nth_element(edge[c].begin(), edge[c].begin() + edge[c].size() / 2, edge[c].end());
-            middle[c] = edge[c][edge[c].size() / 2];
-        }
-        // a coloured background is followed through its shades and shadows: what has its hue, and enough of it. Grey has no hue, there only the distance counts
-        const float grey = (middle[0] + middle[1] + middle[2]) / 3.0f;
-        float strength = 0.0f; // squared
-        for (int c = 0; c < 3; c++) { strength += (middle[c] - grey) * (middle[c] - grey); }
-        auto same_hue = [&](const unsigned char * p) {
-            if (strength < 40 * 40) { return false; } // suspect: below it noise makes the hue
-            const float g = (p[0] + p[1] + p[2]) / 3.0f;
-            float along = 0.0f, all = 0.0f;
-            for (int c = 0; c < 3; c++) { along += (p[c] - g) * (middle[c] - grey); all += (p[c] - g) * (p[c] - g); }
-            return along >= 0.4f * strength && along >= 0.9f * std::sqrt(all * strength); // suspect: a shadow of 0.4 of the light, 26 degrees of hue
-        };
-        std::vector<size_t> next;
-        auto take = [&](size_t i) {
-            bool close = true;
-            for (int c = 0; c < 3; c++) { close = close && std::abs(rgba[4 * i + c] - middle[c]) <= 24; } // suspect: how far a plain background strays, for its shadows and for JPEG
-            if (!close && !same_hue(rgba + 4 * i)) { return; }
-            if (x[4 * i + 3] != 0.0f) { x[4 * i + 3] = 0.0f; next.push_back(i); }
-        };
-        each_edge(take);
-        while (!next.empty()) {
-            const size_t i = next.back();
-            next.pop_back();
-            if (i % w > 0)               { take(i - 1); }
-            if (i % w + 1 < (size_t) w)  { take(i + 1); }
-            if (i >= (size_t) w)         { take(i - w); }
-            if (i + w < n)               { take(i + w); }
-        }
-    }
+    for (size_t i = 0; i < 4 * n; i++) { x[i] = rgba[i] / 255.0f; }
     const double scale = std::min(1.0, 1024.0 / std::max(w, h));
     const int sw = std::max(1, (int) (w * scale)), sh = std::max(1, (int) (h * scale));
     x = object_resize(x, w, h, 4, sw, sh);
@@ -112,6 +153,16 @@ inline object_square object_cut(const unsigned char * rgba, int w, int h) {
         const float * p = &x[4 * ((size_t) py * sw + px)];
         for (int c = 0; c < 3; c++) { res.rgb[3 * (size_t) i + c] = p[c] * p[3]; }
     }
+    return res;
+}
+
+// the whole picture as a square, [3][side][side] in the measure of the networks that see
+inline std::vector<float> object_seen(const unsigned char * rgba, int w, int h, int side) {
+    static constexpr float mean[] = { 0.485f, 0.456f, 0.406f }, std[] = { 0.229f, 0.224f, 0.225f };
+    std::vector<float> x((size_t) w * h * 3), res((size_t) side * side * 3);
+    for (size_t i = 0; i < x.size(); i++) { x[i] = rgba[i / 3 * 4 + i % 3] / 255.0f; }
+    x = object_resize(x, w, h, 3, side, side);
+    for (size_t i = 0; i < res.size(); i++) { const size_t c = i / ((size_t) side * side), p = i % ((size_t) side * side); res[i] = (x[3 * p + c] - mean[c]) / std[c]; }
     return res;
 }
 
