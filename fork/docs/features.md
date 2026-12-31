@@ -65,6 +65,7 @@ Short names are no words of any language, so no sentence begins with one. `mls` 
 | `--image /pictures/a.png. What is this?` | gives a file to a model that reads it; also `--audio` and `--video` |
 | `--mask FILE. a red hat` | changes only a part of the picture. White in the mask is drawn again. Instead of a file: a box `left,top,right,bottom` in pixels or percent, or `auto` with an editing model |
 | `xtr 3. What changed?` | the first, middle and last frame of the last clip. `25%` is every fourth frame, `100%` all |
+| `paint` or `paint. Build this page` | in the chat page: a sheet for boxes, texts and free lines, with finger, pen or mouse. The next message takes the drawing along as a picture, and `paint` opens it again |
 | `frm 45`, `frm` | shows one frame (the first is 1), or the frame that the last answer named |
 | `sau`, `aau` | puts the last sound of the chat on its last clip, or mixes it in. Makes a new clip; needs ffmpeg |
 | `@olmo how much is 1+1` | this message goes to another model |

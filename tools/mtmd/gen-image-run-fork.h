@@ -158,6 +158,9 @@ inline bool write_result(const std::string & path, int w, int h, int n_frames, d
     return code == 0;
 }
 
+// a side of a picture as a model takes it: the nearest multiple of step
+inline int picture_side(double side, int step) { return std::max(1, (int) std::lround(side / step)) * step; }
+
 struct gen_image_options {
     bool use_cpu    = false;
     int  width      = 0; // 0 = not given, as for all numbers here
@@ -286,8 +289,8 @@ struct gen_image_run {
             const double w = mtmd_bitmap_get_nx(picture.ptr.get()), h = mtmd_bitmap_get_ny(picture.ptr.get());
             const double scale = edits() ? std::min(1.0, 2048 / std::max(w, h)) : std::min(1.0, std::sqrt((double) usual.width * usual.height / (w * h)));
             const int step = mtmd_gen_image_size_multiple(ctx.get());
-            o.width  = std::max(1, (int) std::lround(w * scale / step)) * step;
-            o.height = std::max(1, (int) std::lround(h * scale / step)) * step;
+            o.width  = picture_side(w * scale, step);
+            o.height = picture_side(h * scale, step);
         }
         if (!o.mask.empty() && o.init_img.empty() && o.mask != "auto") { o.init_img = first; }
         if (!o.mask.empty() && o.strength < 0) { o.strength = 1.0f; } // nothing of what was there shows through
@@ -299,8 +302,10 @@ struct gen_image_run {
 
     mtmd_gen_image_params make_params() const {
         mtmd_gen_image_params gp = mtmd_gen_image_params_default(ctx.get());
-        gp.width      = o.width    > 0 ? o.width    : gp.width;
-        gp.height     = o.height   > 0 ? o.height   : gp.height;
+        const int step = mtmd_gen_image_size_multiple(ctx.get());
+        gp.width      = o.width    > 0 ? picture_side(o.width,  step) : gp.width;
+        gp.height     = o.height   > 0 ? picture_side(o.height, step) : gp.height;
+        if ((o.width > 0 && gp.width != o.width) || (o.height > 0 && gp.height != o.height)) { LOG_WRN("size %d x %d: this model takes multiples of %d, so it becomes %d x %d\n", o.width, o.height, step, gp.width, gp.height); }
         gp.n_frames   = o.n_frames > 0 ? o.n_frames : gp.n_frames;
         if (mtmd_support_gen_music(ctx.get())) {
             gp = mtmd_gen_image_params_default(ctx.get()); // sizes and frames of pictures mean nothing to it

@@ -1539,7 +1539,7 @@ static std::pair<std::string, std::string> chat_known(const std::string & word, 
 
 static std::string chat_rules_here(const std::vector<listed_model> & there) {
     std::map<std::string, std::string> names;
-    for (const auto & m : there) { if (m.missing.empty()) { std::string & all = names[m.clips ? "Clips" : m.type]; all += (all.empty() ? "" : ", ") + m.acronym; } }
+    for (const auto & m : there) { if (m.missing.empty() && m.type != "Text, no chat") { std::string & all = names[m.clips ? "Clips" : m.type]; all += (all.empty() ? "" : ", ") + m.acronym; } }
     for (const auto & e : chat_known_models()) { names.insert({ e.type, e.acronym }); } // nothing of its kind is here: it comes when it is asked for
     std::string res;
     for (const auto & [type, all] : names) {
@@ -1577,7 +1577,7 @@ static std::string chat_taught_here(const common_params & params, const std::str
         double room = common_ram_fork().second;
         for (const auto & card : chat_memory_now({}, get_server_exec_path().string()).cards) { room += card.all * 1024 * 1024 * 1024; }
         unsigned long long most = 0;
-        for (const auto & m : there) { if (m.type.rfind("Text", 0) == 0 && m.missing.empty() && m.size > most && m.size < room) { most = m.size; name = m.acronym; } }
+        for (const auto & m : there) { if (m.type.rfind("Text", 0) == 0 && m.type != "Text, no chat" && m.missing.empty() && m.size > most && m.size < room) { most = m.size; name = m.acronym; } }
     }
     if (name.empty()) { name = chat_known("35b").first; }
     const std::string res = chat_taught(text, common_chat_separator_fork(), [&](const std::string & w) { return chat_named(w, there, chat_remotes(params)); }, is_text, name);
@@ -2149,7 +2149,8 @@ static server_http_res_ptr chat_act(server_http_res_ptr from, bool stream, const
     // the answer to a command, or the reason why there is none
     const auto begin = [run](const std::pair<std::string, std::string> & c, const std::string & said, bool stream, std::string & wrong) -> server_http_res_ptr {
         if (!c.second.empty()) { wrong = CHAT_NOT_DONE + c.second + "."; return nullptr; }
-        auto res = run(c.first, said, stream);
+        server_http_res_ptr res;
+        try { res = run(c.first, said, stream); } catch (const std::exception & e) { wrong = std::string(CHAT_NOT_DONE) + e.what() + "."; return nullptr; } // a model that does not load: the next command still runs
         if (res && res->status != 200) { wrong = CHAT_NOT_DONE + chat_refusal("the model", res->status, chat_all_of(*res)) + "."; res->on_complete(); return nullptr; }
         return res;
     };

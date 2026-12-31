@@ -19,6 +19,8 @@ static bool refused(const std::string & body) {
 }
 
 int main() {
+    assert(picture_side(1080, 32) == 1088 && picture_side(1920, 32) == 1920 && picture_side(500, 64) == 512 && picture_side(3, 32) == 32); // a size that a chat asks for
+
     // the newest message of the user counts: a chat program sends the whole chat again
     const json chat = json::parse(R"({"messages":[{"role":"system","content":"s"},{"role":"user","content":"a dog"},{"role":"assistant","content":"picture-1.png"},
         {"role":"user","content":[{"type":"text","text":"a red "},{"type":"text","text":"fox"}]}],"size":"640x368","steps":4,"seed":7,"negative_prompt":""})");

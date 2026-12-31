@@ -804,7 +804,13 @@ static void process_handler_response(server_http_req_ptr && request, server_http
 
         const auto chunked_content_provider = [response = r_ptr](size_t, httplib::DataSink & sink) -> bool {
             std::string chunk;
-            const bool has_next = response->next(chunk);
+            bool has_next = false;
+            try {
+                has_next = response->next(chunk);
+            } catch (const std::exception & e) { // else the connection stays open and its reader waits for ever
+                SRV_ERR("http: a stream ended early: %s\n", e.what());
+                return false;
+            }
             if (!chunk.empty()) {
                 if (!sink.write(chunk.data(), chunk.size())) {
                     return false;
