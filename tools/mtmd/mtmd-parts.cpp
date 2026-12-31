@@ -1682,7 +1682,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 3.0f);
         gguf_set_val_f32(g, "clip.gen.image.sampling.flow_shift", 5.0f);
         gguf_set_val_str(g, KEY_GEN_IMAGE_SCHEDULE, "discrete");
-        set("clip.gen.image.sampling.steps",       50);
+        set("clip.gen.image.sampling.steps",       20); // the published 50 take 2.5 times as long
         set("clip.gen.image.feed_forward_length",  net.size_of("layers.0.proj.ffn_down.weight", 0));
         set("clip.gen.image.block_count",          net.blocks("layers."));
         set("clip.gen.image.attention.head_count", n_embd / net.size_of("layers.0.q_norm.weight", 0));
