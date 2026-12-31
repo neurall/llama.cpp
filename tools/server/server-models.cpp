@@ -3951,10 +3951,16 @@ void server_models_routes::init_routes() {
                 const auto d = mtmd_models_defaults(mtmd_models_sort(m.path).media);
                 out = { {"makes", d.makes}, {"width", d.width}, {"height", d.height}, {"seconds", d.fps > 0 ? d.n_frames / d.fps : 0.0}, {"steps", d.n_steps}, {"cfg_scale", d.cfg_scale},
                     {"flow_shift", d.flow_shift}, {"sampling_method", d.sampler}, {"scheduler", d.schedule}, {"scales", d.scales} };
-                for (int i = 0; const char * s = mtmd_gen_image_sampler_name(i); i++)  { out["samplers"].push_back(s); }
-                for (int i = 0; const char * s = mtmd_gen_image_schedule_name(i); i++) { out["schedules"].push_back(s); }
             } catch (const std::exception & e) { SRV_DBG("%s: %s\n", name.c_str(), e.what()); } // the load says what is wrong
             break;
+        }
+        if (out.empty()) { // not here yet
+            for (const auto & e : chat_known_models()) { if (e.acronym == name && !e.usual.empty()) { out = json::parse_no_throw(e.usual); } }
+            if (!out.is_object()) { out = json::object(); }
+        }
+        if (out.contains("steps")) {
+            for (int i = 0; const char * s = mtmd_gen_image_sampler_name(i); i++)  { out["samplers"].push_back(s); }
+            for (int i = 0; const char * s = mtmd_gen_image_schedule_name(i); i++) { out["schedules"].push_back(s); }
         }
         auto res = std::make_unique<server_http_res>();
         res->data = safe_json_to_str(out);

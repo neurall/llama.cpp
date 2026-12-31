@@ -1513,6 +1513,7 @@ mtmd_model_defaults mtmd_models_defaults(const std::string & list) {
         }
         return res;
     }
+    if (kind.empty()) { return res; } // it speaks or sings word by word and has no steps
     const bool song = kind == "ace_step" || kind == "stable_audio_3";
     mtmd_model_size_default(kind, kind == "minimax_h3" && ggml_get_tensor(parts.meta.get(), "v.gen.dit.adaln_t_table"), whole("sampling.size"), res.width, res.height, res.n_frames);
     res.makes      = song ? "song" : res.n_frames > 1 ? "clip" : "picture";
@@ -1526,6 +1527,8 @@ mtmd_model_defaults mtmd_models_defaults(const std::string & list) {
     res.sampler    = text("sampling.sampler");
     if (res.sampler.empty()) { res.sampler = "euler"; }
     res.schedule   = text("sampling.schedule");
+    // as mtmd_gen_image picks it. Empty: a list of levels in the file or a curve of the model's family, neither has a name
+    if (res.schedule.empty() && (kind == "stable_diffusion" || res.n_frames > 1) && gguf_find_key(g, KEY_GEN_IMAGE_SIGMAS) < 0) { res.schedule = "discrete"; }
     return res;
 }
 

@@ -457,6 +457,7 @@ static std::vector<named_model> read_ini(const fs::path & file) {
         }
         if (key == "; url" || key == "url") { res.back().urls = values; }
         if (key == "type")  { res.back().type = value; }
+        if (key == "usual") { res.back().usual = value; }
         if (key == "also" || key == "needs") { // short names have no spaces: both that and a comma stand between them
             std::string names = value;
             std::replace(names.begin(), names.end(), ',', ' ');

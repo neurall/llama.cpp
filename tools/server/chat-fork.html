@@ -82,8 +82,10 @@ pre { background: var(--box); padding: .7rem; border-radius: .5rem; overflow-x: 
 code { font-family: ui-monospace, monospace; font-size: .9em; background: var(--box); border-radius: .25rem; }
 table { border-collapse: collapse; margin: .4rem 0; white-space: normal; }
 td, th { border: 1px solid var(--line); padding: .15rem .5rem; text-align: left; }
-.grid table { table-layout: fixed; width: 100%; }
-.grid td { vertical-align: top; overflow-wrap: anywhere; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .6rem; }
+.grid .page { width: 100%; margin: .4rem 0; }
+.grid .page iframe { height: min(60dvh, 26rem); }
+.grid > div { border: 1px solid var(--line); border-radius: .5rem; padding: .4rem .6rem; min-width: 0; overflow-wrap: anywhere; }
 .both { display: block; position: relative; width: fit-content; max-width: 100%; }
 .both > .was { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; margin: 0; opacity: 0; pointer-events: none; }
 .both > video.was { clip-path: inset(0 0 3.5rem); } /* the controls below stay in sight */
@@ -93,42 +95,26 @@ details { color: var(--dim); }
 nav { position: fixed; top: .2rem; right: 1.1rem; z-index: 1; }
 nav button { background: none; border: 0; padding: .2rem .35rem; font-size: .8rem; line-height: 1; color: var(--text); opacity: .35; }
 nav button:hover, nav button:focus-visible { opacity: 1; }
-#gifts { background: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'><g fill='none' stroke='%23f0a63c' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'><path d='M50 8V16' transform='rotate(0 50 50)'/><path d='M50 8V16' transform='rotate(45 50 50)'/><path d='M50 8V16' transform='rotate(90 50 50)'/><path d='M50 8V16' transform='rotate(135 50 50)'/><path d='M50 8V16' transform='rotate(180 50 50)'/><path d='M50 8V16' transform='rotate(225 50 50)'/><path d='M50 8V16' transform='rotate(270 50 50)'/><path d='M50 8V16' transform='rotate(315 50 50)'/><circle cx='50' cy='50' r='24' fill='%23ffe07a'/><path d='M42 54Q50 62 58 54' stroke='%236b4b3e' stroke-width='3'/></g><g fill='%236b4b3e'><circle cx='42' cy='46' r='3'/><circle cx='58' cy='46' r='3'/></g></svg>") 93% .8rem / 5.5rem 5.5rem no-repeat, url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 64' preserveAspectRatio='none'><path d='M26 56Q8 56 8 42T26 29Q28 10 48 10T72 22Q80 16 90 22T98 34Q112 34 112 45T98 56Z' fill='%23d6ecfb' stroke='%238ec9ee' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/></svg>") 7% 1.4rem / 7rem 3.7rem no-repeat, url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 64' preserveAspectRatio='none'><path d='M26 56Q8 56 8 42T26 29Q28 10 48 10T72 22Q80 16 90 22T98 34Q112 34 112 45T98 56Z' fill='%23d6ecfb' stroke='%238ec9ee' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/></svg>") 22% 5.6rem / 5rem 2.6rem no-repeat,
-    url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 80' preserveAspectRatio='none'><path d='M0 46Q110 -4 250 34T600 22V80H0Z' fill='%23c5e8a6'/><path d='M0 62Q150 26 320 56T600 46V80H0Z' fill='%23aedb8e'/><g fill='none' stroke='%237fb866' stroke-width='2'><path d='M0 46Q110 -4 250 34T600 22'/></g></svg>") 0 11.5rem / 100% 4.5rem no-repeat, url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 80' preserveAspectRatio='none'><g fill='%23fff'><circle cx='21' cy='24' r='2.6'/><circle cx='27' cy='24' r='2.6'/><circle cx='24' cy='21' r='2.6'/><circle cx='24' cy='27' r='2.6'/></g><circle cx='24' cy='24' r='2' fill='%23ffd75e'/><g fill='%23ffc4d6'><circle cx='147' cy='50' r='2.6'/><circle cx='153' cy='50' r='2.6'/><circle cx='150' cy='47' r='2.6'/><circle cx='150' cy='53' r='2.6'/></g><circle cx='150' cy='50' r='2' fill='%23ffd75e'/><g fill='%23fff'><circle cx='77' cy='56' r='2.6'/><circle cx='83' cy='56' r='2.6'/><circle cx='80' cy='53' r='2.6'/><circle cx='80' cy='59' r='2.6'/></g><circle cx='80' cy='56' r='2' fill='%23ffd75e'/><g fill='none' stroke='%2386bf6c' stroke-width='2'><path d='M60 40Q60 34 57 32M60 40Q60 34 63 32M176 30Q176 24 173 22M176 30Q176 24 179 22M116 16Q116 10 113 8M116 16Q116 10 119 8'/></g></svg>") 1rem 100% / 10rem 4rem, linear-gradient(#a9dcfb, #e2f5ff 15.9rem, #aedb8e 15.9rem, #9fd17f);
-    background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, repeat-x, no-repeat; font-family: ui-rounded, "Comic Neue", "Comic Sans MS", system-ui, sans-serif; }
-#gifts { color-scheme: light; --back: #fff5e9; --box: #ffe3cc; --line: #f3cdb0; --text: #6b4b3e; --mark: #b4552d; max-width: 47rem; width: calc(100% - 2rem); color: var(--text); border: 3px solid #fff; border-radius: 1.6rem; padding: 1.2rem; }
-#gifts::backdrop { background: #4a2f2499; }
-#gifts p { margin: 0 0 .8rem; padding: .8rem 1rem; background: #fffdf6f0; border-radius: 1.2rem; }
-#things { display: flex; flex-wrap: wrap; justify-content: center; gap: .1rem; margin-bottom: 1rem; }
-#things button { display: flex; align-items: flex-end; gap: .1rem; padding: .3rem .1rem; background: none; border-color: transparent; font-size: .65rem; line-height: 1; }
-#things button:hover { border-color: var(--line); }
-#things svg { display: block; height: 2.4rem; stroke: var(--text); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
-#things text { fill: var(--text); stroke: none; font: bold 13px system-ui, sans-serif; text-anchor: middle; }
-#things svg { overflow: visible; }
-#things .all { transform-box: fill-box; transform-origin: 50% 100%; transition: transform .3s; }
-#things .mouth, #things .eye { transform-box: fill-box; transform-origin: 50% 50%; transition: transform .2s; }
-#things .arm { transform: rotate(50deg); transition: transform .3s; }
-#things button:is(:hover, :focus-visible) .all { animation: hop .5s infinite alternate cubic-bezier(.2, .7, .5, 1); }
-#things button:is(:hover, :focus-visible) .arm { animation: wave .25s infinite alternate ease-in-out; }
-#things button:is(:hover, :focus-visible) .mouth { transform: translateY(2px) scale(1.05, 1.5); fill: #ef7d85; stroke-width: 1.6; }
-#things button:is(:hover, :focus-visible) .eye { transform: scale(1.25); }
-#things .left .all { animation: sit 5s ease-in-out; }
-#things .left .mouth { animation: calm 5s ease-in-out; }
-#things .left .arm { animation: rest 5s ease-in-out; }
-@keyframes sit { 25%, 65% { transform: scale(1.02, .95); } }
-@keyframes calm { 25%, 65% { transform: scale(.85, .4); stroke-width: 4; } }
-@keyframes rest { 25%, 65% { transform: rotate(70deg); } }
-@keyframes hop { from { transform: scale(1.06, .92); } 30% { transform: none; } to { transform: translateY(-14%) scale(.97, 1.04); } }
-@keyframes wave { from { transform: rotate(-20deg); } to { transform: rotate(-75deg); } }
+#gifts { max-width: 47rem; width: calc(100% - 2rem); padding: 1.6rem; border: 1px solid var(--line); border-radius: .9rem; background: var(--back); color: var(--text); }
+#gifts::backdrop { background: #000a; }
+#gifts p { margin: 0 0 1rem; }
+#things { display: flex; flex-wrap: wrap; justify-content: center; gap: .3rem .5rem; margin-bottom: 1.4rem; }
+#things button { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: .35rem; padding: .4rem .3rem; background: none; border-color: transparent; color: var(--dim); font-size: .65rem; line-height: 1; }
+#things button:is(:hover, :focus-visible) { color: var(--text); }
+#things svg { display: block; height: 2.5rem; overflow: visible; --ink: #533a30; stroke: #946f5e; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; transition: transform .25s; }
+#things button:is(:hover, :focus-visible) svg { transform: translateY(-3px); }
+#things text { fill: var(--ink); stroke: none; font: 600 12px system-ui, sans-serif; text-anchor: middle; }
+#things .smile { stroke: var(--ink); }
+#things .eye { fill: var(--ink); stroke: none; transform-box: fill-box; transform-origin: 50% 50%; }
+#things button:is(:hover, :focus-visible) .eye { animation: blink 2.4s infinite; }
+@keyframes blink { 0%, 12%, 100% { transform: none; } 6% { transform: scaleY(.1); } }
 @media (prefers-reduced-motion: reduce) { #things * { animation: none !important; transition: none !important; } }
-#home { flex-basis: 100%; display: flex; flex-direction: column; align-items: center; margin-bottom: .6rem; }
-#home { position: relative; }
-#home button { position: relative; }
-#home span { position: absolute; left: 100%; bottom: .3rem; margin-left: .5rem; }
-#home svg { height: 7rem; stroke-width: 1.8; }
-#home button:nth-child(2) { position: absolute; left: calc(50% + 5.2rem); top: 5rem; }
-#home button:nth-child(2) svg { height: 2.4rem; }
-#home button:last-child svg { height: 2.6rem; max-width: 100%; }
+#home { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-end; column-gap: 1.6rem; margin-bottom: .8rem; }
+#home button { flex-direction: row; align-items: flex-end; gap: .5rem; padding: 0 .3rem; border: 0; }
+#home button:first-child svg { height: 5.4rem; stroke-width: 1.2; }
+#home button:nth-child(2) svg { height: 2.6rem; stroke-width: 1.8; }
+#home button:last-child { flex-basis: 100%; justify-content: center; }
+#home button:last-child svg { height: 1.7rem; max-width: 100%; }
 </style>
 </head>
 <body>
@@ -353,7 +339,7 @@ function show(to, words, ended, now) {
     blocks(words).forEach((part, i) => {
         if (i % 2) return ended && is_page(part) ? page(to, part, now) : add(to, 'pre', part);
         let table = null;
-        for (const line of part.replace(/^\u2063/, '').split(/(?<=\n)/)) {
+        for (const line of part.split(/(?<=\n)/)) {
             if (!/^\|.*\|\s*$/.test(line)) { table = null; inline(to, line.replace(/^#+ (.*)/, '**$1**')); continue; }
             if (/^[|\s:-]+$/.test(line)) continue;
             const row = add(table ??= add(to, 'table'), 'tr');
@@ -390,7 +376,8 @@ function before_after(to, was) {
         both.onpointerenter = now.onplay = now.onpause = now.onseeked = same;
     }
 }
-const bubble = (m, at) => { const e = add(chat, 'div'); e.className = m.role; if (m.grid) e.classList.add('grid'); if (m.role === 'user') { e.textContent = m.shown ?? m.content; for (const url of pictures(m)) add(e, 'img').src = url; } else show(e, m.content, true); if (m.larger) before_after(e, original(said, at)); return e; };
+// now: it was made just now, so objects and pages in it start
+const bubble = (m, at, now) => { const e = add(chat, 'div'); e.className = m.role; if (m.cells) { e.classList.add('grid'); for (const c of m.cells) { const cell = add(e, 'div'); add(cell, 'b', c.name); const to = add(cell, 'div'); show(to, c.content, true, now); if (c.larger) before_after(to, original(said, at)); } return e; } if (m.role === 'user') { e.textContent = m.shown ?? m.content; for (const url of pictures(m)) add(e, 'img').src = url; } else show(e, m.content, true); if (m.larger) before_after(e, original(said, at)); return e; };
 const down = () => { chat.scrollTop = chat.scrollHeight; };
 // Every chat has its own entry, sparky-chats lists them, the last one used first. A browser keeps about 5 MB: a chat that does not fit is kept without the pictures that were added
 const past = () => load('sparky-chats', []);
@@ -409,7 +396,7 @@ function enter(which) {
     given = [];
     preview();
     chat.replaceChildren();
-    said.forEach(bubble);
+    said.forEach((m, at) => bubble(m, at));
     down();
     $('chats').close();
     text.focus();
@@ -527,6 +514,7 @@ function live_view(to, enough, other) {
         }
         pen.putImageData(out, 0, 0);
     };
+    take.hidden = !!comparing;
     good.onclick = () => { good.disabled = true; enough(); };
     take.title = 'Drops this one and begins again with the same words and another seed';
     take.onclick = other;
@@ -592,32 +580,34 @@ const agreed = [], agree = limits => new Promise(done => { // yes or no to the l
     box.onclose = () => done(box.returnValue === 'yes');
     box.showModal();
 });
-// "hat svr2 supir --scale 4": the names and what stands behind them, when each one makes a picture larger
-function compared(words) {
-    const [, some, options = ''] = /^\.?((?:@?\w[\w-]*[\s,]+)+@?\w[\w-]*)((?:\s+--?[a-z][\w-]*(?:\s+[\w.]*\w)?)*)\.?$/i.exec(words) || [], all = new Set(some?.toLowerCase().split(/[\s,]+/));
-    return all.size > 1 && [...all].every(n => type_of(n).startsWith('Larger')) ? { all: [...all], options } : null;
+// "sd krea --seed 7. a fox", "hat svr2 supir": several models that all do the same, options behind the names count for each
+let comparing = null;
+function compared(words, added) {
+    const [, some, options = '', prompt = ''] = /^\.?((?:@?\w[\w-]*[ \t,]+)+@?\w[\w-]*)((?:[ \t]+--?[a-z][\w-]*(?:[ \t]+[\w.]*\w)?)*)[ \t]*(?:\.(?=\s|$)|\n|$)\s*([^]*)$/i.exec(words) || [], all = [...new Set(some?.toLowerCase().split(/[\s,]+/))];
+    const takes_last = n => /^(Larger|3D|Pictures without)/.test(type_of(n)); // the last picture is all it needs
+    return all.length > 1 && all.every(n => type_of(n) && (prompt || added.length || takes_last(n))) ? { all, options, prompt } : null;
 }
-// each of them makes the same picture larger, then all results become one answer, side by side
-async function compare(words, { all: ups, options }, added) {
-    const all = said, as = id, since = all.length, first = chat.children.length, cells = [];
+// one after the other, each knows what was said before and nothing of the others. Then all results become one answer, side by side
+async function compare(words, { all: ups, options, prompt }, added) {
+    const all = said, as = id, since = all.length, first = chat.children.length, cells = [], picked = pick.value, now = comparing = {};
+    let content = '';
     for (const name of ups) {
         const at = all.length;
-        running = run(name + options + '.', added, name, {}, since);
-        const made = await running, answer = all.length > at + 1 ? all.at(-1).content : '';
+        if (name[0] === '@') pick.value = name; // a model of another server has no dot
+        running = run(name[0] === '@' ? prompt : name + options + '. ' + prompt, added, name, {}, since);
+        const larger = await running && type_of(name).startsWith('Larger');
         if (id !== as) return;
-        if (!made && !answer) break; // stopped
-        cells.push('**' + name + '** ' + answer.replace(/\u2063/g, '').replace(/\s*\n\s*/g, ' ').replace(/\|/g, '/'));
+        if (all.length > at + 1) { content = all.at(-2).content; cells.push({ name, content: all.at(-1).content, ...(larger && { larger }) }); }
+        if (comparing !== now) break; // stopped
     }
+    comparing = null;
+    if (picked) { pick.value = picked; keep('sparky-name', picked); settings(); }
     if (cells.length < 2) return;
     all.splice(since);
     while (chat.children.length > first) chat.lastChild.remove();
-    const wide = cells.length < 4 ? cells.length : Math.ceil(Math.sqrt(cells.length));
-    let grid = '';
-    for (let i = 0; i < cells.length; i += wide) grid += '| ' + cells.slice(i, i + wide).join(' | ') + ' |\n';
-    all.push({ role: 'user', shown: words, content: added.length ? [{ type: 'text', text: ups[0] + '.' }, ...added.map(url => ({ type: 'image_url', image_url: { url } }))] : ups[0] + '.' }); // to the server one name is a command, several are parts of one model
-    told = '';
-    all.push({ role: 'assistant', content: '\u2063' + grid, larger: true, grid: true });
-    all.slice(since).forEach((m, i) => bubble(m, since + i));
+    const own = cells.every(c => c.content.startsWith('\u2063')) ? '\u2063' : ''; // the server's own answers are not read by the models
+    all.push({ role: 'user', shown: words, content }, { role: 'assistant', content: own + cells.map(c => c.name + ':\n\n' + c.content.replace(/^\u2063/, '')).join('\n\n'), cells });
+    all.slice(since).forEach((m, i) => bubble(m, since + i, true));
     down();
     save();
 }
@@ -631,7 +621,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     const now_runs = stop = new AbortController();
     send.textContent = 'Stop';
     let answer = '', thought = '', wrong = '', phase = '', made = '', limits = null;
-    if (draws_for(name)) { drawing = { words, added, name }; text.value ||= words; }
+    if (draws_for(name) && !comparing) { drawing = { words, added, name }; text.value ||= words; }
     const seen = live_view(place, () => ask('moe/enough', JSON.stringify({ id: made })), () => retake(true));
     const fix = fixing ? 'Fix ' + fixing.size + ' · ' + [...fixing].at(-1).slice(0, 80) + ' · ' : '', bad = [];
     doing = null;
@@ -708,7 +698,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
 $('form').onsubmit = e => {
     fixing = null;
     e.preventDefault();
-    if (stop) return tweaked() ? void retake() : stop.abort();
+    if (stop) { if (tweaked()) return void retake(); comparing = null; return stop.abort(); }
     let words = text.value.trim();
     const asks = /^\.?paint(?:$|\.(?:\s+|$))/i.exec(words); // the drawing opens, what follows the dot stays as the message
     if (asks) { text.value = words.slice(asks[0].length); return paint(true); }
@@ -716,7 +706,7 @@ $('form').onsubmit = e => {
         if (shapes.length) given.push(drawn());
         paint(false);
     }
-    if (words || given.length) { const added = given; const name = meant(); text.value = ''; given = []; preview(); used(words); offer(); settings(); const ups = compared(words); if (ups) compare(words, ups, added); else ask_for(words, added, name, {}); }
+    if (words || given.length) { const added = given; const name = meant(); text.value = ''; given = []; preview(); used(words); offer(); settings(); const ups = compared(words, added); if (ups) compare(words, ups, added); else ask_for(words, added, name, {}); }
 };
 
 function preview() {
@@ -852,7 +842,7 @@ async function settings(again) {
     if (name === shown_for && !again) return;
     shown_for = name;
     const type = type_of(name), to = $('fields');
-    if (!type.startsWith('Text') && !defaults[name] && models.find(m => m.name === name)?.here) {
+    if (!type.startsWith('Text') && !defaults[name]) {
         const got = await ask('moe/defaults?name=' + encodeURIComponent(name)).catch(() => null);
         defaults[name] = got?.ok ? await got.json() : {};
         if (shown_for !== name) return;
@@ -863,7 +853,7 @@ async function settings(again) {
     const set = (l, key, value, usual) => { choose(name, key, String(value) === String(usual ?? '') ? '' : value); l.classList.toggle('own', key in chosen_for(name)); };
     const number = (words, key, usual, min, max, step, title) => {
         const l = label(words, key, title), i = add(l, 'input');
-        Object.assign(i, { type: 'number', min, max, step, value: mine[key] ?? usual ?? '', placeholder: 'auto' });
+        Object.assign(i, { type: 'number', min, max, step, value: mine[key] ?? (usual && Math.round(usual * 100) / 100) ?? '', placeholder: 'auto' });
         i.onchange = () => { if (i.value !== '' && !i.checkValidity() && !i.validity.stepMismatch) i.value = Math.min(max, Math.max(min, +i.value)); set(l, key, i.value === '' ? '' : +i.value, usual); };
         return i;
     };
@@ -904,12 +894,12 @@ async function settings(again) {
             now();
         }
         if (clip || type === 'Music') number('seconds', 'seconds', own.seconds ? Math.round(own.seconds) : clip ? '' : 60, 1, 600, 1, 'Length');
-        number('steps', 'steps', own.steps, 1, 1000, 1, 'More take longer');
+        if (own.steps || type !== 'Music') number('steps', 'steps', own.steps, 1, 1000, 1, 'More take longer');
         if (type !== 'Music') {
             slider('guidance', 'cfg_scale', own.cfg_scale || 1, 1, 15, .1, 'How closely it keeps to the words; above 1 each step is computed twice');
             list('denoiser', 'sampling_method', own.sampling_method, (own.samplers || []).map(s => [s, s]), 'How the noise is taken away');
-            list('noise', 'scheduler', own.scheduler, [['', 'its own'], ...(own.schedules || []).map(s => [s, s])], 'How the noise falls over the steps');
-            number('shift', 'flow_shift', own.flow_shift || '', 0, 20, .1, 'Above 1 more steps work on the large shapes, empty: by the size');
+            list('noise', 'scheduler', own.scheduler, [...(own.scheduler ? [] : [['', 'its own']]), ...(own.schedules || []).map(s => [s, s])], 'How the noise falls over the steps');
+            number('shift', 'flow_shift', own.flow_shift || (clip ? 1 : ''), 0, 20, .1, 'Above 1 more steps work on the large shapes, empty: by the size').placeholder = 'by size';
         }
         number('seed', 'seed', '', 0, 4294967294, 1, 'The same number makes the same again, empty: random').placeholder = 'random';
         if (type !== 'Music' && upscalers().length) {
@@ -1201,26 +1191,26 @@ const gifts = { pay: 'https://paypal.me/neuralll', donors: [], about: `This is a
 My dream is to study AI at a good university in the US. I would love to, and I still have a lot to learn. I also want to do more AI research and to keep making open source projects that their community supports. A few even cooler ones are already on their way.
 
 Click a shape to see what it is for and how its goal is calculated. Prices are those of December 2026.`, things: [
-    { name: 'House', got: 0, goal: 100000, how: 'a small modular house, about 100 000$', color: '#ffb997', face: [32, 34, 1], limbs: [13, 51, 43, 58], body: 'M8 31 28 12Q32 8 36 12L56 31Q58 34 54 34H51V52Q51 57 46 57H18Q13 57 13 52V34H10Q6 34 8 31Z', lines: 'M43 18V11H48V23M27 57V52Q27 47 32 47T37 52V57', text: `A place to live.
+    { name: 'House', got: 0, goal: 100000, how: 'a small modular house, about 100 000$', color: '#ffb997', face: [32, 34, 1], body: 'M8 31 28 12Q32 8 36 12L56 31Q58 34 54 34H51V52Q51 57 46 57H18Q13 57 13 52V34H10Q6 34 8 31Z', lines: 'M43 18V11H48V23M27 57V52Q27 47 32 47T37 52V57', text: `A place to live.
 
 I went to Sydney to study for a master's degree in AI. The studies had already cost half of my savings, because university, rent and food in Sydney are extremely expensive. Then, in the middle of them, the Australian government changed the rules of the 5-year postgraduate visa. It lowered the maximum age to 35. Overnight, I and pretty much everyone who was already on that postgraduate visa plan lost the right to it.
 
 Now I am back in the EU and starting again.` },
-    { name: 'Car', got: 0, goal: 8000, how: 'a used small car, about ten years old, about 8000$', wide: 82, tall: 46, color: '#f7a8b8', face: [41, 28, .8], limbs: [7, 75, 29, 0], body: 'M6 30Q6 22 14 21L20 20L28 9Q30 6 34 6H50Q54 6 57 9L65 20L70 21Q76 22 76 30V33Q76 37 72 37H10Q6 37 6 33Z', lines: 'M27 19 32 11H39V19ZM44 11H50L56 19H44Z',
+    { name: 'Car', got: 0, goal: 8000, how: 'a used small car, about ten years old, about 8000$', wide: 82, tall: 46, color: '#f7a8b8', face: [41, 28, .8], body: 'M6 30Q6 22 14 21L20 20L28 9Q30 6 34 6H50Q54 6 57 9L65 20L70 21Q76 22 76 30V33Q76 37 72 37H10Q6 37 6 33Z', lines: 'M27 19 32 11H39V19ZM44 11H50L56 19H44Z',
         more: '<circle cx="20" cy="37" r="6.5" fill="#fff5e9"/><circle cx="62" cy="37" r="6.5" fill="#fff5e9"/>', text: 'A car to get around.' },
-    { name: 'Land', got: 0, goal: 50000, how: 'a small building plot, about 50 000$', wide: 176, tall: 24, color: '#a8dba4', face: [88, 13, 0.8], limbs: [2, 174, 13, 0], body: 'M9 7H167Q174 7 174 14V15Q174 22 167 22H9Q2 22 2 15V14Q2 7 9 7Z', lines: 'M14 7Q14 3 11 2M14 7Q14 3 17 2M36 7Q36 3 33 2M36 7Q36 3 39 2M62 7Q62 3 59 2M62 7Q62 3 65 2M112 7Q112 3 109 2M112 7Q112 3 115 2M162 7Q162 3 159 2M162 7Q162 3 165 2', text: 'A small piece of land for the house to stand on.' },
-    { name: 'Electricity', got: 0, goal: 216, how: '1 kW × 24 hours × 30 days = 720 kWh, × 0.30$ (average price in the EU) = 216$ a month', color: '#ffd873', face: [32, 30, 0.75], limbs: [23, 41, 40, 60], body: 'M23 10Q23 4 32 4T41 10V13H51Q55 13 55 17T51 21H41V54Q41 59 36 59H28Q23 59 23 54V21H13Q9 21 9 17T13 13H23Z', lines: 'M2 28Q10 28 13 21M62 28Q54 28 51 21M33 43 29 49H35L31 55', text: 'Electricity for one month. So far a PC with two graphics cards runs nonstop to develop and test every model here. It uses roughly 1 kW.' },
-    { name: 'Food', got: 0, goal: 18000, how: '36 months × 500$ = 18 000$. 500$ a month is enough to get by in most western countries', color: '#f5c07f', face: [31, 33, 0.85], limbs: [12, 47, 36, 0], body: 'M8 56C1 49 6 40 14 32L34 12C43 3 52 3 57 8S61 21 52 30L32 50C24 58 15 63 8 56Z', lines: 'M14 38 20 44M41 12 47 18M47 9 52 14', text: 'Food for three years.' },
-    { name: 'Travel', got: 0, goal: 3500, how: 'about 3500$', color: '#a5d5f3', face: [32, 24, 0.75], limbs: [23, 41, 47, 61], body: 'M32 3Q42 6 42 18V26L58 36Q62 39 60 43T55 45L41 41V48L46 52Q49 55 47 58T42 59L32 56 22 59Q19 61 17 58T18 52L23 48V41L9 45Q5 46 4 43T6 36L22 26V18Q22 6 32 3Z', lines: '', text: 'AI conferences, Airbnb and travel expenses.' },
-    { name: 'University', got: 0, goal: 97500, how: 'two years of study in Silicon Valley, with living costs and health insurance, about 97 500$', color: '#8fd0dc', face: [32, 42, .8], limbs: [10, 54, 38, 60], body: 'M16 5H48Q54 5 54 11V53Q54 59 48 59H16Q10 59 10 53V11Q10 5 16 5Z', lines: 'M42 21A10 10 0 1 1 22 21A10 10 0 1 1 42 21M22 21H42M32 11Q24 21 32 31Q40 21 32 11M24 53H40', text: 'A student visa and a master\'s degree in AI at a good university in the US, best in Silicon Valley, or in New York or Florida, where a lot of AI research is done. That is my dream. I would love to study there, and I still have a lot to learn.' },
+    { name: 'Land', got: 0, goal: 50000, how: 'a small building plot, about 50 000$', wide: 176, tall: 20, color: '#a8dba4', body: 'M1 7H175L169 18H7Z', lines: 'M14 7Q14 3 11 2M14 7Q14 3 17 2M36 7Q36 3 33 2M36 7Q36 3 39 2M62 7Q62 3 59 2M62 7Q62 3 65 2M112 7Q112 3 109 2M112 7Q112 3 115 2M162 7Q162 3 159 2M162 7Q162 3 165 2', text: 'A small piece of land for the house to stand on.' },
+    { name: 'Electricity', got: 0, goal: 216, how: '1 kW × 24 hours × 30 days = 720 kWh, × 0.30$ (average price in the EU) = 216$ a month', color: '#ffd873', face: [32, 30, 0.75], body: 'M23 10Q23 4 32 4T41 10V13H51Q55 13 55 17T51 21H41V54Q41 59 36 59H28Q23 59 23 54V21H13Q9 21 9 17T13 13H23Z', lines: 'M2 28Q10 28 13 21M62 28Q54 28 51 21M33 43 29 49H35L31 55', text: 'Electricity for one month. So far a PC with two graphics cards runs nonstop to develop and test every model here. It uses roughly 1 kW.' },
+    { name: 'Food', got: 0, goal: 18000, how: '36 months × 500$ = 18 000$. 500$ a month is enough to get by in most western countries', color: '#f5c07f', face: [31, 33, 0.85], body: 'M8 56C1 49 6 40 14 32L34 12C43 3 52 3 57 8S61 21 52 30L32 50C24 58 15 63 8 56Z', lines: 'M14 38 20 44M41 12 47 18M47 9 52 14', text: 'Food for three years.' },
+    { name: 'Travel', got: 0, goal: 3500, how: 'about 3500$', color: '#a5d5f3', face: [32, 24, 0.75], body: 'M32 3Q42 6 42 18V26L58 36Q62 39 60 43T55 45L41 41V48L46 52Q49 55 47 58T42 59L32 56 22 59Q19 61 17 58T18 52L23 48V41L9 45Q5 46 4 43T6 36L22 26V18Q22 6 32 3Z', lines: '', text: 'AI conferences, Airbnb and travel expenses.' },
+    { name: 'University', got: 0, goal: 97500, how: 'two years of study in Silicon Valley, with living costs and health insurance, about 97 500$', color: '#8fd0dc', face: [32, 42, .8], body: 'M16 5H48Q54 5 54 11V53Q54 59 48 59H16Q10 59 10 53V11Q10 5 16 5Z', lines: 'M42 21A10 10 0 1 1 22 21A10 10 0 1 1 42 21M22 21H42M32 11Q24 21 32 31Q40 21 32 11M24 53H40', text: 'A student visa and a master\'s degree in AI at a good university in the US, best in Silicon Valley, or in New York or Florida, where a lot of AI research is done. That is my dream. I would love to study there, and I still have a lot to learn.' },
     ...[['AMD', 'AMD', '#ffaba0', 2500, 'Two AMD graphics cards with 24 GB each, to get the most out of the HIP and Vulkan code on several AMD cards at once. Right now I have only a notebook with a small built-in Radeon 780M to test on.', '2 × a used Radeon RX 7900 XTX with 24 GB × 1250$ = 2500$'],
         ['Intel', 'intel', '#a9c6f7', 4300, 'Two Intel graphics cards with 32 GB each, to make Sparky fast on several Intel cards at once. Right now I have no Intel card at all.', '2 × a new Arc Pro B70 with 32 GB × 2150$ = 4300$'],
         ['NVIDIA', 'NV', '#bfe29a', 920, 'An NVIDIA card of the Blackwell generation, to make Sparky faster for everyone who has one. We have two RTX 3090, which are two generations older. It has to be an RTX 5070: it has all 16 PCIe lanes, an RTX 5060 has only 8, half the bandwidth between RAM and card, and that is what large models need most.', 'a new GeForce RTX 5070 with 12 GB, about 920$']].map(([name, mark, color, goal, text, how]) => ({ name, mark, color, got: 0, goal, across: true, text, how,
-        face: [32, 37, .8], limbs: [4, 61, 34, 56], body: 'M10 13H55Q61 13 61 19V43Q61 49 55 49H38V52Q38 55 35 55H17Q14 55 14 52V49H10Q4 49 4 43V19Q4 13 10 13Z', lines: 'M4 8V58' })),
-    { name: 'CPU', mark: 'CPU', got: 0, goal: 2000, how: 'a used AMD Ryzen Threadripper PRO 5995WX with 64 cores, about 1600€, with import taxes about 2000$', color: '#f9c78b', face: [32, 38, 0.8], limbs: [6, 58, 40, 62], body: 'M15 9H49Q55 9 55 15V49Q55 55 49 55H15Q9 55 9 49V15Q9 9 15 9Z', lines: 'M19 9V4M28 9V4M36 9V4M45 9V4M19 60V55M45 60V55M9 20H4M9 30H4M55 20H60M55 30H60', text: 'A processor with more cores, for faster regression tests and rebuilds. Now it is a Threadripper PRO 3975WX with 32 cores, the new one has 64.' },
-    { name: 'RAM', got: 0, goal: 4400, how: '8 × 64 GB DDR4, used, × 550$ = 4400$, 512 GB in all', across: true, color: '#cbb8f0', face: [32, 28, 0.85], limbs: [3, 61, 32, 49], body: 'M9 16H55Q61 16 61 22V42Q61 48 55 48H9Q3 48 3 42V22Q3 16 9 16Z', lines: 'M9 23H17V35H9ZM47 23H55V35H47ZM11 48V42M18 48V42M25 48V42M39 48V42M46 48V42M53 48V42', text: 'More RAM. The largest models are kept there while they run. DDR5 makes no sense now, its prices are astronomical. So there are two ways:\n\n1. Swap all eight DDR4 modules of 32 GB for modules of 64 GB. The computer stays as it is.\n\n2. Move to an old server board with 2 × 12 slots and fill it with DDR3: 24 × 64 GB × 75$ = 1800$ for 1.5 TB, and boards and processors for several sockets are cheap too. But those processors are very slow, and worst of all, boards of that time have only a slow PCIe link to the graphics cards.\n\nThe goal is the first way.' },
-    { name: 'SSD', got: 0, goal: 1600, how: '8 × 1 TB × 200$ = 1600$, 8 TB in all', across: true, wide: 84, tall: 52, color: '#f3b6d8', face: [43, 24, 0.85], limbs: [8, 81, 30, 47], body: 'M14 12H75Q81 12 81 18V22A5 5 0 0 0 81 32V36Q81 42 75 42H14V34H8V28H14V24H8V17Q8 12 14 12Z', lines: 'M19 18H29V36H19ZM57 18H70V36H57ZM8 20H11M8 31H11M8 38H14', text: 'Eight fast SSDs. The largest models do not fit in RAM, so their parts are read from several SSDs at the same time while they run.' },
-    { name: 'Computer', got: 0, goal: 1500, how: 'a used server with 24 memory slots, about 1500$', color: '#98d8c4', face: [29, 23, 0.85], limbs: [7, 57, 34, 61], body: 'M14 4H50Q57 4 57 11V53Q57 60 50 60H14Q7 60 7 53V11Q7 4 14 4Z', lines: 'M18 11H40Q43 11 43 14V34Q43 37 40 37H18Q15 37 15 34V14Q15 11 18 11ZM50 12V36M15 45H49M15 52H37', text: 'A computer that takes this RAM and several graphics cards, so that they can work together on the largest models.' },
+        face: [32, 37, .8], body: 'M10 13H55Q61 13 61 19V43Q61 49 55 49H38V52Q38 55 35 55H17Q14 55 14 52V49H10Q4 49 4 43V19Q4 13 10 13Z', lines: 'M4 8V58' })),
+    { name: 'CPU', mark: 'CPU', got: 0, goal: 2000, how: 'a used AMD Ryzen Threadripper PRO 5995WX with 64 cores, about 1600€, with import taxes about 2000$', color: '#f9c78b', face: [32, 38, 0.8], body: 'M15 9H49Q55 9 55 15V49Q55 55 49 55H15Q9 55 9 49V15Q9 9 15 9Z', lines: 'M19 9V4M28 9V4M36 9V4M45 9V4M19 60V55M45 60V55M9 20H4M9 30H4M55 20H60M55 30H60', text: 'A processor with more cores, for faster regression tests and rebuilds. Now it is a Threadripper PRO 3975WX with 32 cores, the new one has 64.' },
+    { name: 'RAM', got: 0, goal: 4400, how: '8 × 64 GB DDR4, used, × 550$ = 4400$, 512 GB in all', across: true, color: '#cbb8f0', face: [32, 28, 0.85], body: 'M9 16H55Q61 16 61 22V42Q61 48 55 48H9Q3 48 3 42V22Q3 16 9 16Z', lines: 'M9 23H17V35H9ZM47 23H55V35H47ZM11 48V42M18 48V42M25 48V42M39 48V42M46 48V42M53 48V42', text: 'More RAM. The largest models are kept there while they run. DDR5 makes no sense now, its prices are astronomical. So there are two ways:\n\n1. Swap all eight DDR4 modules of 32 GB for modules of 64 GB. The computer stays as it is.\n\n2. Move to an old server board with 2 × 12 slots and fill it with DDR3: 24 × 64 GB × 75$ = 1800$ for 1.5 TB, and boards and processors for several sockets are cheap too. But those processors are very slow, and worst of all, boards of that time have only a slow PCIe link to the graphics cards.\n\nThe goal is the first way.' },
+    { name: 'SSD', got: 0, goal: 1600, how: '8 × 1 TB × 200$ = 1600$, 8 TB in all', across: true, wide: 84, tall: 52, color: '#f3b6d8', face: [43, 24, 0.85], body: 'M14 12H75Q81 12 81 18V22A5 5 0 0 0 81 32V36Q81 42 75 42H14V34H8V28H14V24H8V17Q8 12 14 12Z', lines: 'M19 18H29V36H19ZM57 18H70V36H57ZM8 20H11M8 31H11M8 38H14', text: 'Eight fast SSDs. The largest models do not fit in RAM, so their parts are read from several SSDs at the same time while they run.' },
+    { name: 'Computer', got: 0, goal: 1500, how: 'a used server with 24 memory slots, about 1500$', color: '#98d8c4', face: [29, 23, 0.85], body: 'M14 4H50Q57 4 57 11V53Q57 60 50 60H14Q7 60 7 53V11Q7 4 14 4Z', lines: 'M18 11H40Q43 11 43 14V34Q43 37 40 37H18Q15 37 15 34V14Q15 11 18 11ZM50 12V36M15 45H49M15 52H37', text: 'A computer that takes this RAM and several graphics cards, so that they can work together on the largest models.' },
 ] };
 
 function tell_goal(words) {
@@ -1239,17 +1229,13 @@ gifts.things.forEach((t, i) => {
     b.type = 'button';
     b.title = t.name + ': ' + t.got + '$ of ' + t.goal + '$';
     b.setAttribute('aria-label', b.title);
-    const [x, y, size] = t.face, [left, right, arms, feet] = t.limbs;
-    const arm = (x, side) => `<g transform="translate(${x} ${arms}) scale(${side} 1)"><path class="arm" d="M0 0H8"/></g>`;
-    b.innerHTML = `<svg viewBox="0 0 ${wide} ${tall}" fill="none" aria-hidden="true"><linearGradient id="part${i}" ${t.across ? 'x2="1"' : 'x2="0" y1="1"'}><stop offset="${share}" stop-color="${t.color}"/><stop offset="${share}" stop-color="${t.color}" stop-opacity="0"/></linearGradient>
-        <g class="all">${arm(left, -1)}${arm(right, 1)}${feet ? `<path d="M${x - 9} ${feet}H${x - 4}M${x + 4} ${feet}H${x + 9}" stroke-width="5"/>` : ''}
-        <g fill="${t.color}" stroke="none"><path d="${t.body}" fill="#fffaf2"/><path d="${t.body}" opacity=".4"/><path d="${t.body}" fill="url(#part${i})"/></g><path d="${t.body}${t.lines}"/>${t.more || ''}${t.mark ? `<text x="32" y="28">${t.mark}</text>` : ''}
-        <g transform="translate(${x} ${y}) scale(${size})"><path class="mouth" d="M-4 3Q0 7 4 3"/><g stroke="none"><circle class="eye" cx="-7" r="2" fill="var(--text)"/><circle class="eye" cx="7" r="2" fill="var(--text)"/><circle cx="-11" cy="5" r="2.6" fill="#ff9d9d"/><circle cx="11" cy="5" r="2.6" fill="#ff9d9d"/></g></g></g></svg><span>${t.got}$</span>`;
+    const [x, y, size] = t.face || [];
+    b.innerHTML = `<svg viewBox="0 0 ${wide} ${tall}" fill="none" aria-hidden="true"><linearGradient id="part${i}" ${t.across ? 'x2="1"' : 'x2="0" y1="1"'}><stop offset="${share}" stop-color="${t.color}"/><stop offset="${share}" stop-color="${t.color}" stop-opacity=".5"/></linearGradient>
+        <path d="${t.body}" fill="#fffaf2"/><path d="${t.body}" fill="url(#part${i})"/><path d="${t.lines}"/>${t.more || ''}${t.mark ? `<text x="32" y="28">${t.mark}</text>` : ''}
+        ${t.face ? `<g transform="translate(${x} ${y}) scale(${size})"><path class="smile" d="M-3 4Q0 6.2 3 4"/><circle class="eye" cx="-6" r="1.7"/><circle class="eye" cx="6" r="1.7"/></g>` : ''}</svg><span>${t.got}$</span>`;
     b.onclick = () => tell_goal(t.text + '\n\nGoal: ' + t.how + '.');
-    b.onpointerenter = b.onfocus = () => b.classList.remove('left');
-    b.onpointerleave = b.onblur = () => b.classList.add('left'); // sits down, a little less happy for a few seconds
 });
-$('dog').onclick = () => { tell_goal(gifts.about); document.querySelectorAll('.left').forEach(b => b.classList.remove('left')); $('gifts').showModal(); };
+$('dog').onclick = () => { tell_goal(gifts.about); $('gifts').showModal(); };
 
 enter(); // always an empty chat, the old ones are behind +
 ask('moe/names').then(got => got.ok ? got.json() : []).then(list => {
