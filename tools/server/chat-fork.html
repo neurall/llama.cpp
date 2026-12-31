@@ -101,10 +101,11 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 #things { display: flex; flex-wrap: wrap; justify-content: center; gap: .3rem .5rem; margin-bottom: 1.4rem; }
 #things button { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: .35rem; padding: .4rem .3rem; background: none; border-color: transparent; color: var(--dim); font-size: .65rem; line-height: 1; }
 #things button:is(:hover, :focus-visible) { color: var(--text); }
-#things svg { display: block; height: 2.5rem; overflow: visible; stroke: var(--text); stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; transition: transform .25s; }
+#things svg { display: block; height: 2.5rem; overflow: visible; --ink: #533a30; stroke: #946f5e; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; transition: transform .25s; }
 #things button:is(:hover, :focus-visible) svg { transform: translateY(-3px); }
-#things text { fill: var(--text); stroke: none; font: 600 12px system-ui, sans-serif; text-anchor: middle; }
-#things .eye { fill: var(--text); stroke: none; transform-box: fill-box; transform-origin: 50% 50%; }
+#things text { fill: var(--ink); stroke: none; font: 600 12px system-ui, sans-serif; text-anchor: middle; }
+#things .smile { stroke: var(--ink); }
+#things .eye { fill: var(--ink); stroke: none; transform-box: fill-box; transform-origin: 50% 50%; }
 #things button:is(:hover, :focus-visible) .eye { animation: blink 2.4s infinite; }
 @keyframes blink { 0%, 12%, 100% { transform: none; } 6% { transform: scaleY(.1); } }
 @media (prefers-reduced-motion: reduce) { #things * { animation: none !important; transition: none !important; } }
@@ -1196,7 +1197,7 @@ I went to Sydney to study for a master's degree in AI. The studies had already c
 
 Now I am back in the EU and starting again.` },
     { name: 'Car', got: 0, goal: 8000, how: 'a used small car, about ten years old, about 8000$', wide: 82, tall: 46, color: '#f7a8b8', face: [41, 28, .8], body: 'M6 30Q6 22 14 21L20 20L28 9Q30 6 34 6H50Q54 6 57 9L65 20L70 21Q76 22 76 30V33Q76 37 72 37H10Q6 37 6 33Z', lines: 'M27 19 32 11H39V19ZM44 11H50L56 19H44Z',
-        more: '<circle cx="20" cy="37" r="6.5" fill="var(--back)"/><circle cx="62" cy="37" r="6.5" fill="var(--back)"/>', text: 'A car to get around.' },
+        more: '<circle cx="20" cy="37" r="6.5" fill="#fff5e9"/><circle cx="62" cy="37" r="6.5" fill="#fff5e9"/>', text: 'A car to get around.' },
     { name: 'Land', got: 0, goal: 50000, how: 'a small building plot, about 50 000$', wide: 176, tall: 20, color: '#a8dba4', body: 'M1 7H175L169 18H7Z', lines: 'M14 7Q14 3 11 2M14 7Q14 3 17 2M36 7Q36 3 33 2M36 7Q36 3 39 2M62 7Q62 3 59 2M62 7Q62 3 65 2M112 7Q112 3 109 2M112 7Q112 3 115 2M162 7Q162 3 159 2M162 7Q162 3 165 2', text: 'A small piece of land for the house to stand on.' },
     { name: 'Electricity', got: 0, goal: 216, how: '1 kW × 24 hours × 30 days = 720 kWh, × 0.30$ (average price in the EU) = 216$ a month', color: '#ffd873', face: [32, 30, 0.75], body: 'M23 10Q23 4 32 4T41 10V13H51Q55 13 55 17T51 21H41V54Q41 59 36 59H28Q23 59 23 54V21H13Q9 21 9 17T13 13H23Z', lines: 'M2 28Q10 28 13 21M62 28Q54 28 51 21M33 43 29 49H35L31 55', text: 'Electricity for one month. So far a PC with two graphics cards runs nonstop to develop and test every model here. It uses roughly 1 kW.' },
     { name: 'Food', got: 0, goal: 18000, how: '36 months × 500$ = 18 000$. 500$ a month is enough to get by in most western countries', color: '#f5c07f', face: [31, 33, 0.85], body: 'M8 56C1 49 6 40 14 32L34 12C43 3 52 3 57 8S61 21 52 30L32 50C24 58 15 63 8 56Z', lines: 'M14 38 20 44M41 12 47 18M47 9 52 14', text: 'Food for three years.' },
@@ -1229,9 +1230,9 @@ gifts.things.forEach((t, i) => {
     b.title = t.name + ': ' + t.got + '$ of ' + t.goal + '$';
     b.setAttribute('aria-label', b.title);
     const [x, y, size] = t.face || [];
-    b.innerHTML = `<svg viewBox="0 0 ${wide} ${tall}" fill="none" aria-hidden="true"><linearGradient id="part${i}" ${t.across ? 'x2="1"' : 'x2="0" y1="1"'}><stop offset="${share}" stop-color="${t.color}"/><stop offset="${share}" stop-color="${t.color}" stop-opacity=".22"/></linearGradient>
-        <path d="${t.body}" fill="url(#part${i})"/><path d="${t.lines}"/>${t.more || ''}${t.mark ? `<text x="32" y="28">${t.mark}</text>` : ''}
-        ${t.face ? `<g transform="translate(${x} ${y}) scale(${size})"><path d="M-3 4Q0 6.2 3 4"/><circle class="eye" cx="-6" r="1.7"/><circle class="eye" cx="6" r="1.7"/></g>` : ''}</svg><span>${t.got}$</span>`;
+    b.innerHTML = `<svg viewBox="0 0 ${wide} ${tall}" fill="none" aria-hidden="true"><linearGradient id="part${i}" ${t.across ? 'x2="1"' : 'x2="0" y1="1"'}><stop offset="${share}" stop-color="${t.color}"/><stop offset="${share}" stop-color="${t.color}" stop-opacity=".5"/></linearGradient>
+        <path d="${t.body}" fill="#fffaf2"/><path d="${t.body}" fill="url(#part${i})"/><path d="${t.lines}"/>${t.more || ''}${t.mark ? `<text x="32" y="28">${t.mark}</text>` : ''}
+        ${t.face ? `<g transform="translate(${x} ${y}) scale(${size})"><path class="smile" d="M-3 4Q0 6.2 3 4"/><circle class="eye" cx="-6" r="1.7"/><circle class="eye" cx="6" r="1.7"/></g>` : ''}</svg><span>${t.got}$</span>`;
     b.onclick = () => tell_goal(t.text + '\n\nGoal: ' + t.how + '.');
 });
 $('dog').onclick = () => { tell_goal(gifts.about); $('gifts').showModal(); };
