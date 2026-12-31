@@ -120,7 +120,7 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 #gifts q[hidden] { display: none; }
 #home q { bottom: 60%; left: calc(100% + .3rem); margin: 0; }
 #home button:first-child q { left: auto; right: calc(100% + .3rem); }
-#home .mole q { bottom: 1.4rem; left: 53%; }
+#home .pup q { bottom: auto; top: 1.6rem; left: 45%; }
 #gifts .price q { bottom: calc(100% + 1.9rem); }
 #gifts .prop { visibility: hidden; }
 #gifts .fun .prop { visibility: visible; }
@@ -136,10 +136,12 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 @keyframes tilt { 0%, 42%, 94%, 100% { transform: none; } 5%, 15%, 25%, 35% { transform: translate(-2px, -1px) rotate(-1deg); } 10%, 20%, 30%, 40% { transform: translate(2px, 0) rotate(1deg); } 46%, 88% { transform: translateY(2px) rotate(9deg); } 50% { transform: translateY(1px) rotate(6deg); } }
 #gifts .wheel.fun circle[cx="62"] { animation: roll 3.6s ease-out; }
 @keyframes roll { 0%, 41% { transform: none; } 72%, 80% { transform: translate(70px, 6px); } 94%, 100% { transform: none; } }
-#gifts .mole svg { animation-name: bump; }
-@keyframes bump { 0%, 8%, 100% { transform: none; } 3% { transform: translateY(-2px); } }
-#gifts .fun .digger { animation-name: digger; }
-@keyframes digger { 0%, 100% { transform: translateY(24px); } 8%, 40% { transform: none; } 46%, 52% { transform: translateY(24px); } 58%, 92% { transform: translate(0, -5px); } }
+#gifts .pup.fun .run { animation: 3.6s linear run; }
+@keyframes run { 0% { transform: translate(172px, 0); } 68% { transform: translate(52px, 0); } 78% { transform: translate(38px, -16px); } 86% { transform: translate(38px, -13px) scale(.4); opacity: 1; } 87%, 100% { transform: translate(38px, -13px) scale(.4); opacity: 0; } }
+#gifts .fun .hop { animation: hop .28s 9 alternate ease-out; }
+@keyframes hop { to { transform: translateY(-6px) rotate(5deg); } }
+#gifts .fun .tail { animation: wag .12s 28 alternate; transform-box: fill-box; transform-origin: 0 100%; }
+@keyframes wag { from { transform: rotate(-18deg); } to { transform: rotate(18deg); } }
 #gifts .dark svg { animation-name: back; }
 #gifts .dark.fun svg > :is(path, g) { animation: dark 3.6s linear; }
 @keyframes dark { 0%, 12%, 16%, 52%, 100% { filter: none; } 14%, 18%, 50% { filter: brightness(.12); } }
@@ -1290,7 +1292,7 @@ I went to Sydney to study for a master's degree in AI. The studies had already c
 Now I am back in the EU and starting again.` },
     { name: 'Car', fun: 'wheel', says: ['Full speed!', '... that was my wheel.'], got: 0, goal: 8000, how: 'a used small car, about 8000$', wide: 82, tall: 46, color: '#f7a8b8', face: [41, 28, .8], body: 'M6 30Q6 22 14 21L20 20L28 9Q30 6 34 6H50Q54 6 57 9L65 20L70 21Q76 22 76 30V33Q76 37 72 37H10Q6 37 6 33Z', lines: 'M27 19 32 11H39V19ZM44 11H50L56 19H44Z',
         more: '<circle cx="20" cy="37" r="6.5" fill="#fff5e9"/><circle cx="62" cy="37" r="6.5" fill="#fff5e9"/>', text: 'A car to get around.' },
-    { name: 'Land', fun: 'mole', says: ['Hello, I live here.', 'The rent is due.'], got: 0, goal: 100000, how: 'a small building plot, about 100 000$', wide: 176, tall: 20, color: '#a8dba4', body: 'M1 7H175L169 18H7Z', lines: 'M14 7Q14 3 11 2M14 7Q14 3 17 2M36 7Q36 3 33 2M36 7Q36 3 39 2M62 7Q62 3 59 2M62 7Q62 3 65 2M112 7Q112 3 109 2M112 7Q112 3 115 2M162 7Q162 3 159 2M162 7Q162 3 165 2', text: 'A small piece of land for the house to stand on.' },
+    { name: 'Land', fun: 'pup', says: ['A yard! A whole yard!', 'Honey, I am home!'], got: 0, goal: 100000, how: 'a small building plot, about 100 000$', wide: 176, tall: 20, color: '#a8dba4', prop: '<g class="prop run"><g class="hop" stroke-width="1.3" fill="#d9a066"><path class="leg" d="M5 1 4 7"/><path class="leg" d="M8 1V7"/><path class="leg" d="M17 1 16 7"/><path class="leg" d="M20 1V7"/><path class="tail" d="M21-5Q25-7 25-12"/><path d="M5-6H19Q22-6 22-3T19 2H7Q3 2 3-2Z"/><path d="M12-6H18Q19-2 15-1T12-6Z" fill="#8a5a33" stroke="none"/><path d="M8-13Q8-5 3-4T-4-6Q-6-9-2-10Q-1-15 3-15T8-13Z"/><path d="M4-14Q10-15 9-8 8-5 5-8Z" fill="#8a5a33"/><circle class="eye" cx="0" cy="-10.5" r="1"/><circle cx="-4.6" cy="-7.8" r="1.1" fill="#533a30" stroke="none"/></g></g>', body: 'M1 7H175L169 18H7Z', lines: 'M14 7Q14 3 11 2M14 7Q14 3 17 2M36 7Q36 3 33 2M36 7Q36 3 39 2M62 7Q62 3 59 2M62 7Q62 3 65 2M112 7Q112 3 109 2M112 7Q112 3 115 2M162 7Q162 3 159 2M162 7Q162 3 165 2', text: 'A small piece of land for the house to stand on.' },
     { name: 'Electricity', fun: 'dark', says: ['Did you pay the bill?', 'Just kidding.'], got: 0, goal: 216, how: '1 kW × 24 hours × 30 days = 720 kWh, × 0.30$ (average price in the EU) = 216$ a month', color: '#ffd873', face: [32, 30, 0.75], body: 'M23 10Q23 4 32 4T41 10V13H51Q55 13 55 17T51 21H41V54Q41 59 36 59H28Q23 59 23 54V21H13Q9 21 9 17T13 13H23Z', lines: 'M2 28Q10 28 13 21M62 28Q54 28 51 21M33 43 29 49H35L31 55', text: 'Electricity for one month. So far a PC with two graphics cards runs nonstop to develop and test every model here. It uses roughly 1 kW.' },
     { name: 'Food', fun: 'eaten', says: ['Crunch. Crunch.', 'Excuse me?!'], got: 0, goal: 18000, how: '36 months × 500$ = 18 000$. 500$ a month is enough to get by in most western countries', color: '#f5c07f', face: [31, 33, 0.85], body: 'M8 56C1 49 6 40 14 32L34 12C43 3 52 3 57 8S61 21 52 30L32 50C24 58 15 63 8 56Z', lines: 'M14 38 20 44M41 12 47 18M47 9 52 14', text: 'Food for three years.' },
     { name: 'Travel', fun: 'squeezed', says: ['Economy class.', 'Ahh, legroom.'], got: 0, goal: 3500, how: 'about 3500$', color: '#a5d5f3', face: [32, 24, 0.75], body: 'M32 3Q42 6 42 18V26L58 36Q62 39 60 43T55 45L41 41V48L46 52Q49 55 47 58T42 59L32 56 22 59Q19 61 17 58T18 52L23 48V41L9 45Q5 46 4 43T6 36L22 26V18Q22 6 32 3Z', lines: '', text: 'AI conferences, Airbnb and travel expenses.' },
@@ -1323,13 +1325,14 @@ function tell_goal(words) {
     gifts.donors.forEach((d, i) => { p.append(i ? ', ' : '\n\nThank you: '); if (d.url) link(p, d.name, d.url); else p.append(d.name); p.append(' $' + d.sum); });
 }
 
-// a gag: a first line, then the point of it. It is always played to its end, also when the icon runs away from under the pointer
+// a gag: a first line, then the point of it. It is played to its end, but it talks only as long as the pointer is there
 const calm = matchMedia('(prefers-reduced-motion: reduce)'), gag = 3600;
-function perform(b, says) {
+function perform(b, says = ['', '']) {
     if (b.classList.contains('fun')) return;
     b.classList.add('fun');
     const q = b.querySelector('q'), area = $('gifts');
     const say = words => {
+        if (!b.over) words = '';
         q.hidden = !words;
         q.textContent = words;
         q.style.translate = '';
@@ -1341,11 +1344,21 @@ function perform(b, says) {
     setTimeout(() => { say(''); b.classList.remove('fun'); }, gag);
 }
 
+// it moves when the pointer comes. When that stays the gag comes with its words, 3 to 10 seconds later. A click has them at once
+function listens(b, says, clicked) {
+    let timer;
+    const later = () => { timer = setTimeout(talk, 3000 + 7000 * Math.random()); };
+    const talk = () => { if (b.classList.contains('fun')) { timer = setTimeout(talk, 200); return; } perform(b, says); later(); };
+    b.onpointerenter = b.onfocus = () => { if (b.over) return; b.over = true; perform(b); later(); };
+    b.onpointerleave = b.onblur = () => { b.over = false; clearTimeout(timer); b.querySelector('q').hidden = true; };
+    b.onclick = () => { b.over = true; perform(b, says); clicked?.(); };
+}
+
 // how full an icon is, 0 to 1: its water and its mouth
 function pour(i, share) {
     const t = gifts.things[i], wide = t.wide || 64, tall = t.tall || 64, b = icons[i];
     b.querySelector('.water').setAttribute('transform', t.across ? `translate(${share * (wide + 8) - 4} 0) rotate(90)` : `translate(0 ${tall + 4 - share * (tall + 8)})`);
-    b.querySelector('.smile')?.setAttribute('d', `M-3 ${5 - share}Q0 ${2.6 + 3.8 * share} 3 ${5 - share}`);
+    b.querySelector('.smile')?.setAttribute('d', `M-3 4Q0 ${5 + 1.8 * share} 3 4`);
 }
 // when the page opens each icon fills once, the most wanted first, then all fall back to what they have
 let pouring = 0, quiet = 0;
@@ -1376,18 +1389,17 @@ gifts.things.forEach((t, i) => {
     b.setAttribute('aria-label', b.title);
     const [x, y, size] = t.face || [];
     b.innerHTML = `<svg viewBox="0 0 ${wide} ${tall}" fill="none" aria-hidden="true"><clipPath id="cup${i}"><path d="${t.body}"/></clipPath>
-        ${t.fun === 'mole' ? '<g class="prop digger"><path d="M79 14V2Q79 -8 88 -8T97 2V14Z" fill="#a98570"/><g fill="#533a30" stroke="none"><circle cx="84.5" cy="-1" r="1.4"/><circle cx="91.5" cy="-1" r="1.4"/></g><circle cx="88" cy="2.5" r="1.8" fill="#f7a8b8"/></g>' : ''}<path class="cup" d="${t.body}"/>
+        <path class="cup" d="${t.body}"/>
         <g clip-path="url(#cup${i})"><g class="water" fill="${t.color}" style="--deep: ${t.across ? wide : tall}px"><path d="M-32 0${'q4 -3 8 0t8 0'.repeat(Math.ceil((t.across ? tall : wide) / 16) + 4)}V${wide + tall}H-32Z"/>${[.18, .4, .62, .82].map((x, k) => `<circle cx="${x * (t.across ? tall : wide)}" r="${1.4 + k % 2}" style="--i: ${k}"/>`).join('')}</g></g><path d="${t.body}" fill="${t.color}" fill-opacity=".16"/><path d="${t.lines}"/>${t.more || ''}${t.mark ? `<text x="32" y="28">${t.mark}</text>` : ''}
         ${t.face ? `<g transform="translate(${x} ${y}) scale(${size})"><path class="smile" d="M-3 4Q0 6.2 3 4"/><circle class="eye" cx="-6" r="1.7"/><circle class="eye" cx="6" r="1.7"/></g>` : ''}${t.prop || ''}</svg><span>${t.got}$</span><q hidden></q>`;
     b.classList.add(t.fun);
-    b.onpointerenter = b.onfocus = () => perform(b, t.says);
-    b.onclick = () => { perform(b, t.says); tell_goal(t.text + '\n\nGoal: ' + t.how + '.'); };
+    listens(b, t.says, () => tell_goal(t.text + '\n\nGoal: ' + t.how + '.'));
 });
-// by itself: one of them, then a pause of 3 to 10 seconds
+// by itself, without words: one of them, then a pause of 3 to 10 seconds
 (function by_itself() {
     setTimeout(() => {
         const all = $('gifts').querySelectorAll('#things button, #sun'), free = !calm.matches && performance.now() > quiet && $('gifts').open && !$('gifts').querySelector('.fun');
-        if (free) all[Math.floor(Math.random() * all.length)].onfocus();
+        if (free) perform(all[Math.floor(Math.random() * all.length)]);
         setTimeout(by_itself, free ? gag : 0);
     }, 3000 + 7000 * Math.random());
 })();
@@ -1398,7 +1410,7 @@ function player(to, name, says, move, inside) {
     b.className = 'plain ' + move;
     b.setAttribute('aria-label', name);
     b.innerHTML = inside + '<q hidden></q>';
-    b.onclick = b.onpointerenter = b.onfocus = () => perform(b, says);
+    listens(b, says);
     return b;
 }
 player($('gifts'), 'Sun', ['You need 1 kW? I have plenty.', 'Buy a solar panel.'], '', `<svg viewBox="0 0 100 100" fill="none" aria-hidden="true"><g class="rays">${[0, 45, 90, 135, 180, 225, 270, 315].map(a => `<path d="M50 8V16" transform="rotate(${a} 50 50)"/>`).join('')}</g><circle cx="50" cy="50" r="24" fill="#ffe07a"/>
