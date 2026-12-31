@@ -5,6 +5,7 @@
 #include "build-info.h"
 #include "chat.h"
 #include "common.h"
+#include "own-folder-fork.h"
 #include "cpu-topo-fork.h"   // fork: common_cpu_allowed_count_fork
 #include "../src/llama-moeopts-fork.h"   // fork: the --moe items, the engine's rule too
 #include "../src/llama-kvtier-fork.h"   // fork: --prefer (kvx_prefer_parse)
@@ -854,6 +855,7 @@ static void migrate_legacy_config(const std::filesystem::path & from, const std:
 // apply config files (if present), a later file overrides an earlier one:
 // 1. system-wide: /etc/llama/config.ini (%PROGRAMDATA%\llama\config.ini on windows), after the old llama.cpp folder
 // 2. user-level: ${XDG_CONFIG_HOME:-~/.config}/llama/config.ini (%APPDATA%\llama\config.ini on windows)
+// 3. config.ini beside the program
 static void common_params_apply_system_config(common_params & params, llama_example ex) {
     std::vector<std::filesystem::path> paths;
 
@@ -882,6 +884,8 @@ static void common_params_apply_system_config(common_params & params, llama_exam
     } catch (const std::exception & e) {
         LOG_DBG("cannot read user-level config file, skipping: %s\n", e.what());
     }
+
+    if (const auto own = fs_get_program_folder(); !own.empty()) { paths.push_back(own / "config.ini"); }
 
     std::vector<std::filesystem::path> found;
     for (const auto & path : paths) {

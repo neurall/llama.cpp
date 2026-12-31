@@ -10,6 +10,11 @@
 #include "build-info.h"
 #include "ca-certs-fork.h"
 #include "common.h"
+#include "own-folder-fork.h"
+#if defined(__APPLE__) && defined(__MACH__)
+#include <mach-o/dyld.h>
+#include <limits.h>
+#endif
 #include <mutex>
 #include <numeric>
 #include "../src/llama-backend-fork.h"
@@ -1157,6 +1162,69 @@ std::filesystem::path fs_get_cache_directory() {
     return cache_directory / "llama.cpp";
 }
 
+std::filesystem::path fs_get_program_path() {
+#if defined(_WIN32)
+    wchar_t buf[32768] = { 0 };  // Large buffer to handle long paths
+    DWORD len = GetModuleFileNameW(nullptr, buf, (DWORD) std::size(buf));
+    if (len == 0 || len >= (DWORD) std::size(buf)) {
+        throw std::runtime_error("GetModuleFileNameW failed or path too long");
+    }
+    return std::filesystem::path(buf);
+#elif defined(__APPLE__) && defined(__MACH__)
+    char small_path[PATH_MAX];
+    uint32_t size = sizeof(small_path);
+
+    if (_NSGetExecutablePath(small_path, &size) == 0) {
+        // resolve any symlinks to get absolute path
+        try {
+            return std::filesystem::canonical(std::filesystem::path(small_path));
+        } catch (...) {
+            return std::filesystem::path(small_path);
+        }
+    } else {
+        // buffer was too small, allocate required size and call again
+        std::vector<char> buf(size);
+        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
+            try {
+                return std::filesystem::canonical(std::filesystem::path(buf.data()));
+            } catch (...) {
+                return std::filesystem::path(buf.data());
+            }
+        }
+        throw std::runtime_error("_NSGetExecutablePath failed after buffer resize");
+    }
+#else
+    char path[FILENAME_MAX];
+    ssize_t count = readlink("/proc/self/exe", path, FILENAME_MAX);
+    if (count <= 0) {
+        throw std::runtime_error("failed to resolve /proc/self/exe");
+    }
+    return std::filesystem::path(std::string(path, count));
+#endif
+}
+
+std::filesystem::path fs_get_program_folder() {
+    static const std::filesystem::path res = [] {
+        try {
+            const auto folder = fs_get_program_path().parent_path();
+            const auto trial  = folder / (".can-write-" + std::to_string(std::random_device()()));
+            const bool can    = (bool) std::ofstream(trial);
+            std::error_code ec;
+            std::filesystem::remove(trial, ec);
+            return can ? folder : std::filesystem::path();
+        } catch (const std::exception &) { return std::filesystem::path(); }
+    }();
+    return res;
+}
+
+std::vector<std::filesystem::path> fs_get_download_folders() {
+    std::vector<std::filesystem::path> res;
+    const auto own = fs_get_program_folder();
+    if (!own.empty() && common_get_env("LLAMA_CACHE").empty()) { res.push_back(own / "models"); }
+    try { res.push_back(fs_get_cache_directory() / "models"); } catch (const std::exception &) { if (res.empty()) { throw; } }
+    return res;
+}
+
 static std::filesystem::path fs_get_config_root() {
     std::filesystem::path config_directory;
 #if defined(_WIN32)
@@ -1199,8 +1267,12 @@ std::filesystem::path fs_get_data_directory() {
 
 std::filesystem::path fs_get_cache_file(const std::string & filename) {
     GGML_ASSERT(filename.find(DIRECTORY_SEPARATOR) == std::string::npos);
-    const std::filesystem::path cache_directory = fs_get_cache_directory();
     std::error_code ec;
+    std::filesystem::path cache_directory = fs_get_download_folders().front();
+    try {
+        const auto before = fs_get_cache_directory(); // where it was kept by earlier versions
+        if (cache_directory == before / "models" || std::filesystem::exists(before / filename, ec)) { cache_directory = before; }
+    } catch (const std::exception &) {}
     common_create_directories(cache_directory, ec);
     if (ec) {
         throw std::runtime_error("failed to create cache directory: " + cache_directory.string());

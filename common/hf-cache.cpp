@@ -2,6 +2,7 @@
 
 #include "build-info.h"
 #include "common.h"
+#include "own-folder-fork.h"
 #include "file-lock.h"
 #include "log.h"
 #include "http.h"
@@ -10,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <atomic>
+#include <set>
 #include <string>
 #include <string_view>
 #include <stdexcept>
@@ -31,7 +33,8 @@ namespace hf_cache {
 
 namespace fs = std::filesystem;
 
-static fs::path get_cache_directory() {
+// where Hugging Face's own programs keep what they load, or what the user set for it
+static fs::path get_shared_directory() {
     static const fs::path cache = []() {
         struct {
             const char * var;
@@ -62,6 +65,17 @@ static fs::path get_cache_directory() {
     return cache;
 }
 
+// new downloads: beside the program, unless the user named a folder
+static fs::path get_cache_directory() {
+    static const fs::path cache = []() {
+        for (const char * var : { "LLAMA_CACHE", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME" }) {
+            if (!common_get_env(var).empty()) { return get_shared_directory(); }
+        }
+        return fs_get_program_folder().empty() ? get_shared_directory() : fs_get_download_folders().front();
+    }();
+    return cache;
+}
+
 std::string get_cache_path() {
     return get_cache_directory().string();
 }
@@ -84,7 +98,15 @@ static std::string repo_to_folder_name(const std::string & repo_id) {
 }
 
 static fs::path get_repo_path(const std::string & repo_id) {
-    return get_cache_directory() / repo_to_folder_name(repo_id);
+    const fs::path name = repo_to_folder_name(repo_id), own = get_cache_directory() / name;
+    std::error_code ec;
+    if (!fs::exists(own, ec)) { // what is there already is not loaded twice
+        try {
+            const fs::path shared = get_shared_directory() / name;
+            if (fs::is_directory(shared / "snapshots", ec) && !fs::is_empty(shared / "snapshots", ec)) { return shared; }
+        } catch (const std::exception &) {}
+    }
+    return own;
 }
 
 static bool is_hex_char(const char c) {
@@ -390,11 +412,6 @@ static std::string get_cached_ref(const fs::path & repo_path) {
 }
 
 hf_files get_cached_files(const std::string & repo_id) {
-    const fs::path cache_path = get_cache_directory();
-    if (!fs::exists(cache_path)) {
-        return {};
-    }
-
     if (!repo_id.empty() && !is_valid_repo_id(repo_id)) {
         LOG_WRN("%s: invalid repository: %s\n", __func__, repo_id.c_str());
         return {};
@@ -402,8 +419,15 @@ hf_files get_cached_files(const std::string & repo_id) {
 
     hf_files files;
 
-    for (const auto & repo : fs::directory_iterator(cache_path)) {
-        if (!repo.is_directory()) {
+    std::vector<fs::directory_entry> repos;
+    std::set<fs::path> places = { get_cache_directory() };
+    try { places.insert(get_shared_directory()); } catch (const std::exception &) {}
+    for (const auto & place : places) {
+        std::error_code ec;
+        for (const auto & repo : fs::directory_iterator(place, ec)) { repos.push_back(repo); }
+    }
+    for (const auto & repo : repos) {
+        if (!repo.is_directory() || repo.path() != get_repo_path(folder_name_to_repo(repo.path().filename().string()))) { // the same model in both places: one of them
             continue;
         }
         fs::path snapshots_path = repo.path() / "snapshots";

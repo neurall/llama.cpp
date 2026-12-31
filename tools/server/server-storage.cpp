@@ -1,4 +1,5 @@
 #include "server-storage.h"
+#include "own-folder-fork.h"
 
 #include <cstdlib>
 #include <fstream>
@@ -35,7 +36,10 @@ json server_ui_settings::to_json() {
 void server_ui_settings::setup(const common_params & params, bool reachable_by_owner_only) {
     if (params.cors_origins != "*" && reachable_by_owner_only && std::getenv(SERVER_ENV_ROUTER_PORT) == nullptr) {
         try {
-            path = fs_get_config_directory() / "ui.json";
+            const auto own = fs_get_program_folder(), before = fs_get_config_directory() / "ui.json";
+            path = own.empty() ? before : own / "ui.json";
+            std::error_code ec;
+            if (!fs::exists(path, ec) && fs::exists(before, ec)) { fs::copy_file(before, path, ec); } // the user's settings from before they lay beside the program
         } catch (const std::exception & e) {
             SRV_DBG("no user-level UI settings file: %s\n", e.what());
         }

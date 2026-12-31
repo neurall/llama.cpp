@@ -1,6 +1,10 @@
 // the list of models of a chat (tools/server/server-models-list-fork.h): short names and what a word means, no model needed
 #include "ca-certs-fork.h"
 #include "server-models-list-fork.h"
+#include "own-folder-fork.h"
+#include "hf-cache.h"
+#include "common.h"
+#include "arg.h"
 #include "ggml.h"
 #include "gguf.h"
 #undef NDEBUG
@@ -27,7 +31,20 @@ int main() {
     assert(t.find("**Text**") == 0 && t.find("| 1.0 GiB | `l1` | /m/OLMoE") != std::string::npos && t.find("| 1 MiB | `px` |") != std::string::npos);
     assert(model_folders("").empty() && model_folders("/a,/b").size() == 2);
     // a plain start names no folder: what a chat downloaded is found by its name the next time
-    assert((model_folders_looked("", "/dl") == std::vector<std::string> { ".", "/dl" }) && (model_folders_looked("/a", "/dl") == std::vector<std::string> { "/a" }));
+    assert((model_folders_looked("", { "/dl", "/old" }) == std::vector<std::string> { ".", "/dl", "/old" }) && (model_folders_looked("/a", { "/dl" }) == std::vector<std::string> { "/a" }));
+    {   // downloads and settings lie beside the program: its drive was chosen by the user, the system's own one may be full. What earlier versions loaded is still found
+        const auto own = fs_get_program_path().parent_path();
+        common_set_env("LLAMA_CACHE", "");
+        assert(fs_get_program_folder() == own);
+        const auto places = fs_get_download_folders();
+        assert(places.size() == 2 && places[0] == own / "models" && places[1] == fs_get_cache_directory() / "models");
+        for (const char * var : { "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME" }) { common_set_env(var, ""); }
+        assert(std::filesystem::path(hf_cache::get_cache_path()) == own / "models");
+        assert(std::filesystem::path(common_get_default_local_path("https://x.y/some-file-nobody-has.gguf?a=b")) == own / "models" / "some-file-nobody-has.gguf");
+        common_set_env("LLAMA_CACHE", "/named");
+        assert(fs_get_download_folders() == std::vector<std::filesystem::path> { "/named/models" }); // named by the user: there alone
+        common_set_env("LLAMA_CACHE", "");
+    }
     // https on every Linux: the certificates of this machine, not those of the one that built the program; what the user named stays
     assert(ca_file_fork(nullptr, nullptr, [](const std::string & f) { return f == "/etc/ssl/ca-bundle.pem"; }) == "/etc/ssl/ca-bundle.pem");
     assert(ca_file_fork("/my.pem", nullptr, [](const std::string &) { return true; }).empty() && ca_file_fork(nullptr, "/my", [](const std::string &) { return true; }).empty() &&
