@@ -70,14 +70,14 @@ ggml_tensor * cutter::sized(ggml_tensor * x, int from, int to) const {
     return ggml_cont(ctx0, ggml_transpose(ctx0, ggml_reshape_2d(ctx0, x, (int64_t) to * to, x->ne[2])));
 }
 
-ggml_tensor * cutter::folded(const std::string & name, ggml_tensor * x, int side, int apart, float small) const {
+ggml_tensor * cutter::folded(const std::string & name, ggml_tensor * x, int side, int apart, float scale) const {
     ggml_tensor * w = weight(name + ".weight");
     const int pad = (int) w->ne[0] / 2 * apart;
-    if (small != 1.0f) { x = ggml_scale(ctx0, x, small); }
+    if (scale != 1.0f) { x = ggml_scale(ctx0, x, scale); }
     x = ggml_reshape_3d(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, x)), side, side, x->ne[0]);
     x = w->ne[2] == 1 ? ggml_conv_2d_dw_direct(ctx0, w, x, 1, 1, pad, pad, apart, apart) : ggml_conv_2d_direct(ctx0, w, x, 1, 1, pad, pad, apart, apart);
     x = ggml_cont(ctx0, ggml_transpose(ctx0, ggml_reshape_2d(ctx0, x, (int64_t) side * side, x->ne[2])));
-    if (small != 1.0f) { x = ggml_scale(ctx0, x, 1.0f / small); }
+    if (scale != 1.0f) { x = ggml_scale(ctx0, x, 1.0f / scale); }
     return has(name + ".bias") ? ggml_add(ctx0, x, weight(name + ".bias")) : x;
 }
 

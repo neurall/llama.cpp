@@ -218,10 +218,10 @@ ggml_cgraph * cutter_1::build() {
     on_lane(0, [&](int, int) {
         const std::string top = "cutter_1.decoder.";
         ggml_tensor * image = given(GGML_TYPE_F32, "inp_image", n_side, n_side, 3);
-        ggml_tensor * x[4], * small[4];
+        ggml_tensor * x[4], * half[4];
         see(image, x);
-        see(sized(image, n_side / 2), small);
-        for (int i = 0; i < 4; i++) { x[i] = ggml_concat(ctx0, x[i], sized(small[i], x[i]->ne[0]), 2); }
+        see(sized(image, n_side / 2), half);
+        for (int i = 0; i < 4; i++) { x[i] = ggml_concat(ctx0, x[i], sized(half[i], x[i]->ne[0]), 2); }
         ggml_tensor * p = nullptr;
         for (int i = 0; i < 4; i++) { ggml_tensor * t = sized(x[i], x[3]->ne[0]); p = p ? ggml_concat(ctx0, p, t, 2) : t; }
         p = block("cutter_1.squeeze_module.0", p);

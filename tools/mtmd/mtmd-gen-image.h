@@ -814,7 +814,7 @@ protected:
     ggml_tensor * normed(const std::string & name, ggml_tensor * x, float eps) const;
     ggml_tensor * sized(ggml_tensor * x, int from, int to) const;
     // a convolution over side x side cells that keeps the size. apart: how far apart the cells are that a kernel reads, small: scales what it reads and is taken back behind it
-    ggml_tensor * folded(const std::string & name, ggml_tensor * x, int side, int apart = 1, float small = 1.0f) const;
+    ggml_tensor * folded(const std::string & name, ggml_tensor * x, int side, int apart = 1, float scale = 1.0f) const;
     void          see(ggml_tensor * seen[4]);
     ggml_tensor * squeezed(ggml_tensor * x) const;
     ggml_tensor * picture(int level, int side) const;
