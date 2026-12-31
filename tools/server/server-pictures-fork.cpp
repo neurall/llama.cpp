@@ -77,11 +77,11 @@ server_http_res_ptr media_page_fork(const common_params & params, const server_h
     return res;
 }
 
-std::string media_new_name(const char * start, const char * end) {
+std::string media_new_name(const char * start, const char * end, const std::string & words) {
     char when[32];
     const std::time_t now = std::time(nullptr);
     std::strftime(when, sizeof(when), "%Y%m%d-%H%M%S", std::localtime(&now));
-    return std::string(start) + when + string_format("-%08x", std::random_device{}()) + end;
+    return start + words + (words.empty() ? "" : "-") + when + string_format("-%08x", std::random_device{}()) + end;
 }
 
 // runs a program of ffmpeg; its output
@@ -404,7 +404,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 const auto gp = run.make_params();
                 std::vector<unsigned char> out;
                 const bool music = mtmd_support_gen_music(run.ctx.get());
-                file = media_new_name(run.file_kind(gp.n_frames).first, run.file_kind(gp.n_frames).second);
+                file = media_new_name(run.file_kind(gp.n_frames).first, run.file_kind(gp.n_frames).second, media_words(job->prompt, music ? "" : string_format("%dx%d", gp.width, gp.height)));
                 std::chrono::steady_clock::time_point second;
                 int n_steps = 0;
                 const auto step = [&](int i, int n) {

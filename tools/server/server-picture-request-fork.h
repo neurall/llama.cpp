@@ -33,6 +33,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <regex>
 #include <thread>
 
 // the text of the last message of the user
@@ -161,17 +162,32 @@ inline gen_image_options picture_options_of(const json & body, gen_image_options
 static constexpr const char * MEDIA_PAGE = "/media?file=";
 
 // "image", "audio", "video" or "object" for a name that was made here, nullptr for every other: no folder, no other file. The random end keeps the names from being
-// guessed, the page asks for no key
+// guessed, the page asks for no key: words of the prompt are allowed in front of a time and such an end alone
 inline const char * media_kind(const std::string & name) {
+    static const std::regex middle("[0-9a-f-]+|[0-9a-z-]{1,80}-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}(-[0-9]{1,4})?");
     static const std::vector<std::array<const char *, 3>> known = { { "picture-", ".png", "image" }, { "picture-", ".jpg", "image" }, { "clip-", ".mp4", "video" }, { "clip-", ".gif", "preview" }, { "sound-", ".wav", "audio" }, { "mask-", ".png", "mask" }, { "object-", ".glb", "object" }, { "object-", ".ply", "object" } };
     for (const auto & [start, end, kind] : known) {
         const size_t a = std::strlen(start), b = std::strlen(end);
         if (name.size() > a + b && name.compare(0, a, start) == 0 && name.compare(name.size() - b, b, end) == 0 &&
-                name.substr(a, name.size() - a - b).find_first_not_of("0123456789abcdef-") == std::string::npos) {
+                std::regex_match(name.substr(a, name.size() - a - b), middle)) {
             return kind;
         }
     }
     return nullptr;
+}
+
+// the words of a prompt that stand in a file's name, so that a game made from the files says what each one is: "A red fox, sitting." and "512x512" are red-fox-sitting-512x512
+inline std::string media_words(const std::string & prompt, const std::string & size = "") {
+    static constexpr size_t most = 40;
+    std::string res, word;
+    for (const char c : prompt + " ") {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) { word += c; continue; }
+        if (c >= 'A' && c <= 'Z') { word += (char) (c - 'A' + 'a'); continue; }
+        if (res.size() + word.size() + 1 > most) { break; }
+        if (!word.empty() && word != "a" && word != "an" && word != "the") { res += (res.empty() ? "" : "-") + word; }
+        word.clear();
+    }
+    return res + (res.empty() || size.empty() ? "" : "-") + size;
 }
 
 // what is shown, and the name below it. A chat page draws no video in a text: a clip moves as a .gif, its name leads to the clip
@@ -261,6 +277,38 @@ struct clip_frame {
     long long number = 0; // in its clip, from 1
     std::string data;
 };
+
+// A text model that is asked for a game, an app or a page is told how it runs in the chat and which files of the chat it may use. "" for every other question
+inline std::string media_page_rules(const json & body) {
+    std::string asked;
+    std::vector<std::string> files;
+    const auto look = [&](const std::string & text) {
+        static const std::regex name("(picture|clip|sound|object)-[0-9a-z-]+\\.[0-9a-z]+");
+        for (auto it = std::sregex_iterator(text.begin(), text.end(), name); it != std::sregex_iterator(); ++it) {
+            const std::string file = it->str(), kind = media_kind(file) ? media_kind(file) : "";
+            if (!kind.empty() && kind != "preview" && std::find(files.begin(), files.end(), file) == files.end()) { files.push_back(file); }
+        }
+    };
+    for (const auto & m : json_value(body, "messages", json::array())) {
+        const json content = json_value(m, "content", json());
+        asked.clear();
+        if (content.is_string()) { asked = content.get<std::string>(); }
+        if (content.is_array())  { for (const auto & part : content) { asked += json_value(part, "text", std::string()) + "\n"; } }
+        if (asked.size() < (1 << 20)) { look(asked); }
+    }
+    static const std::regex wanted("\\b(games?|apps?|html|web ?(page|site)|three\\.js)\\b", std::regex::icase);
+    if (asked.size() >= (1 << 20) || !std::regex_search(asked, wanted)) { return ""; }
+    std::string res = "How a game, an app or a page runs here: write one complete HTML page in one ```html block. It is shown at once in a frame of this chat that has no network. "
+        "three.js is there: <script type=\"module\"> with import * as THREE from 'three'; and, only when needed, GLTFLoader, OrbitControls or PointerLockControls from 'three/addons/loaders/GLTFLoader.js', 'three/addons/controls/OrbitControls.js', "
+        "'three/addons/controls/PointerLockControls.js'. No other library and no other address. Fit the canvas to innerWidth and innerHeight and follow resize. Sounds, music and clips with sound start at the first click or key, not before.";
+    if (!files.empty()) {
+        res += " These files are there, each is loaded by its bare name as the address, exactly as written here; use the ones that fit:";
+        for (const auto & file : files) { res += "\n" + file; }
+        res += "\nA picture: new THREE.TextureLoader().load(NAME), colorSpace = THREE.SRGBColorSpace. A sound: new Audio(NAME), music with loop = true. A clip on a screen in the scene: a video element with src = NAME, loop, muted and playsInline, "
+            "play(), then new THREE.VideoTexture(video). An object: new GLTFLoader().load(NAME, o => scene.add(o.scene)).";
+    }
+    return res;
+}
 
 // the last clip ("video") or sound ("audio") of a chat and whether it was made here. Before media_feed, which takes the links out
 inline std::pair<std::string, bool> media_last(const json & body, const char * kind) {

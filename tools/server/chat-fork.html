@@ -297,7 +297,7 @@ async function run(words, added = []) {
         if (near) down();
     };
     try {
-        const got = await ask('v1/chat/completions', JSON.stringify({ stream: true, messages: all.map(({ role, content }) => ({ role, content })) }), stop.signal);
+        const got = await ask('v1/chat/completions', JSON.stringify({ stream: true, teach: true, messages: all.map(({ role, content }) => ({ role, content })) }), stop.signal);
         if (!got.ok) throw new Error((await got.json().catch(() => ({}))).error?.message || 'HTTP ' + got.status);
         const read = got.body.pipeThrough(new TextDecoderStream()).getReader();
         for (let rest = '';;) {
