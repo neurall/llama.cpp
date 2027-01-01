@@ -130,8 +130,9 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 #things .arm circle { fill: #fffaf2; }
 #things button:not(.near) .arm, #things .fun .arm { visibility: hidden; }
 @keyframes wave { from { transform: rotate(-16deg); } to { transform: rotate(20deg); } }
-#gifts q { position: absolute; bottom: calc(100% + .6rem); left: 50%; margin-left: -4rem; width: max-content; max-width: 14rem; padding: .4rem .6rem; background: #fff; border: 1.5px solid #946f5e; border-radius: .9rem; color: #533a30; font-size: .8rem; font-weight: 600; line-height: 1.15; quotes: none; pointer-events: none; }
+#gifts q { position: absolute; z-index: 2; bottom: calc(100% + .6rem); left: 50%; margin-left: -4rem; width: max-content; max-width: 14rem; padding: .4rem .6rem; background: #fff; border: 1.5px solid #946f5e; border-radius: .9rem; color: #533a30; font-size: .8rem; font-weight: 600; line-height: 1.15; quotes: none; pointer-events: none; }
 #gifts q[hidden] { display: none; }
+#gifts button:has(q:not([hidden])) { z-index: 3; } /* a bubble lies over every other shape and button */
 #home q { bottom: 60%; left: calc(100% + .3rem); margin: 0; }
 #home button:first-child q { left: auto; right: calc(100% + .3rem); }
 #home .bump q { bottom: auto; top: 1.6rem; left: 45%; }
