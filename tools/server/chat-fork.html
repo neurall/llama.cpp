@@ -198,6 +198,8 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 form:has(> #meadow) { position: relative; }
 #meadow { position: absolute; inset: -4rem -1.2rem -1.2rem; overflow: hidden; pointer-events: none; }
 #meadow + button { position: relative; }
+#give { position: relative; display: block; width: fit-content; margin: 0 auto .8rem; padding: .7rem 1.4rem; background: #b4552d; color: #fff; font-weight: bold; text-align: center; text-decoration: none; border-radius: 1.2rem; }
+#give:hover, #give:focus-visible { background: #94421f; }
 #meadow i { position: absolute; padding: .3rem; translate: -50% 50%; pointer-events: auto; }
 #meadow svg { display: block; width: .6rem; animation: sway 3s ease-in-out infinite alternate; }
 @keyframes sway { from { transform: rotate(-14deg); } to { transform: rotate(14deg); } }
@@ -268,6 +270,7 @@ form:has(> #meadow) { position: relative; }
 </form>
 <dialog id="gifts" aria-label="Support this project">
 <div id="things"></div>
+<a id="give" href="https://paypal.me/neuralll" target="_blank" rel="noopener noreferrer">♥ Support with PayPal</a>
 <p id="story"></p>
 <form method="dialog" style="padding:0"><div id="meadow"></div><button autofocus>Close</button></form>
 </dialog>
@@ -1323,7 +1326,7 @@ light(load('sparky-light', false));
 $('light').onclick = () => light(!document.documentElement.hasAttribute('data-light'));
 
 // Donations: got and goal in $, changed once a month together with the donors, { name, url, sum }, who agreed to be named. pay: the address to donate at
-const gifts = { pay: 'https://paypal.me/neuralll', donors: [], about: `This is a new, open way to donate that I am trying out. Each shape fills up as donations come in, and I update the counters once a month. There is one link for all goals: I divide the donations between them, or follow your wish if you write a goal in the note. The biggest donors are named here if they want to be, with a link of their choice, if we both agree on it.
+const gifts = { donors: [], about: `This is a new, open way to donate that I am trying out. Each shape fills up as donations come in, and I update the counters once a month. There is one link for all goals: I divide the donations between them, or follow your wish if you write a goal in the note. The biggest donors are named here if they want to be, with a link of their choice, if we both agree on it.
 
 My dream is to study AI at a good university in the US. I would love to, and I still have a lot to learn. I also want to do more AI research and to keep making open source projects that their community supports. A few even cooler ones are already on their way.
 
@@ -1364,7 +1367,6 @@ function tell_goal(words) {
     const p = $('story');
     p.style.whiteSpace = 'pre-line';
     p.textContent = words;
-    if (gifts.pay) { p.append('\n\n'); link(p, 'Donate', gifts.pay); }
     gifts.donors.forEach((d, i) => { p.append(i ? ', ' : '\n\nThank you: '); if (d.url) link(p, d.name, d.url); else p.append(d.name); p.append(' $' + d.sum); });
 }
 
