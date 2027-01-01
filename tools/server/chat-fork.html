@@ -962,7 +962,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     busy(false);
     if (!answer || answer.startsWith('\u2063Not done')) told = ''; // the server did not take the name either
     save();
-    if (ear) say(ending(answer, wrong, now_runs.signal.aborted));
+    if (ear) { say(ending(answer, wrong, now_runs.signal.aborted)); ear.free?.(); }
     return drew;
 }
 
@@ -1527,8 +1527,8 @@ function paint(open) {
 }
 new ResizeObserver(() => { if (!$('paint').hidden) redraw(); }).observe($('board'));
 
-// The microphone: what is said goes phrase by phrase to a model that writes speech down, the phrase so far twice a second. "Sparky, SD" loads a model and says so,
-// "go" as a sentence of its own sends the message
+// The microphone: what is said goes phrase by phrase to a model that writes speech down, the phrase so far twice a second. "Wan 2 2" or "Sparky, SD" loads a model and says so,
+// "go" as the last word sends the message
 const TONGUES = { en: 'asr', sk: 'asrsk' }, letters = s => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').replace('quen', 'qwen');
 // the model that the first words name, by its short name or its title, and what follows
 function called(words, list) {
@@ -1540,9 +1540,23 @@ function called(words, list) {
     }
     return null;
 }
-// a phrase: { call: what stands behind "Sparky", words: the rest, go: it ends with the word that sends }
+// digits that the reader wrote as words, and "one 2 2" for Wan 2.2
+const DIGITS = { zero: 0, one: 1, two: 2, to: 2, too: 2, three: 3, four: 4, for: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, nula: 0, jedna: 1, dva: 2, tri: 3, štyri: 4, päť: 5, šesť: 6, sedem: 7, osem: 8, deväť: 9 };
+// "Wan 2 2 a red fox": a model that is here, named at the beginning with its first digits or named alone, switches by itself. Dictated words that only sound like one do not
+function switched(words, list) {
+    const all = words.replace(/^(?:one|won|juan|van|when)(?=(?:[\s,.-]+(?:\d|two|to|too)\b){2})/i, 'wan').replace(/(\d)[.,](?=\d)/g, '$1 ').split(/[\s,]+/).filter(Boolean), here = list.filter(m => m.here && m.name[0] !== '@');
+    const plain = all.map((w, i) => i && DIGITS[letters(w)] !== undefined ? String(DIGITS[letters(w)]) : letters(w)), title = m => letters(m.title || '');
+    for (let n = Math.min(all.length, 6); n > 0; n--) {
+        const said = plain.slice(0, n).join(''), alone = n === all.length;
+        if (!/^\p{L}+\d/u.test(said) && !alone) continue;
+        const m = here.find(m => letters(m.name) === said) || here.find(m => title(m) === said) || (/^\p{L}{2,}\d/u.test(said) && /\d$/.test(said) && here.find(m => title(m).startsWith(said)));
+        if (m) return { model: m, words: all.slice(n).join(' ') };
+    }
+    return null;
+}
+// a phrase: { call: what stands behind "Sparky", words: the rest, go: its last word is the one that sends. "I want to go" is a sentence }
 function phrase(said) {
-    const go = /(^|[.,!?;:]\s*)(?:(?:let['’]?s )?go|pošli|odošli)[.!]*\s*$/i.exec(said), rest = (go ? said.slice(0, go.index + (go[1] ? 1 : 0)) : said).trim(), call = /\bspark(?:y|ie|i|ey|e)\b[\s,.:;!?-]*([^]*)$/i.exec(rest);
+    const go = /(?<!(?:^|[\s,])(?:to|me|us|i|you|we|they|he|she|it|not|don['’]?t|can|could|will|would|should|must|never|and|or|the|a|on)\s)(?<![\p{L}\p{N}'’])(?:(?:let['’]?s )?go|pošli|odošli)[.!]*\s*$/iu.exec(said), rest = (go ? said.slice(0, go.index) : said).trim().replace(/[,;:]$/, ''), call = /\bspark(?:y|ie|i|ey|e)\b[\s,.:;!?-]*([^]*)$/i.exec(rest);
     return { call: call ? call[1].trim() : null, words: call ? rest.slice(0, call.index).trim() : rest, go: !!go };
 }
 function wav(samples, rate) {
@@ -1668,24 +1682,25 @@ async function listen() {
     const waits = () => heard('listens · ' + tongue + ' · ' + track.label + ' ' + '▁▂▃▄▅▆▇█'[Math.max(0, Math.min(7, Math.round(7 + Math.log2(peak + 1e-9) * .8)))] +
         (silent > 3 ? '\n✗ No sound comes from this microphone. Tap here for the next one.' : ''));
     waits();
+    me.free = () => { if (sending) send_it(); }; // the answer before it is done
     voices_ready(me);
-    text.placeholder = 'Speak. "Sparky" and a model loads it, "go" sends';
+    text.placeholder = 'Speak. A model\'s name switches to it, "go" sends';
     let before = '', shown = '', sending = false; // the message without the phrase that is spoken now
     const write = words => { if (text.value !== shown) before = text.value; text.value = shown = [before.trimEnd(), words].filter(Boolean).join(' '); };
     const send_it = () => { if (stop) sending = true; else { sending = false; say('OK'); $('form').requestSubmit(); before = shown = text.value; } };
     async function done(said) {
-        const it = phrase(said);
-        write(it.words);
+        const it = phrase(said), by_name = it.call === null && !before.trim() && switched(it.words, models);
+        write(by_name ? '' : it.words);
         before = shown;
-        if (it.call !== null) {
-            const c = called(it.call, models);
+        if (it.call !== null || by_name) {
+            const c = by_name || called(it.call, models);
             if (!c) await say('I know no model ' + it.call);
             else if (stop) await say('Please wait');
             else {
                 const words = 'Loading ' + full_name(c.model.name);
                 await soon(words); // asked for before the large model is
                 say(words);
-                run(c.model.name).then(() => { if (sending) send_it(); });
+                run(c.model.name);
                 write(c.words);
                 before = shown;
             }
