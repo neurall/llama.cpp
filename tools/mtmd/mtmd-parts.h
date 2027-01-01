@@ -77,6 +77,8 @@ mtmd_makes mtmd_models_make(const std::string & list);
 // what one file is. OWN_TEXT: a text encoder that only its picture model runs. PACKED: a GGUF of the kind "clip", TO_ROWS: between a text model and a network. Throws when it cannot be read
 enum mtmd_file_kind { MTMD_FILE_TEXT, MTMD_FILE_NETWORK, MTMD_FILE_VAE, MTMD_FILE_PACKED, MTMD_FILE_TO_ROWS, MTMD_FILE_TEXT_TO_ROWS, MTMD_FILE_SOUND, MTMD_FILE_LORA, MTMD_FILE_UPSCALER, MTMD_FILE_OWN_TEXT, MTMD_FILE_OBJECT, MTMD_FILE_UNKNOWN };
 mtmd_file_kind mtmd_file_kind_of(const std::string & path);
+// a wav, mp3 or flac as one channel of this rate; false when it is none
+bool mtmd_sound_fork(const unsigned char * data, size_t size, int rate, std::vector<float> & pcm);
 // how many times larger the network or the decoder of an upscaler makes a picture, 0 = the file is of none
 int mtmd_upscaler_scale(const std::string & path);
 bool mtmd_upscaler_alone(const std::string & path); // it is one file, without a decoder

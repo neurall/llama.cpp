@@ -7,6 +7,7 @@
 #include "server-read-fork.h"
 #include "server-settings-fork.h"
 #include "server-hardware-fork.h"
+#include "server-hear-fork.h"
 #include "server-models-list-fork.h"
 #include "server-place-fork.h"
 #include "server-pictures-fork.h"
@@ -1755,6 +1756,16 @@ static std::pair<std::string, std::string> chat_command_model(const std::string 
     return { page.substr(page.rfind('/') + 1), urls[0] };
 }
 
+// fork: a model that writes down speech on the CPU stays in this process from its first use on: with its 72 MB it is in nobody's way
+static hear_model_fork & chat_ear(const std::string & file) {
+    static std::mutex mutex;
+    static std::map<std::string, std::shared_ptr<hear_model_fork>> kept;
+    std::lock_guard<std::mutex> lock(mutex);
+    auto & model = kept[file];
+    if (!model) { model = hear_load_fork(file); }
+    return *model;
+}
+
 static server_http_res_ptr chat_commands_run(server_models & models, const std::string & program, const common_params & params, const server_http_req & req, json & body, std::function<std::string(const std::string &)> & more, chat_downloads & wanted,
         const std::function<std::string(const json &)> & ask) { // ask: what a model of this server answers to a request
     auto res = std::make_unique<server_http_res>();
@@ -2121,6 +2132,28 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             if (c.state.model.count("-m")) { c.state.model.erase("-m"); } // its name, not a file
         } else {
             if (const auto why = chat_files_refused(c.state, local, model_folders(chat_models_dir(params))); !why.empty()) { return say(CHAT_NOT_DONE + why + "."); }
+        }
+        std::string ear = c.state.model.count("-m") ? c.state.model.at("-m") : "";
+        if (listed.has_value()) { listed->preset.get_option("LLAMA_ARG_MODEL", ear); }
+        if (ear.find("inyasr") != std::string::npos && hear_reads_fork(ear)) {
+            const auto t0 = std::chrono::steady_clock::now();
+            hear_model_fork & model = chat_ear(ear);
+            std::string sound;
+            if (const json & content = body["messages"].back()["content"]; content.is_array()) {
+                for (const auto & part : content) { if (json_value(part, "type", std::string()) == "input_audio") { sound = base64::decode(part.at("input_audio").at("data").get<std::string>()); } }
+            }
+            if (sound.empty() && !c.only) {
+                const auto [file, made_here] = media_last(body, "audio");
+                sound = made_here ? media_read(params.media_path + file) : chat_media_allowed(file, local, readable) ? media_read(file) : "";
+                if (sound.empty()) { throw std::invalid_argument("there is no sound in this chat to write down"); }
+            }
+            if (sound.empty()) { return say(string_format("Ready in %.1f s: ", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()) + ear); }
+            std::vector<float> pcm;
+            if (!mtmd_sound_fork((const unsigned char *) sound.data(), sound.size(), 16000, pcm)) { throw std::invalid_argument("the sound is no wav, mp3 or flac"); }
+            const std::string said = hear_fork(model, pcm, json_value(body, "language", std::string()));
+            SRV_INF("%.1f s of sound written down in %.2f s on the CPU\n", pcm.size() / 16000.0, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+            chat_answer(*res, body, shown, said);
+            return std::move(res);
         }
         if (listed.has_value() && c.state.model.empty()) {
             name = listed->name;

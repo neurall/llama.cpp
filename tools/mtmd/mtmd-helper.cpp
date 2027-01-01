@@ -9,6 +9,7 @@
 
 #include "mtmd.h"
 #include "mtmd-helper.h"
+#include "mtmd-parts.h"
 #include "mtmd-helper-common.h"
 #include "mtmd-helper-impl.h"
 #include "llama.h"
@@ -1241,4 +1242,8 @@ bool mtmd_helper_model_can_chat(const llama_context * lctx, const mtmd_context *
 
 bool mtmd_helper_support_video(const mtmd_context * ctx) {
     return mtmd_support_vision(ctx) && video_builtin_decoder() != nullptr;
+}
+
+bool mtmd_sound_fork(const unsigned char * data, size_t size, int rate, std::vector<float> & pcm) {
+    return audio_helpers::is_audio_file((const char *) data, size) && audio_helpers::decode_audio_from_buf(data, size, rate, pcm);
 }

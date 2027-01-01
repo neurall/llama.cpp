@@ -5,6 +5,7 @@
 #include "gguf.h"
 #include "log.h"
 #include "mtmd-parts.h"
+#include "server-hear-fork.h"
 #include "mtmd.h"
 
 #include <algorithm>
@@ -20,7 +21,7 @@
 
 namespace fs = std::filesystem;
 
-static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or sound", "Speech", "Pictures and clips", "LoRA", "Larger pictures and clips", "Music", "Text, no chat", "3D objects", "Pictures without background" }; // Text, no chat: no template for a chat, a base model or one for embeddings
+static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or sound", "Speech", "Pictures and clips", "LoRA", "Larger pictures and clips", "Music", "Text, no chat", "3D objects", "Pictures without background", "Listening" }; // Text, no chat: no template for a chat, a base model or one for embeddings
 
 static std::vector<named_model> g_known; // set once, before the first chat
 static std::map<std::string, std::string> g_alias;
@@ -125,6 +126,7 @@ struct file_facts {
     mtmd_file_kind kind = MTMD_FILE_UNKNOWN;
     bool chats = false, sees = false, hears = false, speaks = false, makes_pictures = false, makes_clips = false, makes_music = false;
     bool own_text = false; // a network with a text encoder that no text model runs
+    bool listens = false; // writes down speech by itself: server-hear-fork.h
     bool whole = false; // a network that has its text encoder and VAE in the same file
     bool beside = false; // of MOSS-TTS: codes and codec, a text model beside it is its backbone
     int scale = 0;      // of an upscaler's network or decoder: so many times larger
@@ -135,6 +137,11 @@ struct file_facts {
 static file_facts read_facts(const std::string & path) {
     file_facts res;
     res.kind = mtmd_file_kind_of(path);
+    if (lower(path).find("tinyasr") != std::string::npos && hear_reads_fork(path)) { // the name first: a look into every file would take long
+        res.kind    = MTMD_FILE_UNKNOWN;
+        res.listens = true;
+        return res;
+    }
     if (res.kind == MTMD_FILE_UPSCALER || res.kind == MTMD_FILE_VAE) { res.scale = mtmd_upscaler_scale(path); }
     if (res.kind == MTMD_FILE_UPSCALER) { res.whole = mtmd_upscaler_alone(path); }
     if (res.kind == MTMD_FILE_TEXT_TO_ROWS || res.kind == MTMD_FILE_SOUND) { // Breeze TTS 2: text in, codes out, and the codec that is a file of its own
@@ -491,7 +498,9 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         if (const auto it = object.find(part); it != object.end()) { res.push_back({ TYPES[9], part == std::string("cutter") ? "BiRefNet-V2" : "BiRefNet", "", it->second->path, "", it->second->size }); }
     }
     for (const auto & f : files) {
-        if (f.facts.kind == MTMD_FILE_UPSCALER) {
+        if (f.facts.listens) {
+            res.push_back({ TYPES[10], f.name, "", f.path, "", f.size });
+        } else if (f.facts.kind == MTMD_FILE_UPSCALER) {
             listed_model m { TYPES[5], f.name, "", f.path, f.facts.whole ? "" : "its decoder", f.size };
             for (const auto & x : files) {
                 if (!f.facts.whole && x.folder == f.folder && x.facts.kind == MTMD_FILE_VAE && x.facts.scale == f.facts.scale) {
@@ -703,6 +712,7 @@ static const std::vector<model_licence> free_licences = {
     { "bsd-2-clause", "BSD 2-Clause", "https://opensource.org/license/bsd-2-clause", "" },
     { "bsd-3-clause", "BSD 3-Clause", "https://opensource.org/license/bsd-3-clause", "" },
     { "isc", "ISC", "https://opensource.org/license/isc-license-txt", "" },
+    { "gpl-3.0", "GPL 3.0", "https://www.gnu.org/licenses/gpl-3.0.html", "" }, // its terms are for who gives the file on, and a download is no giving
     { "unlicense", "Unlicense", "https://unlicense.org", "" },
     { "cc0-1.0", "CC0 1.0", "https://creativecommons.org/publicdomain/zero/1.0/", "" },
     { "cc-by-4.0", "CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/", "" },

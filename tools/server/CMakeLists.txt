@@ -33,6 +33,8 @@ add_library(${TARGET} STATIC
     server-slot-sched.h
     server-models-list-fork.cpp
     server-models-list-fork.h
+    server-hear-fork.cpp
+    server-hear-fork.h
 )
 
 if (BUILD_SHARED_LIBS)

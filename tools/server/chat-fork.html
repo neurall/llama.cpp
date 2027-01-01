@@ -91,6 +91,7 @@ audio { display: block; width: 100%; margin: .3rem 0; }
 #loads progress { flex: 1; min-width: 3rem; height: .35rem; accent-color: var(--mark); }
 #loads button { padding: 0 .5rem; }
 #mic svg { display: block; height: 1.5em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+#tongue { min-width: 2.2rem; }
 #mic[aria-pressed=true] { border-color: var(--mark); color: var(--mark); }
 #mic.talk { background: var(--mark); color: var(--back); }
 #doing progress { width: 100%; height: .35rem; accent-color: var(--mark); }
@@ -312,6 +313,7 @@ form:has(> #meadow) { position: relative; }
 <div id="typed"><textarea id="text" rows="1" placeholder="Message" aria-label="Message" aria-controls="offers" autocomplete="off" enterkeyhint="send" autofocus></textarea><div id="ghost" aria-hidden="true"></div></div>
 <button id="send">Stop</button>
 <button type="button" id="cog" title="Settings" aria-label="Settings" aria-controls="sets"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M10.4 5.0L10.6 1.9L13.4 1.9L13.6 5.0L15.8 5.9L18.1 3.9L20.1 5.9L18.1 8.2L19.0 10.4L22.1 10.6L22.1 13.4L19.0 13.6L18.1 15.8L20.1 18.1L18.1 20.1L15.8 18.1L13.6 19.0L13.4 22.1L10.6 22.1L10.4 19.0L8.2 18.1L5.9 20.1L3.9 18.1L5.9 15.8L5.0 13.6L1.9 13.4L1.9 10.6L5.0 10.4L5.9 8.2L3.9 5.9L5.9 3.9L8.2 5.9Z"/></svg></button>
+<button type="button" id="tongue" title="Language you speak" aria-label="Language you speak">en</button>
 <button type="button" id="mic" title="Speak" aria-label="Speak" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 21v-4C2.6 15.300 2 13 2 10.5C2 6 5 3 8.800 3C12.400 3 14.700 5.300 15 8.5L16.600 12L15 12.600V14L12 15L15 16.200V17.5C15 18.600 14.300 19 13.300 19H11V21"/><path d="M18.300 12.800a3.800 3.800 0 0 1 0 4.800M20.800 10.800a7 7 0 0 1 0 8.800"/></svg></button>
 </form>
 <div id="offers" role="listbox" aria-label="Commands" hidden></div>
@@ -1522,7 +1524,7 @@ new ResizeObserver(() => { if (!$('paint').hidden) redraw(); }).observe($('board
 
 // The microphone: what is said goes phrase by phrase to a model that writes speech down, the phrase so far twice a second. "Sparky, SD" loads a model and says so,
 // "go" as a sentence of its own sends the message
-const EAR = 'asr', RATE = 16000, letters = s => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').replace('quen', 'qwen');
+const TONGUES = { en: 'asr', sk: 'asrsk' }, RATE = 16000, letters = s => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').replace('quen', 'qwen');
 // the model that the first words name, by its short name or its title, and what follows
 function called(words, list) {
     const all = words.split(/\s+/).filter(Boolean);
@@ -1535,7 +1537,7 @@ function called(words, list) {
 }
 // a phrase: { call: what stands behind "Sparky", words: the rest, go: it ends with the word that sends }
 function phrase(said) {
-    const go = /(^|[.,!?;:]\s*)(?:let['’]?s )?go[.!]*\s*$/i.exec(said), rest = (go ? said.slice(0, go.index + (go[1] ? 1 : 0)) : said).trim(), call = /\bspark(?:y|ie|i|ey|e)\b[\s,.:;!?-]*([^]*)$/i.exec(rest);
+    const go = /(^|[.,!?;:]\s*)(?:(?:let['’]?s )?go|pošli|odošli)[.!]*\s*$/i.exec(said), rest = (go ? said.slice(0, go.index + (go[1] ? 1 : 0)) : said).trim(), call = /\bspark(?:y|ie|i|ey|e)\b[\s,.:;!?-]*([^]*)$/i.exec(rest);
     return { call: call ? call[1].trim() : null, words: call ? rest.slice(0, call.index).trim() : rest, go: !!go };
 }
 function wav(samples) {
@@ -1597,10 +1599,21 @@ async function told_by(of, content, fields = {}) {
     if (/^\u2063?Not done/.test(words)) throw new Error(words.split('\n')[0]);
     return words;
 }
+// the language that the microphone hears: each has a model of its own
+let tongue = load('sparky-tongue', 'en');
+if (!TONGUES[tongue]) tongue = 'en';
+const tongue_shown = () => { $('tongue').textContent = tongue; };
+$('tongue').onclick = () => {
+    const all = Object.keys(TONGUES);
+    keep('sparky-tongue', tongue = all[(all.indexOf(tongue) + 1) % all.length]);
+    tongue_shown();
+    if (ear) { const of = { signal: ear.signal, abort: () => ear?.end() }; hear(of).catch(e => e.name === 'AbortError' || alert(e.message)); } // loaded before the next words
+};
+tongue_shown();
 // what a model writes down of the samples; without samples it is only loaded
 async function hear(of, samples) {
-    const content = samples ? [{ type: 'text', text: EAR + '.' }, { type: 'input_audio', input_audio: { format: 'wav', data: (await as_data(new Blob([wav(samples)]))).split(',')[1] } }] : EAR;
-    return (await told_by(of, content)).replace(/^[^]*<asr_text>/, '').trim();
+    const content = samples ? [{ type: 'text', text: TONGUES[tongue] + '.' }, { type: 'input_audio', input_audio: { format: 'wav', data: (await as_data(new Blob([wav(samples)]))).split(',')[1] } }] : TONGUES[tongue];
+    return (await told_by(of, content, { language: tongue })).replace(/^[^]*<asr_text>/, '').trim();
 }
 async function listen() {
     if (ear) { ear.end(); return; }
