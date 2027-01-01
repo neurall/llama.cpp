@@ -1932,7 +1932,9 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
                                 const double nmse_rollback = check_draft_rollback(model_and_ctx_dev.first.get(), tokens, logits_dev, n_draft);
                                 const bool   must = arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_GLM5_NEXT || arch == LLM_ARCH_GLM_LOOP || arch == LLM_ARCH_NEMOCHONK;
                                 if (!(nmse_rollback <= 1e-4) || (must && nmse_rollback < 0)) {
-                                    LOG_ERR("%s: %u rejected drafts a step: nmse %.3e\n", llm_arch_name(arch), n_draft, nmse_rollback);
+                                    // the same steps without a draft: as far off, so the rejected drafts are not what moves the numbers
+                                    LOG_ERR("%s: %u rejected drafts a step: nmse %.3e, the same steps without drafts %.3e\n", llm_arch_name(arch), n_draft, nmse_rollback,
+                                            check_draft_rollback(model_and_ctx_dev.first.get(), tokens, logits_dev, 0));
                                     if (test_ok) {
                                         status_nmse = "\033[1;31mFAIL\033[0m (rollback)";
                                     }
