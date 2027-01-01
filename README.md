@@ -38,7 +38,7 @@ Same machine for both, stock with its default settings. Speeds in tokens per sec
 
 1. Download `sparky-b….zip` from the [latest release](https://github.com/neurall/Sparky/releases/latest) and unpack it. The same zip serves Linux and Windows. NVIDIA cards need only their driver, the CUDA files are inside.
 2. Run `sparky` (`sparky.exe` on Windows). **No switches needed, everything is set automatically.**
-3. **Ctrl+click the link** it prints: `Chat page: http://localhost:9931/`. The chat page opens in your browser. Pick a model beside Enter and write; the page remembers your pick.
+3. **Ctrl+click the link** it prints: `Chat page: http://localhost:9931/`. The chat page opens in your browser. The log is hidden, `-lv 3` shows it. Pick a model beside Enter and write; the page remembers your pick.
 4. Or name the model in the message. This works in every OpenAI-compatible chat program too. Sparky finds models in the folder it was started from, loads a file you name, or downloads one:
 
 ```text

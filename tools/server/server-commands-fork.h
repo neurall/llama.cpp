@@ -867,14 +867,13 @@ inline bool chat_media_allowed(const std::string & file, bool local, const std::
 }
 
 // the last words of a start: where the chat page is. Other computers reach it only when the server listens for them (--host 0.0.0.0)
-inline std::string chat_page_told(const std::vector<std::string> & addresses, const std::string & prefix, bool local) {
+inline std::string chat_page_told(const std::vector<std::string> & addresses, const std::string & prefix, bool quiet) {
     for (std::string a : addresses) {
         if (a.compare(0, 4, "http") == 0) {
             for (const char * any : { "://0.0.0.0:", "://[::]:" }) { // "every address": a browser wants one
                 if (const size_t at = a.find(any); at != std::string::npos) { a.replace(at, std::string(any).size(), "://localhost:"); }
             }
-            return "\nChat page:     " + a + prefix + "/     (open it in your browser)\nChat programs: " + a + prefix + "/v1     (OpenAI address)\n" +
-                   (local ? "Only this computer reaches it. For others in your network start with --host 0.0.0.0 --api-key YOUR_SECRET\n" : "") + "\n";
+            return "\nChat page: " + a + prefix + "/\n" + (quiet ? "To see the log, start with -lv 3\n\n" : "\n");
         }
     }
     return "";

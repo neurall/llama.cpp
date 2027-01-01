@@ -466,8 +466,7 @@ static bool server_on_listening(server_http_context & ctx_http, const common_par
         }
     }
     if (params.ui && std::getenv("LLAMA_SERVER_ROUTER_PORT") == nullptr) { // fork: not for a model's own process behind the router
-        const auto & h = params.hostnames;
-        LOGV(LOG_LEVEL_WARN, "%s", chat_page_told(addresses, params.api_prefix, std::all_of(h.begin(), h.end(), [](const std::string & x) { return x == "127.0.0.1" || x == "::1" || x == "localhost"; })).c_str());
+        LOG("%s", chat_page_told(addresses, params.api_prefix, params.verbosity < LOG_LEVEL_INFO).c_str());
     }
 
     if (params.server_connect && !connect_proc.start(params, ctx_http.port)) {
@@ -1093,6 +1092,11 @@ int llama_server(int argc, char ** argv) {
     common_params params;
 
     common_init();
+    // fork: a person at a terminal sees the address and errors, -lv 3 shows the log. A file or another program gets the log as ever, so does the router from a model's own process
+    if (common_is_tty(stderr) && std::getenv("LLAMA_SERVER_ROUTER_PORT") == nullptr) {
+        params.verbosity = LOG_LEVEL_ERROR;
+        common_log_set_verbosity_thold(params.verbosity);
+    }
 
     // start the stream session manager GC right after common init, before any HTTP route can
     // touch it. lifecycle is symmetric, stop_gc() runs in clean_up() before backend free
