@@ -22,14 +22,17 @@ static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or
 
 static std::vector<named_model> g_known; // set once, before the first chat
 static std::map<std::string, std::string> g_alias;
+static std::vector<std::string> g_popular; // parts of names, the best known first
 
 void models_known_use(std::vector<named_model> known) { g_known = std::move(known); }
 
 void models_alias_use(const std::vector<std::string> & files) {
     g_alias.clear();
+    g_popular.clear();
     for (const auto & file : files) {
         for (const auto & e : models_ini_file(file)) {
             for (size_t i = 0; e.acronym == "alias" && i < e.also.size(); i++) { g_alias.insert({ e.also[i], e.needs[i] }); } // the first file wins
+            if (e.acronym == "popular" && g_popular.empty()) { g_popular = e.also; }
         }
     }
     for (auto it = g_alias.begin(); it != g_alias.end();) { it = g_alias.count(it->second) ? g_alias.erase(it) : std::next(it); } // one step, no circles
@@ -744,48 +747,56 @@ std::string models_place(const std::string & folder, const std::vector<named_mod
 }
 
 void models_name(std::vector<listed_model> & models) {
-    // Short and no word of a language, because a message that begins with it is a command: the consonants of the name, as few as tell it from the others, and its
-    // numbers. gemma-4-31B: g4, beside another gemma 4: g431
+    // At most 5 characters and no word of a language, because a message that begins with it is a command: the first consonant and the generation (Qwen3.6: q36), then what
+    // tells it from the others here: more consonants, the quantization (q36q4), its size (g431). Two that differ in none of these: q4i1 and q4i1m
     const auto shorts = [](const std::string & name) {
-        std::string letters, number;
-        std::vector<std::string> numbers;
-        const std::string s = brief(name);
-        for (size_t i = 0; i <= s.size(); i++) {
-            const char c = i < s.size() ? s[i] : '-';
-            if (std::isdigit((unsigned char) c)) { number += c; continue; }
-            if (c == '.' && !number.empty()) { continue; } // 3.6 is 36
-            if (!number.empty()) { numbers.push_back(std::exchange(number, "")); }
-            if (c >= 'a' && c <= 'z' && !strchr("aeiouy", c)) { letters += c; }
+        static const std::regex quant("(?:^|[-_.])(?:ud-)?[pb]?([iqtf])q?([0-9])[0-9]*(?:_([a-z0-9_]+))?(?=$|[-.])"), number("[0-9]+(?:\\.[0-9]+)?");
+        std::string s = brief(name), bits, more, letters, generation, size;
+        std::smatch m;
+        if (std::regex_search(s, m, quant)) { // q4_k_m: q4, then m; iq2_xxs: i2, then x
+            bits = m[1] == "f" && m[2] != "8" ? "f" : m[1].str() + m[2].str(); // f16 is f
+            more = m[3].str().substr(m[3].str().find_last_of('_') + 1, 1);
+            s.erase(m.position(), m.length());
         }
+        for (const char c : s) { if (c >= 'a' && c <= 'z' && !strchr("aeiouy", c)) { letters += c; } }
         if (letters.empty()) { letters = "x"; }
-        std::vector<std::string> res;
-        std::string behind = numbers.empty() ? "" : numbers[0];
-        for (size_t i = 0; i < std::max<size_t>(numbers.size(), 1); i++) {
-            if (i > 0) { behind += numbers[i]; }
-            for (size_t k = 1; k <= std::min<size_t>(letters.size(), 3); k++) { if (k + behind.size() > 1) { res.push_back(letters.substr(0, k) + behind); } }
+        for (auto it = std::sregex_iterator(s.begin(), s.end(), number); it != std::sregex_iterator(); ++it) { // 31b, 82m and e4b are sizes, 0125 is a date
+            const size_t end = it->position() + it->length();
+            std::string n = it->str();
+            n.erase(std::remove(n.begin(), n.end(), '.'), n.end());
+            const bool is_size = end < s.size() && strchr("bmk", s[end]);
+            if (std::string & to = is_size ? size : generation; to.empty() && n.size() <= 3) { to = n; }
         }
-        for (size_t k = 4; k <= letters.size(); k++) { res.push_back(letters.substr(0, k) + behind); }
-        if (res.empty()) { res.push_back(letters + "1"); }
-        return res;
+        const std::string first = letters.substr(0, 1) + generation;
+        std::vector<std::string> res;
+        const auto add = [&](const std::string & a) { if (a.size() > 1 && a.size() <= 5) { res.push_back(a); } };
+        for (size_t k = 1; k <= 3; k++)   { add(letters.substr(0, k) + generation); }
+        for (const auto & b : { bits, size, bits + more }) { if (!b.empty()) { add(first + b); } }
+        if (res.empty()) { res.push_back(letters.substr(0, 1) + "1"); }
+        return std::make_tuple(res, first + bits, first + bits + more);
     };
     std::map<std::string, int> used, given;
     for (const auto & k : g_known) { given[k.acronym]++; for (const auto & a : k.also) { given[a]++; } }
     for (const auto & m : models) {
         if (!m.acronym.empty()) { given[m.acronym]++; continue; }
-        for (const auto & b : shorts(m.name)) { used[b]++; }
+        const auto all = std::get<0>(shorts(m.name));
+        for (const auto & b : std::set<std::string>(all.begin(), all.end())) { used[b]++; }
     }
     for (auto & m : models) {
         if (!m.acronym.empty()) { continue; }
-        const auto all = shorts(m.name);
-        m.acronym = all.back();
-        for (const auto & b : all) {
-            if (used[b] == 1 && !given.count(b)) {
-                m.acronym = b;
-                break;
+        const auto names = shorts(m.name);
+        const auto & all = std::get<0>(names);
+        const auto & plain = std::get<1>(names), & last = std::get<2>(names); // with the quantization alone: the first of those that only the letter behind it tells apart needs no letter
+        for (const bool alone : { true, false }) {
+            for (const auto & b : all) {
+                if (m.acronym.empty() && !given.count(b) && (alone ? used[b] == 1 && (b == plain || b != last) : b == plain || b == last)) { m.acronym = b; }
             }
         }
-        const int n = ++given[m.acronym]; // the same name in two folders
-        if (n > 1) { m.acronym += "-" + std::to_string(n); }
+        for (int n = 2; m.acronym.empty(); n++) { // the same name in two folders
+            const std::string number = "-" + std::to_string(n), b = all[0].substr(0, 5 - std::min<size_t>(4, number.size())) + number;
+            if (!given.count(all[0])) { m.acronym = all[0]; } else if (!given.count(b)) { m.acronym = b; }
+        }
+        given[m.acronym]++;
     }
 }
 
@@ -894,18 +905,37 @@ std::string link_name(const std::string & slot, double gbs) {
     return res.empty() ? "not told" : res;
 }
 
-std::string models_table(const std::vector<listed_model> & models) {
+shown_at models_shown_at(const std::string & type, const std::string & name) {
+    static const std::vector<std::pair<std::string, std::string>> groups = { { "Text", "💬 Text" }, { "Text, reads pictures or sound", "💬 Text" }, { "Pictures and clips", "🎨 Pictures" }, { "Clips", "🎬 Clips" },
+        { "Listening", "🎤 Listening" }, { "Speech", "🔊 Speech" }, { "Music", "🎵 Music" }, { "3D objects", "🧊 3D objects" }, { "Larger pictures and clips", "🔍 Larger pictures and clips" },
+        { "Pictures without background", "🪄 Pictures without background" }, { "Text, no chat", "📄 Text, no chat" } };
+    std::string plain = lower(name);
+    std::replace(plain.begin(), plain.end(), '_', '-');
+    const auto known = std::find_if(g_popular.begin(), g_popular.end(), [&](const std::string & p) { return plain.find(p) != std::string::npos; });
+    static const std::regex listens("[- ]asr\\b|transcribe|whisper"); // no file says that it only writes down what it hears
+    const std::string kind = type == TYPES[1] && std::regex_search(plain, listens) ? "Listening" : type;
+    const auto it = std::find_if(groups.begin(), groups.end(), [&](const auto & g) { return g.first == kind; });
+    return { std::max<size_t>(1, it - groups.begin()), (size_t) (known - g_popular.begin()), it == groups.end() ? type : it->second }; // both kinds of text are one group
+}
+
+std::string models_table(std::vector<listed_model> models) {
+    const auto at    = [](const listed_model & m) { return models_shown_at(m.clips ? "Clips" : m.type, m.name + " " + m.path.substr(m.path.find_last_of("/\\") + 1)); };
+    const auto place = [&](const listed_model & m) { const auto a = at(m); return std::make_tuple(a.group, a.known, m.size); }; // of one family the smaller file first
+    std::stable_sort(models.begin(), models.end(), [&](const listed_model & a, const listed_model & b) { return place(a) < place(b); });
     std::string res, type;
     for (const auto & m : models) {
-        if (m.type != type) {
-            res += (type.empty() ? "**" : "\n**") + m.type + "**\n\n| size | name | path |\n|---:|---|---|\n";
-            type = m.type;
+        const std::string of = at(m).title;
+        const bool text = m.type == TYPES[0] || m.type == TYPES[1];
+        if (of != type) {
+            res += (type.empty() ? "**" : "\n**") + of + "**\n\n" + (text ? "| size | name | reads | path |\n|---:|---|---|---|\n" : "| size | name | path |\n|---:|---|---|\n");
+            type = of;
         }
         const double gib = (double) m.size / (1024.0 * 1024.0 * 1024.0);
         std::string path = m.path;
         string_replace_all(path, "|", "\\|");
         string_replace_all(path, ",", ", ");
-        res += "| " + (gib < 1.0 ? string_format("%.0f MiB", gib * 1024.0) : string_format("%.1f GiB", gib)) + " | `" + m.acronym + "` | " + path + (m.missing.empty() ? "" : " (not found beside it: " + m.missing + ")") + " |\n";
+        res += "| " + (gib < 1.0 ? string_format("%.0f MiB", gib * 1024.0) : string_format("%.1f GiB", gib)) + " | `" + m.acronym + "` | " + (!text ? "" : m.type == TYPES[1] ? "text, pictures or sound | " : "text | ") +
+            path + (m.missing.empty() ? "" : " (not found beside it: " + m.missing + ")") + " |\n";
     }
     return res;
 }

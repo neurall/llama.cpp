@@ -1562,6 +1562,8 @@ for (let i = 0; i < 18; i++) {
 }
 $('dog').onclick = () => { goal_shown = -1; tell_goal(gifts.about); $('gifts').showModal(); $('gifts').scrollTop = 0; };
 
+// each kind of model in its own colour, readable on light and dark
+const color_of = group => 'light-dark(' + ({ Text: '#1d4ed8, #8ab4ff', Pictures: '#a21caf, #f0a5ff', Clips: '#be123c, #ff9db0', Listening: '#0f766e, #6fe3d3', Speech: '#15803d, #86e3a0', Music: '#a16207, #f5cf6b', '3D': '#c2410c, #ffb184' }[group.split(' ')[1]] || '#4b5563, #b6bfcc') + ')';
 enter(); // always an empty chat, the old ones are behind +
 ask('moe/names').then(got => got.ok ? got.json() : []).then(list => {
     loras = list.filter(m => m.type === 'LoRA').map(m => m.name);
@@ -1569,11 +1571,12 @@ ask('moe/names').then(got => got.ok ? got.json() : []).then(list => {
     names = list.map(m => m.name);
     models = list;
     if (!list.length) return;
-    for (const [title, here] of [['Here', true], ['Downloads first', false]]) {
-        const some = list.filter(m => m.here === here), group = document.createElement('optgroup');
+    for (const title of new Set(list.map(m => m.group))) { // the server sent them in order: in a group those that are here first
+        const group = document.createElement('optgroup');
         group.label = title;
-        for (const m of some) { const o = add(group, 'option', m.name); o.value = m.name; o.title = about(m); }
-        if (some.length) pick.append(group);
+        group.style.color = color_of(title);
+        for (const m of list.filter(m => m.group === title)) { const o = add(group, 'option', title.split(' ')[0] + ' ' + m.name + (m.here ? '' : ' ↓')); o.style.color = color_of(title); o.value = m.name; o.title = about(m) + (m.here ? '' : '\nDownloads first'); }
+        pick.append(group);
     }
     const last = load('sparky-name', '');
     pick.value = names.includes(last) ? last : (list.find(m => m.here && m.type.startsWith('Text')) || list[0]).name;

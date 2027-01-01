@@ -1235,6 +1235,10 @@ static inline size_t dense_pool_cap(size_t room, bool whole, size_t kv_q8_b, siz
     return whole || kv_q8_b == 0 || graph_b == 0 ? room : std::min(room, kv_q8_b + graph_b + cells * pass * 2 + draft_b);
 }
 
+// suspect: the pool of a model without a state: the graphs of the network behind it (Kokoro's sound decoder) are not known when it is laid, and take 24 MiB a second of speech.
+// Its longest text, 510 letters of sound, is some 40 s: 1 GiB. Beside other models it speaks short confirmations: 5 s
+static inline size_t stateless_pool_b(bool beside_others) { return (size_t) (beside_others ? 128 : 1024) << 20; }
+
 // Whether a layer's K and V take RAM for every token of the context: a layer with rows of its own, computed by the CPU. A sliding-window layer keeps a ring, a recurrent layer
 // a state of fixed size: neither grows with the context
 static inline bool kv_layer_grows_in_ram(bool has_kv, bool sliding_window, bool recurrent, bool on_gpu) {

@@ -598,6 +598,8 @@ int main() {
         check("dense pool: a model without a state takes its graph, not the card (Kokoro: 22 GiB for a graph of 10 MiB)",
               dense_pool_cap((size_t) (22 * G), false, 0, (size_t) (0.01 * G), 0, 4096, 0, (size_t) (0.03 * G)) == (size_t) (0.03 * G) &&
               dense_pool_cap((size_t) (22 * G), false, 0, (size_t) G, 0, 4096, 0, (size_t) (0.03 * G)) == (size_t) G && dense_pool_cap((size_t) (22 * G), false, 0, (size_t) G, 0, 4096, 0) == (size_t) (22 * G));
+        check("dense pool: a voice has room for its sound graphs, 24 MiB a second (46 MiB for two seconds ran on the CPU in a pool of 32)",
+              stateless_pool_b(true) >= (size_t) 5 * 24 << 20 && stateless_pool_b(false) >= (size_t) 40 * 24 << 20 && stateless_pool_b(true) < (size_t) (0.25 * G));
         check("one card for one-pass requests: equal cards the first, a card at night's limit is passed over whichever it is",
               one_pass_card(8e8, { 23e9, 23e9 }, { 1.0, 1.01 }) == 0 && one_pass_card(8e8, { 23e9, 23e9 }, { 1.0, 0.4 }) == 0 && one_pass_card(8e8, { 23e9, 23e9 }, { 0.4, 1.0 }) == 1);
         check("one card for one-pass requests: the fast card is full, three cards, no speed measured",

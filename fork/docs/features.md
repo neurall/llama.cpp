@@ -49,11 +49,11 @@ started without options. The commands work from the built-in page and from every
 command alone on its line needs no dot. The next messages go to the same model, so after `sd.fox` just `cat` draws a cat. A dot inside a number, a file name, an address or quotes does not end the command. A dot in front always means a command, so `.models` lists the models where `models` alone would be drawn, and `.sd a fox` needs no second dot. The chat page lists the commands and models that fit while you type and shows in half strength what you mostly put behind them: Tab takes it, the arrows choose, Esc closes the list.
 Another line that begins with a short name is another command. The model never sees the commands. A setting holds for the rest of that chat.
 
-Short names are no words of any language, so no sentence begins with one. `mls` lists them. The form of before, `.. sd .. a fox`, still works; `-ssep "::"` changes its separator.
+Short names are no words of any language, so no sentence begins with one. `mls` lists them. A file without a name in `models.ini` gets one of 5 characters at most: letter, generation, quantization (Qwen3.8 in Q4: `q38q4`). The form of before, `.. sd .. a fox`, still works; `-ssep "::"` changes its separator.
 
 | message | what happens |
 |---|---|
-| `mls`, `lrs` | lists the models or LoRAs in the folder, with their short names |
+| `.models`, `.loras` (`mls`, `lrs`) | lists the models or LoRAs with their short names: text, pictures, clips, sound, 3D, the best known first. `.models N:\m` looks in that folder |
 | `g4. Hello` | loads the model with this short name. It gets the whole chat so far |
 | `-m /models/a.gguf. Hello` | the same with a file name |
 | `sdxl px bl. a fox` | a model and two LoRAs by their short names |
@@ -70,7 +70,7 @@ Short names are no words of any language, so no sentence begins with one. `mls` 
 | `sd` alone, then `a red fox` | the chat stays with this model until the next command |
 | `frm 45`, `frm` | shows one frame (the first is 1), or the frame that the last answer named |
 | `rmb`, `rmb. the red fox` | removes the background of the last picture (with BiRefNet-V2, 0.6 GB). It finds the main thing by itself; with words that thing stays, and a model that sees pictures finds it |
-| `[alias]` in `models.ini` | which model stands behind a task: `rmb = brn2`, `t3d = trl2`, `getmask = samb`, `asr = q3asr`, `llm = 35b`. Your own `[alias]` in the `models.ini` of your model folder wins and stays when the program is updated |
+| `[alias]` in `models.ini` | which model stands behind a task: `rmb = brn2`, `t3d = trl2`, `getmask = samb`, `asr = q3asr`, `llm = q36g2`. Your own `[alias]` in the `models.ini` of your model folder wins and stays when the program is updated |
 | `getmask red fox`, `setmask red fox` | makes a mask of what is named in the last picture, and cuts it out: the rest gets transparent. A model that sees finds it; a box instead of a name (`getmask 10%,20%,60%,90%`) needs none. The cutting runs on the CPU in seconds; its model (0.4 GB) is loaded once |
 | `sau`, `aau` | puts the last sound of the chat on its last clip, or mixes it in. Makes a new clip; needs ffmpeg |
 | `@olmo how much is 1+1` | this message goes to another model |

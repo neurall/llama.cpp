@@ -22,13 +22,41 @@ int main() {
     }
     m.push_back({ "LoRA", "pixel-art-xl", "", "/l/pixel-art-xl.safetensors", "", 1ull << 20 });
     models_name(m);
-    const char * want[] = { "l1", "g412", "g431", "q3635", "q36274", "q36278", "sm", "sm-2", "s10", "s1", "px" };
+    const char * want[] = { "lm", "g412", "g431", "q3635", "q36q4", "q36q8", "sm", "sm-2", "s10", "s1", "px" };
     for (size_t i = 0; i < m.size(); i++) { if (m[i].acronym != want[i]) { printf("%s\n", m[i].acronym.c_str()); } assert(m[i].acronym == want[i]); }
+    {   // .models: text, pictures, clips, sound, objects; the best known first, one that no list knows last
+        const auto dir = std::filesystem::temp_directory_path() / "test-models-order-fork";
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / "models.ini") << "[popular]\nalso = qwen4 gemma-4 kokoro\n";
+        models_alias_use({ (dir / "models.ini").string() });
+        const std::string t = models_table({ { "3D objects", "Idol", "idol", "/i" }, { "Speech", "Kokoro_82M", "kkr", "/k" }, { "Pictures and clips", "wan", "wan", "/w", "", 1, true }, { "Text", "mine", "mn", "/n", "", 1 }, { "Pictures and clips", "flux", "fl2", "/f" },
+            { "Text", "Gemma_4-31B", "g4", "/g", "", 2 }, { "Text, reads pictures or sound", "Qwen4-35B", "q4", "/q", "", 9 }, { "Text, reads pictures or sound", "Qwen3-ASR-0.6B", "q3asr", "/a" } });
+        size_t at = 0;
+        for (const char * next : { "Text**", "`q4` | text, pictures", "`g4` | text |", "`mn`", "Pictures**", "`fl2`", "Clips**", "`wan`", "Listening**", "`q3asr`", "Speech**", "`kkr`", "3D objects**", "`idol`" }) {
+            const size_t found = t.find(next, at);
+            if (found == std::string::npos) { printf("%s\nno %s behind %zu\n", t.c_str(), next, at); }
+            assert(found != std::string::npos);
+            at = found;
+        }
+        models_alias_use({});
+        std::filesystem::remove_all(dir);
+    }
+    {   // a folder full of quantizations: the generation and the quantization show, 5 characters at most, each name once (it was qwnxpsqs41)
+        models_known_use({ { "q4", false, {}, { "https://h/qwen4-35b.gguf" }, "Text" } });
+        std::vector<listed_model> q;
+        for (const char * name : { "qwen4-exps-iq1_s", "qwen4-exps-iq1_m", "qwen4-exps-iq2_xxs", "Qwen3.8-27B-UD-Q4_K_XL", "Qwen3.8-27B-bf16", "gemma-4-31B-it-Q4_K_M", "gemma-4-31B-it-Q4_K_S", "gemma-4-31B-it-Q4_K_L", "GLM-5.3-Flash-Q2_K",
+                                   "qwen4-exps-iq1_m", "qwen4-exps-iq1_m" }) { q.push_back({ "Text", name }); }
+        models_name(q);
+        const char * names[] = { "q4i1", "q4i1m", "q4i2", "q38q4", "q38f", "g4q4", "g4q4s", "g4q4l", "g53", "q4-2", "q4-3" };
+        for (size_t i = 0; i < q.size(); i++) { if (q[i].acronym != names[i]) { printf("%s: %s, not %s\n", q[i].name.c_str(), q[i].acronym.c_str(), names[i]); } }
+        for (size_t i = 0; i < q.size(); i++) { assert(q[i].acronym == names[i]); }
+        models_known_use({});
+    }
     const auto n = [&](const char * word, bool loras = false) { return models_meant(m, word, loras).size(); };
     assert(n("olmo") == 1 && n("OLMoE") == 1 && n("gemma") == 2 && n("gemma-4-31b") == 1 && n("31b") == 1 && n("27b") == 2 && n("same") == 1 && n("so") == 0 && n("pixel") == 0 && n("sd") == 2 && n("sdxl") == 1 && n("stable-diffusion-xl") == 1 && n("") == 0);
     assert(n("pixel", true) == 1 && n("olmo", true) == 0);
     const std::string t = models_table(m);
-    assert(t.find("**Text**") == 0 && t.find("| 1.0 GiB | `l1` | /m/OLMoE") != std::string::npos && t.find("| 1 MiB | `px` |") != std::string::npos);
+    assert(t.find("**💬 Text**") == 0 && t.find("| 1.0 GiB | `lm` | text | /m/OLMoE") != std::string::npos && t.find("| 1 MiB | `px` |") != std::string::npos);
     assert(model_folders("").empty() && model_folders("/a,/b").size() == 2);
     // a plain start names no folder: what a chat downloaded is found by its name the next time
     assert((model_folders_looked("", { "/dl", "/old" }) == std::vector<std::string> { ".", "/dl", "/old" }) && (model_folders_looked("/a", { "/dl" }) == std::vector<std::string> { "/a" }));
@@ -54,7 +82,7 @@ int main() {
     std::filesystem::remove_all(dir);
     std::filesystem::create_directory(dir);
     const std::string d = dir.string();
-    assert(models_new_name(m, "gemma-4-12b-it-Q8_0.gguf", false) == "g4" && models_new_name(m, "Muse-9B-00001-of-00002.gguf", false) == "m9" && models_new_name({}, "pixel-art-xl.safetensors", true) == "px");
+    assert(models_new_name(m, "gemma-4-12b-it-Q8_0.gguf", false) == "g4" && models_new_name(m, "Muse-9B-00001-of-00002.gguf", false) == "ms" && models_new_name({}, "pixel-art-xl.safetensors", true) == "px");
     assert(models_new_name({ { "Text", "muse", "ms" } }, "muse.gguf", false) == "ms-2");
     models_ini_add(d, { "muse", false, { d + "/a.gguf", d + "/v.safetensors" }, { "https://h/1/a.gguf", "https://h/1/v.safetensors" } });
     models_ini_add(d, { "pixel", true, { d + "/p.safetensors" }, { "https://h/p.safetensors" } });
@@ -71,7 +99,8 @@ int main() {
         models_alias_use({ KNOWN_MODELS_FILE });
         const auto known = models_known(KNOWN_MODELS_FILE);
         const auto has = [&](const char * name, size_t n, const char * type) { return std::any_of(known.begin(), known.end(), [&](const named_model & e) { return e.acronym == name && e.urls.size() == n && e.type.rfind(type, 0) == 0; }); };
-        assert(has("35b", 2, "Text") && has("sd", 1, "Pictures") && has("ltx23", 5, "Clips") && has("up2", 2, "Larger") && has("up4", 2, "Larger") && has("trl2", 9, "3D") && has("brn2", 1, "Pictures without") && has("brn1", 1, "Pictures without") && has("hat", 1, "Larger") && has("svr2", 2, "Larger") && has("supir", 2, "Larger"));
+        assert(std::all_of(known.begin(), known.end(), [](const named_model & e) { return e.acronym.size() <= 5 || e.acronym == "alias"; })); // quick to type
+        assert(has("q36g2", 2, "Text") && has("sd", 1, "Pictures") && has("ltx23", 5, "Clips") && has("up2", 2, "Larger") && has("up4", 2, "Larger") && has("trl2", 9, "3D") && has("brn2", 1, "Pictures without") && has("brn1", 1, "Pictures without") && has("hat", 1, "Larger") && has("svr2", 2, "Larger") && has("supir", 2, "Larger"));
         assert(models_needed(KNOWN_MODELS_FILE, models_alias("getmask")).size() == 1 && !has("samb", 1, "") && !has("alias", 0, "")); // what a command alone uses
         for (const auto & [task, model] : models_aliases()) { assert(!models_needed(KNOWN_MODELS_FILE, model).empty() && !models_needed(KNOWN_MODELS_FILE, model)[0].empty()); }
         for (const auto & e : known) { assert(!e.title.empty() && (e.acronym != "sd" || e.title == "Stable Diffusion 1.5")); } // it is said aloud
@@ -258,7 +287,7 @@ int main() {
         models_known_use(models_known(KNOWN_MODELS_FILE));
         std::set<std::string> byhand;
         for (const auto & m : models_find({ d + "/byhand" })) { byhand.insert(m.acronym); }
-        for (const char * name : { "trl2", "idol", "flito", "mundus", "bone", "grog", "vecs", "d3d", "hy3d", "hy3dc", "kan3", "kan3c", "brn1", "brn2" }) {
+        for (const char * name : { "trl2", "idol", "flito", "mnd", "bone", "grog", "vecs", "d3d", "hy3d", "hy3dc", "kan3", "kan3c", "brn1", "brn2" }) {
             if (!byhand.count(name)) { fprintf(stderr, "saved by hand, not known as %s\n", name); }
             assert(byhand.count(name));
         }
@@ -363,7 +392,7 @@ int main() {
         const auto tags = [](const char * licence, const char * name, const char * link) { return licence_of_tags("a/b", licence, name, link); };
         assert(licence_free(tags("apache-2.0", "", "")) && licence_free(tags("mit", "", "")) && tags("cc-by-nc-4.0", "", "").limit == "Not for commercial use" && tags("other", "own-one", "LICENSE").url == hf + "a/b");
         for (const char * licence : { "", "other", "openrail", "gemma", "cc-by-nc-4.0", "cc-by-sa-4.0", "llama3" }) { assert(!licence_free(tags(licence, "", "")) && !licence_free(tags(licence, "MIT", ""))); } // it may call itself anything
-        for (const auto & [name, free] : std::map<std::string, bool> { { "35b", true }, { "zi", true }, { "sd", false }, { "h3", false }, { "h3i", false }, { "trl2", false }, { "brn2", false }, { "ltx25", false } }) { // those of the shipped list
+        for (const auto & [name, free] : std::map<std::string, bool> { { "q36g2", true }, { "zi", true }, { "sd", false }, { "h3", false }, { "h3i", false }, { "trl2", false }, { "brn2", false }, { "ltx25", false } }) { // those of the shipped list
             const auto urls = models_needed(KNOWN_MODELS_FILE, name);
             if (urls.empty() || free != std::all_of(urls.begin(), urls.end(), [&](const std::string & u) { const auto l = licences_of(table, { u }); return !l.empty() && licence_free(l[0]); })) { printf("licence of %s\n", name.c_str()); assert(false); }
         }
