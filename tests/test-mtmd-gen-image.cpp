@@ -1448,7 +1448,13 @@ static void test_direct3d(testing & t) {
         t.assert_true("as large as in its view", red(22, 11) && red(41, 52) && bare(20, 30) && bare(43, 30) && bare(30, 9) && bare(30, 54));
         t.assert_true("nothing to show", object_cut_like(std::vector<unsigned char>(16, 0).data(), 2, 2, { { 1, 1 } }, 64).empty());
     }
-    const auto w = mtmd_graph_vecshape::time_waves(0.5f);
+    mtmd_parts::made one, two; // the experts of a layer are one tensor
+    one.values = { 1.0f, 2.0f };
+    two.values = { 3.0f, 4.0f };
+    one.more = { two };
+    const auto both = one.bytes();
+    t.assert_true("tensors one behind the other", both.size() == one.size() && both.size() == 16 && ((const float *) both.data())[2] == 3.0f && ((const float *) both.data())[1] == 2.0f);
+    const auto w = mtmd_graph_vecshape::time_waves(0.5f, 3072);
     t.assert_true("waves of the time", w.size() == 3072 && std::fabs(w[0] - std::sin(0.5f)) < 1e-6f && std::fabs(w[1536] - std::cos(0.5f)) < 1e-6f);
     const std::array<float, 3> point = { 0.1f, -0.2f, 0.3f };
     const auto p = mtmd_graph_vecshape::point_waves(&point, 1);

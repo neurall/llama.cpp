@@ -9,13 +9,14 @@
 
 // Direct3D V3: a 3D object from a picture. First VecShape makes a coarse mesh: DINOv2 reads the picture, a network makes 4096 rows, a decoder turns them into a field that says for each point of space
 // on which side of the surface it lies. Ported from the code of its publisher.
+// Hunyuan3D 2.1 is a network of the same kind, wider and with experts in its last layers: it makes a mesh by itself. Written from its paper and its weights.
 
 static constexpr float VEC_EPS = 1e-6f, VEC_EPS_LAST = 1e-5f; // of the norms, of the one behind the field
 
 using vecshape = mtmd_graph_vecshape;
 
-std::vector<float> mtmd_graph_vecshape::time_waves(float t) {
-    static constexpr int n = 1536;
+std::vector<float> mtmd_graph_vecshape::time_waves(float t, int width) {
+    const int n = width / 2;
     std::vector<float> res(2 * n);
     for (int i = 0; i < n; i++) {
         const float angle = t * std::exp(-std::log(10000.0f) * i / n);
@@ -76,16 +77,30 @@ ggml_cgraph * mtmd_graph_vecshape::build_seen() {
     return finish(out);
 }
 
+// a row is read by the two experts that its gate likes most, each counts as much as the gate says, and by one that reads all rows
+ggml_tensor * mtmd_graph_vecshape::experts(const std::string & name, ggml_tensor * x) const {
+    static constexpr int n_used = 2;
+    const int64_t width = x->ne[0], n = x->ne[1];
+    ggml_tensor * part   = ggml_soft_max(ctx0, ggml_mul_mat(ctx0, weight(name + "gate.weight"), x)); // [experts, rows]
+    ggml_tensor * chosen = ggml_argsort_top_k(ctx0, part, n_used);
+    part = ggml_reshape_3d(ctx0, ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, part, 1, part->ne[0], n), chosen), 1, n_used, n);
+    auto read = [&](const std::string & layer, ggml_tensor * y) { return ggml_add_id(ctx0, ggml_mul_mat_id(ctx0, weight(name + "experts." + layer + ".weight"), y, chosen), weight(name + "experts." + layer + ".bias"), chosen); };
+    ggml_tensor * y = ggml_mul(ctx0, read("2", ggml_gelu_erf(ctx0, read("0", ggml_reshape_3d(ctx0, x, width, 1, n)))), part);
+    ggml_tensor * out = linear(name + "ff.2", ggml_gelu_erf(ctx0, linear(name + "ff.0", x)));
+    for (int i = 0; i < n_used; i++) { out = ggml_add(ctx0, out, ggml_view_2d(ctx0, y, width, n, y->nb[2], i * y->nb[1])); }
+    return out;
+}
+
 ggml_cgraph * mtmd_graph_vecshape::build_velocity(const std::vector<int> & n_seen) {
     make_room(n_seen.size());
     lane_rows = (int) n_seen.size();
     ggml_tensor * first = nullptr;
     for (size_t j = 0; j < n_seen.size(); j++) { on_lane(j, [&](int, int) {
-        static constexpr int n_head = 24;
         const std::string top = "vec_flow.", of = j == 0 ? "" : "_1";
         ggml_tensor * x    = linear(top + "x_embedder", input(GGML_TYPE_F32, ("inp_latent" + of).c_str(), n_values, n_rows));
         ggml_tensor * seen = input(GGML_TYPE_F32, ("inp_seen" + of).c_str(), n_seen_width, n_seen[j]);
         const int64_t width = x->ne[0];
+        const int n_head = (int) (width / 128);
         ggml_tensor * time = linear(top + "t_embedder.mlp.2", ggml_gelu_erf(ctx0, linear(top + "t_embedder.mlp.0", input(GGML_TYPE_F32, ("inp_time" + of).c_str(), width))));
         x = ggml_concat(ctx0, ggml_reshape_2d(ctx0, time, width, 1), x, 1);
         auto matrix = [&](const std::string & name, ggml_tensor * y) { return ggml_mul_mat(ctx0, weight(name + ".weight"), y); };
@@ -109,7 +124,8 @@ ggml_cgraph * mtmd_graph_vecshape::build_velocity(const std::vector<int> & n_see
             h = attention(of_one(cross + "query_norm", ggml_reshape_3d(ctx0, matrix(cross + "query", h), width / n_head, n_head, h->ne[1])), of_one(cross + "key_norm", head_first(ctx0, kv, n_head, 0, 2)), head_first(ctx0, kv, n_head, 1, 2));
             x = ggml_add(ctx0, x, linear(cross + "output", h));
 
-            x = ggml_add(ctx0, x, linear(name + "ff.2", ggml_gelu_erf(ctx0, linear(name + "ff.0", normed(name + "norm2", x, VEC_EPS)))));
+            h = normed(name + "norm2", x, VEC_EPS);
+            x = ggml_add(ctx0, x, has(name + "gate.weight") ? experts(name, h) : linear(name + "ff.2", ggml_gelu_erf(ctx0, linear(name + "ff.0", h))));
             if (il < n_all / 2) { kept.push_back(x); }
         }
         x = normed(top + "output_norm", ggml_view_2d(ctx0, x, width, n_rows, x->nb[1], x->nb[1]), VEC_EPS);
@@ -127,9 +143,9 @@ ggml_cgraph * mtmd_graph_vecshape::build_rows() {
     lane_rows = 1;
     ggml_tensor * out = nullptr;
     on_lane(0, [&](int, int) {
-        static constexpr int n_head = 24;
         const std::string top = "vec_decoder.";
         ggml_tensor * x = linear(top + "x_embedder", input(GGML_TYPE_F32, "inp_latent", n_values, n_rows));
+        const int n_head = (int) (x->ne[0] / 64);
         for (int il = 0; has(top + "transformer." + std::to_string(il) + ".packed.weight"); il++) {
             const std::string name = top + "transformer." + std::to_string(il) + ".";
             const std::vector<ggml_tensor *> qkv = { ggml_mul_mat(ctx0, weight(name + "packed.weight"), normed(name + "attention_norm", x, VEC_EPS)) };
@@ -148,16 +164,18 @@ ggml_cgraph * mtmd_graph_vecshape::build_field(int n, int n_tiles) {
     lane_rows = n_tiles;
     ggml_tensor * first = nullptr;
     for (int j = 0; j < n_tiles; j++) { on_lane(j, [&](int, int) {
-        static constexpr int n_head = 24;
         const std::string top = "vec_decoder.field.", of = j == 0 ? "" : "_1";
-        ggml_tensor * rows = input(GGML_TYPE_F32, ("inp_rows" + of).c_str(), n_field_width, n_rows);
+        const int64_t width = weight(top + "query.weight")->ne[0];
+        const int n_head = (int) (width / 64);
+        ggml_tensor * rows = input(GGML_TYPE_F32, ("inp_rows" + of).c_str(), width, n_rows);
         ggml_tensor * x = linear(top + "coordinate_input", input(GGML_TYPE_F32, ("inp_waves" + of).c_str(), n_point_values, n));
         ggml_tensor * q = ggml_mul_mat(ctx0, weight(top + "query.weight"), normed(top + "coordinate_norm", x, VEC_EPS));
         const std::vector<ggml_tensor *> kv = { ggml_mul_mat(ctx0, weight(top + "key_value.weight"), normed(top + "norm0", rows, VEC_EPS)) };
-        ggml_tensor * h = attention(normed(top + "query_norm", ggml_reshape_3d(ctx0, q, n_field_width / n_head, n_head, n), VEC_EPS), normed(top + "key_norm", head_first(ctx0, kv, n_head, 0, 2), VEC_EPS), head_first(ctx0, kv, n_head, 1, 2));
+        ggml_tensor * h = attention(normed(top + "query_norm", ggml_reshape_3d(ctx0, q, width / n_head, n_head, n), VEC_EPS), normed(top + "key_norm", head_first(ctx0, kv, n_head, 0, 2), VEC_EPS), head_first(ctx0, kv, n_head, 1, 2));
         x = ggml_add(ctx0, x, linear(top + "output", h));
         x = ggml_add(ctx0, x, linear(top + "ff.2", ggml_gelu_erf(ctx0, linear(top + "ff.0", normed(top + "norm1", x, VEC_EPS)))));
-        x = ggml_reshape_1d(ctx0, ggml_tanh(ctx0, linear(top + "outlayer.1", normed(top + "outlayer.0", x, VEC_EPS_LAST))), n);
+        x = normed(top + "outlayer.0", x, VEC_EPS_LAST);
+        x = ggml_reshape_1d(ctx0, has(top + "distance.weight") ? linear(top + "distance", x) : ggml_tanh(ctx0, linear(top + "outlayer.1", x)), n); // Hunyuan3D gives the distance as it is
         if (j == 0) { first = x; return; }
         ggml_set_name(x, "out_1");
         ggml_set_output(x);
@@ -316,6 +334,8 @@ bool mtmd_gen_image_runner::is_vecshape() const { return model.cbx_tensors.count
 
 template <typename T> static std::pair<const void *, size_t> vec_raw(const std::vector<T> & v) { return { v.data(), v.size() * sizeof(T) }; }
 
+bool mtmd_gen_image_runner::is_hunyuan3d() const { return is_vecshape() && model.cbx_tensors.count("v.gen.vec_decoder.field.distance.weight") > 0; }
+
 bool mtmd_gen_image_runner::make_shape(const std::vector<float> & patches, uint64_t seed, const std::function<bool(const char *)> & said, voxel_mesh & mesh) {
     const auto begun = std::chrono::steady_clock::now();
     auto made_by = [&](const std::function<ggml_cgraph * (vecshape &)> & build) {
@@ -346,11 +366,14 @@ bool mtmd_gen_image_runner::make_shape(const std::vector<float> & patches, uint6
     net.give = [&](const std::string & of, bool with, const std::vector<float> & now, const std::vector<float> & time) {
         return inputs{ { "inp_latent" + of, vec_raw(now) }, { "inp_seen" + of, vec_raw(with ? seen : nothing) }, { "inp_time" + of, vec_raw(time) } };
     };
-    net.waves = [](float level) { return vecshape::time_waves(1.0f - level); };
+    const char * o = is_hunyuan3d() ? llama_moe_get_opt("object-steps") : nullptr; // Direct3D means its finer networks with it
+    const int width = (int) model.cbx_tensors.at("v.gen.vec_flow.x_embedder.weight")->ne[1];
+    net.waves = [width](float level) { return vecshape::time_waves(1.0f - level, width); };
     net.show  = [&](int step, int n_steps, const std::vector<float> &) { return live(step, n_steps, 0, 0, 0, nullptr); };
-    if (!said("coarse shape") || !object_walk(net, { 49, 1.0f, 5.0f, 0.0f, 0, 0.0f }, x)) { return false; }
+    if (!said("coarse shape") || !object_walk(net, { o ? std::clamp(std::atoi(o), 1, 200) : 49, 1.0f, 5.0f, 0.0f, 0, 0.0f }, x)) { return false; }
 
-    for (float & v : x) { v /= 0.76f; } // the network knows the latent with a spread of 1
+    const float spread = is_hunyuan3d() ? 1.0039506f : 0.76f;
+    for (float & v : x) { v /= spread; } // the network knows the latent with a spread of 1
     if (!said("surface") || !run_part(VEC_DECODER, "all rows", made_by([](vecshape & g) { return g.build_rows(); }), { { "inp_latent", vec_raw(x) } }, rows) || !mtmd_gen_image_numbers("rows of the field", rows)) { return false; }
 
     static constexpr size_t n_tile = 65536; // suspect: points at once. More of them take memory for their rows, fewer more passes

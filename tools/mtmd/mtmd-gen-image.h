@@ -904,21 +904,22 @@ struct mtmd_graph_vecshape : mtmd_graph_trellis {
     static constexpr int n_side = 518, n_patch_side = 14, n_patches = (n_side / n_patch_side) * (n_side / n_patch_side); // of the picture
     static constexpr int n_seen = 1 + n_patches, n_seen_width = 1024;
     static constexpr int n_rows = 4096, n_values = 64;             // of the latent
-    static constexpr int n_field_width = 1536, n_point_values = 51; // of a row that the field reads, and of a point
+    static constexpr int n_point_values = 51;
 
     using mtmd_graph_trellis::mtmd_graph_trellis;
 
-    static std::vector<float> time_waves(float t);  // t: 0 noise to 1
+    static std::vector<float> time_waves(float t, int width); // t: 0 noise to 1. width: of the network
     static std::vector<float> point_waves(const std::array<float, 3> * points, size_t n); // [n_point_values, n]
     // the values of a head lie together over all of `parts`: part i, [head, heads, rows]
     static ggml_tensor * head_first(ggml_context * ctx0, const std::vector<ggml_tensor *> & parts, int n_heads, int i, int n_parts);
+    ggml_tensor * experts(const std::string & name, ggml_tensor * x) const; // in place of the two layers ff of a block
 
     // "inp_patches" [3 * n_patch_side^2, n_patches] to "out" [n_seen_width, n_seen]
     ggml_cgraph * build_seen();
     // "inp_latent" [n_values, n_rows], "inp_seen" [n_seen_width, n_seen] and time_waves() in "inp_time" to "out", which goes from the result to the noise. n_seen: rows of the picture for each pass
     // Two passes: each on its lane with inputs of its own, those of the second end in _1, and it gives "out_1"
     ggml_cgraph * build_velocity(const std::vector<int> & n_seen);
-    // "inp_latent" to "out" [n_field_width, n_rows]
+    // "inp_latent" to "out" [width, n_rows]
     ggml_cgraph * build_rows();
     // "inp_rows", what build_rows() gave, and point_waves() in "inp_waves" to "out" [n], above 0 on one side of the surface. n_tiles: 2 on two GPUs, the second with names that end in _1
     ggml_cgraph * build_field(int n, int n_tiles);
@@ -1341,7 +1342,8 @@ struct mtmd_gen_image_runner {
     bool gives_bones() const; // SkinTokens: a mesh gets bones
     bool is_scene() const; // Grog3D: makes a mesh of all that a picture shows
     bool is_world() const; // makes a scene of a panorama, not a thing of a picture
-    bool is_vecshape() const;
+    bool is_vecshape() const;  // or Hunyuan3D, whose layers are the same
+    bool is_hunyuan3d() const;
     bool is_direct3d() const; // it begins with VecShape's mesh
     bool is_direct3d_coloured() const; // its third network is there too
     bool is_kandinsky3d() const;

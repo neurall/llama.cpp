@@ -447,6 +447,7 @@ static std::string object_part(const safetensors & file) {
         if (size("decoder.final_layer.linear.weight", 0) == 3) { return "fine_looks"; }
         for (const char * side : { "1536", "1024", "512" }) { if ((name + folder).find(side) != std::string::npos) { return std::string("fine_") + side; } }
     }
+    if (file.tensors.contains("model.blocks.0.attn1.to_q.weight") && file.tensors.contains("vae.geo_decoder.query_proj.weight")) { return "hunyuan3d"; } // 2.1, all in one file
     if (file.tensors.contains("field.coordinate_input.weight") && file.tensors.contains("transformer.0.packed.weight")) { return "vec_decoder"; }
     if (!file.tensors.contains("blocks.0.self_attn.to_qkv.weight") || !file.tensors.contains("blocks.0.modulation")) { return ""; }
     if (file.tensors.contains("point_conditioning.aggregator.input_projection.weight")) { // Grog3D trained those of TRELLIS.2 further
@@ -616,10 +617,22 @@ size_t mtmd_parts::made::size() const {
     for (int64_t d : shape) {
         n *= d;
     }
-    return ggml_row_size(to, n / (how == FRAME ? shape[2] : 1));
+    return ggml_row_size(to, n / (how == FRAME ? shape[2] : 1)) * (1 + more.size());
 }
 
 std::vector<uint8_t> mtmd_parts::made::bytes() const {
+    if (!more.empty()) {
+        std::vector<uint8_t> res;
+        res.reserve(size());
+        for (size_t i = 0; i <= more.size(); i++) {
+            made one = i == 0 ? *this : more[i - 1];
+            one.more.clear();
+            one.to = to;
+            const auto part = one.bytes();
+            res.insert(res.end(), part.begin(), part.end());
+        }
+        return res;
+    }
     if (how == NVFP4) {
         const int64_t n = shape[1] * shape[2]; // of an expert
         std::vector<uint8_t> values(shape[0] * n / 2), scale(shape[0] * n / 16), res(size());
@@ -2214,6 +2227,36 @@ static std::string flito_name(const std::string & part, const std::string & key)
     return "";
 }
 
+// Hunyuan3D by the names of VecShape, whose layers are the same. "": not needed for a mesh. An expert keeps its number: "experts.N."
+static std::string hunyuan3d_name(std::string key) {
+    static const std::string eye = "conditioner.main_image_encoder.model.";
+    if (key.rfind(eye, 0) == 0) { return key == eye + "embeddings.mask_token" ? "" : "vec_eye." + key.substr(eye.size()); }
+    static const std::vector<std::array<std::string, 3>> names = {
+        { "vec_flow", "model.blocks.", "layers." }, { "vec_flow", "model.final_layer.norm_final.", "output_norm." }, { "vec_flow", "model.final_layer.linear.", "out_proj." }, { "vec_flow", "model.", "" },
+        { "vec_flow", ".attn1.to_q.", ".self_attn.query." }, { "vec_flow", ".attn1.to_k.", ".self_attn.key." }, { "vec_flow", ".attn1.to_v.", ".self_attn.value." },
+        { "vec_flow", ".attn2.to_q.", ".cross_attn.query." }, { "vec_flow", ".attn2.to_k.", ".cross_attn.key." }, { "vec_flow", ".attn2.to_v.", ".cross_attn.value." },
+        { "vec_flow", ".attn1.", ".self_attn." }, { "vec_flow", ".attn2.", ".cross_attn." }, { "vec_flow", ".q_norm.", ".query_norm." }, { "vec_flow", ".k_norm.", ".key_norm." }, { "vec_flow", ".out_proj.", ".output." },
+        { "vec_flow", ".norm1.", ".norm0." }, { "vec_flow", ".norm2.", ".norm1." }, { "vec_flow", ".norm3.", ".norm2." }, { "vec_flow", ".mlp.fc1.", ".ff.0." }, { "vec_flow", ".mlp.fc2.", ".ff.2." },
+        { "vec_flow", ".moe.shared_experts.net.0.proj.", ".ff.0." }, { "vec_flow", ".moe.shared_experts.net.2.", ".ff.2." }, { "vec_flow", ".moe.", "." }, { "vec_flow", ".net.0.proj.", ".0." }, { "vec_flow", ".net.2.", ".2." },
+        { "vec_decoder", "post_kl.", "x_embedder." }, { "vec_decoder", "transformer.resblocks.", "transformer." }, { "vec_decoder", "geo_decoder.query_proj.", "field.coordinate_input." }, { "vec_decoder", "geo_decoder.ln_post.", "field.outlayer.0." },
+        { "vec_decoder", "geo_decoder.output_proj.", "field.distance." }, { "vec_decoder", "geo_decoder.cross_attn_decoder.ln_1.", "field.coordinate_norm." }, { "vec_decoder", "geo_decoder.cross_attn_decoder.ln_2.", "field.norm0." },
+        { "vec_decoder", "geo_decoder.cross_attn_decoder.ln_3.", "field.norm1." }, { "vec_decoder", "geo_decoder.cross_attn_decoder.", "field." }, { "vec_decoder", ".attn.c_qkv.", ".packed." }, { "vec_decoder", ".attn.attention.", ".attn." },
+        { "vec_decoder", ".attn.q_norm.", ".query_norm." }, { "vec_decoder", ".attn.k_norm.", ".key_norm." }, { "vec_decoder", ".attn.c_q.", ".query." }, { "vec_decoder", ".attn.c_kv.", ".key_value." }, { "vec_decoder", ".attn.c_proj.", ".output." },
+        { "vec_decoder", ".ln_1.", ".attention_norm." }, { "vec_decoder", ".ln_2.", ".ff_norm." }, { "vec_decoder", ".mlp.c_fc.", ".ff.0." }, { "vec_decoder", ".mlp.c_proj.", ".ff.2." } };
+    const std::string part = key.rfind("model.", 0) == 0 ? "vec_flow" : "vec_decoder";
+    if (part == "vec_decoder") {
+        key.erase(0, std::min(key.size(), key.find('.') + 1)); // "vae."
+        if (key.rfind("encoder.", 0) == 0 || key.rfind("pre_kl.", 0) == 0) { return ""; } // from a mesh to its latent
+    }
+    if (key.find(".cond_proj.") != std::string::npos) { return ""; } // for a version that needs no second pass
+    for (const auto & [of, from, to] : names) {
+        const size_t at = of == part ? key.find(from) : std::string::npos;
+        if (at == std::string::npos || (from[0] != '.' && at != 0)) { continue; }
+        key.replace(at, from.size(), to);
+    }
+    return part + "." + key;
+}
+
 // TRELLIS.2: the picture encoder, four networks and three decoders. Idol: two picture encoders, a network and two decoders. All safetensors.
 // FLiTo: its network with a decoder, a second decoder, DINOv2 and the decoder of rough shapes from TRELLIS
 static mtmd_parts open_object(const std::vector<std::string> & paths) {
@@ -2241,21 +2284,21 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
     const bool paints = paint != files.end() && paint->first.rfind("kan_paint.", 0) == 0;
     if (lattice && paints != (files.count("kan_vae") > 0)) { missing += (missing.empty() ? "" : ", ") + std::string(paints ? "the vae of Kandinsky3D-tex" : "the transformer of Kandinsky3D-tex"); }
     if (files.count("cutter") > 0) { files.erase("cutter_1"); }
-    const bool world = files.count("moge") > 0, bones = files.count("bones") > 0; // the one file of a model that makes scenes, or bones for a mesh
+    const bool world = files.count("moge") > 0, bones = files.count("bones") > 0, hunyuan = files.count("hunyuan3d") > 0; // the one file of a model that makes scenes, or bones for a mesh, or a mesh
     const bool alone = files.size() == 1 && files.begin()->first.rfind("cutter", 0) == 0; // BiRefNet by itself: pictures without their background
-    if (!missing.empty() && !alone && !world && !bones) { throw std::runtime_error((lattice ? "Kandinsky3D is at least five" : scene ? "Grog3D is at least six" : fine ? "Direct3D is at least six" : vec ? "VecShape is at least three" : flito ? "FLiTo is at least four" : idol ? "Idol is at least five" : "TRELLIS.2 is at least eight") + std::string(" files, these are missing: ") + missing); }
-    const auto & widest = (alone ? files.begin()->second : files.at(lattice ? "kan_flow" : bones ? "bones" : scene ? "scene_shape" : world ? "moge" : vec ? "vec_flow" : flito ? "flito" : idol ? "flow_idol" : "flow_shape")).tensors;
-    const std::string block = lattice ? "dit.flow.blocks.0." : bones ? "mesh_encoder.encoder.self_attn.resblocks.0." : world ? "encoder.backbone.blocks.0." : vec ? "layers.0." : flito ? FLITO_NETWORK + std::string("shared_blocks.0.") : "blocks.0.";
+    if (!missing.empty() && !alone && !world && !bones && !hunyuan) { throw std::runtime_error((lattice ? "Kandinsky3D is at least five" : scene ? "Grog3D is at least six" : fine ? "Direct3D is at least six" : vec ? "VecShape is at least three" : flito ? "FLiTo is at least four" : idol ? "Idol is at least five" : "TRELLIS.2 is at least eight") + std::string(" files, these are missing: ") + missing); }
+    const auto & widest = (alone ? files.begin()->second : files.at(lattice ? "kan_flow" : bones ? "bones" : scene ? "scene_shape" : world ? "moge" : hunyuan ? "hunyuan3d" : vec ? "vec_flow" : flito ? "flito" : idol ? "flow_idol" : "flow_shape")).tensors;
+    const std::string block = lattice ? "dit.flow.blocks.0." : bones ? "mesh_encoder.encoder.self_attn.resblocks.0." : world ? "encoder.backbone.blocks.0." : hunyuan ? "model.blocks.0." : vec ? "layers.0." : flito ? FLITO_NETWORK + std::string("shared_blocks.0.") : "blocks.0.";
     const bool first_one = files.count("cutter_1") > 0;
-    const auto q   = widest.at(alone ? first_one ? "bb.layers.3.blocks.0.attn.qkv.weight" : "bb.model.blocks.0.attn.qkv.weight" : block + (lattice ? "obj_in.weight" : bones ? "attn.c_qkv.weight" : world ? "attn.qkv.weight" : vec ? "self_attn.query.weight" : flito ? "attn.linear_qkv.weight" : idol ? "attn.qkv.weight" : "self_attn.to_qkv.weight")).at("shape").get<std::vector<int64_t>>();
-    const auto ffn = widest.at(alone ? first_one ? "bb.layers.3.blocks.0.mlp.fc1.weight" : "bb.model.blocks.0.mlp.fc1.weight"  : block + (lattice ? "obj_in.weight" : bones ? "mlp.c_fc.weight" : world ? "mlp.fc1.weight" : vec ? "ff.0.weight" : flito ? "mlp.w1.weight" : "mlp.mlp.0.weight")).at("shape").get<std::vector<int64_t>>();
+    const auto q   = widest.at(alone ? first_one ? "bb.layers.3.blocks.0.attn.qkv.weight" : "bb.model.blocks.0.attn.qkv.weight" : block + (lattice ? "obj_in.weight" : bones ? "attn.c_qkv.weight" : world ? "attn.qkv.weight" : hunyuan ? "attn1.to_q.weight" : vec ? "self_attn.query.weight" : flito ? "attn.linear_qkv.weight" : idol ? "attn.qkv.weight" : "self_attn.to_qkv.weight")).at("shape").get<std::vector<int64_t>>();
+    const auto ffn = widest.at(alone ? first_one ? "bb.layers.3.blocks.0.mlp.fc1.weight" : "bb.model.blocks.0.mlp.fc1.weight"  : block + (lattice ? "obj_in.weight" : bones ? "mlp.c_fc.weight" : world ? "mlp.fc1.weight" : hunyuan ? "mlp.fc1.weight" : vec ? "ff.0.weight" : flito ? "mlp.w1.weight" : "mlp.mlp.0.weight")).at("shape").get<std::vector<int64_t>>();
 
     mtmd_parts res;
     res.gguf.reset(gguf_init_empty());
     gguf_context * g = res.gguf.get();
     gguf_set_val_str (g, "general.architecture", "clip");
     gguf_set_val_str (g, "general.type", "mmproj");
-    gguf_set_val_str (g, "general.name", alone ? first_one ? "BiRefNet" : "BiRefNet-V2" : lattice ? "Kandinsky3D" : bones ? "SkinTokens" : scene ? "Grog3D" : world ? "Mundus" : fine ? "Direct3D" : vec ? "VecShape" : flito ? "FLiTo" : idol ? "Idol" : "TRELLIS.2");
+    gguf_set_val_str (g, "general.name", alone ? first_one ? "BiRefNet" : "BiRefNet-V2" : lattice ? "Kandinsky3D" : bones ? "SkinTokens" : scene ? "Grog3D" : world ? "Mundus" : fine ? "Direct3D" : hunyuan ? "Hunyuan3D" : vec ? "VecShape" : flito ? "FLiTo" : idol ? "Idol" : "TRELLIS.2");
     gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
     gguf_set_val_str (g, "clip.gen.image.projector_type", "trellis_2");
     gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-6f);
@@ -2294,8 +2337,9 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
             if (part == "vggt" && (key.find("rope_embed.") != std::string::npos || key.find("mask_token") != std::string::npos)) { continue; }
             if (key == "rope_phases") { continue; }
             const bool of_flito = part == "eye_2" || part.rfind("flito", 0) == 0;
-            const std::string there = of_flito ? flito_name(part, key) : "";
-            if (of_flito && there.empty()) { continue; }
+            const bool of_hunyuan = part == "hunyuan3d";
+            const std::string there = of_flito ? flito_name(part, key) : of_hunyuan ? hunyuan3d_name(key) : "";
+            if ((of_flito || of_hunyuan) && there.empty()) { continue; }
             mtmd_parts::made m = file.at(key);
             std::string as = key;
             for (size_t i; part == "bones" && (i = as.find("_orig_mod.")) != std::string::npos; ) { as.erase(i, 10); } // of a compiled network
@@ -2331,7 +2375,15 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
                 for (size_t i = 1; i < m.shape.size(); i++) { n_in *= m.shape[i]; }
                 ne = { n_in, m.shape[0] };
             }
-            add("v.gen." + (of_flito ? there : of + "." + as), ne, std::move(m));
+            if (const size_t at = there.find(".experts."); of_hunyuan && at != std::string::npos) { // the experts of a layer become one tensor, the last side counts them
+                if (there.compare(at + 9, 2, "0.") != 0) { continue; }
+                const size_t number = key.find(".experts.0.") + 9;
+                for (std::string next; file.tensors.contains(next = std::string(key).replace(number, 1, std::to_string(m.more.size() + 1))); ) { m.more.push_back(file.at(next)); }
+                ne.push_back((int64_t) m.more.size() + 1);
+                add("v.gen." + std::string(there).erase(at + 9, 2), ne, std::move(m));
+                continue;
+            }
+            add("v.gen." + (of_flito || of_hunyuan ? there : of + "." + as), ne, std::move(m));
         }
     }
     if (files.count("kan_vae") > 0) { // its latent is used as it comes, 2 x 2 cells of 16 channels for each row

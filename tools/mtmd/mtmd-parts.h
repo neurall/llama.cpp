@@ -29,6 +29,7 @@ struct mtmd_parts {
         int64_t     turned = 0;                 // I8: the values of a row were turned in groups of so many (convrot-fork.h), 0: were not
         int64_t     frame  = 0;                 // FRAME: the part of a kernel over time that reads this frame
         std::vector<float> values;              // or no file: the values themselves
+        std::vector<made> more;                 // tensors of the same shape that lie behind it in the result
         ggml_type   to     = GGML_TYPE_F32;
         size_t size() const;                    // of the result, in bytes
         std::vector<uint8_t> bytes() const;

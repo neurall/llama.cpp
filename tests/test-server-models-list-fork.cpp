@@ -186,6 +186,8 @@ int main() {
         { bool there = false; for (const auto & m : models_find({ d + "/3d" })) { there |= m.name == "Mundus" && m.missing.empty(); } assert(there); }
         one("bones/net.safetensors", { { "vae.model.cond_quant.weight", "4,4" }, { "transformer.lm_head.weight", "4,4" } });
         { bool there = false; for (const auto & m : models_find({ d + "/3d" })) { there |= m.name == "SkinTokens" && m.missing.empty(); } assert(there); }
+        one("hunyuan/net.safetensors", { { "model.blocks.0.attn1.to_q.weight", "4,4" }, { "vae.geo_decoder.query_proj.weight", "4,4" } });
+        { bool there = false; for (const auto & m : models_find({ d + "/3d" })) { there |= m.name == "Hunyuan3D" && m.missing.empty() && m.path == d + "/3d/hunyuan/net.safetensors," + d + "/3d/cut/model.safetensors"; } assert(there); }
         // Kandinsky3D: two networks with the same names and two such decoders, told apart by their widths. It takes the larger eye
         const auto kan = [&] { for (const auto & m : models_find({ d + "/3d" })) { if (m.name == "Kandinsky3D") { return m; } } return listed_model {}; };
         for (const auto & [name, n] : { std::pair<std::string, std::string> { "fine", "128" }, { "low", "32" } }) {

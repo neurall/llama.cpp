@@ -238,6 +238,21 @@ inline nlohmann::json tensors(std::ifstream & f, uint64_t size) {
         if (all->kind != value::DICT) { break; }
         ref in;
         for (const auto & [k, v] : all->pairs) { if (k->kind == value::TEXT && k->text == name && v->kind == value::DICT) { in = v; } }
+        if (in && name == std::string("model")) { // a file with all networks of a model: their names stay apart
+            ref both = make(value::DICT);
+            bool several = false;
+            for (const auto & [k, v] : all->pairs) {
+                if (k->kind != value::TEXT || v->kind != value::DICT) { continue; }
+                several = several || k->text == "conditioner";
+                for (const auto & [of, x] : v->pairs) {
+                    if (of->kind != value::TEXT || x->kind != value::TENSOR) { continue; }
+                    ref full = make(value::TEXT);
+                    full->text = k->text + "." + of->text;
+                    both->pairs.push_back({ full, x });
+                }
+            }
+            if (several) { in = both; }
+        }
         if (in) { all = in; break; }
     }
     nlohmann::json res = nlohmann::json::object();

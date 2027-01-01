@@ -4015,11 +4015,12 @@ int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const
     }
     if (ctx->gen_image->is_vecshape()) {
         using vecshape = mtmd_graph_vecshape;
-        const auto cut = object_cut_tight(masked.data(), width, height, 1.0f, 1.0f);
+        auto cut = object_cut_tight(masked.data(), width, height, 1.0f, 1.0f);
         if (cut.side == 0) {
             LOG_ERR("%s: there is nothing in the picture but its background\n", __func__);
             return 2;
         }
+        if (ctx->gen_image->is_hunyuan3d()) { cut = object_widen(cut, 0.85f, 1.0f); } // it learned with a border
         voxel_mesh mesh;
         if (!ctx->gen_image->make_shape(object_patches(cut, vecshape::n_side, vecshape::n_patch_side), seed, go_on, mesh)) { return 2; }
         if (ctx->gen_image->is_direct3d()) {

@@ -366,6 +366,11 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         res.push_back(std::move(m));
     }
     if (const auto net = object.find("bones"); net != object.end()) { res.push_back({ TYPES[8], "SkinTokens", "", net->second->path, "", net->second->size }); }
+    if (const auto net = object.find("hunyuan3d"); net != object.end()) {
+        listed_model m { TYPES[8], "Hunyuan3D", "", net->second->path, "", net->second->size };
+        if (const auto it = object.find(object.count("cutter") ? "cutter" : "cutter_1"); it != object.end()) { m.path += "," + it->second->path; m.size += it->second->size; }
+        res.push_back(std::move(m));
+    }
     if (const auto net = object.find("moge"); net != object.end()) { res.push_back({ TYPES[8], "Mundus", "", net->second->path, "", net->second->size }); }
     if (const auto net = object.find("scene_shape"); net != object.end()) {
         listed_model m { TYPES[8], "Grog3D", "", net->second->path, "", net->second->size };
