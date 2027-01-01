@@ -570,8 +570,8 @@ bool mtmd_gen_image_runner::make_lattice(const std::vector<float> (& patches)[2]
         { KAN_FLOW_LOW, KAN_MESH_LOW, 64, 48, 50, kan::n_values_low, 0.0f }, { KAN_FLOW, KAN_MESH, 128, 64, 30, kan::n_values_fine, 0.2f },
     };
     const char * o = llama_moe_get_opt("object-steps"); // fewer are faster and less exact
-    const char * r = llama_moe_get_opt("object-rounds"); // 1: the coarse shape alone, in minutes
-    for (int i = 0; i < (r && std::atoi(r) == 1 ? 1 : 2); i++) {
+    const char * r = llama_moe_get_opt("object-rounds"); // 2: the finer network too, which takes half an hour where the first takes minutes
+    for (int i = 0; i < (r && std::atoi(r) == 2 ? 2 : 1); i++) {
         const auto & s = stages[i];
         std::vector<float> seen;
         if (!said("looking at the picture") || !object_see(patches[i], s.n_patches, s.n_patches, seen)) { return false; }
