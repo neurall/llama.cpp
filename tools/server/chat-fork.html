@@ -1542,16 +1542,16 @@ function called(words, list) {
 }
 // digits that the reader wrote as words, and "one 2 2" for Wan 2.2
 const DIGITS = { zero: 0, one: 1, two: 2, to: 2, too: 2, three: 3, four: 4, for: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, nula: 0, jedna: 1, dva: 2, tri: 3, štyri: 4, päť: 5, šesť: 6, sedem: 7, osem: 8, deväť: 9 };
-// "Qwen 4 4" is Qwen4 in q4, or the local one whose quantization is nearest; "Qwen 4 35" the one with 35B; "Wan 2" begins 2.2. What the digits leave open the order of the list decides
+// "Qwen 4 4" is Qwen4 in q4, or the local one whose quantization is nearest; "Qwen 4 35" the one with 35B, "Qwen 4 1" is Bonsai, the ternary one; "Wan 2" begins 2.2. What the digits leave open the order of the list decides
 function nearest(family, digits, here) {
     const all = here.map(m => {
-        const t = (m.title || '').toLowerCase(), at = /^([^\d]*?)[\s-]*v?(\d+(?:\.\d+)*)(?!\d*b\b)/.exec(t), version = at && at[2].replace(/\./g, ''), size = / (\d+)b\b/.exec(t)?.[1], quant = +(/\b(?:q|bf|f)(\d+)/.exec(t)?.[1] || 0);
+        const ternary = /bonsai/i.test(m.title || ''), t = ternary ? 'qwen4 q1' : (m.title || '').toLowerCase(), at = /^([^\d]*?)[\s-]*v?(\d+(?:\.\d+)*)(?!\d*b\b)/.exec(t), version = at && at[2].replace(/\./g, ''), size = / (\d+)b\b/.exec(t)?.[1], quant = +(/\b(?:q|bf|f)(\d+)/.exec(t)?.[1] || 0);
         if (!at || letters(at[1]) !== family) return null;
         if (!digits.startsWith(version)) return version.startsWith(digits) ? { m, used: 0, off: 0 } : null;
         let rest = digits.slice(version.length);
         const sized = !!size && rest.startsWith(size);
         if (sized) rest = rest.slice(size.length);
-        return rest && !/^(?:[1-8]|16|32)$/.test(rest) ? null : { m, used: version.length + (sized ? size.length : 0), off: rest ? Math.abs(rest - quant) : 0 };
+        return rest && !/^(?:[1-8]|16|32)$/.test(rest) ? null : { m, used: version.length + (sized ? size.length : 0), off: rest ? Math.abs(rest - quant) - ternary * .5 : ternary * .5 };
     }).filter(Boolean);
     return all.sort((a, b) => b.used - a.used || a.off - b.off)[0]?.m;
 }
@@ -1582,7 +1582,7 @@ function wav(samples, rate) {
 let saying = 0;
 const VOICES = { en: 'tts', sk: 'ttssk' }, spoken = new Map(); // language and words: their sound, a promise of its address
 const IN_SLOVAK = { OK: 'Dobre', Ready: 'Hotovo', 'The picture is ready': 'Obrázok je hotový', 'The clip is ready': 'Video je hotové', 'The sound is ready': 'Zvuk je hotový', 'The object is ready': 'Objekt je hotový',
-    'The answer is ready': 'Odpoveď je hotová', 'That did not work': 'To sa nepodarilo', 'Please wait': 'Počkaj, prosím', Stopped: 'Zastavené' };
+    'The answer is ready': 'Odpoveď je hotová', 'That did not work': 'To sa nepodarilo', 'Please wait': 'Počkaj, prosím', 'That model is not downloaded': 'Ten model nie je stiahnutý', Stopped: 'Zastavené' };
 // as it is said in the language of the microphone
 const said_in = words => tongue !== 'sk' ? words : IN_SLOVAK[words] || words.replace(/^Loading/, 'Načítavam').replace(/^I know no model/, 'Nepoznám model');
 function sound_of(words) {
@@ -1706,8 +1706,9 @@ async function listen() {
         write(by_name ? '' : it.words);
         before = shown;
         if (it.call !== null || by_name) {
-            const c = by_name || called(it.call, models);
-            if (!c) await say('I know no model ' + it.call);
+            const local = models.filter(m => m.here), c = by_name || called(it.call, local), known = c || called(it.call, models);
+            // a voice starts no download: that is picked or typed
+            if (!c) { if (known) heard('✗ ' + line_of(known.model) + ' is not on this computer. Pick it in the list and press Enter to download it.'); await say(known ? 'That model is not downloaded' : 'I know no model ' + it.call); }
             else if (stop) await say('Please wait');
             else {
                 const words = 'Loading ' + full_name(c.model.name);
