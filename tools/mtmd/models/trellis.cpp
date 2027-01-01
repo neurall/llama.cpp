@@ -361,7 +361,7 @@ bool mtmd_gen_image_runner::object_see(const std::vector<float> & patches, int w
 }
 
 bool mtmd_gen_image_runner::object_walk(const object_net & net, const object_steps & how, std::vector<float> & x) {
-    const auto levels = t3::levels(how.n_steps, how.shift);
+    const auto levels = how.levels.empty() ? t3::levels(how.n_steps, how.shift) : how.levels;
     const auto both_graph = net.builds(true, true);
     const bool two_passes = how.guidance != 1.0f;
     int i = 0; // the step: another way goes on where the last one had no room
@@ -396,7 +396,8 @@ bool mtmd_gen_image_runner::object_walk(const object_net & net, const object_ste
                 }
                 if (no_room) { break; }
                 if (!ok) { leave(); return false; }
-                if (guided) { v = t3::guided(x, t, v, without, how.guidance, how.rescale); }
+                if (guided && net.mixes) { net.mixes(v, without); }
+                else if (guided) { v = t3::guided(x, t, v, without, how.guidance, how.rescale); }
                 if (!mtmd_gen_image_numbers("velocity", v)) { leave(); return false; }
                 if (live && i + 1 < how.n_steps) {
                     auto end = x; // where all noise is gone if it goes on straight from here

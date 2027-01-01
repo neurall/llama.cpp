@@ -1113,6 +1113,24 @@ private:
     void          block(const std::string & name, ggml_tensor *& x, ggml_tensor *& seen, ggml_tensor * time, const std::vector<ggml_tensor *> & pos, const std::vector<ggml_tensor *> & pos_seen, float base, float scale_seen) const;
 };
 
+// its colours: CogView4 with the picture of the thing before the sheet of six views, mtmd_graph_flux_vae is its encoder and decoder
+struct mtmd_graph_kandinsky3d_colours : mtmd_graph_trellis {
+    static constexpr int n_view = 512, n_wide = 64, n_steps = 20;       // pixels a side of a view, patches in a row of the sheet
+    static constexpr int n_text = 16, n_seen = 1024, n_sheet = 6144;    // rows of the text, of the picture and of the sheet
+    static constexpr int n_values = 128, n_read = 256, n_head = 128;    // of a patch: what is made, and what is read with the places and turns of the surface
+    static constexpr float n_shift = 3.9242346f;                        // 0.75 * sqrt(n_sheet / 256) + 0.25
+
+    using mtmd_graph_trellis::mtmd_graph_trellis;
+
+    static std::vector<float> levels(int n_steps); // of the noise, with the last 0
+    static float time_of(int step, int n_steps);   // 1000 to 1
+    static void places(std::vector<int32_t> & rows, std::vector<int32_t> & columns); // of all rows, those of the text first
+
+    // "inp_latent" [n_read, n_sheet], "inp_seen" [n_read, n_seen], time_of() in "inp_time", "inp_sizes" [6] and places() in "inp_rows" and "inp_columns" to "out" [n_values, n_sheet]
+    // Two passes: each on its lane with inputs of its own, those of the second end in _1, and it gives "out_1"
+    ggml_cgraph * build_velocity(int n_passes);
+};
+
 // BiRefNet-V2: the mask of the thing in a picture
 struct mtmd_graph_birefnet : mtmd_gen_image_graph {
     static constexpr int n_side = 1024, n_patches = 64; // of the picture that it sees, in pixels and in patches of its encoder
@@ -1327,6 +1345,9 @@ struct mtmd_gen_image_runner {
     bool is_direct3d() const; // it begins with VecShape's mesh
     bool is_direct3d_coloured() const; // its third network is there too
     bool is_kandinsky3d() const;
+    bool is_kandinsky3d_coloured() const; // the network that paints is there too
+    // mesh: up is z and its front at -y. rgba: the picture without its background. looks: 6 values a corner as write_glb() takes them
+    bool make_painted(const unsigned char * rgba, int width, int height, uint64_t seed, const std::function<bool(const char *)> & said, const struct voxel_mesh & mesh, std::vector<float> & looks);
     // VecShape. patches: as mtmd_graph_vecshape::build_seen reads them
     bool make_shape(const std::vector<float> & patches, uint64_t seed, const std::function<bool(const char *)> & said, voxel_mesh & mesh);
     // looks: red, green and blue of each vertex. patches: at 1024 pixels a side
@@ -1421,7 +1442,7 @@ struct mtmd_gen_image_runner {
         std::vector<std::vector<float>> & out);
 
 private:
-    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS, WORLD_DISTANCE, SCENE_DISTANCES, BONES, KAN_FLOW_LOW, KAN_FLOW, KAN_MESH_LOW, KAN_MESH }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS, WORLD_DISTANCE, SCENE_DISTANCES, BONES, KAN_FLOW_LOW, KAN_FLOW, KAN_MESH_LOW, KAN_MESH, KAN_PAINT }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {
@@ -1668,7 +1689,7 @@ private:
     const latent_look * look_of(const std::string & name) const;
     void learn(const std::string & name, const std::vector<float> & cells, int n_values, const std::vector<float> & made, int n_out);
     bool show_object(int step, int n_steps, int part, const voxels & at, const std::vector<float> & x, const std::vector<float> & shape, int side);
-    struct object_steps { int n_steps; float shift, guidance, rescale; int side; float guided_from = mtmd_graph_trellis::guided_from, guided_to = 1.0f; }; // side: places of the grid
+    struct object_steps { int n_steps; float shift, guidance, rescale; int side; float guided_from = mtmd_graph_trellis::guided_from, guided_to = 1.0f; std::vector<float> levels = {}; }; // side: places of the grid. levels: of the noise with the last 0, empty: made of the shift
     struct object_net { // a network that takes noise to the latent of a thing
         int part, n_rows;
         std::string shape;
@@ -1678,6 +1699,7 @@ private:
         std::function<std::vector<float>(const std::vector<float> & x)> reads;          // what it reads of x, or empty: x itself
         std::function<bool(int step, int n_steps, const std::vector<float> & end)> show; // end: where it would arrive from here
         std::function<void(int step, float next, std::vector<float> & made, std::vector<float> & x)> renews; // where the network makes the thing itself and not the way to it: x at the level `next`
+        std::function<void(std::vector<float> & made, const std::vector<float> & without)> mixes; // the guidance, where not all values of a row have the same
     };
     bool object_walk(const object_net & net, const object_steps & how, std::vector<float> & x);
     bool object_see(const std::vector<float> & patches, int w, int h, std::vector<float> & seen, const std::vector<int> & after = {});

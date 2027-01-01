@@ -431,6 +431,11 @@ static std::string object_part(const safetensors & file) {
     if (file.tensors.contains("refiner.bottleneck_stage.0.conv1.weight") && file.tensors.contains("encoder.backbone.pos_embed")) { return "moge"; }
     if (file.tensors.contains("dit.flow.blocks.0.cond_cross_kscale")) { return size("dit.latmean", 0) == 32 ? "kan_flow_low" : "kan_flow"; } // Kandinsky3D
     if (file.tensors.contains("vae.occ_decoder.coarse_pos.weight")) { return size("vae.decoder.input_map.weight", 1) == 32 ? "kan_mesh_low" : "kan_mesh"; }
+    for (int i = 0; i < 28; i++) { // its colours: CogView4, in one file or in several
+        const std::string key = "transformer_blocks." + std::to_string(i) + ".norm1.linear.weight";
+        if (size(key.c_str(), 0) == 12 * 4096 && size(key.c_str(), 1) == 512) { return "kan_paint." + std::to_string(i); }
+    }
+    if (size("decoder.conv_in.weight", 0) == 1024 && size("decoder.conv_in.weight", 1) == 16 && file.tensors.contains("decoder.up_blocks.0.resnets.3.conv1.weight")) { return "kan_vae"; }
     if (file.tensors.contains("vae.model.cond_quant.weight") && file.tensors.contains("transformer.lm_head.weight")) { return "bones"; }
     if (file.tensors.contains("aggregator.camera_token") && file.tensors.contains("dense_head.proj_conf.weight")) { return "vggt"; }
     if (file.tensors.contains("voxel_decoder.net.init_query")) { return "flito_coarse"; }
@@ -1723,6 +1728,20 @@ static mtmd_parts open_kandinsky_sr(const safetensors & net, const safetensors &
     return res;
 }
 
+// the weights of a VAE by the names of diffusers, as its graph knows them
+static std::string vae_name(std::string name) {
+    static const std::vector<std::pair<std::regex, std::string>> names = {
+        { std::regex("down_blocks\\.(\\d+)\\.resnets\\.(\\d+)"), "down.$1.block.$2" }, { std::regex("down_blocks\\.(\\d+)\\.downsamplers\\.0"), "down.$1.downsample" },
+        { std::regex("up_blocks\\.0"), "up.3" }, { std::regex("up_blocks\\.1"), "up.2" }, { std::regex("up_blocks\\.2"), "up.1" }, { std::regex("up_blocks\\.3"), "up.0" },
+        { std::regex("(up\\.\\d)\\.resnets\\."), "$1.block." }, { std::regex("upsamplers\\.0\\.upscale_conv"), "upsample.spread" }, { std::regex("upsamplers\\.0"), "upsample" },
+        { std::regex("mid_block\\.resnets\\.0"), "mid.block_1" }, { std::regex("mid_block\\.resnets\\.1"), "mid.block_2" }, { std::regex("mid_block\\.attentions\\.0"), "mid.attn_1" },
+        { std::regex("attn_1\\.group_norm"), "attn_1.norm" }, { std::regex("attn_1\\.to_out\\.0"), "attn_1.proj_out" }, { std::regex("attn_1\\.to_"), "attn_1." },
+        { std::regex("conv_shortcut"), "nin_shortcut" }, { std::regex("conv_norm_out"), "norm_out" },
+    };
+    for (const auto & [from, to] : names) { name = std::regex_replace(name, from, to); }
+    return name;
+}
+
 // SeedVR2: its VAE is that of FLUX.1 with kernels over time, and gets those names
 static mtmd_parts open_seedvr2(const safetensors & net, const safetensors & vae) {
     auto shape = [](const safetensors & file, const std::string & key) { return file.tensors.contains(key) ? file.tensors.at(key).at("shape").get<std::vector<int64_t>>() : std::vector<int64_t>(); };
@@ -1768,17 +1787,8 @@ static mtmd_parts open_seedvr2(const safetensors & net, const safetensors & vae)
         const std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
         convert(mtmd_tensor_name("v.gen.dit." + key), ne, std::move(m));
     }
-    static const std::vector<std::pair<std::regex, std::string>> names = {
-        { std::regex("down_blocks\\.(\\d+)\\.resnets\\.(\\d+)"), "down.$1.block.$2" }, { std::regex("down_blocks\\.(\\d+)\\.downsamplers\\.0"), "down.$1.downsample" },
-        { std::regex("up_blocks\\.0"), "up.3" }, { std::regex("up_blocks\\.1"), "up.2" }, { std::regex("up_blocks\\.2"), "up.1" }, { std::regex("up_blocks\\.3"), "up.0" },
-        { std::regex("(up\\.\\d)\\.resnets\\."), "$1.block." }, { std::regex("upsamplers\\.0\\.upscale_conv"), "upsample.spread" }, { std::regex("upsamplers\\.0"), "upsample" },
-        { std::regex("mid_block\\.resnets\\.0"), "mid.block_1" }, { std::regex("mid_block\\.resnets\\.1"), "mid.block_2" }, { std::regex("mid_block\\.attentions\\.0"), "mid.attn_1" },
-        { std::regex("attn_1\\.group_norm"), "attn_1.norm" }, { std::regex("attn_1\\.to_out\\.0"), "attn_1.proj_out" }, { std::regex("attn_1\\.to_"), "attn_1." },
-        { std::regex("conv_shortcut"), "nin_shortcut" }, { std::regex("conv_norm_out"), "norm_out" },
-    };
     for (const auto & [key, info] : vae.tensors.items()) {
-        std::string name = "v.gen.vae." + key;
-        for (const auto & [from, to] : names) { name = std::regex_replace(name, from, to); }
+        const std::string name = vae_name("v.gen.vae." + key);
         mtmd_parts::made m = vae.at(key);
         const auto s = m.shape;
         if (s.size() == 1) {
@@ -2227,6 +2237,9 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
             { "flow_shape", "slat_flow_img2shape at 1024" }, { "flow_looks", "slat_flow_imgshape2tex at 1024" }, { "voxels_structure", "ss_dec_conv3d_16l8" }, { "voxels_shape", "shape_dec" }, { "voxels_looks", "tex_dec" } }) {
         if (files.count(part) == 0) { missing += (missing.empty() ? "" : ", ") + about; }
     }
+    const auto paint = files.lower_bound("kan_paint."); // the colours of Kandinsky3D are optional
+    const bool paints = paint != files.end() && paint->first.rfind("kan_paint.", 0) == 0;
+    if (lattice && paints != (files.count("kan_vae") > 0)) { missing += (missing.empty() ? "" : ", ") + std::string(paints ? "the vae of Kandinsky3D-tex" : "the transformer of Kandinsky3D-tex"); }
     if (files.count("cutter") > 0) { files.erase("cutter_1"); }
     const bool world = files.count("moge") > 0, bones = files.count("bones") > 0; // the one file of a model that makes scenes, or bones for a mesh
     const bool alone = files.size() == 1 && files.begin()->first.rfind("cutter", 0) == 0; // BiRefNet by itself: pictures without their background
@@ -2257,7 +2270,16 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
     res.size  = GGML_PAD(res.files[0].size, GRID);
     size_t n_tensors = 0;
     for (const auto & [part, file] : files) { n_tensors += file.tensors.size(); }
-    res.meta.reset(ggml_init({ ggml_tensor_overhead() * n_tensors, nullptr, true }));
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * (n_tensors + 2), nullptr, true }));
+    auto add = [&](const std::string & full, const std::vector<int64_t> & ne, mtmd_parts::made m) {
+        const std::string name = mtmd_tensor_name(full);
+        ggml_tensor * t = ggml_new_tensor(res.meta.get(), m.to, (int) ne.size(), ne.data());
+        ggml_set_name(t, name.c_str());
+        gguf_add_tensor(g, t);
+        res.offsets[name] = res.size;
+        res.converted[res.size] = std::move(m);
+        res.size = GGML_PAD(res.size + ggml_nbytes(t), 64);
+    };
     for (const auto & [part, file] : files) {
         for (const auto & [key, info] : file.tensors.items()) {
             if (key == "embeddings.mask_token" || (part == "eye" && key.rfind("norm.", 0) == 0)) { continue; } // it reads whole pictures, and TRELLIS puts another norm behind its last layer
@@ -2282,6 +2304,8 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
             if (part.rfind("kan_", 0) == 0) {
                 for (const char * top : { "dit.flow.", "dit.", "vae." }) { if (key.rfind(top, 0) == 0) { as = key.substr(std::strlen(top)); break; } }
                 if (as == "latmean" || as == "latstd") { of = part == "kan_flow" ? "kan_mesh" : "kan_mesh_low"; } // the decoder turns the latent back
+                if (part == "kan_vae") { of = "vae"; as = vae_name(key); }
+                if (part.rfind("kan_paint.", 0) == 0) { of = "kan_paint"; }
             }
             if (part == "vae" && key == "bn.running_mean") { as = "latent_mean"; }
             if (part == "vae" && key == "bn.running_var") {
@@ -2297,7 +2321,7 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
             }
             const std::string end = ".weight";
             const bool bent = part == "cutter_1" && key.find("regular_conv") != std::string::npos;
-            const bool kernel = m.shape.size() == 4 && (part == "vae" || (part == "vggt" && key.rfind("dense_head.", 0) == 0) || (part == "moge" && key.rfind("encoder.", 0) != 0) || (part == "cutter" ? m.shape[3] > 1 && key.find("patch_embed") == std::string::npos : part == "cutter_1" && !bent)); // a convolution reads it as it is
+            const bool kernel = m.shape.size() == 4 && (part == "vae" || part == "kan_vae" || (part == "vggt" && key.rfind("dense_head.", 0) == 0) || (part == "moge" && key.rfind("encoder.", 0) != 0) || (part == "cutter" ? m.shape[3] > 1 && key.find("patch_embed") == std::string::npos : part == "cutter_1" && !bent)); // a convolution reads it as it is
             const bool matrix = m.shape.size() > 1 && key.size() > end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0;
             m.to = matrix ? GGML_TYPE_F16 : GGML_TYPE_F32;
             std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
@@ -2307,13 +2331,16 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
                 for (size_t i = 1; i < m.shape.size(); i++) { n_in *= m.shape[i]; }
                 ne = { n_in, m.shape[0] };
             }
-            const std::string name = mtmd_tensor_name("v.gen." + (of_flito ? there : of + "." + as));
-            ggml_tensor * t = ggml_new_tensor(res.meta.get(), m.to, (int) ne.size(), ne.data());
-            ggml_set_name(t, name.c_str());
-            gguf_add_tensor(g, t);
-            res.offsets[name] = res.size;
-            res.converted[res.size] = std::move(m);
-            res.size = GGML_PAD(res.size + ggml_nbytes(t), 64);
+            add("v.gen." + (of_flito ? there : of + "." + as), ne, std::move(m));
+        }
+    }
+    if (files.count("kan_vae") > 0) { // its latent is used as it comes, 2 x 2 cells of 16 channels for each row
+        static constexpr int64_t n = mtmd_graph_kandinsky3d_colours::n_values / 2;
+        for (const auto & [name, value] : { std::make_pair("v.gen.vae.latent_mean", 0.0f), std::make_pair("v.gen.vae.latent_std", 1.0f) }) {
+            mtmd_parts::made m;
+            m.values.assign(n, value);
+            m.shape = { n };
+            add(name, { n }, std::move(m));
         }
     }
     return res;

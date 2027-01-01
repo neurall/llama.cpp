@@ -377,6 +377,7 @@ ggml_tensor * mtmd_graph_flux_vae::resnet(ggml_tensor * x, const std::string & n
 
 ggml_tensor * mtmd_graph_flux_vae::middle(ggml_tensor * x, const std::string & name) const {
     x = resnet(x, name + ".block_1");
+    if (!has(name + ".attn_1.norm.weight")) { return resnet(x, name + ".block_2"); } // that of CogView4
     // one attention head over all cells
     const int64_t w = x->ne[0], h = x->ne[1], c = x->ne[2];
     const std::string attn = name + ".attn_1";
@@ -416,7 +417,7 @@ ggml_cgraph * mtmd_graph_flux_vae::build_encode(int width, int height, int n_fra
     ggml_tensor * x = conv(input(GGML_TYPE_F32, "inp_pixels", width, height, 3), encoder + ".conv_in");
     for (int i = 0; i <= n_down; i++) {
         const std::string name = encoder + ".down." + std::to_string(i);
-        x = resnet(resnet(x, name + ".block.0"), name + ".block.1");
+        for (int k = 0; has(name + ".block." + std::to_string(k) + ".norm1.weight"); k++) { x = resnet(x, name + ".block." + std::to_string(k)); }
         if (i < n_down) {
             x = conv(ggml_pad(ctx0, x, 1, 1, 0, 0), name + ".downsample.conv", 2, 0);
         }
@@ -455,7 +456,7 @@ ggml_cgraph * mtmd_graph_flux_vae::build_decode(int width, int height, int n_fra
     x = middle(conv(x, "vae.decoder.conv_in"), "vae.decoder.mid");
     for (int i = n_up; i >= 0; i--) {
         const std::string name = "vae.decoder.up." + std::to_string(i);
-        for (int k = 0; k < 3; k++) {
+        for (int k = 0; has(name + ".block." + std::to_string(k) + ".norm1.weight"); k++) {
             x = resnet(x, name + ".block." + std::to_string(k));
         }
         if (i > 0) {

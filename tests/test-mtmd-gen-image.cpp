@@ -1431,6 +1431,23 @@ static void test_direct3d(testing & t) {
         t.assert_true("sines of an axis, then its cosines", waves.size() == kan::n_place_values && std::fabs(waves[4] - std::sin(0.5f)) < 1e-6f && std::fabs(waves[13] - std::cos(0.5f)) < 1e-6f && waves[30] == 1.0f);
         t.assert_true("waves of the time", std::fabs(kan::time_waves(0.0f)[0] - 1.41421f) < 1e-4f && std::fabs(kan::time_waves(1.0f)[1] - (float) (std::sqrt(2.0) * std::cos(10000.0 * std::pow(10000.0, -1.0 / 256)))) < 1e-3f);
     }
+    { // its colours: the steps, where the rows stand and how large the picture is shown
+        using kan = mtmd_graph_kandinsky3d_colours;
+        const auto levels = kan::levels(20);
+        t.assert_true("steps", levels.size() == 21 && levels[0] == 1.0f && kan::time_of(1, 20) == 947.0f && kan::time_of(19, 20) == 1.0f && kan::time_of(0, 1) == 1000.0f && levels[20] == 0.0f);
+        t.assert_true("shifted", std::fabs(levels[1] - 0.985940f) < 1e-5f && std::fabs(levels[19] - 0.0039128f) < 1e-6f);
+        std::vector<int32_t> rows, columns;
+        kan::places(rows, columns);
+        t.assert_equal("rows", size_t(16 + 1024 + 6144), rows.size());
+        t.assert_true("places", rows[15] == 0 && columns[15] == 0 && columns[17] == 4 && rows[16 + 64] == 2 && columns[16 + 64] == 0 && rows[16 + 1023] == 30 && rows[16 + 1024] == 64 && columns[16 + 1024] == 0 && rows.back() == 254 && columns.back() == 252);
+        std::vector<unsigned char> thing(4 * 20 * 30, 0); // 10 wide and 20 high, red
+        for (int y = 5; y < 25; y++) { for (int x = 5; x < 15; x++) { thing[4 * (y * 20 + x)] = thing[4 * (y * 20 + x) + 3] = 255; } }
+        const auto shown = object_cut_like(thing.data(), 20, 30, { { 60, 60 }, { 21, 41 } }, 64); // as the second box, a tenth larger: 22 x 44
+        auto red = [&](int x, int y) { return shown[4 * (y * 64 + x)] > 0.9f && shown[4 * (y * 64 + x) + 3] > 0.9f; };
+        auto bare = [&](int x, int y) { return shown[4 * (y * 64 + x) + 3] == 0.0f; };
+        t.assert_true("as large as in its view", red(22, 11) && red(41, 52) && bare(20, 30) && bare(43, 30) && bare(30, 9) && bare(30, 54));
+        t.assert_true("nothing to show", object_cut_like(std::vector<unsigned char>(16, 0).data(), 2, 2, { { 1, 1 } }, 64).empty());
+    }
     const auto w = mtmd_graph_vecshape::time_waves(0.5f);
     t.assert_true("waves of the time", w.size() == 3072 && std::fabs(w[0] - std::sin(0.5f)) < 1e-6f && std::fabs(w[1536] - std::cos(0.5f)) < 1e-6f);
     const std::array<float, 3> point = { 0.1f, -0.2f, 0.3f };

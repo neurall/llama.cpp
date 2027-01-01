@@ -4001,10 +4001,16 @@ int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const
         static constexpr float fill = 0.975f; // sides of the thing in sides of the square
         const std::vector<float> patches[2] = { object_patches(object_widen(cut, fill, 1.0f), 768), object_patches(object_widen(cut, fill, 1.0f), side) };
         voxel_mesh mesh;
-        if (!ctx->gen_image->make_lattice(patches, object_shown(object_widen(object_cut_tight(white.data(), width, height, 0.0f, 0.0f), fill, 0.0f), side), seed, go_on, mesh)) { return 2; }
+        const char * given = ctx->gen_image->is_kandinsky3d_coloured() ? llama_moe_get_opt("object-mesh") : nullptr; // a .glb file that only needs colours
+        if (given) { mesh = glb_file(given).mesh; }
+        else if (!ctx->gen_image->make_lattice(patches, object_shown(object_widen(object_cut_tight(white.data(), width, height, 0.0f, 0.0f), fill, 0.0f), side), seed, go_on, mesh)) { return 2; }
         std::vector<float> looks;
-        for (size_t i = 0; i < mesh.vertices.size(); i++) { for (float v : { 0.75f, 0.75f, 0.75f, 0.0f, 0.7f, 1.0f }) { looks.push_back(v); } } // grey: it knows no colours
-        for (auto & v : mesh.vertices) { v = { v[1] / 2.0f, -v[0] / 2.0f, v[2] / 2.0f }; } // as its publisher turns it
+        for (size_t i = 0; i < mesh.vertices.size(); i++) { for (float v : { 0.75f, 0.75f, 0.75f, 0.0f, 0.7f, 1.0f }) { looks.push_back(v); } } // grey: the networks of the shape know no colours
+        for (auto & v : mesh.vertices) { if (!given) { v = { v[1] / 2.0f, -v[0] / 2.0f, v[2] / 2.0f }; } } // as its publisher turns it
+        if (ctx->gen_image->is_kandinsky3d_coloured()) {
+            mesh_fewer(mesh, looks, n_faces); // the colours lie on the corners that stay
+            if (!ctx->gen_image->make_painted(masked.data(), width, height, seed, go_on, mesh, looks)) { return 2; }
+        }
         return finish(mesh, looks);
     }
     if (ctx->gen_image->is_vecshape()) {

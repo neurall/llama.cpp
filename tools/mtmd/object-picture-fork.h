@@ -3,6 +3,7 @@
 // The picture that a 3D object is made from, as its encoder reads it: the object alone on black, in the middle of a square.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -247,6 +248,37 @@ inline object_square object_cut_centred(const unsigned char * rgba, int w, int h
             for (int c = 0; c < 3; c++) { to[c] = p[c] / 255.0f * to[3]; }
         }
     }
+    return res;
+}
+
+// the thing as large as in one of the views of its mesh, that whose box (width, height) has the sides most like its own, in the middle of a square. Red, green, blue and alpha from 0 to 1, empty: there is nothing
+inline std::vector<float> object_cut_like(const unsigned char * rgba, int w, int h, const std::vector<std::array<int, 2>> & boxes, int side) {
+    int left = w, top = h, right = -1, bottom = -1;
+    for (int i = 0; i < w * h; i++) {
+        if (rgba[4 * (size_t) i + 3] == 0) { continue; }
+        left = std::min(left, i % w); right  = std::max(right,  i % w);
+        top  = std::min(top,  i / w); bottom = std::max(bottom, i / w);
+    }
+    if (right < 0 || boxes.empty()) { return {}; }
+    const int cw = right + 1 - left, ch = bottom + 1 - top;
+    std::vector<float> cut(4 * (size_t) cw * ch);
+    for (size_t i = 0; i < cut.size(); i++) {
+        const unsigned char * p = &rgba[4 * ((top + i / 4 / cw) * (size_t) w + left + i / 4 % cw)];
+        cut[i] = i % 4 == 3 ? p[3] / 255.0f : p[i % 4] / 255.0f * p[3] / 255.0f;
+    }
+    auto apart = [&](const std::array<int, 2> & b) { return std::fabs((float) b[0] / std::max(b[1], 1) - (float) cw / ch); };
+    const auto & box = *std::min_element(boxes.begin(), boxes.end(), [&](const auto & a, const auto & b) { return apart(a) < apart(b); });
+    const float by_w = (box[0] - 1) * 1.1f / cw, by_h = (box[1] - 1) * 1.1f / ch; // the publisher's rule: a border of a tenth, the larger change counts
+    const float scale = std::min({ std::fabs(1.0f - by_w) > std::fabs(1.0f - by_h) ? by_w : by_h, (float) side / cw, (float) side / ch });
+    const int tw = std::clamp((int) (cw * scale), 1, side), th = std::clamp((int) (ch * scale), 1, side);
+    const auto small_one = object_resize(cut, cw, ch, 4, tw, th);
+    std::vector<float> res(4 * (size_t) side * side, 0.0f);
+    for (int y = 0; y < th; y++) { for (int x = 0; x < tw; x++) {
+        const float * p = &small_one[4 * ((size_t) y * tw + x)];
+        float * to = &res[4 * (((side - th) / 2 + y) * (size_t) side + (side - tw) / 2 + x)];
+        to[3] = std::clamp(p[3], 0.0f, 1.0f);
+        for (int c = 0; c < 3 && to[3] > 0.0f; c++) { to[c] = std::clamp(p[c] / to[3], 0.0f, 1.0f); }
+    } }
     return res;
 }
 
