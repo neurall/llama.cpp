@@ -356,6 +356,7 @@ int main() {
         assert(copy("x/fast-clips/resolve/main/a.gguf", { "a/b", "MiniMaxAI/MiniMax-H3" }).name == "MiniMax H3 Community" && licence_free(copy("x/fast-clips/resolve/main/a.gguf", { "Qwen/Qwen3-8B" })));
         const model_licence own { "", "Own", "https://l", "Research only" };
         const auto text = licence_held_text("x", { { own, "https://h/u/a.bin", "/m/a.bin" }, { { "", "B", "https://b", "" }, "https://h/c", "/m/c" }, { own, "https://h/v/a.bin", "/m/2-a.bin" } });
+        assert(licence_held_text("x", { { own, hf + "a/b/resolve/main/c.gguf", "/m/c" } }).find("`/m/c` from [a/b](https://huggingface.co/a/b)\n") != std::string::npos);
         assert(text.find("can't download `x` due to its complicated licence") == 0);
         assert(text.find("\nLicence: [Own](https://l). Research only\n- [a.bin](https://h/u/a.bin) `/m/a.bin`\n- [a.bin](https://h/v/a.bin) `/m/2-a.bin`\n\nLicence: [B](https://b)\n- [c](https://h/c) `/m/c`\n") != std::string::npos);
     }

@@ -634,7 +634,11 @@ std::string licence_held_text(const std::string & name, const std::vector<held_f
     for (const auto & first : files) {
         if (!told.insert(first.licence.name).second) { continue; }
         res += "\nLicence: [" + first.licence.name + "](" + first.licence.url + ")" + (first.licence.limit.empty() ? "" : ". " + first.licence.limit) + "\n";
-        for (const auto & f : files) { if (f.licence.name == first.licence.name) { res += "- [" + f.url.substr(f.url.rfind('/') + 1) + "](" + f.url + ") `" + f.path + "`\n"; } }
+        for (const auto & f : files) {
+            if (f.licence.name != first.licence.name) { continue; }
+            const std::string repo = licence_repo(f.url); // its page asks for a login when the owner wants one
+            res += "- [" + f.url.substr(f.url.rfind('/') + 1) + "](" + f.url + ") `" + f.path + "`" + (repo.empty() ? "" : " from [" + repo + "](https://huggingface.co/" + repo + ")") + "\n";
+        }
     }
     return res;
 }
