@@ -97,6 +97,11 @@ audio { display: none; }
 .player { display: flex; align-items: center; gap: .5rem; box-sizing: border-box; width: 22rem; max-width: 100%; height: 1.6rem; margin: .3rem 0; padding: 0 .6rem; background: var(--box); border: 1px solid var(--line); border-radius: .6rem; font-size: .8rem; line-height: 1; }
 .player button, .player a { flex: none; display: grid; place-items: center; height: 100%; padding: 0 .1rem; background: none; border: 0; color: inherit; text-decoration: none; cursor: pointer; }
 .player svg { width: .9rem; height: .9rem; fill: currentColor; }
+.again { display: block; padding: .1rem .2rem; background: none; border: 0; color: var(--dim); cursor: pointer; }
+.again svg { display: block; width: 1rem; height: 1rem; }
+.player .again svg, .again svg { fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.player .again { color: var(--dim); }
+.again[aria-pressed=true], .player .again[aria-pressed=true] { color: var(--mark); }
 .player small { flex: none; color: var(--dim); font-variant-numeric: tabular-nums; }
 .player input { flex: 1; min-width: 0; height: 100%; margin: 0; padding: 0; background: none; border: 0; appearance: none; cursor: pointer; }
 .player input::-webkit-slider-runnable-track { height: .2rem; border-radius: .1rem; background: linear-gradient(to right, var(--mark) var(--at, 0%), var(--line) 0); }
@@ -365,14 +370,28 @@ function link(to, words, url, shown) {
     const tag = !here ? 'a' : /\.(mp4|webm|mov)$/i.test(url) ? 'video' : /\.(wav|mp3|flac|ogg)$/i.test(url) ? 'audio' : shown ? 'img' : 'a', e = add(to, tag);
     if (tag === 'a') { e.href = url; e.textContent = words; e.target = '_blank'; e.rel = 'noopener noreferrer'; return; }
     e.src = url;
-    if (tag === 'img') e.alt = words; else if (tag === 'audio') slim(e); else e.controls = true;
+    if (tag === 'img') e.alt = words; else if (tag === 'audio') slim(e); else { e.controls = true; e.playsInline = true; again(to, e, 'clip'); }
 }
+// a button that plays a clip or a sound over and over. What was chosen last holds for the next one of its kind: clips begin with it, sounds without
+function again(to, media, kind) {
+    const b = add(to, 'button'), show = () => { media.loop = load('sparky-loop-' + kind, kind === 'clip'); b.ariaPressed = media.loop; };
+    b.type = 'button';
+    b.className = 'again';
+    b.title = b.ariaLabel = 'Play over and over';
+    b.innerHTML = '<svg viewBox="0 0 12 12"><path d="M2 5.5V5a2 2 0 0 1 2-2h5M7.5 1L9.5 3L7.5 5M10 6.5V7a2 2 0 0 1-2 2H3M4.5 7L2.5 9L4.5 11"/></svg>';
+    b.onclick = () => { keep('sparky-loop-' + kind, !media.loop); show(); };
+    show();
+}
+// one at a time: what starts ends the others, except a silent one and the clip of before, which runs along
+document.addEventListener('play', e => { if (!e.target.muted) for (const other of $('chat').querySelectorAll('audio, video:not(.was)')) if (other !== e.target) other.pause(); }, true);
 // a sound: play, where it is, how long it is, the file. The browser's own player is three times as tall and looks different in each
 function slim(sound) {
     const box = document.createElement('span'), clock = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
     sound.before(box);
     box.className = 'player';
-    const go = add(box, 'button'), at = add(box, 'input'), time = add(box, 'small'), file = add(box, 'a', '↓');
+    const go = add(box, 'button'), at = add(box, 'input'), time = add(box, 'small');
+    again(box, sound, 'sound');
+    const file = add(box, 'a', '↓');
     box.append(sound);
     go.type = 'button';
     at.type = 'range'; at.min = 0; at.max = 1000; at.value = 0;
@@ -388,7 +407,6 @@ function slim(sound) {
         go.title = go.ariaLabel = sound.paused ? 'Play' : 'Pause';
     };
     for (const e of ['loadedmetadata', 'timeupdate', 'play', 'pause', 'ended', 'seeked']) sound.addEventListener(e, show);
-    sound.addEventListener('play', () => { for (const other of document.querySelectorAll('.player audio')) if (other !== sound) other.pause(); });
     sound.onerror = () => { time.textContent = 'The file is gone'; go.disabled = at.disabled = true; };
     go.onclick = () => { if (sound.paused) sound.play(); else sound.pause(); };
     at.oninput = () => { if (sound.duration) sound.currentTime = at.value / 1000 * sound.duration; };
@@ -908,7 +926,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
         content: added.length ? [{ type: 'text', text: asked }, ...added.map(part_of)] : asked };
     const last = comparing ? [] : [...chat.children].slice(first), last_said = comparing ? 0 : all.length - since, large = last.filter(e => !e.hidden).map(e => e.querySelector('img, video, canvas')).findLast(Boolean)?.getBoundingClientRect();
     const older = last.some(e => !('left' in e.dataset)); // a whole one, not only one that was dropped while it was made
-    const in_place = () => { for (const e of last) e.hidden = true; asks.hidden = place.hidden = false; };
+    const in_place = () => { for (const e of last) { e.hidden = true; for (const m of e.querySelectorAll('audio, video')) m.pause(); } asks.hidden = place.hidden = false; };
     kept_drawing();
     all.push(mine);
     const asks = bubble(mine), place = add(chat, 'div', '…');
@@ -1018,11 +1036,15 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     busy(false);
     if (!answer || answer.startsWith('\u2063Not done')) told = ''; // the server did not take the name either
     save();
-    const sound = answer && !wrong && !comparing && [...place.querySelectorAll('audio')].at(-1), said_so = ear && say(ending(answer, wrong, now_runs.signal.aborted));
+    const sound = answer && !wrong && !comparing && [...place.querySelectorAll('audio, video:not(.was)')].at(-1), said_so = ear && say(ending(answer, wrong, now_runs.signal.aborted));
     if (sound) { // it is heard at once, behind the voice that says it is done. The microphone does not listen to it
-        sound.onplay = () => { saying++; };
-        sound.onpause = () => { saying--; };
-        Promise.resolve(said_so).then(() => sound.isConnected && sound.play()).catch(() => {});
+        const clip = sound.matches('video');
+        if (clip && ear) sound.muted = true; // one that loops would keep the microphone deaf
+        if (!clip) {
+            sound.addEventListener('play', () => { saying++; });
+            sound.addEventListener('pause', () => { saying--; });
+        }
+        Promise.resolve(said_so).then(() => sound.isConnected && sound.play()).catch(() => { if (clip) { sound.muted = true; return sound.play(); } }).catch(() => {}); // a browser may refuse sound, not a silent clip
     }
     if (ear) ear.free?.();
     return drew;
