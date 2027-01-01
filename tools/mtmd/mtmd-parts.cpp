@@ -2359,7 +2359,10 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
                 if (part == "kan_vae") { of = "vae"; as = vae_name(key); }
                 if (part.rfind("kan_paint.", 0) == 0) { of = "kan_paint"; }
             }
-            if (part == "hy_vae") { of = "vae"; as = vae_name(key); }
+            if (part == "hy_vae") {
+                of = "vae"; as = vae_name(key);
+                if (m.shape.size() == 2) { m.shape.insert(m.shape.end(), { 1, 1 }); } // its attention has matrices where the graph has kernels of one cell
+            }
             if (key == "unet.learned_text_clip_ref") { as = "unet_dual.learned_text_clip_ref"; } // the network that reads the picture needs it
             if (part == "hy_eye" && key == "embeddings.position_embeddings") {
                 m.to = GGML_TYPE_F32;

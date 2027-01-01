@@ -78,7 +78,7 @@ int main() {
         std::set<std::string> names; // each name means one model
         for (const auto & e : known) { assert(names.insert(e.acronym).second); for (const auto & n : e.also) { assert(!n.empty() && n.find(' ') == std::string::npos && names.insert(n).second); } }
         for (const char * second : { "stableaudio", "acestep", "zit", "qtts", "ideo46" }) { assert(names.count(second) == 1); }
-        for (const auto & e : known) { for (const auto & url : e.urls) { const auto end = url.substr(url.rfind('.')); assert(url.rfind("https://", 0) == 0 && (end == ".gguf" || end == ".safetensors" || end == ".pth" || end == ".ckpt" || end == ".pt")); } }
+        for (const auto & e : known) { for (const auto & url : e.urls) { const auto end = url.substr(url.rfind('.')); assert(url.rfind("https://", 0) == 0 && (end == ".gguf" || end == ".safetensors" || end == ".pth" || end == ".ckpt" || end == ".pt" || end == ".bin")); } }
         std::ofstream(d + "/known.ini") << "[a]\nurl = https://h/a.gguf\ntype = Txt\n[b]\ntype = Text\n[c]\nurl = https://h/c.gguf\ntype = Text\n";
         assert(models_known(d + "/known.ini").size() == 1 && models_known(d + "/none.ini").empty());
         std::ofstream(d + "/known.ini") << "[a]\nurl = https://h/a.gguf,https://h/v.gguf\nneeds = b c\ntype = Text\n[b]\nurl = https://h/v.gguf,https://h/b.gguf\nneeds = a\n[c]\nneeds = b\n";
