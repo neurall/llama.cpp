@@ -1612,6 +1612,7 @@ static std::vector<held_file> chat_held(std::vector<chat_downloads::file> & file
         f.licence = found[0];
         if (!licence_free(found[0])) { res.push_back({ found[0], f.url, f.path }); }
     }
+    if (settings_downloads_all(settings_file(beside_program("settings.ini"), json()))) { res.clear(); }
     return res;
 }
 
@@ -4094,7 +4095,7 @@ void server_models_routes::init_routes() {
         if (sent.is_object() && sent.contains("folders")) { throw std::invalid_argument("folders are named in a chat: .models"); }
         json all = json::object();
         for (const auto & [name, keys] : settings_file(beside_program("settings.ini"), sent)) {
-            if (name == "folders") { continue; }
+            if (name == "folders" || name.empty()) { continue; }
             all[name] = json::object();
             for (const auto & [key, value] : keys) { all[name][key] = value; }
         }

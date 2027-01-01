@@ -83,6 +83,8 @@ int main() {
             assert(folders_there({ "/no/such/folder" }).empty() && folders_there({ "." }) == std::filesystem::absolute(".").lexically_normal().u8string());
         }
         settings_change(all, common_json::parse("{\"model q36\":null,\"global\":{\"on\":1},\"model sd\":{\"sampling_method\":\"euler\",\"steps\":20}}"));
+        const settings_sections dl = settings_read("enabledl = 1\n[global]\non = 1\n"); // above all sections, and it stays when the page writes
+        assert(settings_downloads_all(dl) && settings_downloads_all(settings_read(settings_text(dl))) && !settings_downloads_all(all) && !settings_downloads_all(settings_read("[global]\nenabledl = 1\n")));
         assert(all.size() == 3 && !all.count("model q36") && settings_read(settings_text(all)) == all && all["global"]["on"] == "1" && all["model sd"]["sampling_method"] == "euler");
         const auto before = all;
         for (const char * bad : { "{\"model a]\":{}}", "{\"other\":{}}", "{\"model a\":{\"k\":\"1\\n[global]\"}}", "{\"model a\":{\"k=\":1}}", "{\"global\":null,\"model a\":3}", "[1]" }) {

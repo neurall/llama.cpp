@@ -2,6 +2,7 @@
 // fork: settings.ini beside the program: what the chat page keeps for everyone who opens it. [global], [global Text], [model q36], [profile Text my prose], below each its keys and values.
 // [folders] models = the folders that a chat named with .models, commas between them
 // The page sends whole sections; one that is null goes away
+// enabledl = 1 above all sections: files of every licence are downloaded. Written by hand, no page sees or changes it
 #include "json.h"
 
 #include <filesystem>
@@ -16,7 +17,7 @@ using settings_sections = std::map<std::string, std::map<std::string, std::strin
 
 inline settings_sections settings_read(const std::string & text) {
     settings_sections res;
-    std::map<std::string, std::string> * to = nullptr;
+    std::map<std::string, std::string> top, * to = &top; // keys above all sections
     const auto trimmed = [](const std::string & s) { const size_t a = s.find_first_not_of(" \t\r"), b = s.find_last_not_of(" \t\r"); return a == std::string::npos ? std::string() : s.substr(a, b - a + 1); };
     std::istringstream in(text);
     for (std::string line; std::getline(in, line);) {
@@ -26,13 +27,14 @@ inline settings_sections settings_read(const std::string & text) {
         const size_t is = line.find('=');
         if (to && is != std::string::npos) { (*to)[trimmed(line.substr(0, is))] = trimmed(line.substr(is + 1)); }
     }
+    if (!top.empty()) { res[""] = top; }
     return res;
 }
 
 inline std::string settings_text(const settings_sections & all) {
     std::string res = "; The settings of the chat page. global: on = 1 uses [global ...] for every model, else each has its own below [model NAME]\n";
     for (const auto & [name, keys] : all) {
-        res += "\n[" + name + "]\n";
+        res += name.empty() ? "\n" : "\n[" + name + "]\n"; // "" sorts first
         for (const auto & [key, value] : keys) { res += key + " = " + value + "\n"; }
     }
     return res;
@@ -81,6 +83,11 @@ inline settings_sections settings_file(const std::string & path, const common_js
     }
     std::filesystem::rename(next, file);
     return all;
+}
+
+inline bool settings_downloads_all(const settings_sections & all) {
+    const auto it = all.find("");
+    return it != all.end() && it->second.count("enabledl") && it->second.at("enabledl") == "1";
 }
 
 inline std::string settings_folders(const settings_sections & all) {
