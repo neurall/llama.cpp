@@ -4,11 +4,11 @@
 
 # Sparky
 
-**Run large AI models on the hardware you already have.** Sparky keeps the busy parts of a model on your graphics cards, computes the rest on the processor at the same time, and decides by itself what goes where. Text, pictures, video clips and speech, in one program.
+**Run large AI models on the hardware you already have.** Sparky keeps the busy parts of a model on your graphics cards, computes the rest on the processor at the same time, and decides by itself what goes where. Text, pictures, video clips, speech and 3D objects, in one program.
 
 [Download](https://github.com/neurall/Sparky/releases/latest) · [Start](#start) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
 
-![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp](fork/docs/img/sparky-times-faster-input-output.svg)
+![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp, and how long text, pictures, video, music, speech, 3D objects, upscaling, background removal and skeletons take](fork/docs/img/sparky-times-faster-input-output.svg)
 
 ## Text models against stock llama.cpp
 
