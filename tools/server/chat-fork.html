@@ -1718,7 +1718,7 @@ async function listen() {
             const mine = kept;
             busy = true;
             told = kept.length;
-            last = last.then(() => hear(of, part(mine), box.sampleRate)).then(words => { if (mine === kept && words) heard(words + ' …'); }).catch(e => end(e.name === 'AbortError' ? '' : e.message)).finally(() => { busy = false; });
+            last = last.then(() => hear(of, part(mine), box.sampleRate)).then(words => { if (mine === kept && words) { heard(words + ' …'); since = Date.now(); } }).catch(e => end(e.name === 'AbortError' ? '' : e.message)).finally(() => { busy = false; });
         }
     };
 }
