@@ -121,6 +121,13 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 #things .eye { fill: var(--ink); stroke: none; transform-box: fill-box; transform-origin: 50% 50%; }
 #gifts button { position: relative; }
 #gifts .fun { z-index: 1; }
+/* --near is 0 to 1: how close the pointer is */
+#things .near:not(.fun) svg { animation: dance .7s ease-in-out infinite; }
+@keyframes dance { 0%, 50%, 100% { transform: none; } 25% { transform: translate(calc(var(--near) * -3px), calc(var(--near) * -7px)) rotate(calc(var(--near) * -12deg)); } 75% { transform: translate(calc(var(--near) * 3px), calc(var(--near) * -7px)) rotate(calc(var(--near) * 12deg)); } }
+#things .arm { opacity: var(--near, 0); stroke-width: 2.2; transform-box: view-box; animation: wave .35s ease-in-out infinite alternate; }
+#things .arm circle { fill: #fffaf2; }
+#things button:not(.near) .arm, #things .fun .arm { visibility: hidden; }
+@keyframes wave { from { transform: rotate(-16deg); } to { transform: rotate(20deg); } }
 #gifts q { position: absolute; bottom: calc(100% + .6rem); left: 50%; margin-left: -4rem; width: max-content; max-width: 14rem; padding: .4rem .6rem; background: #fff; border: 1.5px solid #946f5e; border-radius: .9rem; color: #533a30; font-size: .8rem; font-weight: 600; line-height: 1.15; quotes: none; pointer-events: none; }
 #gifts q[hidden] { display: none; }
 #home q { bottom: 60%; left: calc(100% + .3rem); margin: 0; }
@@ -1403,8 +1410,39 @@ function listens(b, says, clicked) {
 function pour(i, share) {
     const t = gifts.things[i], wide = t.wide || 64, tall = t.tall || 64, b = icons[i];
     b.querySelector('.water').setAttribute('transform', t.across ? `translate(${share * (wide + 8) - 4} 0) rotate(90)` : `translate(0 ${tall + 4 - share * (tall + 8)})`);
-    b.querySelector('.smile')?.setAttribute('d', `M-3 4Q0 ${5 + 1.8 * share} 3 4`);
+    b.share = share;
+    smile(b);
 }
+// wider and deeper the closer the pointer is
+function smile(b) {
+    const near = b.near || 0, half = 3 + 1.6 * near;
+    b.querySelector('.smile')?.setAttribute('d', `M${-half} 4Q0 ${5 + 1.8 * b.share + 5 * near} ${half} 4`);
+}
+// two arms at the sides of the body, at the height of the face
+function arms(b, [x, y]) {
+    const cup = b.querySelector('.cup'), at = y + 5;
+    for (const side of [-1, 1]) {
+        let edge = x;
+        while (Math.abs(edge - x) < 60 && cup.isPointInFill(new DOMPoint(edge, at))) edge += side;
+        cup.insertAdjacentHTML('beforebegin', `<g class="arm" style="transform-origin: ${edge}px ${at}px"><path d="M${edge} ${at}q${side * 7} 1 ${side * 9} -9"/><circle cx="${edge + side * 9.5}" cy="${at - 11}" r="2.6"/></g>`);
+    }
+}
+// an icon is happier the closer the mouse comes: from 11rem away it starts to smile, dance and wave
+function nears(e) {
+    if (calm.matches || e.pointerType === 'touch') return;
+    const reach = 11 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+    icons.forEach((b, i) => {
+        const face = gifts.things[i].face;
+        if (!face) return;
+        const box = b.getBoundingClientRect(), away = Math.hypot(Math.max(box.left - e.clientX, 0, e.clientX - box.right), Math.max(box.top - e.clientY, 0, e.clientY - box.bottom));
+        b.near = e.type === 'pointerleave' ? 0 : Math.max(0, 1 - away / reach);
+        if (b.near && !b.querySelector('.arm')) arms(b, face);
+        b.style.setProperty('--near', b.near);
+        b.classList.toggle('near', b.near > 0);
+        smile(b);
+    });
+}
+$('gifts').onpointermove = $('gifts').onpointerleave = nears;
 // while the pointer is there an icon fills up, then it falls back to what it has
 function fills(i) {
     const t = gifts.things[i], b = icons[i], has = Math.min(t.got / t.goal, 1);
