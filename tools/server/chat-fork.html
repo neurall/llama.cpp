@@ -9,7 +9,7 @@
 <link rel="icon" href="data:,">
 <style>
 :root { color-scheme: dark; --back: #14161a; --box: #1f232a; --line: #333944; --text: #e4e6ea; --dim: #8d95a3; --mark: #f5a524; }
-:root[data-light] { color-scheme: light; --back: #fff; --box: #f0f1f4; --line: #cdd2da; --text: #1b1e24; --dim: #5d6574; --mark: #a35f00; }
+:root[data-light] { color-scheme: light; --back: #f4ecdc; --box: #e9dfca; --line: #d2c5aa; --text: #2c261e; --dim: #6a5f4e; --mark: #955500; }
 * { box-sizing: border-box; }
 body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: var(--back); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
 main { flex: 1; overflow-y: auto; padding: 1rem; }
@@ -21,8 +21,9 @@ main > div { max-width: 48rem; margin: 0 auto 1rem; overflow-wrap: anywhere; whi
 #past div { display: flex; gap: .3rem; margin-top: .3rem; }
 #past button:first-child { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #past [aria-current] { border-color: var(--mark); }
-#dog { position: fixed; top: .2rem; left: .5rem; z-index: 1; background: none; border: 0; padding: 0; }
-#dog img { height: 1.6rem; margin: 0; border-radius: 0; }
+#dog { position: fixed; top: .35rem; left: .5rem; z-index: 1; background: none; border: 0; padding: 0; }
+#dog svg { display: block; height: 1.3rem; fill: #e5484d; fill-opacity: .25; stroke: #e5484d; stroke-width: 1.5; opacity: .6; }
+#dog:is(:hover, :focus-visible) svg { opacity: 1; }
 #paint { flex: none; height: 72dvh; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
 #paint[hidden] { display: none; }
 #tools { display: flex; flex-wrap: wrap; gap: .3rem; padding: .3rem .5rem; }
@@ -107,6 +108,12 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 #things svg { display: block; height: 2.5rem; overflow: visible; --ink: #533a30; stroke: #946f5e; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; transform-origin: 50% 100%; }
 #things text { fill: var(--ink); stroke: none; font: 600 12px system-ui, sans-serif; text-anchor: middle; }
 #things .smile { stroke: var(--ink); }
+#things .cup { fill: #fffaf2; fill-opacity: .3; }
+#things .water { stroke: none; }
+#things .water path { animation: waves 1.4s linear infinite; }
+@keyframes waves { to { transform: translateX(16px); } }
+#things .water circle { fill: #fff; fill-opacity: .75; animation: bubble 1.5s ease-in infinite; animation-delay: calc(var(--i) * -.37s); }
+@keyframes bubble { from { transform: translateY(var(--deep)); } 80% { opacity: 1; } to { transform: translateY(3px); opacity: 0; } }
 #things .eye { fill: var(--ink); stroke: none; transform-box: fill-box; transform-origin: 50% 50%; }
 #gifts button { position: relative; }
 #gifts .fun { z-index: 1; }
@@ -114,7 +121,7 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 #gifts q[hidden] { display: none; }
 #home q { bottom: 60%; left: calc(100% + .3rem); margin: 0; }
 #home button:first-child q { left: auto; right: calc(100% + .3rem); }
-#home .mole q { bottom: 1.4rem; left: 53%; }
+#home .bump q { bottom: auto; top: 1.6rem; left: 45%; }
 #gifts .price q { bottom: calc(100% + 1.9rem); }
 #gifts .prop { visibility: hidden; }
 #gifts .fun .prop { visibility: visible; }
@@ -130,17 +137,15 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 @keyframes tilt { 0%, 42%, 94%, 100% { transform: none; } 5%, 15%, 25%, 35% { transform: translate(-2px, -1px) rotate(-1deg); } 10%, 20%, 30%, 40% { transform: translate(2px, 0) rotate(1deg); } 46%, 88% { transform: translateY(2px) rotate(9deg); } 50% { transform: translateY(1px) rotate(6deg); } }
 #gifts .wheel.fun circle[cx="62"] { animation: roll 3.6s ease-out; }
 @keyframes roll { 0%, 41% { transform: none; } 72%, 80% { transform: translate(70px, 6px); } 94%, 100% { transform: none; } }
-#gifts .mole svg { animation-name: bump; }
-@keyframes bump { 0%, 8%, 100% { transform: none; } 3% { transform: translateY(-2px); } }
-#gifts .fun .digger { animation-name: digger; }
-@keyframes digger { 0%, 100% { transform: translateY(24px); } 8%, 40% { transform: none; } 46%, 52% { transform: translateY(24px); } 58%, 92% { transform: translate(0, -5px); } }
+#gifts .bump svg { animation-name: bump; }
+@keyframes bump { 0%, 8%, 50%, 58%, 100% { transform: none; } 3%, 53% { transform: translateY(-3px); } }
 #gifts .dark svg { animation-name: back; }
-#gifts .dark.fun svg > path { animation: dark 3.6s linear; }
+#gifts .dark.fun svg > :is(path, g) { animation: dark 3.6s linear; }
 @keyframes dark { 0%, 12%, 16%, 52%, 100% { filter: none; } 14%, 18%, 50% { filter: brightness(.12); } }
 @keyframes back { 0%, 52%, 100% { transform: none; } 56%, 66% { transform: scale(1.35); } 61% { transform: scale(1.25) rotate(8deg); } 72% { transform: none; } }
 #gifts .dark.fun .eye { animation-name: glow; }
 @keyframes glow { 0%, 12%, 52%, 100% { fill: var(--ink); } 18%, 50% { fill: #fff; stroke: #fff; stroke-width: 1.5; } 32% { transform: scaleY(1); } 34% { transform: scaleY(.1); } 36% { transform: scaleY(1); } }
-#gifts .eaten svg { animation: eaten 3.6s steps(1); }
+#gifts .eaten.fun svg { animation: eaten 3.6s steps(1); }
 @keyframes eaten { 0% { clip-path: inset(-20px); } 12% { clip-path: polygon(-20% -20%, 74% -20%, 66% 0, 78% 14%, 70% 26%, 84% 40%, 120% 44%, 120% 120%, -20% 120%); } 26% { clip-path: polygon(-20% 24%, 38% 14%, 52% 26%, 60% 18%, 66% 34%, 78% 46%, 70% 60%, 80% 120%, -20% 120%); } 40% { clip-path: polygon(22% 40%, 34% 30%, 46% 36%, 56% 26%, 68% 40%, 74% 54%, 64% 66%, 50% 74%, 36% 70%, 24% 60%); } 92%, 100% { clip-path: inset(-20px); } }
 #gifts .squeezed svg { animation-name: squeezed; }
 @keyframes squeezed { 0%, 100% { transform: none; } 10%, 48% { transform: scaleX(.28); } 20% { transform: scaleX(.28) translateY(-3px); } 30% { transform: scaleX(.22); } 40% { transform: scaleX(.3) translateY(-3px); } 54%, 88% { transform: scaleX(1.9); } 70% { transform: scale(1.8, .9); } }
@@ -170,7 +175,7 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 @keyframes look { 0%, 12%, 60%, 100% { transform: none; } 18%, 28% { transform: translate(3px, -3px); } 32%, 44% { transform: translate(-3px, -3px); } 66%, 88% { transform: scale(1.9); } }
 #gifts .zip svg { animation-name: zip; }
 @keyframes zip { 0%, 8%, 24%, 52%, 100% { transform: none; } 3%, 14% { transform: translateX(-5rem) skewX(30deg) scaleX(1.6); } 6%, 18% { transform: translateX(-2rem) skewX(-30deg) scaleX(1.6); } 62%, 88% { transform: rotate(-12deg); } }
-#gifts .blue.fun svg { animation-name: blue; }
+#gifts .blue svg { animation-name: blue; }
 @keyframes blue { 0%, 100% { transform: none; } 12% { transform: rotate(-8deg) scale(1.05); } 18% { transform: rotate(-5deg); } 32%, 38% { transform: rotate(-20deg) scale(1.2); } 42% { transform: translateX(-14px) rotate(34deg) scale(1.15, .8); } 48% { transform: none; } }
 #gifts .fun .screen { animation: screen 3.6s steps(1); }
 @keyframes screen { 0%, 100% { visibility: hidden; } 42% { visibility: visible; } 72% { visibility: hidden; } }
@@ -186,20 +191,14 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 #gifts .shades { visibility: hidden; }
 #gifts .fun .shades { visibility: visible; animation: shades 3.6s ease-out; }
 @keyframes shades { 0%, 8% { transform: translateY(-75px) rotate(-30deg); } 24% { transform: translateY(4px); } 30%, 52% { transform: none; } 58%, 70% { transform: translateY(7px) rotate(5deg); } 78%, 90% { transform: none; } 100% { transform: translateY(-75px) rotate(20deg); } }
-#garden { display: flex; gap: 1.1rem; margin: 0 1.5rem -.9rem auto; }
-#garden svg { height: 4rem; stroke: #946f5e; stroke-width: 1.4; transform-origin: 50% 100%; }
-#garden button:not(.fun) svg { animation: sway 4s ease-in-out infinite alternate; }
-#garden button:nth-child(even):not(.fun) svg { animation-duration: 5.2s; animation-direction: alternate-reverse; }
-@keyframes sway { from { transform: rotate(-5deg); } to { transform: rotate(5deg); } }
-#garden .stem { stroke: #6aa657; stroke-width: 2.6; }
-#gifts .thirst.fun svg { animation: thirst 3.6s ease-in-out; }
-@keyframes thirst { 0%, 100% { transform: none; } 14%, 46% { transform: scaleY(.55) rotate(16deg); } 30% { transform: scaleY(.5) rotate(20deg); } 56% { transform: scaleY(1.35); } 64%, 88% { transform: scaleY(1.2); } }
-#gifts .duck.fun svg { animation: duck 3.6s ease-in-out; }
-@keyframes duck { 0%, 100% { transform: none; } 12%, 46% { transform: scaleY(.45); } 20%, 30%, 40% { transform: scaleY(.45) skewX(6deg); } 25%, 35% { transform: scaleY(.45) skewX(-6deg); } 58%, 90% { transform: none; } }
-#gifts .fun .bee { visibility: visible; animation: bee 3.6s linear; }
-@keyframes bee { 0% { transform: translate(-150px, -30px); } 12% { transform: translate(-90px, -8px); } 24% { transform: translate(-40px, -26px); } 36% { transform: translate(0, -6px); } 50%, 88% { transform: translate(6px, 4px); } 66% { transform: translate(8px, 2px); } 100% { transform: translate(120px, -60px); } }
-#gifts .bald.fun .petal { animation: fall 3.6s ease-in; animation-delay: calc(var(--i) * .24s); }
-@keyframes fall { 0% { transform: none; opacity: 1; } 26% { transform: translate(calc((var(--i) - 2.5) * 5px), 36px); opacity: 1; } 34%, 60% { transform: translate(calc((var(--i) - 2.5) * 5px), 36px); opacity: 0; } 61% { transform: none; opacity: 0; } }
+form:has(> #meadow) { position: relative; }
+#meadow { position: absolute; inset: -4rem -1.2rem -1.2rem; overflow: hidden; pointer-events: none; }
+#meadow + button { position: relative; }
+#meadow i { position: absolute; padding: .3rem; translate: -50% 50%; pointer-events: auto; }
+#meadow svg { display: block; width: .6rem; animation: sway 3s ease-in-out infinite alternate; }
+@keyframes sway { from { transform: rotate(-14deg); } to { transform: rotate(14deg); } }
+#meadow i:hover svg { animation: spin 1.2s ease-in-out infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #gifts * { animation: none !important; transition: none !important; } }
 #home { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-end; column-gap: 1.6rem; margin-bottom: .8rem; }
 #home button { flex-direction: row; align-items: flex-end; gap: .5rem; padding: 0 .3rem; border: 0; }
@@ -213,7 +212,7 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 <nav><button id="light" title="Dark or light" aria-label="Dark or light">◐</button><button id="list" title="Chats" aria-label="Chats">+</button></nav>
 <dialog id="chats" aria-label="Chats" closedby="any"><button id="fresh">+ New chat</button><div id="past"></div></dialog>
 <dialog id="licence" aria-label="Licence"><form method="dialog"><p>This model has a strict licence. Nothing was downloaded yet.</p><div id="limits"></div><p>Does the licence allow what you do, and do you want to download it?</p><button value="no" autofocus>No</button> <button value="yes">Yes, download</button></form></dialog>
-<button type="button" id="dog" title="Support" aria-label="Support this project"><img alt="" src="data:image/webp;base64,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"></button>
+<button type="button" id="dog" title="Support" aria-label="Support this project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5C4 14.5 2.5 11 2.5 8.2A5 5 0 0 1 12 6.1A5 5 0 0 1 21.5 8.2C21.5 11 20 14.5 12 20.5Z"/></svg></button>
 <main id="chat" aria-live="polite"></main>
 <section id="paint" aria-label="Drawing" hidden><div id="tools"></div><div id="board"><canvas id="sheet" tabindex="0" aria-label="Drawing"></canvas></div></section>
 <div id="given"></div>
@@ -231,7 +230,7 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 <dialog id="gifts" aria-label="Support this project">
 <div id="things"></div>
 <p id="story"></p>
-<form method="dialog" style="padding:0;align-items:flex-end"><button autofocus>Close</button><div id="garden"></div></form>
+<form method="dialog" style="padding:0"><div id="meadow"></div><button autofocus>Close</button></form>
 </dialog>
 <script>
 const $ = id => document.getElementById(id), chat = $('chat'), text = $('text'), pick = $('name'), send = $('send');
@@ -347,7 +346,12 @@ onmessage = async e => {
         const it = await new GLTFLoader().parseAsync(file, '');
         scene.add(it.scene);
         look(new THREE.Box3().setFromObject(it.scene));
-        if (it.animations.length) { moves = new THREE.AnimationMixer(it.scene); it.animations.forEach(a => moves.clipAction(a).play()); }
+        if (it.animations.length) { moves = new THREE.AnimationMixer(it.scene);
+            const each = it.animations.map(a => moves.clipAction(a)), moved = it.animations.flatMap(a => a.tracks.map(t => t.name)); let now = 0;
+            const next = i => { each[now].stop(); now = i % each.length; each[now].reset().setLoop(THREE.LoopRepeat, Math.max(1, Math.round(4 / each[now].getClip().duration))).play(); }; // a short one several times
+            if (new Set(moved).size < moved.length) { moves.addEventListener('finished', () => next(now + 1)); next(0); } // they move the same parts: one after the other
+            else { each.forEach(a => a.play()); }
+        }
         let faces = 0;
         it.scene.traverse(o => { if (o.isMesh) faces += (o.geometry.index || o.geometry.attributes.position).count / 3; });
         parent.postMessage({ about: faces.toLocaleString() + ' triangles' + (moves ? ', animated' : '') }, '*');
@@ -1296,7 +1300,7 @@ I went to Sydney to study for a master's degree in AI. The studies had already c
 Now I am back in the EU and starting again.` },
     { name: 'Car', fun: 'wheel', says: ['Full speed!', '... that was my wheel.'], got: 0, goal: 8000, how: 'a used small car, about 8000$', wide: 82, tall: 46, color: '#f7a8b8', face: [41, 28, .8], body: 'M6 30Q6 22 14 21L20 20L28 9Q30 6 34 6H50Q54 6 57 9L65 20L70 21Q76 22 76 30V33Q76 37 72 37H10Q6 37 6 33Z', lines: 'M27 19 32 11H39V19ZM44 11H50L56 19H44Z',
         more: '<circle cx="20" cy="37" r="6.5" fill="#fff5e9"/><circle cx="62" cy="37" r="6.5" fill="#fff5e9"/>', text: 'A car to get around.' },
-    { name: 'Land', fun: 'mole', says: ['Hello, I live here.', 'The rent is due.'], got: 0, goal: 100000, how: 'a small building plot, about 100 000$', wide: 176, tall: 20, color: '#a8dba4', body: 'M1 7H175L169 18H7Z', lines: 'M14 7Q14 3 11 2M14 7Q14 3 17 2M36 7Q36 3 33 2M36 7Q36 3 39 2M62 7Q62 3 59 2M62 7Q62 3 65 2M112 7Q112 3 109 2M112 7Q112 3 115 2M162 7Q162 3 159 2M162 7Q162 3 165 2', text: 'A small piece of land for the house to stand on.' },
+    { name: 'Land', fun: 'bump', says: ['I am all grass.', 'Just add a house.'], got: 0, goal: 100000, how: 'a small building plot, about 100 000$', wide: 176, tall: 20, color: '#a8dba4', body: 'M1 7H175L169 18H7Z', lines: 'M14 7Q14 3 11 2M14 7Q14 3 17 2M36 7Q36 3 33 2M36 7Q36 3 39 2M62 7Q62 3 59 2M62 7Q62 3 65 2M112 7Q112 3 109 2M112 7Q112 3 115 2M162 7Q162 3 159 2M162 7Q162 3 165 2', text: 'A small piece of land for the house to stand on.' },
     { name: 'Electricity', fun: 'dark', says: ['Did you pay the bill?', 'Just kidding.'], got: 0, goal: 216, how: '1 kW × 24 hours × 30 days = 720 kWh, × 0.30$ (average price in the EU) = 216$ a month', color: '#ffd873', face: [32, 30, 0.75], body: 'M23 10Q23 4 32 4T41 10V13H51Q55 13 55 17T51 21H41V54Q41 59 36 59H28Q23 59 23 54V21H13Q9 21 9 17T13 13H23Z', lines: 'M2 28Q10 28 13 21M62 28Q54 28 51 21M33 43 29 49H35L31 55', text: 'Electricity for one month. So far a PC with two graphics cards runs nonstop to develop and test every model here. It uses roughly 1 kW.' },
     { name: 'Food', fun: 'eaten', says: ['Crunch. Crunch.', 'Excuse me?!'], got: 0, goal: 18000, how: '36 months × 500$ = 18 000$. 500$ a month is enough to get by in most western countries', color: '#f5c07f', face: [31, 33, 0.85], body: 'M8 56C1 49 6 40 14 32L34 12C43 3 52 3 57 8S61 21 52 30L32 50C24 58 15 63 8 56Z', lines: 'M14 38 20 44M41 12 47 18M47 9 52 14', text: 'Food for three years.' },
     { name: 'Travel', fun: 'squeezed', says: ['Economy class.', 'Ahh, legroom.'], got: 0, goal: 3500, how: 'about 3500$', color: '#a5d5f3', face: [32, 24, 0.75], body: 'M32 3Q42 6 42 18V26L58 36Q62 39 60 43T55 45L41 41V48L46 52Q49 55 47 58T42 59L32 56 22 59Q19 61 17 58T18 52L23 48V41L9 45Q5 46 4 43T6 36L22 26V18Q22 6 32 3Z', lines: '', text: 'AI conferences, Airbnb and travel expenses.' },
@@ -1329,13 +1333,14 @@ function tell_goal(words) {
     gifts.donors.forEach((d, i) => { p.append(i ? ', ' : '\n\nThank you: '); if (d.url) link(p, d.name, d.url); else p.append(d.name); p.append(' $' + d.sum); });
 }
 
-// a gag: a first line, then the point of it. It is always played to its end, also when the icon runs away from under the pointer
+// a gag: a first line, then the point of it. It is played to its end, but it talks only as long as the pointer is there
 const calm = matchMedia('(prefers-reduced-motion: reduce)'), gag = 3600;
-function perform(b, says) {
+function perform(b, says = ['', '']) {
     if (b.classList.contains('fun')) return;
     b.classList.add('fun');
     const q = b.querySelector('q'), area = $('gifts');
     const say = words => {
+        if (!b.over) words = '';
         q.hidden = !words;
         q.textContent = words;
         q.style.translate = '';
@@ -1346,27 +1351,65 @@ function perform(b, says) {
     setTimeout(say, gag / 2, says[1]);
     setTimeout(() => { say(''); b.classList.remove('fun'); }, gag);
 }
-setInterval(() => {
-    const all = $('gifts').querySelectorAll('button:has(q)');
-    if (!calm.matches && $('gifts').open && !$('gifts').querySelector('.fun')) all[Math.floor(Math.random() * all.length)].onfocus();
-}, 7000);
 
-const home = add($('things'), 'div');
+// it moves when the pointer comes. When that stays the gag comes with its words, 3 to 10 seconds later. A click has them at once
+function listens(b, says, clicked) {
+    let timer;
+    const later = () => { timer = setTimeout(talk, 3000 + 7000 * Math.random()); };
+    const talk = () => { if (b.classList.contains('fun')) { timer = setTimeout(talk, 200); return; } perform(b, says); later(); };
+    b.onpointerenter = b.onfocus = () => { if (b.over) return; b.over = true; perform(b); later(); };
+    b.onpointerleave = b.onblur = () => { b.over = false; clearTimeout(timer); b.querySelector('q').hidden = true; };
+    b.onclick = () => { b.over = true; perform(b, says); clicked?.(); };
+}
+
+// how full an icon is, 0 to 1: its water and its mouth
+function pour(i, share) {
+    const t = gifts.things[i], wide = t.wide || 64, tall = t.tall || 64, b = icons[i];
+    b.querySelector('.water').setAttribute('transform', t.across ? `translate(${share * (wide + 8) - 4} 0) rotate(90)` : `translate(0 ${tall + 4 - share * (tall + 8)})`);
+    b.querySelector('.smile')?.setAttribute('d', `M-3 4Q0 ${5 + 1.8 * share} 3 4`);
+}
+// while the pointer is there an icon fills up, then it falls back to what it has
+function fills(i) {
+    const t = gifts.things[i], b = icons[i], has = Math.min(t.got / t.goal, 1);
+    let share = has, last = 0, runs = false;
+    const step = now => {
+        const to = b.over ? 1 : has, most = calm.matches ? 1 : Math.min(now - last, 50) / (b.over ? 1100 : 500);
+        last = now;
+        share += Math.max(-most, Math.min(most, to - share));
+        pour(i, share);
+        runs = share !== to;
+        if (runs) requestAnimationFrame(step);
+    };
+    const start = () => { if (!runs) { runs = true; last = performance.now(); requestAnimationFrame(step); } };
+    pour(i, has);
+    for (const what of ['pointerenter', 'pointerleave', 'focus', 'blur']) b.addEventListener(what, start);
+}
+
+const icons = [], home = add($('things'), 'div');
 home.id = 'home';
 gifts.things.forEach((t, i) => {
-    const wide = t.wide || 64, tall = t.tall || 64, share = Math.min(t.got / t.goal, 1);
-    const b = add(i < 3 ? home : $('things'), 'button');
+    const wide = t.wide || 64, tall = t.tall || 64;
+    const b = icons[i] = add(i < 3 ? home : $('things'), 'button');
     b.type = 'button';
     b.title = t.name + ': ' + t.got + '$ of ' + t.goal + '$';
     b.setAttribute('aria-label', b.title);
     const [x, y, size] = t.face || [];
-    b.innerHTML = `<svg viewBox="0 0 ${wide} ${tall}" fill="none" aria-hidden="true"><linearGradient id="part${i}" ${t.across ? 'x2="1"' : 'x2="0" y1="1"'}><stop offset="${share}" stop-color="${t.color}"/><stop offset="${share}" stop-color="${t.color}" stop-opacity=".5"/></linearGradient>
-        ${t.fun === 'mole' ? '<g class="prop digger"><path d="M79 14V2Q79 -8 88 -8T97 2V14Z" fill="#a98570"/><g fill="#533a30" stroke="none"><circle cx="84.5" cy="-1" r="1.4"/><circle cx="91.5" cy="-1" r="1.4"/></g><circle cx="88" cy="2.5" r="1.8" fill="#f7a8b8"/></g>' : ''}<path d="${t.body}" fill="#fffaf2"/><path d="${t.body}" fill="url(#part${i})"/><path d="${t.lines}"/>${t.more || ''}${t.mark ? `<text x="32" y="28">${t.mark}</text>` : ''}
+    b.innerHTML = `<svg viewBox="0 0 ${wide} ${tall}" fill="none" aria-hidden="true"><clipPath id="cup${i}"><path d="${t.body}"/></clipPath>
+        <path class="cup" d="${t.body}"/>
+        <g clip-path="url(#cup${i})"><g class="water" fill="${t.color}" style="--deep: ${t.across ? wide : tall}px"><path d="M-32 0${'q4 -3 8 0t8 0'.repeat(Math.ceil((t.across ? tall : wide) / 16) + 4)}V${wide + tall}H-32Z"/>${[.18, .4, .62, .82].map((x, k) => `<circle cx="${x * (t.across ? tall : wide)}" r="${1.4 + k % 2}" style="--i: ${k}"/>`).join('')}</g></g><path d="${t.body}" fill="${t.color}" fill-opacity=".16"/><path d="${t.lines}"/>${t.more || ''}${t.mark ? `<text x="32" y="28">${t.mark}</text>` : ''}
         ${t.face ? `<g transform="translate(${x} ${y}) scale(${size})"><path class="smile" d="M-3 4Q0 6.2 3 4"/><circle class="eye" cx="-6" r="1.7"/><circle class="eye" cx="6" r="1.7"/></g>` : ''}${t.prop || ''}</svg><span>${t.got}$</span><q hidden></q>`;
     b.classList.add(t.fun);
-    b.onpointerenter = b.onfocus = () => perform(b, t.says);
-    b.onclick = () => { perform(b, t.says); tell_goal(t.text + '\n\nGoal: ' + t.how + '.'); };
+    fills(i);
+    listens(b, t.says, () => tell_goal(t.text + '\n\nGoal: ' + t.how + '.'));
 });
+// by itself, without words: one of them, then a pause of 1 to 3 seconds
+(function by_itself() {
+    setTimeout(() => {
+        const all = $('gifts').querySelectorAll('#things button, #sun'), free = !calm.matches && $('gifts').open && !$('gifts').querySelector('.fun');
+        if (free) perform(all[Math.floor(Math.random() * all.length)]);
+        setTimeout(by_itself, free ? gag : 0);
+    }, 1000 + 2000 * Math.random());
+})();
 // the sun and the flowers only play
 function player(to, name, says, move, inside) {
     const b = add(to, 'button');
@@ -1374,15 +1417,19 @@ function player(to, name, says, move, inside) {
     b.className = 'plain ' + move;
     b.setAttribute('aria-label', name);
     b.innerHTML = inside + '<q hidden></q>';
-    b.onclick = b.onpointerenter = b.onfocus = () => perform(b, says);
+    listens(b, says);
     return b;
 }
 player($('gifts'), 'Sun', ['You need 1 kW? I have plenty.', 'Buy a solar panel.'], '', `<svg viewBox="0 0 100 100" fill="none" aria-hidden="true"><g class="rays">${[0, 45, 90, 135, 180, 225, 270, 315].map(a => `<path d="M50 8V16" transform="rotate(${a} 50 50)"/>`).join('')}</g><circle cx="50" cy="50" r="24" fill="#ffe07a"/>
     <g class="shades" stroke="#3c2a22" stroke-width="2.5" fill="#3c2a22"><path d="M27 43H73" /><path d="M31 43H48V48Q47 56 39.5 56T31 48ZM52 43H69V48Q68 56 60.5 56T52 48Z"/><path d="M35 47 39 51M56 47 60 51" stroke="#fff"/></g></svg>`).id = 'sun';
-[['#ffffff', 'thirst', ['Water ... please ...', 'That was coffee!']], ['#ffc4d6', 'blue', ['Ah ... ah ... ACHOO!', 'I am allergic to pollen.']], ['#ffffff', 'duck', ['Help, a bee!', 'Oh. It only wants to kiss me.']], ['#d9c8f7', 'bald', ['Loves me, loves me not ...', 'Great. Now I am bald.']]].forEach(([color, move, says]) =>
-    player($('garden'), 'Flower', says, move, `<svg viewBox="0 0 40 64" fill="none" aria-hidden="true"><path class="stem" d="M20 64V28M20 52Q10 52 8 43Q18 42 20 52Q22 45 31 44Q30 53 20 55"/>
-        ${[0, 60, 120, 180, 240, 300].map((a, i) => `<g class="petal" style="--i:${i}"><ellipse cx="20" cy="9.5" rx="5" ry="7" fill="${color}" transform="rotate(${a} 20 20)"/></g>`).join('')}<circle cx="20" cy="20" r="7" fill="#ffd75e"/><circle class="eye" cx="17.5" cy="19" r="1.2"/><circle class="eye" cx="22.5" cy="19" r="1.2"/><path d="M18.5 22.5Q20 23.5 21.5 22.5" stroke="#533a30" stroke-width="1.1"/>
-        ${move === 'duck' ? '<g class="prop bee"><ellipse cx="13" cy="3" rx="3" ry="5" fill="#fff" transform="rotate(20 13 3)"/><ellipse cx="14" cy="10" rx="7" ry="5" fill="#ffd34d"/><path d="M12 5.5V14.5M16 5.5V14.5" stroke="#533a30" stroke-width="2"/></g>' : ''}</svg>`));
+// the small ones in the grass, the same three every 10rem: from the left, from the bottom, colour
+for (let i = 0; i < 18; i++) {
+    const [x, y, color] = [[2.2, 2.8, '#fff'], [5, 1.2, '#fff'], [8.5, 1.5, '#ffc4d6']][i % 3];
+    const b = add($('meadow'), 'i');
+    b.innerHTML = `<svg viewBox="-6 -6 12 12" aria-hidden="true" style="animation-delay: ${-i * .7 % 3}s"><g fill="${color}"><circle cx="-3" r="2.6"/><circle cx="3" r="2.6"/><circle cy="-3" r="2.6"/><circle cy="3" r="2.6"/></g><circle r="2" fill="#ffd75e"/></svg>`;
+    b.style.left = x + 10 * Math.floor(i / 3) + 'rem';
+    b.style.bottom = y + 'rem';
+}
 $('dog').onclick = () => { tell_goal(gifts.about); $('gifts').showModal(); };
 
 enter(); // always an empty chat, the old ones are behind +
