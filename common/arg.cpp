@@ -505,6 +505,7 @@ bool common_chat_commands_fork() {
     return g_chat_commands_fork;
 }
 
+bool common_draft_for_fork(const std::string & model, const std::string & draft); // common.cpp
 void common_models_split_fork(common_params & params);
 void common_models_split_fork(common_params & params) {
     std::error_code ec;
@@ -553,12 +554,16 @@ void common_models_split_fork(common_params & params) {
         const bool    clip = arch >= 0 && std::string(gguf_get_val_str(g.get(), arch)) == "clip";
         if (clip && gguf_find_key(g.get(), "clip.has_gen_image_encoder") >= 0) { return; }
         std::string & to = clip ? sound : text;
+        if (!clip && !text.empty()) { // its draft came with it: it lies beside the model, where the start finds it by itself
+            if (common_draft_for_fork(text, path)) { continue; }
+            if (common_draft_for_fork(path, text)) { text = path; continue; }
+        }
         if (!to.empty()) { return; }
         to = path;
     }
-    if (!text.empty() && !sound.empty()) {
-        params.model.path  = text;
-        params.mmproj.path = sound;
+    if (!text.empty()) {
+        params.model.path = text;
+        if (!sound.empty()) { params.mmproj.path = sound; }
     }
 }
 

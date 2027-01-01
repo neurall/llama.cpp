@@ -64,6 +64,24 @@ static void test_model_files() {
     assert(split(text + "," + moss) == text + "|" + text + "," + moss);
     assert(split(moss + "," + text) == text + "|" + moss + "," + text);
     for (const auto & f : { breeze, codec, higgs, moss }) { std::filesystem::remove(f); }
+    {   // a model downloaded with its draft: the start finds the draft beside the model, it is no second model
+        const std::string big = "test-files-big.gguf", draft = "test-files-draft.gguf";
+        gguf_context_ptr g(gguf_init_empty());
+        gguf_set_val_str(g.get(), "general.architecture", "llama");
+        std::vector<std::string> words(1000, "a word of the vocabulary");
+        std::vector<const char *> at;
+        for (const auto & w : words) { at.push_back(w.c_str()); }
+        gguf_set_arr_str(g.get(), "tokenizer.ggml.tokens", at.data(), at.size());
+        assert(gguf_write_to_file(g.get(), big.c_str(), true));
+        gguf_context_ptr d(gguf_init_empty());
+        gguf_set_val_str(d.get(), "general.architecture", "dflash");
+        gguf_set_val_u32(d.get(), "dflash.vocab_size", 1000);
+        assert(gguf_write_to_file(d.get(), draft.c_str(), true));
+        assert(split(big + "," + hear + "," + draft) == big + "|" + hear);
+        assert(split(draft + "," + big + "," + hear) == big + "|" + hear);
+        assert(split(big + "," + draft) == big + "|");
+        for (const auto & f : { big, draft }) { std::filesystem::remove(f); }
+    }
     assert(split(text + "," + speak, hear) == text + "," + speak + "|" + hear);   // given by hand: as it is
     bool refused = false;
     try { split(text + ",test-files-missing.gguf"); } catch (const std::invalid_argument & e) { refused = std::string(e.what()).find("missing") != std::string::npos; }
