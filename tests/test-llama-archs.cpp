@@ -2621,6 +2621,55 @@ static int test_kv_file(const std::string & arch_filter, const size_t seed, cons
     return n_fail == 0 && (n_ok > 0 || !arch_filter.empty()) ? 0 : 1;
 }
 
+// fork: does every kernel name all the memory it touches (ggml/src/ggml-cuda/touch-check-fork.h)? The plan that runs launches of a recorded graph side by side goes by those names.
+// Measured for each launch of a prompt pass, a short pass and two single tokens, for every architecture. A file for the context parts the graph as a small card does
+static std::atomic<int> g_launch_memory_bad{0};
+static int test_launch_memory(const std::string & arch_filter, const size_t seed, const float stdev) {
+    ggml_backend_dev_t gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+    if (!gpu) {
+        fprintf(stderr, "%s: no GPU: nothing tested\n", __func__);
+        return 0;
+    }
+    llama_log_set([](ggml_log_level, const char * text, void *) {
+        if (!strstr(text, "launch memory: ")) { return; }
+        if (strstr(text, "does not say so")) { g_launch_memory_bad++; }
+        fputs(text, stderr);
+    }, nullptr);
+    const std::vector<llama_token> tokens = get_tokens(64, 128, seed);
+    const std::string dir = std::filesystem::temp_directory_path().string();
+    int n_ok = 0, n_fail = 0;
+    for (const llm_arch & arch : llama_arch_all()) {
+        if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch) || arch_encodes(arch)) { continue; }
+        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT || arch == LLM_ARCH_HY_V4_NEXT_DFLY) { continue; }
+        for (const bool moe : { false, true }) {
+            if (moe ? !moe_implemented(arch) : moe_mandatory(arch)) { continue; }
+            const int was = g_launch_memory_bad;
+            std::string error;
+            try {
+                gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe);
+                llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, { gpu });
+                for (const bool file : { false, true }) {
+                    llama_context_params cp = llama_context_default_params();
+                    cp.n_ctx = 128; cp.n_batch = 64; cp.n_ubatch = 64; cp.n_threads = 4; cp.n_threads_batch = 4;
+                    cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+                    cp.kv_offload_dir  = file ? dir.c_str() : nullptr;
+                    llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
+                    if (!lctx) { if (!file) { error = "no context"; } break; }
+                    decode_range(lctx.get(), tokens.data(), 40, 0, 0, false);
+                    decode_range(lctx.get(), tokens.data() + 40, 3, 40, 0, true);
+                    for (int i = 43; i < 45; i++) { decode_range(lctx.get(), tokens.data() + i, 1, i, 0, true); }
+                }
+            } catch (const std::exception & e) { error = e.what(); }
+            const int bad = g_launch_memory_bad - was;
+            (bad || (!error.empty() && error.find("kv_offload_dir") == std::string::npos) ? n_fail : n_ok)++;
+            if (bad) { fprintf(stderr, "%s: %s%s: %d launches touch memory they do not name  FAIL\n", __func__, llama_arch_name(arch), moe ? " (experts)" : "", bad); }
+            else if (!error.empty() && error.find("kv_offload_dir") == std::string::npos) { fprintf(stderr, "%s: %s%s: %s  FAIL\n", __func__, llama_arch_name(arch), moe ? " (experts)" : "", error.c_str()); }
+        }
+    }
+    fprintf(stderr, "%s: %d ok, %d failed\n", __func__, n_ok, n_fail);
+    return n_fail == 0 && n_ok > 0 ? 0 : 1;
+}
+
 // fork: a prompt pass cut into token ranges, one per card (--moe dense-split, the ds_plan loops of src/models): 1100 tokens in two split passes against the same
 // tokens in passes of 48, which are not split. Every architecture whose graph has ranges (llm_arch_caps_fork), with its cache as f16 and as q8_0. The rows of a
 // q8_0 cache are rotated, and a rotation belongs on the card of its range: DeepSeek V4 Flash's ran on the other card (right numbers, three times the
@@ -3272,6 +3321,7 @@ int main(int argc, char ** argv) {
     const char * target_backend = nullptr;
     bool kv_shift = false;
     bool graph_size = false;
+    bool launch_memory = false;   // fork: every kernel against the memory it names (test_launch_memory)
     bool kv_file = false;         // fork: K/V of the sparse layers in a file against K/V on the card (test_kv_file)
     bool window_blocks = false;   // fork: a long pass in blocks of queries vs short passes (test_window_blocks)
     bool matrix_parts_ram = false;
@@ -3364,6 +3414,13 @@ int main(int argc, char ** argv) {
             window_blocks = true;
         } else if (strcmp(argv[i], "--kv-file") == 0) {
             kv_file = true;
+        } else if (strcmp(argv[i], "--launch-memory") == 0) {
+            launch_memory = true;
+#ifdef _WIN32
+            _putenv_s("GGML_CUDA_TOUCH_CHECK", "1");
+#else
+            setenv("GGML_CUDA_TOUCH_CHECK", "1", 1);
+#endif
         } else if (strcmp(argv[i], "--matrix-parts") == 0 || strcmp(argv[i], "--matrix-parts-ram") == 0) {
             matrix_parts     = true;
             matrix_parts_ram = strcmp(argv[i], "--matrix-parts-ram") == 0;
@@ -3407,6 +3464,7 @@ int main(int argc, char ** argv) {
         if (window_blocks) {
             return test_window_blocks(arch_filter, seed, stdev, verbosity);
         }
+        if (launch_memory) { return test_launch_memory(arch_filter, seed, stdev); }
         if (kv_file) {
             return test_kv_hide(seed, stdev) | test_kv_file(arch_filter, seed, stdev, verbosity);
         }

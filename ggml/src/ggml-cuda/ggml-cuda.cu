@@ -5462,6 +5462,8 @@ static ggml_stream_unit ggml_cuda_stream_unit_fork(const ggml_cgraph * cgraph, i
     return u;
 }
 
+#include "touch-check-fork.h"   // test: measures whether a launch touches only what the unit above names
+
 #ifdef USE_CUDA_GRAPH
 // fork: a captured kernel keeps the priority of the stream it was captured on (the side stream of the two-stream plan below the main one, common.cuh)
 static cudaError_t ggml_cuda_graph_instantiate_fork(cudaGraphExec_t * x, cudaGraph_t g) {
@@ -6248,9 +6250,25 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
         cuda_ctx->curr_stream_no = st;
     };
     // behind a launch: the event a later launch of the other stream waits for, and the note of what ran (the nodes a fusion marked further on, too)
+    const auto launch_members = [&](int i, int n_skip, const std::vector<bool> & fused, const bool * fused_was) {
+        std::vector<int> m;
+        for (int k = 0; k <= n_skip; ++k) { m.push_back(i + k); }
+        for (int k = n_skip + 1; k < 16 && i + k < cgraph->n_nodes; ++k) {
+            if (fused[i + k] && !fused_was[k]) { m.push_back(i + k); }
+        }
+        for (int f : g_mm_multi_far) {   // the matvec grouping's members, however far ahead
+            if (std::find(m.begin(), m.end(), f) == m.end()) { m.push_back(f); }
+        }
+        return m;
+    };
     const auto sp_after = [&](int i, int n_skip, const std::vector<bool> & fused, const bool * fused_was) {
         struct far_clear { ~far_clear() { g_mm_multi_far.clear(); g_stream_also_fork.clear(); } } far_c;
         if (sp.cur >= 0) {
+            // the plan knows the memory of the nodes that were noted: a launch of other nodes under the same first node is one it was not made for
+            const std::vector<int> ran = launch_members(i, n_skip, fused, fused_was), & noted = sp.rec->members[sp.u0 + sp.cur];
+            if (ran != noted || g_stream_also_fork != sp.rec->also[sp.u0 + sp.cur]) {
+                GGML_LOG_ERROR("launch memory: CUDA%d %s (%s) ran %zu nodes, %zu were noted for the stream plan and does not say so\n", cuda_ctx->device, cgraph->nodes[i]->name, ggml_op_name(cgraph->nodes[i]->op), ran.size(), noted.size());
+            }
             if (sp.plan.record[sp.cur]) {
                 CUDA_CHECK(cudaEventRecord(sp_event(GGML_STREAMS_MAX + (size_t) sp.cur), cuda_ctx->stream()));
             }
@@ -6258,16 +6276,8 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
             sp.cur = -1;
         }
         if (rec_on) {
-            std::vector<int> m;
-            for (int k = 0; k <= n_skip; ++k) { m.push_back(i + k); }
-            for (int k = n_skip + 1; k < 16 && i + k < cgraph->n_nodes; ++k) {
-                if (fused[i + k] && !fused_was[k]) { m.push_back(i + k); }
-            }
-            for (int f : g_mm_multi_far) {   // the matvec grouping's members, however far ahead
-                if (std::find(m.begin(), m.end(), f) == m.end()) { m.push_back(f); }
-            }
             rec_new.leader.push_back(i);
-            rec_new.members.push_back(std::move(m));
+            rec_new.members.push_back(launch_members(i, n_skip, fused, fused_was));
             rec_new.also.push_back(g_stream_also_fork);
         }
     };
@@ -6404,6 +6414,8 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
             ggml_cuda_fuse_why_fork fuse_why;
             std::unique_ptr<ggml_cuda_fuse_miss_fork> fuse_miss(!ggml_cuda_fusion_disabled() && fuse_off.empty() && ggml_cuda_fuse_miss_fork::claim(cuda_ctx->device, cgraph) ? new ggml_cuda_fuse_miss_fork(cgraph) : nullptr);
             if (fuse_miss) { fuse_miss->no_kernel = ggml_cuda_fuse_no_kernel_fork; }
+            std::unique_ptr<ggml_cuda_touch_check_fork> touch(ggml_cuda_touch_check_fork::on() && !use_cuda_graph ?
+                    new ggml_cuda_touch_check_fork(cgraph, cuda_ctx->stream(), ggml_backend_cuda_buffer_type(cuda_ctx->device)) : nullptr);
             for (int i = 0; i < cgraph->n_nodes; i++) {
                 ggml_tensor * node = cgraph->nodes[i];
                 g_cuda_oom_node = node;
@@ -6504,11 +6516,26 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 for (int k = 0; k < 16; ++k) { fused_was[k] = i + k < cgraph->n_nodes && nodes_fused[i + k]; }
                 sp_before(i);
                 const bool fuse_no = ggml_cuda_fusion_disabled() || (!fuse_off.empty() && fuse_off.find("+" + std::string(ggml_op_name(node->op)) + "+") != std::string::npos);
+                std::vector<bool> touch_fused;
+                if (touch) { touch_fused = nodes_fused; touch->save(touch->before); }
                 int nodes_to_skip = fuse_no ? 0 : ggml_cuda_try_fuse_fork(cuda_ctx, cgraph, i, nodes_fused);
+                const auto touch_check = [&](int n_skip) {
+                    if (!touch) { return; }
+                    const std::vector<int> grouped = g_mm_multi_far, also = g_stream_also_fork;
+                    const std::vector<int> m = launch_members(i, n_skip, nodes_fused, fused_was);
+                    touch->check(ggml_cuda_stream_unit_fork(cgraph, i, m, also), m, [&] {
+                        std::vector<bool> f = touch_fused;
+                        g_mm_multi_far.clear();
+                        if ((fuse_no ? 0 : ggml_cuda_try_fuse_fork(cuda_ctx, cgraph, i, f)) == 0 && !f[i]) { ggml_cuda_compute_forward(*cuda_ctx, cgraph->nodes[i]); }
+                    });
+                    g_mm_multi_far = grouped;
+                    g_stream_also_fork = also;
+                };
 
                 if (nodes_fused[i]) {
                     // the node was handled by a fusion together with a future consumer
                     if (fuse_why_on) { ++fuse_why.fused[std::string(ggml_op_desc(node)) + " (with a later consumer) " + ggml_cuda_fuse_why_fork::shape(node)]; }
+                    touch_check(0);
                     sp_after(i, 0, nodes_fused, fused_was);
                     continue;
                 }
@@ -6521,6 +6548,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                     if (fuse_why_on) { fuse_why.group(cgraph, i, std::min(i + nodes_to_skip, cgraph->n_nodes - 1)); }
                     for (int k = 1; k <= nodes_to_skip && i + k < cgraph->n_nodes; ++k) { ggml_cuda_q8_written_fork(cuda_ctx->device, cgraph->nodes[i + k]); }
                     ggml_cuda_q8_revive_fork();   // a slot the fused kernel filled stays valid
+                    touch_check(nodes_to_skip);
                     sp_after(i, nodes_to_skip, nodes_fused, fused_was);
                     if (check_node) { ggml_cuda_scratch_check_end_fork(cuda_ctx->device, cgraph, i, nodes_to_skip + 1, check_saved); }
 #ifdef GGML_CUDA_DEBUG
@@ -6561,6 +6589,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                     GGML_LOG_ERROR("%s: op not supported %s (%s)\n", __func__, node->name, ggml_op_name(node->op));
                 }
                 GGML_ASSERT(ok);
+                touch_check(0);
                 sp_after(i, 0, nodes_fused, fused_was);
 
                 if (!is_concurrent_event_active) {
