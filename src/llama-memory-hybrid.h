@@ -97,6 +97,7 @@ public:
 
 private:
     const llama_hparams & hparams;
+    const bool ling_vl_dense;
 
     const std::unique_ptr<llama_kv_cache> mem_attn;
     const std::unique_ptr<llama_memory_recurrent> mem_recr;

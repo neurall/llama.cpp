@@ -298,7 +298,7 @@ public:
 
     void set_input(const llama_ubatch * ubatch) override {
         mctx->get_idx()->set_input_k_idxs(k_idxs, ubatch);
-        mctx->set_input_kpool(pool_cells, pool_idxs, pool_mask, tail_idxs, sel_mask, new_pool_idxs, new_pool_rep, ubatch);
+        mctx->set_input_kpool(pool_cells, pool_idxs, pool_mask, tail_idxs, sel_mask, new_pool_idxs, new_pool_rep, ubatch, new_pool_pos);
     }
 
     bool can_reuse(const llm_graph_params & params) override {
@@ -331,6 +331,7 @@ public:
     // n_new is never below 1, see build_inp_kpool
     ggml_tensor * new_pool_idxs = nullptr; // I32     [kpool*n_new]    members of the pools completed this ubatch
     ggml_tensor * new_pool_rep  = nullptr; // I64     [n_new]          cell to write each new pooled key into
+    ggml_tensor * new_pool_pos  = nullptr; // I32     [4*n_new]        M-RoPE position of each new pool's first member, only if the pooled keys are rotated
 
     const llama_memory_hybrid_idx_context * mctx;
     const uint32_t kpool;
@@ -339,7 +340,7 @@ public:
     uint32_t n_kv  = 0;
 };
 
-llama_model_glm5_next::llm_graph_input_kpool * llama_model_glm5_next::graph::build_inp_kpool(const llama_memory_hybrid_idx_context * mctx_hyb) {
+llama_model_glm5_next::llm_graph_input_kpool * llama_model_glm5_next::graph::build_inp_kpool(const llama_memory_hybrid_idx_context * mctx_hyb, bool rope_pooled) {
     const auto * mctx_idx = mctx_hyb->get_idx();
     GGML_ASSERT(mctx_idx != nullptr);
 
@@ -391,8 +392,16 @@ llama_model_glm5_next::llm_graph_input_kpool * llama_model_glm5_next::graph::bui
     // one scatter row per new pool, each a distinct rep row (see kpool_build_state)
     inp->new_pool_rep = ggml_new_tensor_1d(ctx0, GGML_TYPE_I64, n_new);
     ggml_set_input(inp->new_pool_rep);
+    if (rope_pooled) {
+        inp->new_pool_pos = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 4*n_new);
+        ggml_set_input(inp->new_pool_pos);
+    }
 
     return (llm_graph_input_kpool *) res->add_input(std::move(inp));
+}
+
+int64_t llama_model_glm5_next::graph::kpool_n_sel(const llm_graph_input_kpool * inp_kpool) {
+    return inp_kpool->n_sel;
 }
 
 static size_t dsv4_elem_offset(const ggml_tensor * t, int64_t i) {
@@ -1501,7 +1510,11 @@ ggml_tensor * llama_model_glm5_next::graph::build_kda_layer(
 
 ggml_tensor * llama_model_glm5_next::graph::build_kpool_select(
         ggml_tensor * cur, ggml_tensor * qr, const llama_layer & layer,
-        const llama_memory_hybrid_idx_context * mctx_hyb, llm_graph_input_kpool * inp_kpool, int il, ggml_tensor * picks_in, ggml_tensor ** picks_out) {
+        const llama_memory_hybrid_idx_context * mctx_hyb, llm_graph_input_kpool * inp_kpool, int il, ggml_tensor * picks_in, ggml_tensor ** picks_out,
+        ggml_tensor * inp_pos, const std::function<ggml_tensor *(ggml_tensor *, ggml_tensor *)> & rope) {
+
+    const bool csa = inp_kpool->new_pool_pos != nullptr;   // rotated queries and pooled keys (Ling 3.3)
+    GGML_ASSERT(!csa || (inp_pos && rope));
 
     const auto * mctx_lid = mctx_hyb->get_idx();
 
@@ -1520,11 +1533,16 @@ ggml_tensor * llama_model_glm5_next::graph::build_kpool_select(
     if (!picks_in) {
     ggml_tensor * iq = build_lora_mm(layer.indexer_attn_q_b, qr);
     iq = ggml_reshape_3d(ctx0, iq, n_embd_indexer, n_indexer_head, n_tokens);
+    if (csa) {
+        iq = rope(iq, inp_pos);
+    }
     cb(iq, "indexer_q", il);
 
     // Per-token key and pool gate scores, cached together
     ggml_tensor * ik = build_lora_mm(layer.indexer_attn_k, cur);
-    ik = build_norm(ik, layer.indexer_k_norm, layer.indexer_k_norm_b, LLM_NORM, il);
+    if (!csa) {
+        ik = build_norm(ik, layer.indexer_k_norm, layer.indexer_k_norm_b, LLM_NORM, il);
+    }
     cb(ik, "indexer_k", il);
 
     ggml_tensor * ig = build_lora_mm(layer.indexer_kpool_gate, cur);
@@ -1554,6 +1572,11 @@ ggml_tensor * llama_model_glm5_next::graph::build_kpool_select(
     pk = ggml_cont(ctx0, ggml_permute(ctx0, pk, 1, 0, 2, 3));
     ggml_tensor * pooled_new = ggml_sum_rows(ctx0, ggml_mul(ctx0, probs, pk)); // [1, head_dim, n_new]
     pooled_new = ggml_reshape_2d(ctx0, pooled_new, n_embd_indexer, n_new);
+    if (csa) {
+        pooled_new = build_norm(pooled_new, layer.indexer_k_norm, layer.indexer_k_norm_b, LLM_NORM, il);
+        pooled_new = rope(ggml_reshape_3d(ctx0, pooled_new, n_embd_indexer, 1, n_new), inp_kpool->new_pool_pos);
+        pooled_new = ggml_reshape_2d(ctx0, pooled_new, n_embd_indexer, n_new);
+    }
     cb(pooled_new, "indexer_pool_k_new", il);
 
     // scatter the fresh pooled keys into their rep rows, then gather all n_pool of them by cell:
@@ -1562,7 +1585,9 @@ ggml_tensor * llama_model_glm5_next::graph::build_kpool_select(
     ggml_build_forward_expand(gf, written);
 
     ggml_tensor * weights = build_lora_mm(layer.indexer_proj, cur);
-    weights = ggml_scale(ctx0, weights, 1.0f / sqrtf(float(n_embd_indexer * n_indexer_head)));
+    if (!csa) {
+        weights = ggml_scale(ctx0, weights, 1.0f / sqrtf(float(n_embd_indexer * n_indexer_head)));
+    }
     cb(weights, "indexer_weights", il);
 
     score = kpool_cache.index_pooled(iq, weights, inp_kpool->pool_mask, inp_kpool->pool_cells, written);   // the pooled keys read in place by cell

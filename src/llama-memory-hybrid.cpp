@@ -3,10 +3,15 @@
 #include "llama-impl.h"
 #include "llama-model.h"
 #include "llama-context.h"
+#include "llama-io.h"
+
+#include <stdexcept>
 
 //
 // llama_memory_hybrid
 //
+
+static constexpr uint32_t LING_DENSE_VL_STATE_VERSION = 0x4c320001;
 
 llama_memory_hybrid::llama_memory_hybrid(
         const llama_model & model,
@@ -34,6 +39,7 @@ llama_memory_hybrid::llama_memory_hybrid(
                const char * attn_mmap_dir,
     const layer_filter_cb & filter_attn_mmap) :
     hparams(model.hparams),
+    ling_vl_dense(model.arch == LLM_ARCH_BAILINGMOE3 && hparams.use_mrope() && hparams.indexer_kpool == 0),
     mem_attn(new llama_kv_cache(
         model,
         no_alloc,
@@ -201,11 +207,21 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_memory_hybrid::memory_breakdo
 }
 
 void llama_memory_hybrid::state_write(llama_io_write_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) const {
+    if (ling_vl_dense) {
+        io.write(&LING_DENSE_VL_STATE_VERSION, sizeof(LING_DENSE_VL_STATE_VERSION));
+    }
     mem_attn->state_write(io, seq_id, flags);
     mem_recr->state_write(io, seq_id, flags);
 }
 
 void llama_memory_hybrid::state_read(llama_io_read_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) {
+    if (ling_vl_dense) {
+        uint32_t version;
+        io.read(&version, sizeof(version));
+        if (version != LING_DENSE_VL_STATE_VERSION) {
+            throw std::runtime_error("unsupported dense Ling VL state version");
+        }
+    }
     mem_attn->state_read(io, seq_id, flags);
 
     try {

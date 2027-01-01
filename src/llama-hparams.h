@@ -195,6 +195,7 @@ struct llama_hparams {
     llama_swa_type swa_type = LLAMA_SWA_TYPE_NONE;
     // the size of the sliding window (0 - no SWA)
     uint32_t n_swa = 0;
+    bool swa_by_rows = false;
 
     // see llama_non_causal_type
     // note: for SWA_FULL, older tokens (outside the current ubatch) are still window-clipped
@@ -579,6 +580,11 @@ struct llama_hparams {
 
     // number of effective layers (excludes nextn layers)
     uint32_t n_layer() const;
+
+    // Row-based SWA keeps the window plus the anchor and all verification rows for rollback.
+    uint32_t n_swa_cache() const {
+        return n_swa + (swa_by_rows ? dflash_block_size : 0);
+    }
 
     // note that this function uses different SWA parameters from those in the hparams
     // note: inlined on purpose for performance reasons
