@@ -2631,8 +2631,8 @@ static int test_launch_memory(const std::string & arch_filter, const size_t seed
         fprintf(stderr, "%s: no GPU: nothing tested\n", __func__);
         return 0;
     }
-    llama_log_set([](ggml_log_level, const char * text, void *) {
-        if (!strstr(text, "launch memory: ")) { return; }
+    llama_log_set([](ggml_log_level level, const char * text, void *) {
+        if (!strstr(text, "launch memory: ") && level != GGML_LOG_LEVEL_ERROR) { return; }
         if (strstr(text, "does not say so")) { g_launch_memory_bad++; }
         fputs(text, stderr);
     }, nullptr);

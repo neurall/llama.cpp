@@ -33,8 +33,8 @@ struct ggml_cuda_touch_check_fork {
             for (const ggml_tensor * s : g->nodes[i]->src) { put(s); }
             put(ggml_cuda_convert_scratch(g->nodes[i]));
         }
-        for (const auto & [lo, hi] : all) {
-            if (!areas.empty() && lo <= areas.back().first + areas.back().second) { areas.back().second = std::max(areas.back().second, (size_t) (hi - areas.back().first)); }
+        for (const auto & [lo, hi] : all) {   // what only touches may be another allocation, and no copy goes over two
+            if (!areas.empty() && lo < areas.back().first + areas.back().second) { areas.back().second = std::max(areas.back().second, (size_t) (hi - areas.back().first)); }
             else { areas.push_back({ lo, (size_t) (hi - lo) }); }
         }
     }
