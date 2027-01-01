@@ -363,7 +363,7 @@ struct hear_model_fork {
         return std::vector<float>((const float *) x->data, (const float *) x->data + ggml_nelements(x));
     }
 
-    // --- what was said so away, and the next token ---
+    // --- what was said so far, and the next token ---
 
     state after(const state & s, int32_t token) {
         const float * a = embedding.data() + s.token * n_dec, * b = embedding.data() + token * n_dec, * k = (const float *) w("decoder.conv.weight")->data; // [2, width, n_dec]

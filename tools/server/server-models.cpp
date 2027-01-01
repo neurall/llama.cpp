@@ -1453,6 +1453,7 @@ bool server_models::unload_idle_fork(const std::string & name) {
 bool server_models::place_once_fork(const std::string & name) {
     const auto all = get_all_meta();
     place_share.erase(name);
+    if (std::string files; [&] { const auto meta = get_meta(name); return meta && meta->preset.get_option("LLAMA_ARG_MODEL", files) && models_on_cpu(files); }()) { return true; } // nobody has to go for it
     static const auto cards_known = chat_memory_now({}, bin_path); // while they are empty
     if (std::none_of(all.begin(), all.end(), [&](const server_model_meta & m) { return m.is_running() && m.name != name; })) { return true; }
     // what a model that is still loading will take is not known: it could take the room that is given away here
@@ -2077,7 +2078,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                         const std::string first = one.substr(0, one.size() - name.size());
                         const auto parts = common_download_get_all_parts(url);
                         std::error_code ec;
-                        const std::string same = parts.size() == 1 && !std::filesystem::exists(std::filesystem::u8path(one), ec) ? models_text_here(there, name) : "";
+                        const std::string same = parts.size() == 1 && !std::filesystem::exists(std::filesystem::u8path(one), ec) ? models_text_here(there, name, !known_as.empty()) : "";
                         if (!same.empty()) { one = same; }
                         for (const auto & part : same.empty() ? parts : decltype(parts)()) {
                             const std::string path = first + chat_url_file(part).second;
@@ -2814,6 +2815,11 @@ void server_models::load(const std::string & name, const load_options & opts) {
             set_child_env(child_env, kv.substr(0, eq), eq == std::string::npos ? "" : kv.substr(eq + 1));
         }
         child_env.push_back(std::string(SERVER_ENV_ROUTER_PORT) + "=" + std::to_string(base_params.port));
+        if (std::string files; opts.role == SERVER_ROLE_INSTANCE && inst.meta.preset.get_option("LLAMA_ARG_MODEL", files) && models_on_cpu(files)) {
+            set_child_env(child_env, "LLAMA_ARG_DEVICE", "none");
+            set_child_env(child_env, "LLAMA_ARG_MMPROJ_OFFLOAD", "0");
+            set_child_env(child_env, "LLAMA_ARG_SLEEP_IDLE_SECONDS", "5"); // one sentence often follows the other
+        }
         if (const auto it = place_share.find(name); it != place_share.end() && opts.role == SERVER_ROLE_INSTANCE && !it->second.empty()) {
             std::string mib;
             for (const double s : it->second) { mib += (mib.empty() ? "" : ",") + std::to_string((long long) (s * 1024)); }

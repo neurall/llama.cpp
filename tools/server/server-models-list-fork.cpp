@@ -31,6 +31,14 @@ static std::vector<std::string> g_popular; // parts of names, the best known fir
 
 void models_known_use(std::vector<named_model> known) { g_known = std::move(known); }
 
+bool models_on_cpu(const std::string & files) {
+    const auto name_of = [](const std::string & path) { return path.substr(path.find_last_of("/\\") + 1); };
+    for (const auto & f : string_split<std::string>(files, ',')) {
+        for (const auto & k : g_known) { if (k.cpu && !k.urls.empty() && name_of(k.urls[0]) == name_of(f)) { return true; } }
+    }
+    return false;
+}
+
 void models_alias_use(const std::vector<std::string> & files) {
     g_alias.clear();
     g_popular.clear();
@@ -160,6 +168,7 @@ static file_facts read_facts(const std::string & path) {
         res.speaks = of == "breeze-tts-2" || of == "qwen3tts_tokenizer" || of == "higgs-tts" || of == "voxtral_tts" || of == "omnivoice-lm" || of == "omnivoice-tokenizer";
         res.whole  = of == "higgs-tts" || of == "voxtral_tts"; // its codec is in the file
         res.beside = of == "moss_tts_delay";
+        res.of     = of.rfind("omnivoice", 0) == 0 ? "omnivoice" : "breeze"; // a codec of the one is none for the other
     }
     if (res.kind != MTMD_FILE_TEXT && res.kind != MTMD_FILE_PACKED && res.kind != MTMD_FILE_NETWORK) {
         return res;
@@ -322,11 +331,11 @@ unsigned long long models_file_size(const std::string & path) {
     return res;
 }
 
-std::string models_text_here(const std::vector<listed_model> & there, const std::string & file) {
+std::string models_text_here(const std::vector<listed_model> & there, const std::string & file, bool listed) {
     for (const auto & m : there) {
         for (const auto & path : string_split<std::string>(m.path, ',')) {
             std::error_code ec;
-            if (path.substr(path.find_last_of("/\\") + 1) == file && fs::is_regular_file(fs::u8path(path), ec) && mtmd_file_kind_of(path) == MTMD_FILE_TEXT) { return path; }
+            if (path.substr(path.find_last_of("/\\") + 1) == file && fs::is_regular_file(fs::u8path(path), ec) && ((listed && fs::u8path(file).extension() == ".gguf") || mtmd_file_kind_of(path) == MTMD_FILE_TEXT)) { return path; }
         }
     }
     return "";
@@ -547,7 +556,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         } else if (f.facts.kind == MTMD_FILE_TEXT_TO_ROWS && f.facts.speaks) {
             listed_model m { TYPES[2], f.name, "", f.path, f.facts.whole ? "" : "its codec", f.size };
             for (const auto & x : files) {
-                if (f.facts.whole || x.facts.kind != MTMD_FILE_SOUND || !x.facts.speaks || x.folder != f.folder) { continue; }
+                if (f.facts.whole || x.facts.kind != MTMD_FILE_SOUND || !x.facts.speaks || x.folder != f.folder || x.facts.of != f.facts.of) { continue; }
                 m.path += "," + x.path;
                 m.size += x.size;
                 m.missing.clear();
@@ -652,6 +661,7 @@ static std::vector<named_model> read_ini(const fs::path & file) {
         if (key == "; url" || key == "url") { res.back().urls = values; }
         if (key == "type")  { res.back().type = value; }
         if (key == "usual") { res.back().usual = value; }
+        if (key == "cpu") { res.back().cpu = value == "1"; }
         if (key == "licence") { res.back().licence = value; }
         if (key == "also" || key == "needs") { // short names have no spaces: both that and a comma stand between them
             std::string names = value;

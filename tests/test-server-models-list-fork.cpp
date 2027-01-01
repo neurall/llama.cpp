@@ -477,6 +477,11 @@ int main() {
         size_t sized = 0;
         for (const auto & e : models_ini_file(KNOWN_MODELS_FILE)) { sized += e.size > 100000000; if (e.acronym == "qi21") { assert(e.urls.size() == 4 && e.size == 13300000000ull); } }
         assert(sized > 70);
+        for (const char * wan : { "wan22", "w22i", "w22t" }) { // each Wan model brings the text encoder that it needs
+            const auto urls = models_needed(KNOWN_MODELS_FILE, wan);
+            assert(std::count_if(urls.begin(), urls.end(), [](const std::string & u) { return u.find("umt5-xxl-encoder") != std::string::npos; }) == 1);
+        }
+        for (const auto & e : models_ini_file(KNOWN_MODELS_FILE)) { assert(e.cpu == (e.acronym == "kkr" || e.acronym == "omni")); }
     }
     {   // music: its network with its sound decoder and its own text model, not the larger language model beside them
         const auto write = [&](const std::string & name, const char * arch, uint32_t width, const char * tensor) {
@@ -503,6 +508,7 @@ int main() {
         const auto there = models_find({ d + "/music" });
         assert(models_text_here(there, "text.gguf") == d + "/music/text.gguf" && models_text_here(there, "a-language-model.gguf") == d + "/music/a-language-model.gguf");
         assert(models_text_here(there, "net.gguf").empty() && models_text_here(there, "ext.gguf").empty());
+        assert(models_text_here(there, "net.gguf", true) == d + "/music/net.gguf"); // named by the shipped list
         // MOSS-TTS: its backbone is a text model like any other, the file of its codec beside it makes speech of it
         std::filesystem::remove_all(d + "/music");
         std::filesystem::create_directories(d + "/music");

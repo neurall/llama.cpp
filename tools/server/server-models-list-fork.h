@@ -32,8 +32,9 @@ unsigned long long models_file_size(const std::string & path);
 
 // every model under the folders, by type and then by size. What was read once is kept until the file changes
 std::vector<listed_model> models_find(const std::vector<std::string> & folders);
-// the text model of this file name among all files of the models that are here, "" = none: several picture models read the same one, which is not downloaded again
-std::string models_text_here(const std::vector<listed_model> & there, const std::string & file);
+// the text model of this file name among all files of the models that are here, "" = none: several picture models read the same one, which is not downloaded again.
+// listed: the name comes from the shipped list, whose GGUF names are used once: then a network is found too
+std::string models_text_here(const std::vector<listed_model> & there, const std::string & file, bool listed = false);
 
 // how well a projector fits a text model, 0 = not: it names the model itself, lies beside it, or its file or folder has the same name. Always of the same width
 struct model_side {
@@ -65,6 +66,7 @@ struct named_model {
     std::vector<std::string> also;        // more names for it: fl3 for flux3
     std::string oai, token, model;        // or a model of another server that speaks as OpenAI's: its address up to /v1, what it lets in, its name there
     std::vector<std::string> needs;       // other entries of the list whose files it needs too
+    bool cpu = false;                     // small enough for the CPU: it takes nothing of the cards, and leaves the RAM a few seconds after its last answer
     std::string usual;                    // what it does by itself, as GET /moe/defaults answers, for the time before its files are here
     std::string licence;                  // of its own files, each once: NAME | ADDRESS ; NAME | ADDRESS
     std::string title;                    // for people: the comment above it up to its first comma
@@ -76,6 +78,7 @@ struct model_licence {
     std::string limit; // what it does not allow, "" = nothing that the list names
 };
 std::vector<model_licence> models_licences(const std::string & file);
+bool models_on_cpu(const std::string & files); // cpu = 1 stands at the model of these files in the list
 // the licences of these files or addresses, each once; a file that no key fits adds none. The longest key wins
 std::vector<model_licence> licences_of(const std::vector<model_licence> & table, const std::vector<std::string> & files);
 std::string licences_line(const std::vector<model_licence> & licences); // "Research only: SUPIR, Apache 2.0"
