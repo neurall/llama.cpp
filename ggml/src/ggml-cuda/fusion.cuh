@@ -33,6 +33,8 @@ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor);
 int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i);
 
 // add alloc deps for the fusions that need their inputs to stay alive (called from graph_optimize)
+// fork: what the kernel of the experts' weighted sum reads stays until the sum is written, for a graph that no scheduler places (the matrix split)
+void ggml_cuda_keep_sums_fork(ggml_cgraph * cgraph, void (*keep)(void * ud, ggml_tensor * tensor, ggml_tensor * until), void * ud);
 void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params);
 
 // [TAG_CONVERT_SCRATCH] reserve the converted copy of producer outputs read by quantized matmuls (called from graph_optimize)

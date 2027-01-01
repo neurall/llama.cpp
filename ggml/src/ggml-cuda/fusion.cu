@@ -4043,6 +4043,20 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
     return 0;
 }
 
+// fork: the weighted sum that begins at node i, if one does: the nodes behind i that belong to it
+static int ggml_cuda_keep_sum_fork(const ggml_cgraph * cgraph, int i, void (*keep)(void *, ggml_tensor *, ggml_tensor *), void * ud) {
+    ggml_cuda_moe_weighted_reduction_match match;
+    if (!ggml_cuda_match_moe_weighted_reduction(cgraph, i, match)) { return 0; }
+    // keep the weighted product alive, not the experts: the MUL then takes the experts' buffer in place (one reader), the
+    // sum still cannot land on it, and the fused kernel reads the experts unchanged (1600 MiB less at a 16384-token prompt pass)
+    for (const ggml_tensor * t : { match.weighted, match.weights, match.expert_scale }) { if (t) { keep(ud, const_cast<ggml_tensor *>(t), match.dst); } }
+    return match.node_count - 1;
+}
+
+void ggml_cuda_keep_sums_fork(ggml_cgraph * cgraph, void (*keep)(void *, ggml_tensor *, ggml_tensor *), void * ud) {
+    for (int i = 0; i < cgraph->n_nodes; i++) { i += ggml_cuda_keep_sum_fork(cgraph, i, keep, ud); }
+}
+
 void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
     auto add_alloc_deps = [&](size_t start, size_t last_node) {
 
@@ -4133,18 +4147,7 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
             continue;
         }
 
-        ggml_cuda_moe_weighted_reduction_match match;
-        if (ggml_cuda_match_moe_weighted_reduction(cgraph, i, match)) {
-            // fork: keep the weighted product alive, not the experts: the MUL then takes the experts' buffer in place (one reader), the
-            // sum still cannot land on it, and the fused kernel reads the experts unchanged (1600 MiB less at a 16384-token prompt pass)
-            params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(match.weighted), match.dst);
-            params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(match.weights), match.dst);
-            if (match.expert_scale != nullptr) {
-                params->add_alloc_dep(
-                    params->user_data, const_cast<ggml_tensor *>(match.expert_scale), match.dst);
-            }
-            i += match.node_count - 1;
-        }
+        i += ggml_cuda_keep_sum_fork(cgraph, i, params->add_alloc_dep, params->user_data);
 
         if (cgraph->nodes[i]->op == GGML_OP_UNARY || cgraph->nodes[i]->op == GGML_OP_SOFT_MAX ||
                 cgraph->nodes[i]->op == GGML_OP_ARGSORT) {

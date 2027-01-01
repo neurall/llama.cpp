@@ -7366,6 +7366,8 @@ static void ggml_cuda_hoist_leaf_views_fork(ggml_cgraph * cgraph) {
         for (int s = 0; s < GGML_MAX_SRC && leafy; ++s) {
             leafy = !t->src[s] || !in_graph.count(t->src[s]) || hoisted.count(t->src[s]);
         }
+        // a weight in RAM that the matrix split sends with the piece that reads it: its view stays there, or the first piece would hold them all
+        leafy = leafy && !(t->view_src && t->view_src->buffer && ggml_backend_buffer_is_host(t->view_src->buffer));
         if (leafy) { hoisted.insert(t); front.push_back(t); } else { rest.push_back(t); }
     }
     if (front.size() <= 1) {   // nothing moved
@@ -7679,9 +7681,10 @@ static void ggml_backend_cuda_graph_optimize_mmvq_groups(ggml_backend_t backend,
     }
 }
 
-// fork: the same reorder for a graph no scheduler gives to graph_optimize: the matrix split cuts it into the cards' graphs itself (ggml-matrix-split-fork.cpp)
+// fork: the same reorders for a graph no scheduler gives to graph_optimize: the matrix split cuts it into the cards' graphs itself (ggml-matrix-split-fork.cpp)
 static void ggml_backend_cuda_group_matvecs_fork(ggml_backend_t backend, ggml_cgraph * cgraph) {
     if (!ggml_cuda_fusion_disabled() && !ggml_cuda_batched_fork(cgraph)) {
+        ggml_cuda_hoist_leaf_views_fork(cgraph);
         ggml_cuda_fusion_reorder_mul_mat_vec_q((ggml_backend_cuda_context *) backend->context, cgraph);
     }
 }
@@ -9097,6 +9100,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_group_matvecs_fork") == 0) {   // fork: void (ggml_backend_t, ggml_cgraph *) matvecs of one input side by side, for one launch (fusion.cu)
         return (void *) ggml_backend_cuda_group_matvecs_fork;
+    }
+    if (strcmp(name, "ggml_backend_cuda_keep_sums_fork") == 0) {   // fork: void (ggml_cgraph *, keep, void *) what the experts' weighted sum reads, and until which node (fusion.cu)
+        return (void *) ggml_cuda_keep_sums_fork;
     }
     if (strcmp(name, "ggml_backend_cuda_fa_lists_fork") == 0) {   // fork: void (unsigned long long [2]) the cells and count of the 8-query sparse lists (fattn.cu)
         return (void *) ggml_backend_cuda_fa_lists_fork;

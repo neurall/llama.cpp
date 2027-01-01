@@ -1382,6 +1382,19 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
             group(m.cards[0], gf);
         }
     }
+    // what one kernel for several nodes reads stays until its last node is done: node -> the nodes it keeps. Else the sum of the experts lands on their weights, and runs op by op
+    std::map<int, std::vector<int>> keeps;
+    size_t n_keeps = 0;
+    if (ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(m.cards[0]))) {
+        typedef void (*keep_t)(void *, ggml_tensor *, ggml_tensor *);
+        if (const auto sums = (void (*)(ggml_cgraph *, keep_t, void *)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_fork_keep_sums_fork")) {
+            std::vector<std::pair<ggml_tensor *, ggml_tensor *>> found;
+            sums(gf, [](void * ud, ggml_tensor * t, ggml_tensor * until) { ((decltype(found) *) ud)->push_back({ t, until }); }, &found);
+            std::map<const ggml_tensor *, int> at;
+            for (int i = 0; i < gf->n_nodes && !found.empty(); i++) { at[gf->nodes[i]] = i; }
+            for (const auto & [t, until] : found) { if (at.count(t)) { keeps[at[until]].push_back(at[t]); n_keeps++; } }
+        }
+    }
 
     // 1. What the host makes: a node that reads a weight lying in RAM (a token table) or that a card cannot run, and beside it nothing but inputs and other such nodes. Its result
     //    goes to every card. A node that only reads what the host made runs on the cards.
@@ -1807,7 +1820,7 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
     }
     size_t max_late = 0;
     for (const auto & l : m.late) { max_late = std::max(max_late, l.size()); }
-    const size_t full_cap = std::max<size_t>(gf->n_nodes + max_late, max_leafs) + 8;
+    const size_t full_cap = std::max<size_t>(gf->n_nodes + max_late + n_keeps, max_leafs) + 8;
     {
         size_t mem = 0;
         int    a   = 0;
@@ -1816,7 +1829,7 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
             mem += ggml_graph_overhead_custom(std::max(1, b - a), false);
             a = b;
         }
-        mem += ggml_graph_overhead_custom(full_cap, false);
+        mem += ggml_graph_overhead_custom(full_cap, false) + n_keeps * ggml_tensor_overhead();
         mem += n_sums * steps * (3 * ggml_tensor_overhead() + 2 * ggml_graph_overhead_custom(1, false));
         mem *= m.n;
         mem += ggml_graph_overhead_custom(host_nodes.size() + 1, false) + ggml_graph_overhead_custom(after_nodes.size() + 1, false);
@@ -1856,6 +1869,15 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
             for (size_t i = a; i < b; i++) {
                 if (nodes[j][i] != nullptr) {
                     full->nodes[full->n_nodes++] = nodes[j][i];
+                }
+                if (const auto it = keeps.find((int) i); it != keeps.end()) {   // in the memory's graph alone: a reader that computes nothing
+                    for (const int k : it->second) {
+                        if (nodes[j][i] == nullptr || nodes[j][k] == nullptr) { continue; }
+                        ggml_tensor * dep = ggml_view_tensor(m.gctx.get(), nodes[j][k]);
+                        dep->op     = GGML_OP_NONE;
+                        dep->src[0] = nodes[j][k];
+                        full->nodes[full->n_nodes++] = dep;
+                    }
                 }
             }
             a = b;
