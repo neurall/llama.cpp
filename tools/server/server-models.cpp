@@ -2139,7 +2139,8 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             const auto t0 = std::chrono::steady_clock::now();
             hear_model_fork & model = chat_ear(ear);
             std::string sound;
-            if (const json & content = body["messages"].back()["content"]; content.is_array()) {
+            const json spoken = body["messages"].empty() ? json() : body["messages"].back(); // the name alone only loads it: no message is left then
+            if (const json content = json_value(spoken, "content", json()); content.is_array()) {
                 for (const auto & part : content) { if (json_value(part, "type", std::string()) == "input_audio") { sound = base64::decode(part.at("input_audio").at("data").get<std::string>()); } }
             }
             if (sound.empty() && !c.only) {
