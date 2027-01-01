@@ -9,6 +9,7 @@
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -215,6 +216,80 @@ static void experts_in_graph_memory(ggml_backend_t gpu, ggml_backend_t cpu, int 
     ggml_free(wctx);
 }
 
+// a fused kernel that takes nodes from far behind its first one: the conv step joins a state with a new column, stores the last columns back and convolves, and runs at the join. Here
+// more than 16 other nodes lie in between. The note for the plan looked only 16 nodes ahead and missed the store, so the copy that reads the state afterwards ran beside it
+// (Kimi K3.1: answers slightly off from the second token on). The same nodes on the CPU are the reference, step by step, because the state goes on
+static void nodes_far_behind(ggml_backend_t gpu, ggml_backend_t cpu, int calls) {
+    const int64_t C = 1024, n_conv = 4, n_far = 8;   // 8 pairs of other nodes, the most the conv step runs ahead of; views lie between too
+    const int n_layer = 4;
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> uni(-1.0f, 1.0f);
+    std::vector<float> wv(n_conv * C), x(C), ref, big(2048 * 2048);
+    for (float & v : wv) { v = uni(rng); }
+    for (float & v : x)  { v = uni(rng); }
+    for (float & v : big) { v = uni(rng) / 45.0f; }
+    for (ggml_backend_t dev : { cpu, gpu }) {
+        ggml_context * wctx = ggml_init({ 32 * ggml_tensor_overhead(), nullptr, true });
+        ggml_tensor * w = ggml_new_tensor_2d(wctx, GGML_TYPE_F32, n_conv, C), * state[n_layer];
+        for (ggml_tensor *& st : state) { st = ggml_new_tensor_2d(wctx, GGML_TYPE_F32, (n_conv - 1) * C, 1); }
+        ggml_backend_buffer_t wbuf = ggml_backend_alloc_ctx_tensors(wctx, dev);
+        ggml_backend_buffer_clear(wbuf, 0);
+        ggml_backend_tensor_set(w, wv.data(), 0, ggml_nbytes(w));
+
+        ggml_context * ctx = ggml_init({ 1024 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true });
+        ggml_cgraph * gf = ggml_new_graph(ctx);
+        ggml_tensor * in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, C), * m = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2048, 2048), * mx = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2048, 1);
+        for (ggml_tensor * t : { in, m, mx }) { ggml_set_input(t); }
+        ggml_tensor * sum = nullptr;
+        int apart = 0;
+        for (int il = 0; il < n_layer; ++il) {
+            ggml_tensor * past = ggml_reshape_3d(ctx, state[il], n_conv - 1, C, 1);
+            ggml_tensor * join = ggml_concat(ctx, past, ggml_reshape_3d(ctx, ggml_scale(ctx, in, 1.0f + il), 1, C, 1), 0);
+            ggml_build_forward_expand(gf, join);
+            const int at = ggml_graph_n_nodes(gf);
+            ggml_tensor * other = nullptr;
+            for (int k = 0; k < n_far; ++k) { other = ggml_rms_norm(ctx, ggml_mul_mat(ctx, m, other ? other : mx), 1e-6f); ggml_build_forward_expand(gf, other); }
+            ggml_tensor * store = ggml_cpy(ctx, ggml_view_3d(ctx, join, n_conv - 1, C, 1, join->nb[1], join->nb[2], sizeof(float)), ggml_view_2d(ctx, state[il], (n_conv - 1) * C, 1, state[il]->nb[1], 0));
+            ggml_build_forward_expand(gf, store);
+            apart = std::max(apart, ggml_graph_n_nodes(gf) - at);
+            ggml_tensor * conv = ggml_ssm_conv(ctx, join, w);
+            ggml_build_forward_expand(gf, conv);
+            ggml_tensor * seen = ggml_scale(ctx, ggml_view_2d(ctx, state[il], C, 1, state[il]->nb[1], 0), 3.0f);   // reads what the store wrote
+            ggml_tensor * r = ggml_add(ctx, ggml_add(ctx, ggml_reshape_2d(ctx, conv, C, 1), seen), ggml_view_2d(ctx, other, C, 1, other->nb[1], 0));
+            sum = sum ? ggml_add(ctx, sum, r) : r;
+            ggml_build_forward_expand(gf, sum);
+        }
+        ggml_set_output(sum);
+        ggml_backend_t backends[2] = { gpu, cpu };
+        ggml_backend_sched_t sched = ggml_backend_sched_new(dev == cpu ? &backends[1] : backends, nullptr, dev == cpu ? 1 : 2, 2048, false, true);
+        for (int i = 0; dev != cpu && i < ggml_graph_n_nodes(gf); ++i) { ggml_backend_sched_set_tensor_backend(sched, ggml_graph_node(gf, i), gpu); }
+        CHECK(ggml_backend_sched_alloc_graph(sched, gf));
+        int bad = 0;
+        std::vector<float> out(C), xs(C), mv(2048, 1.0f);
+        for (int c = 0; c < calls; ++c) {
+            for (int64_t i = 0; i < C; ++i) { xs[i] = x[(i + 37 * c) % C]; }   // another column for every step
+            ggml_backend_tensor_set(in, xs.data(), 0, ggml_nbytes(in));
+            ggml_backend_tensor_set(m, big.data(), 0, ggml_nbytes(m));
+            ggml_backend_tensor_set(mx, mv.data(), 0, ggml_nbytes(mx));
+            CHECK(ggml_backend_sched_graph_compute(sched, gf) == GGML_STATUS_SUCCESS);
+            ggml_backend_tensor_get(sum, out.data(), 0, ggml_nbytes(sum));
+            if (dev == cpu) { ref.insert(ref.end(), out.begin(), out.end()); continue; }
+            double err = 0, nrm = 0;
+            for (int64_t i = 0; i < C; ++i) { const double d = out[i] - ref[c * C + i]; err += d * d; nrm += ref[c * C + i] * (double) ref[c * C + i]; }
+            if (!(nrm > 0 && err / nrm < 1e-6)) { bad++; }
+        }
+        if (dev != cpu) {
+            printf("nodes far behind: %d of %d calls wrong, the store lies %d nodes behind its join\n", bad, calls, apart);
+            CHECK(apart > 16);
+            CHECK(bad == 0);
+        }
+        ggml_backend_sched_free(sched);
+        ggml_free(ctx);
+        ggml_backend_buffer_free(wbuf);
+        ggml_free(wctx);
+    }
+}
+
 int main(int argc, char ** argv) {
     const int calls = argc > 1 ? atoi(argv[1]) : 200;
 #ifdef _WIN32
@@ -230,6 +305,7 @@ int main(int argc, char ** argv) {
     moved_ahead(gpu, cpu);
     computed_first_input(gpu, cpu, 20);
     experts_in_graph_memory(gpu, cpu, 20);
+    nodes_far_behind(gpu, cpu, 20);
 
     const int64_t n_embd = 4096, n_ff = 8192, rows = 2;
     const int n_layer = 4;   // 4 x 12 nodes: a graph under 32 nodes gets no plan
