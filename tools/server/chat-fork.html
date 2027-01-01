@@ -73,7 +73,11 @@ select { max-width: 8rem; }
 #cog.own, #cog[aria-expanded=true] { color: var(--mark); }
 #of:empty { display: none; }
 button { cursor: pointer; }
-#form > button { flex: none; height: 2.65rem; display: grid; place-items: center; }
+#form > button { flex: none; height: 1.6rem; padding: 0 .6rem; display: grid; place-items: center; line-height: 1; }
+#form > select { flex: none; height: 1.6rem; width: 11rem; max-width: 30%; padding: 0 .3rem; font-size: .8rem; text-overflow: ellipsis; }
+#form > select[hidden] { display: none; }
+#text, #ghost { padding: 0 .5rem; line-height: 1.5rem; }
+#send:not(.busy) { display: none; } /* the key sends; while something is made it stops that */
 #send { background: var(--mark); border-color: var(--mark); color: var(--back); }
 :focus-visible { outline: 2px solid var(--mark); outline-offset: 1px; }
 .live { margin: .4rem auto; font-size: .85rem; color: var(--dim); }
@@ -104,6 +108,9 @@ td, th { border: 1px solid var(--line); padding: .15rem .5rem; text-align: left;
 .grid .page { width: 100%; margin: .4rem 0; }
 .grid .page iframe { height: min(60dvh, 26rem); }
 .grid > div { border: 1px solid var(--line); border-radius: .5rem; padding: .4rem .6rem; min-width: 0; overflow-wrap: anywhere; }
+.assistant { position: relative; }
+.leave { position: absolute; min-width: 2rem; height: 2rem; padding: 0; z-index: 1; }
+.out { opacity: .3; }
 .both { display: block; position: relative; width: fit-content; max-width: 100%; }
 .both > .was { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; margin: 0; opacity: 0; pointer-events: none; }
 .both > video.was { clip-path: inset(0 0 3.5rem); } /* the controls below stay in sight */
@@ -254,13 +261,13 @@ form:has(> #meadow) { position: relative; }
 @media (pointer: coarse), (max-width: 40rem) {
     main { padding: 3.2rem .7rem .7rem; overscroll-behavior: contain; }
     #form { gap: .3rem; padding: .4rem .5rem max(.5rem, env(safe-area-inset-bottom)); }
-    #form > button { width: 2.75rem; height: 2.75rem; padding: 0; }
+    #form > button { width: 2.2rem; height: 1.9rem; padding: 0; }
+    #form > select { width: 5.5rem; height: 1.9rem; }
+    #text, #ghost { line-height: 1.8rem; }
     #form > button:focus:not(:focus-visible) { outline: 0; }
-    #form svg { width: 1.4rem; height: 1.4rem; }
+    #form svg { width: 1.2rem; height: 1.2rem; }
     #send { font-size: 0; }
-    #send::before { content: '➤'; font-size: 1.2rem; line-height: 1; }
-    #send.busy::before { content: '■'; }
-    #paint[hidden] ~ #form:has(#text:placeholder-shown) #send:not(.busy, .given), #form:not(:has(#text:placeholder-shown)) #mic[aria-pressed=false], #form:has(#send:is(.busy, .given)) #mic[aria-pressed=false], #paint:not([hidden]) ~ #form #mic[aria-pressed=false] { display: none; }
+    #send::before { content: '■'; font-size: 1.2rem; line-height: 1; }
     #sets { font-size: .8rem; gap: .6rem; margin: 0; width: auto; padding-right: 2rem; mask-image: linear-gradient(to left, transparent, #000 2rem); }
     #sets select, #sets input, #sets button { height: 2.1rem; min-width: 2.1rem; text-align: center; }
     body::before { content: ''; position: fixed; inset: 0 0 auto; height: 3.4rem; z-index: 1; pointer-events: none; background: linear-gradient(var(--back) 65%, transparent); }
@@ -297,14 +304,15 @@ form:has(> #meadow) { position: relative; }
 <div id="given"></div>
 <div id="loads" aria-label="Downloads"></div>
 <div id="doing" role="status" hidden></div>
-<div id="sets"><select id="name" aria-label="Model" hidden></select><b id="of"></b><span id="fields"></span></div>
+<div id="sets"><b id="of"></b><span id="fields"></span></div>
 <form id="form">
+<select id="name" aria-label="Model" title="Model" hidden></select>
 <button type="button" id="more" title="Add files" aria-label="Add files">+</button>
 <input type="file" id="files" accept="image/*,video/*,audio/*,text/*,.md,.json,.csv,.log,.ini,.lst" multiple hidden>
 <div id="typed"><textarea id="text" rows="1" placeholder="Message" aria-label="Message" aria-controls="offers" autocomplete="off" enterkeyhint="send" autofocus></textarea><div id="ghost" aria-hidden="true"></div></div>
-<button id="send">Enter</button>
-<button type="button" id="cog" title="Model and settings" aria-label="Model and settings" aria-controls="sets"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M10.4 5.0L10.6 1.9L13.4 1.9L13.6 5.0L15.8 5.9L18.1 3.9L20.1 5.9L18.1 8.2L19.0 10.4L22.1 10.6L22.1 13.4L19.0 13.6L18.1 15.8L20.1 18.1L18.1 20.1L15.8 18.1L13.6 19.0L13.4 22.1L10.6 22.1L10.4 19.0L8.2 18.1L5.9 20.1L3.9 18.1L5.9 15.8L5.0 13.6L1.9 13.4L1.9 10.6L5.0 10.4L5.9 8.2L3.9 5.9L5.9 3.9L8.2 5.9Z"/></svg></button>
-<button type="button" id="mic" title="Speak" aria-label="Speak" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+<button id="send">Stop</button>
+<button type="button" id="cog" title="Settings" aria-label="Settings" aria-controls="sets"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M10.4 5.0L10.6 1.9L13.4 1.9L13.6 5.0L15.8 5.9L18.1 3.9L20.1 5.9L18.1 8.2L19.0 10.4L22.1 10.6L22.1 13.4L19.0 13.6L18.1 15.8L20.1 18.1L18.1 20.1L15.8 18.1L13.6 19.0L13.4 22.1L10.6 22.1L10.4 19.0L8.2 18.1L5.9 20.1L3.9 18.1L5.9 15.8L5.0 13.6L1.9 13.4L1.9 10.6L5.0 10.4L5.9 8.2L3.9 5.9L5.9 3.9L8.2 5.9Z"/></svg></button>
+<button type="button" id="mic" title="Speak" aria-label="Speak" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 21v-4C2.6 15.300 2 13 2 10.5C2 6 5 3 8.800 3C12.400 3 14.700 5.300 15 8.5L16.600 12L15 12.600V14L12 15L15 16.200V17.5C15 18.600 14.300 19 13.300 19H11V21"/><path d="M18.300 12.800a3.800 3.800 0 0 1 0 4.800M20.800 10.800a7 7 0 0 1 0 8.800"/></svg></button>
 </form>
 <div id="offers" role="listbox" aria-label="Commands" hidden></div>
 <dialog id="gifts" aria-label="Support this project">
@@ -577,7 +585,7 @@ function before_after(to, was) {
 }
 // now: it was made just now, so objects and pages in it start
 const bubble = (m, at, now) => { const e = add(chat, 'div'); e.className = m.role; if (m.cells) { e.classList.add('grid'); for (const c of m.cells) { const cell = add(e, 'div'); add(cell, 'b', c.name); const to = add(cell, 'div'); show(to, c.content, true, now); if (c.larger) before_after(to, original(said, at)); } return e; } if (m.role === 'user') { e.textContent = m.shown ?? m.content; for (const url of pictures(m)) add(e, 'img').src = url; for (const g of files_of(m)) shown_given(e, g); } else show(e, m.content, true); if (m.larger) before_after(e, original(said, at)); return e; };
-const busy = on => { send.textContent = on ? 'Stop' : 'Enter'; send.classList.toggle('busy', on); };
+const busy = on => { send.classList.toggle('busy', on); };
 const down = () => { chat.scrollTop = chat.scrollHeight; }, near_end = () => chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
 // Every chat has its own entry, sparky-chats lists them, the last one used first. A browser keeps about 5 MB: a chat that does not fit is kept without the pictures that were added
 const past = () => load('sparky-chats', []);
@@ -594,9 +602,11 @@ function enter(which) {
     id = which || Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     ({ said, told } = load('sparky-chat-' + id, { said: [], told: '' }));
     given = [];
+    last_given = null;
     preview();
     chat.replaceChildren();
     said.forEach((m, at) => bubble(m, at));
+    leave_shown();
     down();
     $('chats').close();
     if (!PHONE.matches) text.focus();
@@ -790,7 +800,7 @@ function begins(words) {
 }
 function tweaked() {
     const words = text.value.trim();
-    if (!drawing || drawing.chat !== said || drawing.picked !== pick.value || !words || words === drawing.words) return false;
+    if (!drawing || given.length || drawing.chat !== said || drawing.picked !== pick.value || !words || words === drawing.words) return false;
     const begin = begins(words);
     return !begin || begin === drawing.name || begin === begins(drawing.words);
 }
@@ -844,6 +854,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     kept_drawing();
     all.push(mine);
     const asks = bubble(mine), place = add(chat, 'div', '…');
+    place.className = 'assistant';
     if (last.length) asks.hidden = place.hidden = true; // nothing moves before there is something to see
     else down();
     const now_runs = stop = new AbortController();
@@ -873,7 +884,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
         if (near) down();
     };
     try {
-        const got = await ask('v1/chat/completions', JSON.stringify({ ...settings_of(name), ...fields, stream: true, teach: true, live: true, picked: pick.value, return_progress: true, messages: [...all.slice(0, since), mine].map(({ role, content }) => ({ role, content })) }), stop.signal);
+        const got = await ask('v1/chat/completions', JSON.stringify({ ...settings_of(name), ...fields, stream: true, teach: true, live: true, picked: pick.value, return_progress: true, messages: [...all.slice(0, since), mine].map(without).map(({ role, content }) => ({ role, content })) }), stop.signal);
         for await (const all of events(got)) {
             for (const data of all) {
                 const delta = data.choices?.[0]?.delta;
@@ -940,6 +951,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     if (id !== as) return save(all, as, ''); // another chat was opened
     tell(null);
     stop = null;
+    leave_shown();
     busy(false);
     if (!answer || answer.startsWith('\u2063Not done')) told = ''; // the server did not take the name either
     save();
@@ -961,19 +973,18 @@ $('form').onsubmit = e => {
         if (shapes.length) given.push(drawn());
         paint(false);
     }
-    if (words || given.length) { const added = given; const name = meant(); text.value = ''; given = []; preview(); used(words); offer(); settings(); if (PHONE.matches) { text.blur(); settings_shown(false); } const ups = compared(words, added); if (ups) compare(words, ups, added); else ask_for(words, added, name, {}); }
+    if (words || given.length) { const name = meant(), added = /^Text/.test(type_of(name)) ? given.filter(g => g !== last_given) : given; text.value = ''; given = []; last_given = null; preview(); used(words); offer(); settings(); if (PHONE.matches) { text.blur(); settings_shown(false); } const ups = compared(words, added); if (ups) compare(words, ups, added); else ask_for(words, added, name, {}); }
 };
 
 function preview() {
-    send.classList.toggle('given', given.length > 0);
     $('given').replaceChildren();
     given.forEach((g, i) => {
         const e = add($('given'), 'div'), b = add(e, 'button', '×');
         b.type = 'button';
         b.title = b.ariaLabel = 'Remove this one';
-        b.onclick = () => { given.splice(i, 1); preview(); };
+        b.onclick = () => { if (g === last_given) return leave_out(true); given.splice(i, 1); preview(); };
         shown_given(e, g);
-        if (given.length > 1) add(e, 'b', i + 1);
+        if (given.length > 1) add(e, 'b', g === last_given ? 'Last result' : i + 1);
     });
 }
 
@@ -1018,7 +1029,46 @@ async function attach(files, first = false) {
     text.focus();
 }
 // Files and links that are dropped: on the chat they are the input of the next message, on what is given already or on the last result one more beside it
-const last_seen = () => [...chat.querySelectorAll('.assistant')].at(-1)?.querySelector('img[src*="media?file="], video[src*="media?file="]');
+const last_seen = () => [...chat.querySelectorAll('.assistant')].filter(e => !e.hidden).map(e => e.querySelector('img[src*="media?file="], video[src*="media?file="]')).findLast(Boolean); // an answer in words may follow it
+// × on the last result: the next message does without it, + takes it back. What is left out is kept with the chat and no model is told of it
+const said_of = e => { const file = new URL(e.src, location.href).searchParams.get('file').replace(/\.gif$/, ''); return said.findLast(m => m.role === 'assistant' && m.content.includes(file)); };
+const without = m => m.out ? { ...m, content: m.content.replace(/!?\[[^\]]*\]\([^()\s]*media\?file=[^()\s]*\)/g, '').trim() || '…' } : m;
+const leave = document.createElement('button');
+leave.type = 'button';
+leave.className = 'leave';
+let last_given = null; // the last result among what is given
+const leave_place = () => { const e = leave.seen, to = leave.parentNode; if (!e?.isConnected || !to) return; const a = e.getBoundingClientRect(), b = to.getBoundingClientRect(); leave.style.left = a.right - b.left - 40 + 'px'; leave.style.top = a.top - b.top + 6 + 'px'; };
+const leave_sized = new ResizeObserver(leave_place);
+function leave_shown() {
+    const e = last_seen(), m = e && said_of(e);
+    leave_sized.disconnect();
+    leave.seen?.classList.remove('out');
+    leave.seen = null;
+    if (!m || stop) return leave.remove();
+    leave.seen = e;
+    e.classList.toggle('out', !!m.out);
+    leave.textContent = m.out ? '+' : '×';
+    leave.title = leave.ariaLabel = m.out ? 'Go on with this one again' : 'The next message does without this one';
+    e.closest('.assistant').append(leave);
+    leave_sized.observe(e);
+    leave_sized.observe(chat); // a scrollbar that comes moves it
+    leave_place();
+}
+function leave_out(out) {
+    const m = leave.seen && said_of(leave.seen);
+    if (!m) return;
+    m.out = out;
+    if (out && last_given) { given = given.filter(g => g !== last_given); last_given = null; preview(); }
+    save();
+    leave_shown();
+}
+leave.onclick = e => { e.stopPropagation(); leave_out(!said_of(leave.seen).out); };
+// files that come beside the last result: both are for the next message
+async function attach_beside(files) {
+    const e = !given.length && last_seen(), with_last = e && !said_of(e)?.out;
+    await attach([...(with_last ? [new URL(e.src, location.href).href] : []), ...files]);
+    if (with_last && given.length > 1) { last_given = given[0]; preview(); }
+}
 const brings = e => [...e.dataTransfer.types].some(t => t === 'Files' || t === 'text/uri-list');
 const adds_to = e => { const seen = last_seen(); return given.length && e.target.closest?.('#given') ? 'given' : !given.length && seen && (e.target === seen || e.target.closest?.('.both')?.contains(seen)) ? 'seen' : ''; };
 const over = (on, adds) => { document.body.classList.toggle('over', on); document.body.classList.toggle('over-adds', on && !!adds); chat.querySelectorAll('.last-seen').forEach(e => e.classList.remove('last-seen', 'hit')); if (on) last_seen()?.classList.add('last-seen', ...(adds === 'seen' ? ['hit'] : [])); };
@@ -1034,8 +1084,8 @@ addEventListener('drop', async e => {
     if (files.length) await attach([...before, ...files], !to);
 });
 $('more').onclick = () => $('files').click();
-$('files').onchange = async e => { await attach([...e.target.files]); e.target.value = ''; };
-text.onpaste = e => { if (e.clipboardData.files.length) { e.preventDefault(); attach([...e.clipboardData.files]); } };
+$('files').onchange = async e => { if (e.target.files.length) await attach_beside([...e.target.files]); e.target.value = ''; };
+text.onpaste = e => { if (e.clipboardData.files.length) { e.preventDefault(); attach_beside([...e.clipboardData.files]); } };
 // Commands and names while they are typed: a list above the input, and in it, half as strong, what most often comes next. Tab takes it
 const COMMANDS = [ // name, long name, what it does, what mostly follows
     ['mls', 'models', 'the models that are here', '.'], ['lrs', 'loras', 'the LoRAs that are here', '.'], ['sts', 'stats', 'free memory and what is loaded', '.'], ['unl', 'unload', 'takes a model out of memory', ' NAME.'],
@@ -1163,7 +1213,7 @@ function store(changed) {
     keep('sparky-settings', sections);
     ask('moe/settings', JSON.stringify(changed)).then(got => { if (!got.ok) throw 0; }).catch(() => { $('cog').title = 'The server cannot write settings.ini, this browser keeps the settings'; });
 }
-const for_all = () => +sections.global?.on === 1;
+const for_all = () => +(sections.global?.on ?? 1) === 1; // on until it is switched off
 const kind_of = name => { const t = type_of(name); return t.startsWith('Text') ? 'Text' : /^(Pictures and|Clips|Music)/.test(t) ? t.split(' ')[0] : ''; }; // models of one kind share the global settings
 const own_of = name => numbers(sections['model ' + name]), global_of = name => numbers(sections['global ' + kind_of(name)]);
 const chosen_for = name => for_all() && kind_of(name) ? global_of(name) : own_of(name);
@@ -1236,7 +1286,7 @@ async function settings(again) {
         all.type = 'checkbox';
         all.checked = for_all();
         all.onchange = () => { // the first time they begin as what this model has
-            store({ global: all.checked ? { on: 1 } : null, ...(all.checked && !sections['global ' + kind] && { ['global ' + kind]: own_of(name) }) });
+            store({ global: { on: +all.checked }, ...(all.checked && !sections['global ' + kind] && { ['global ' + kind]: own_of(name) }) });
             settings(true);
         };
         const p = add(add(to, 'label'), 'select');
@@ -1331,13 +1381,12 @@ async function settings(again) {
     if (Object.keys(mine).length) { const b = add(to, 'button', '↺'); b.title = 'Back to what the model does by itself'; b.onclick = () => { choose_all(name, Object.fromEntries(Object.keys(mine).map(k => [k, '']))); settings(true); }; }
     sum_up(name);
 }
-// orange when a setting is the user's own; while the line is hidden the input names the model
+// orange when a setting is the user's own
 function sum_up(name) {
     $('cog').classList.toggle('own', Object.keys(chosen_for(name)).length > 0);
-    text.placeholder = $('sets').hidden ? 'Message to ' + name : 'Message';
 }
 const settings_shown = on => { $('sets').hidden = !on; $('cog').ariaExpanded = on; sum_up(meant()); };
-$('cog').onclick = () => { settings_shown($('sets').hidden); if (!PHONE.matches) keep('sparky-cog', !$('sets').hidden); };
+$('cog').onclick = () => { settings_shown($('sets').hidden); if (!PHONE.matches) keep('sparky-sets', !$('sets').hidden); };
 // reading on hides the buttons at the top, scrolling back shows them
 let read_to = 0;
 chat.addEventListener('scroll', () => { const at = chat.scrollTop; if (Math.abs(at - read_to) > 8) { document.body.classList.toggle('reads', at > read_to && at > 40); read_to = at; } }, { passive: true });
@@ -1818,7 +1867,8 @@ for (let i = 0; i < 18; i++) {
 }
 $('dog').onclick = () => { goal_shown = -1; tell_goal(gifts.about); $('gifts').showModal(); $('gifts').scrollTop = 0; };
 
-const option_of = m => m.group.split(' ')[0] + ' ' + line_of(m) + (m.here ? '' : ' ↓');
+const QUANT = / (i?q\d\w*|b?f\d+)$/i, family = m => (m.title || '').replace(QUANT, ''), bits = m => +/\d+/.exec(QUANT.exec(m.title)?.[1])?.[0] || 0;
+const option_of = m => (m.below ? '\u00a0\u00a0\u00a0└ ' + line_of({ ...m, title: QUANT.exec(m.title)?.[1] || m.title }) : m.group.split(' ')[0] + ' ' + line_of(m)) + (m.here ? '' : ' ↓');
 function was_fast(name, t) {
     const words = /^Text/.test(type_of(name)), seconds = t.seconds || ((t.prompt_ms || 0) + (t.predicted_ms || 0)) / 1000;
     const told = words ? { read: t.prompt_n >= 128 ? t.prompt_per_second : 0, written: t.predicted_n >= 16 ? t.predicted_per_second : 0 } : { seconds }; // a few tokens tell nothing
@@ -1845,7 +1895,13 @@ const list_models = () => ask('moe/names').then(got => got.ok ? got.json() : [])
         const group = document.createElement('optgroup');
         group.label = title;
         group.style.color = color_of(title);
-        for (const m of list.filter(m => m.group === title)) { const o = add(group, 'option', option_of(m)); o.style.color = color_of(title); o.value = m.name; o.title = about(m) + (m.here ? '' : '\nDownloads first'); }
+        const all = list.filter(m => m.group === title), seen = new Set();
+        for (const first of all) { // several quants of one model stand below its name
+            const same = all.filter(m => m.title && first.title && QUANT.test(m.title) && QUANT.test(first.title) && family(m) === family(first)), several = same.length > 1;
+            if (seen.has(first)) continue;
+            if (several) { const o = add(group, 'option', title.split(' ')[0] + ' ' + family(first)); o.disabled = true; }
+            for (const m of several ? same.sort((a, b) => bits(a) - bits(b) || a.size - b.size) : [first]) { seen.add(m); m.below = several; const o = add(group, 'option', option_of(m)); o.style.color = color_of(title); o.value = m.name; o.title = about(m) + (m.here ? '' : '\nDownloads first'); }
+        }
         pick.append(group);
     }
     if (names.includes(chosen)) pick.value = chosen;
@@ -1856,7 +1912,7 @@ list_models().then(list => {
     const last = load('sparky-name', '');
     pick.value = names.includes(last) ? last : (list.find(m => m.here && m.type.startsWith('Text')) || list[0]).name;
     pick.hidden = false;
-    settings_shown(!PHONE.matches && load('sparky-cog', true));
+    settings_shown(!PHONE.matches && load('sparky-sets', false));
     settings();
     ask('moe/settings').then(got => got.ok ? got.json() : null).then(kept => {
         if (!kept) return;
