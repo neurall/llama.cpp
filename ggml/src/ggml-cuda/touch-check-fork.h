@@ -7,7 +7,7 @@
 #include "ggml-streams-fork.h"
 #include <cstring>
 #include <functional>
-#include <set>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,22 +21,21 @@ struct ggml_cuda_touch_check_fork {
     static bool on() { static const bool v = getenv("GGML_CUDA_TOUCH_CHECK") && atoi(getenv("GGML_CUDA_TOUCH_CHECK")) != 0; return v; }
 
     ggml_cuda_touch_check_fork(const ggml_cgraph * g, cudaStream_t stream, ggml_backend_buffer_type_t card) : g(g), stream(stream) {
-        std::set<std::pair<char *, char *>> all;
+        std::map<ggml_backend_buffer_t, std::pair<char *, char *>> all;   // one piece per allocation: hundreds of small copies took 24 s for one model
         const auto put = [&](const ggml_tensor * t) {
             if (!t || !t->data || !ggml_nbytes(t)) { return; }
             const ggml_backend_buffer_t b = t->view_src && t->view_src->buffer ? t->view_src->buffer : t->buffer;
             if (!b || ggml_backend_buffer_get_usage(b) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS || ggml_backend_buffer_get_type(b) != card) { return; }
-            all.insert({ (char *) t->data, (char *) t->data + ggml_nbytes(t) });
+            char * lo = (char *) t->data, * hi = lo + ggml_nbytes(t);
+            const auto it = all.emplace(b, std::make_pair(lo, hi)).first;
+            it->second = { std::min(it->second.first, lo), std::max(it->second.second, hi) };
         };
         for (int i = 0; i < g->n_nodes; i++) {
             put(g->nodes[i]);
             for (const ggml_tensor * s : g->nodes[i]->src) { put(s); }
             put(ggml_cuda_convert_scratch(g->nodes[i]));
         }
-        for (const auto & [lo, hi] : all) {   // what only touches may be another allocation, and no copy goes over two
-            if (!areas.empty() && lo < areas.back().first + areas.back().second) { areas.back().second = std::max(areas.back().second, (size_t) (hi - areas.back().first)); }
-            else { areas.push_back({ lo, (size_t) (hi - lo) }); }
-        }
+        for (const auto & [b, r] : all) { areas.push_back({ r.first, (size_t) (r.second - r.first) }); }
     }
     void save(std::vector<char> & to) const {
         size_t n = 0;
