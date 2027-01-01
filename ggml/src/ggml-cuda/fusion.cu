@@ -1674,7 +1674,43 @@ static bool ggml_cuda_norm_reshape_fork(const ggml_cgraph * cgraph, int i) {
         (groups == 1 || a->ne[1] == groups) && !ggml_cuda_overlaps_shifted_fork(m, a->src[0]) && !ggml_cuda_tensors_overlap(m, w) && ggml_cuda_fuse_on_fork("norm-reshape");
 }
 
-// fork: first, a RESHAPE of it, then: an activation and the product it gates, or a short convolution and its silu, with another shape in between. The elements keep their order
+// fork: a short convolution and its silu with views between them: of the convolution (the same elements in another shape) or of other results, which compute nothing. A pass split
+// by tokens over two cards has both kinds. Returns the index of the silu, -1: not fused
+static int ggml_cuda_conv_silu_fork(const ggml_cgraph * cgraph, int i) {
+    const ggml_tensor * a = cgraph->nodes[i];
+    if (a->op != GGML_OP_SSM_CONV || (a->type != GGML_TYPE_F32 && a->type != GGML_TYPE_BF16) || !ggml_is_contiguous(a)) {
+        return -1;
+    }
+    const auto is_view = [](const ggml_tensor * t) { return t->op == GGML_OP_RESHAPE || t->op == GGML_OP_VIEW || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE; };
+    int j = i + 1;
+    while (j < cgraph->n_nodes && is_view(cgraph->nodes[j])) { j++; }
+    if (j == i + 1 || j >= cgraph->n_nodes) {
+        return -1;
+    }
+    const ggml_tensor * b = cgraph->nodes[j];
+    if (b->op != GGML_OP_UNARY || ggml_get_unary_op(b) != GGML_UNARY_OP_SILU || b->type != a->type || !ggml_is_contiguous(b) || ggml_nelements(b) != ggml_nelements(a)) {
+        return -1;
+    }
+    // from the silu back to the convolution: every step has one reader, all elements and their order
+    const ggml_tensor * t = b->src[0];
+    for (int k = j - 1; ; k--) {
+        while (k >= i && cgraph->nodes[k] != t) { k--; }
+        if (k < i || ggml_node_get_use_count(cgraph, k) != 1 || (t->flags & GGML_TENSOR_FLAG_OUTPUT)) {
+            return -1;
+        }
+        if (k == i) {
+            break;
+        }
+        if ((t->op != GGML_OP_RESHAPE && t->op != GGML_OP_VIEW) || t->data != a->data || !ggml_is_contiguous(t) || ggml_nelements(t) != ggml_nelements(a)) {
+            return -1;
+        }
+        t = t->src[0];
+    }
+    const bool reshape = j == i + 2 && cgraph->nodes[i + 1]->op == GGML_OP_RESHAPE;
+    return ggml_cuda_check_fusion_memory_ranges(cgraph, i, j - i + 1, &j, 1) && ggml_cuda_fuse_on_fork(reshape ? "conv-reshape" : "conv-views") ? j : -1;
+}
+
+// fork: an activation, a RESHAPE of it, then the product it gates. The elements keep their order
 static bool ggml_cuda_act_reshape_fork(const ggml_cgraph * cgraph, int i, ggml_op first, ggml_op then) {
     if (i + 2 >= cgraph->n_nodes || cgraph->nodes[i]->op != first || cgraph->nodes[i + 1]->op != GGML_OP_RESHAPE || cgraph->nodes[i + 2]->op != then) {
         return false;
@@ -1685,9 +1721,6 @@ static bool ggml_cuda_act_reshape_fork(const ggml_cgraph * cgraph, int i, ggml_o
     if (!ggml_can_fuse_subgraph(cgraph, i, 3, ops, &out, 1) || r->src[0] != a || !ggml_is_contiguous(a) || !ggml_is_contiguous(b) || a->type != b->type ||
             (a->type != GGML_TYPE_F32 && a->type != GGML_TYPE_BF16)) {
         return false;
-    }
-    if (first == GGML_OP_SSM_CONV) {
-        return ggml_cuda_check_fusion_memory_ranges(cgraph, i, 3, &out, 1) && b->src[0] == r && ggml_get_unary_op(b) == GGML_UNARY_OP_SILU && ggml_cuda_fuse_on_fork("conv-reshape");
     }
     const ggml_unary_op op = ggml_get_unary_op(a);
     const ggml_tensor * other = b->src[0] == r ? b->src[1] : b->src[0];
@@ -3908,11 +3941,11 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
         return 2;
     }
 
-    if (ggml_cuda_act_reshape_fork(cgraph, i, GGML_OP_SSM_CONV, GGML_OP_UNARY)) {   // fork: the kernel writes the silu in the convolution's shape
+    if (const int silu = ggml_cuda_conv_silu_fork(cgraph, i); silu > 0) {   // fork: the kernel writes the silu in the convolution's shape
         ggml_tensor out = *node;
-        out.data = cgraph->nodes[i + 2]->data;
+        out.data = cgraph->nodes[silu]->data;
         ggml_cuda_op_ssm_conv(*cuda_ctx, node, /*bias_add_node=*/ nullptr, &out);
-        return 2;
+        return silu - i;
     }
 
     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_UNARY, GGML_OP_SQR }, { GGML_UNARY_OP_RELU })) {

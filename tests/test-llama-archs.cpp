@@ -424,7 +424,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
             || arch == LLM_ARCH_HY_V4_NEXT_DFLY
             || arch == LLM_ARCH_XING4_0) {
         n_embd = 128;
-        n_head = 1;
+        n_head = 4; // fork: many query heads share the one latent key, as in the real models: with one head no CUDA kernel takes the 576 wide rows and the CPU ran them
         n_ff   = 192;
         if (arch == LLM_ARCH_GLM_LOOP) {
             n_layer = 5;
