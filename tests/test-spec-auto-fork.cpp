@@ -109,6 +109,14 @@ int main() {
         CHECK(spec_req_bracket(12000, 1000) == spec_req_bracket(13000, 1024));
         CHECK(spec_req_bracket(12000, 1000) != spec_req_bracket(200, 60));
         CHECK(!spec_req_decide(g, 12000, 1000));                        // no pace yet: without the draft first
+        bool sample = false;
+        CHECK(spec_req_decide(g, 12000, 1000, nullptr, &sample) && sample);       // a long answer measures it in its first tokens and drafts the rest
+        CHECK(!spec_req_decide(g, 12000, 100, nullptr, &sample) && !sample);      // too short for that
+        {   // slow first tokens and single hiccups do not count
+            spec_pace_sample s; bool full = false;
+            for (int i = 0; i < s.N; ++i) { CHECK(!full); full = s.add(i < 20 ? 30.0 : i % 16 == 0 ? 80.0 : 9.0 + 0.01 * (i % 3)); }
+            CHECK(full); CHECK(s.value() >= 9.0 && s.value() < 9.1);
+        }
         spec_req_add(g, false, 12000, 1000, 900, 28.0, &k); CHECK(k == 0);
         CHECK(spec_req_decide(g, 12000, 1000));                         // then the draft
         const spec_req_rec r = spec_req_add(g, true, 12000, 1000, 900, 25.2, &k);

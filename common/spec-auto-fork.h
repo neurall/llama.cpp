@@ -143,11 +143,26 @@ static inline bool spec_auto_room_after(const spec_auto_cap & cap, uint64_t draf
 // Without the draft: each bracket keeps the decode ms per token of its last 10 such requests; their median is the pace to beat.
 // With the draft: a finished request is a winning decision when it decoded at or under that median, a losing one when slower; the last 10 winning and
 // the last 10 losing are kept, each with its gain against the median.
-// The next request of a bracket: no pace yet = without the draft (the pace is measured first); no drafted decision yet = with it; else with it when the
+// The next request of a bracket: no pace yet = the first tokens of its answer run without the draft and give the pace (spec_pace_sample), the rest with it
+// (an answer too short for that runs whole without it); no drafted decision yet = with it; else with it when the
 // bracket's kept wins are at least its kept losses. After a loss the draft is tried again once the bracket's 10 kept paces are all newer than its last
 // drafted decision (10 requests without it). A bracket never seen takes the nearest seen one's lists.
 struct spec_req_rec { uint32_t n_in = 0, n_out = 0; double ms_tok = 0, median = 0; int b_ctx = 0, b_ratio = 0; uint64_t seq = 0; };
 struct spec_req_pace { int b_ctx = 0, b_ratio = 0; std::vector<std::pair<double, uint64_t>> ms; };   // without the draft: ms per token, request number
+// the pace without the draft from the start of one answer: the median time of the sample's second half. The first tokens of an answer are slower (the experts it
+// uses come to the card: Agnes 3.1 Flash 66 tokens per second over the first 48, 110 over 4096), a mean would make any draft look good
+struct spec_pace_sample {
+    static constexpr int N = 64;   // the shortest answer the request records count, too
+    std::vector<double> ms;
+    bool   on(uint32_t n_out_asked) const { return n_out_asked >= 4u * N; }   // at most a quarter of the answer waits for it
+    bool   add(double v) { ms.push_back(v); return (int) ms.size() >= N; }    // true: complete
+    double value() const {
+        std::vector<double> v(ms.begin() + ms.size() / 2, ms.end());
+        if (v.empty()) { return 0.0; }
+        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+        return v[v.size() / 2];
+    }
+};
 struct spec_req_ring { std::vector<spec_req_rec> win, lose; std::vector<spec_req_pace> pace; uint64_t seq = 0; };
 static constexpr size_t SPEC_REQ_KEEP = 10;   // the user's "last 10"
 
@@ -195,7 +210,9 @@ static inline spec_req_rec spec_req_add(spec_req_ring & g, bool drafted, uint32_
     return r;
 }
 // true: this request drafts. why: one line for the log
-static inline bool spec_req_decide(const spec_req_ring & g, uint32_t n_in, uint32_t n_out_asked, std::string * why = nullptr) {
+// sample: the answer begins without the draft until the pace is known (spec_pace_sample). Null: the caller cannot switch inside an answer
+static inline bool spec_req_decide(const spec_req_ring & g, uint32_t n_in, uint32_t n_out_asked, std::string * why = nullptr, bool * sample = nullptr) {
+    if (sample) { *sample = false; }
     const auto b = spec_req_bracket(n_in, n_out_asked);
     const spec_req_pace * p = spec_req_pace_of(g, b);
     std::pair<int, int> nb = b;
@@ -215,7 +232,8 @@ static inline bool spec_req_decide(const spec_req_ring & g, uint32_t n_in, uint3
         }
     }
     bool on; const char * w;
-    if (!p)                 { on = false; w = "without the draft: no pace without it yet, measured first"; }
+    if (!p && sample && spec_pace_sample().on(n_out_asked)) { on = true; *sample = true; w = "with the draft after its first tokens: they measure the pace without it"; }
+    else if (!p)            { on = false; w = "without the draft: no pace without it yet, measured first"; }
     else if (dw + dl == 0)  { on = true;  w = "with the draft: not tried in this bracket yet"; }
     else if (dw >= dl)      { on = true;  w = "with the draft: its kept decisions win"; }
     else {

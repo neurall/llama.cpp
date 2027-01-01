@@ -1942,12 +1942,13 @@ void common_spec_auto_pick_fork(common_params & params) {
 // drafting per request (spec-auto-fork.h, spec_req_*): memory only. --moe spec-req=0: every request drafts
 static spec_req_ring g_spec_req;
 static std::mutex    g_spec_req_mtx;
-bool common_spec_req_start_fork(uint32_t n_in, uint32_t n_out_asked) {
+bool common_spec_req_start_fork(uint32_t n_in, uint32_t n_out_asked, bool * sample) {
+    *sample = false;
     const char * o = llama_moe_get_opt("spec-req");
     if ((o && atoi(o) == 0) || !g_spec_auto_picked) { return true; }   // a draft the user asked for by name drafts every request: only the automatic pick is weighed
     std::lock_guard<std::mutex> lk(g_spec_req_mtx);
     std::string why;
-    const bool on = spec_req_decide(g_spec_req, n_in, n_out_asked, &why);
+    const bool on = spec_req_decide(g_spec_req, n_in, n_out_asked, &why, sample);
     llama_moe_set_opt("draft-req", on ? "1" : "0");   // the target park follows (llama-park-fork.h). shortcut: one flag for all slots, per slot when -np > 1 matters
     LOG_WRN("DECISION draft_request: %u in, %u out asked: runs %s\n", n_in, n_out_asked, why.c_str());
     return on;
