@@ -1621,6 +1621,7 @@ const char * ggml_cuda_fuse_no_kernel_fork(const ggml_tensor * a, const ggml_ten
     if (out->op == GGML_OP_GLU) {
         const ggml_glu_op op = ggml_get_glu_op(out);
         if (op != GGML_GLU_OP_SWIGLU && op != GGML_GLU_OP_GEGLU && op != GGML_GLU_OP_SWIGLU_OAI && op != GGML_GLU_OP_SWIGLU_CLAMP) { return "a gate function that no kernel has"; }
+        if (b && (b->op == GGML_OP_MUL_MAT || b->op == GGML_OP_MUL_MAT_ID) && b->src[0]->type != a->src[0]->type) { return "gate and up in different quantizations"; }
     }
     const int           device = ggml_cuda_get_device();
     const int           cc     = ggml_cuda_info().devices[device].cc;
