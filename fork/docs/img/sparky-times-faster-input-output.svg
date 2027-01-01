@@ -16,138 +16,138 @@
 <text x="40" y="200" font-size="13.5" fill="#cbd5e1">Kimi K3.1 Pro</text>
 <rect x="232" y="185" width="150.0" height="14" fill="url(#p)"/>
 <text x="388" y="197" font-size="14" fill="#ffffff" font-weight="700">52x</text>
-<text x="232" y="211" font-size="12" fill="#b9c5d6">1.5 → 77 i/s</text>
+<text x="232" y="211" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">1.5</tspan> → 77 i/s</text>
 <rect x="456" y="185" width="65.4" height="14" fill="url(#a)"/>
 <text x="527.4" y="197" font-size="14" fill="#ffffff" font-weight="700">9.8x</text>
-<text x="456" y="211" font-size="12" fill="#b9c5d6">0.3 → 3 o/s</text>
+<text x="456" y="211" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">0.3</tspan> → 3 o/s</text>
 <text x="730" y="211" font-size="12.5" fill="#cbd5e1" text-anchor="end">9 min total</text>
 <text x="40" y="236" font-size="13.5" fill="#cbd5e1">MiMo 2.6 Flash</text>
 <rect x="232" y="221" width="72.7" height="14" fill="url(#p)"/>
 <text x="310.7" y="233" font-size="14" fill="#ffffff" font-weight="700">25x</text>
-<text x="232" y="247" font-size="12" fill="#b9c5d6">49 → 1,241 i/s</text>
+<text x="232" y="247" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">49</tspan> → 1,241 i/s</text>
 <rect x="456" y="221" width="35.4" height="14" fill="url(#a)"/>
 <text x="497.4" y="233" font-size="14" fill="#ffffff" font-weight="700">5.3x</text>
-<text x="456" y="247" font-size="12" fill="#b9c5d6">7 → 36 o/s</text>
+<text x="456" y="247" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">7</tspan> → 36 o/s</text>
 <text x="730" y="247" font-size="12.5" fill="#cbd5e1" text-anchor="end">32 s total</text>
 <text x="40" y="272" font-size="13.5" fill="#cbd5e1">DeepSeek 4.1 Flash</text>
 <rect x="232" y="257" width="15.3" height="14" fill="url(#p)"/>
 <text x="253.3" y="269" font-size="14" fill="#ffffff" font-weight="700">5.3x</text>
-<text x="232" y="283" font-size="12" fill="#b9c5d6">81 → 427 i/s</text>
+<text x="232" y="283" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">81</tspan> → 427 i/s</text>
 <rect x="456" y="257" width="150.0" height="14" fill="url(#a)"/>
 <text x="612" y="269" font-size="14" fill="#ffffff" font-weight="700">22x</text>
-<text x="456" y="283" font-size="12" fill="#b9c5d6">1.5 → 33 o/s</text>
+<text x="456" y="283" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">1.5</tspan> → 33 o/s</text>
 <text x="730" y="283" font-size="12.5" fill="#cbd5e1" text-anchor="end">50 s total</text>
 <text x="40" y="308" font-size="13.5" fill="#cbd5e1">Ling 3.2 Flash</text>
 <rect x="232" y="293" width="61.8" height="14" fill="url(#p)"/>
 <text x="299.8" y="305" font-size="14" fill="#ffffff" font-weight="700">21x</text>
-<text x="232" y="319" font-size="12" fill="#b9c5d6">37 → 782 i/s</text>
+<text x="232" y="319" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">37</tspan> → 782 i/s</text>
 <rect x="456" y="293" width="23.3" height="14" fill="url(#a)"/>
 <text x="485.3" y="305" font-size="14" fill="#ffffff" font-weight="700">3.5x</text>
-<text x="456" y="319" font-size="12" fill="#b9c5d6">6 → 19 o/s</text>
+<text x="456" y="319" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">6</tspan> → 19 o/s</text>
 <text x="730" y="319" font-size="12.5" fill="#cbd5e1" text-anchor="end">69 s total</text>
 <text x="40" y="344" font-size="13.5" fill="#cbd5e1">GLM 5.4</text>
 <rect x="232" y="329" width="61.4" height="14" fill="url(#p)"/>
 <text x="299.4" y="341" font-size="14" fill="#ffffff" font-weight="700">21x</text>
-<text x="232" y="355" font-size="12" fill="#b9c5d6">24 → 515 i/s</text>
+<text x="232" y="355" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">24</tspan> → 515 i/s</text>
 <rect x="456" y="329" width="13.7" height="14" fill="url(#a)"/>
 <text x="475.7" y="341" font-size="14" fill="#ffffff" font-weight="700">2.0x</text>
-<text x="456" y="355" font-size="12" fill="#b9c5d6">7 → 14 o/s</text>
+<text x="456" y="355" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">7</tspan> → 14 o/s</text>
 <text x="730" y="355" font-size="12.5" fill="#cbd5e1" text-anchor="end">98 s total</text>
 <text x="40" y="380" font-size="13.5" fill="#cbd5e1">GLM 5.3 Flash</text>
 <rect x="232" y="365" width="60.4" height="14" fill="url(#p)"/>
 <text x="298.4" y="377" font-size="14" fill="#ffffff" font-weight="700">21x</text>
-<text x="232" y="391" font-size="12" fill="#b9c5d6">42 → 870 i/s</text>
+<text x="232" y="391" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">42</tspan> → 870 i/s</text>
 <rect x="456" y="365" width="10.4" height="14" fill="url(#a)"/>
 <text x="472.4" y="377" font-size="14" fill="#ffffff" font-weight="700">1.6x</text>
-<text x="456" y="391" font-size="12" fill="#b9c5d6">13 → 20 o/s</text>
+<text x="456" y="391" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">13</tspan> → 20 o/s</text>
 <text x="730" y="391" font-size="12.5" fill="#cbd5e1" text-anchor="end">66 s total</text>
 <text x="40" y="416" font-size="13.5" fill="#cbd5e1">Ergo</text>
 <rect x="232" y="401" width="42.9" height="14" fill="url(#p)"/>
 <text x="280.9" y="413" font-size="14" fill="#ffffff" font-weight="700">15x</text>
-<text x="232" y="427" font-size="12" fill="#b9c5d6">26 → 378 i/s</text>
+<text x="232" y="427" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">26</tspan> → 378 i/s</text>
 <rect x="456" y="401" width="84.0" height="14" fill="url(#a)"/>
 <text x="546" y="413" font-size="14" fill="#ffffff" font-weight="700">13x</text>
-<text x="456" y="427" font-size="12" fill="#b9c5d6">0.8 → 11 o/s</text>
+<text x="456" y="427" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">0.8</tspan> → 11 o/s</text>
 <text x="730" y="427" font-size="12.5" fill="#cbd5e1" text-anchor="end">2 min total</text>
 <text x="40" y="452" font-size="13.5" fill="#cbd5e1">ERNIE 5.5 Flash</text>
 <rect x="232" y="437" width="38.6" height="14" fill="url(#p)"/>
 <text x="276.6" y="449" font-size="14" fill="#ffffff" font-weight="700">13x</text>
-<text x="232" y="463" font-size="12" fill="#b9c5d6">116 → 1,549 i/s</text>
+<text x="232" y="463" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">116</tspan> → 1,549 i/s</text>
 <rect x="456" y="437" width="12.0" height="14" fill="url(#a)"/>
 <text x="474" y="449" font-size="14" fill="#ffffff" font-weight="700">1.8x</text>
-<text x="456" y="463" font-size="12" fill="#b9c5d6">18 → 32 o/s</text>
+<text x="456" y="463" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">18</tspan> → 32 o/s</text>
 <text x="730" y="463" font-size="12.5" fill="#cbd5e1" text-anchor="end">39 s total</text>
 <text x="40" y="488" font-size="13.5" fill="#cbd5e1">Qwen3.8 Flash Next</text>
 <rect x="232" y="473" width="31.7" height="14" fill="url(#p)"/>
 <text x="269.7" y="485" font-size="14" fill="#ffffff" font-weight="700">11x</text>
-<text x="232" y="499" font-size="12" fill="#b9c5d6">177 → 1,934 i/s</text>
+<text x="232" y="499" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">177</tspan> → 1,934 i/s</text>
 <rect x="456" y="473" width="12.0" height="14" fill="url(#a)"/>
 <text x="474" y="485" font-size="14" fill="#ffffff" font-weight="700">1.8x</text>
-<text x="456" y="499" font-size="12" fill="#b9c5d6">29 → 52 o/s</text>
+<text x="456" y="499" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">29</tspan> → 52 o/s</text>
 <text x="730" y="499" font-size="12.5" fill="#cbd5e1" text-anchor="end">26 s total</text>
 <text x="40" y="524" font-size="13.5" fill="#cbd5e1">NemoChonk Flash 422B</text>
 <rect x="232" y="509" width="23.9" height="14" fill="url(#p)"/>
 <text x="261.9" y="521" font-size="14" fill="#ffffff" font-weight="700">8.3x</text>
-<text x="232" y="535" font-size="12" fill="#b9c5d6">146 → 1,204 i/s</text>
+<text x="232" y="535" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">146</tspan> → 1,204 i/s</text>
 <rect x="456" y="509" width="71.0" height="14" fill="url(#a)"/>
 <text x="533" y="521" font-size="14" fill="#ffffff" font-weight="700">11x</text>
-<text x="456" y="535" font-size="12" fill="#b9c5d6">3 → 36 o/s</text>
+<text x="456" y="535" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">3</tspan> → 36 o/s</text>
 <text x="730" y="535" font-size="12.5" fill="#cbd5e1" text-anchor="end">38 s total</text>
 <text x="40" y="560" font-size="13.5" fill="#cbd5e1">Inkling 2 Mini</text>
 <rect x="232" y="545" width="8.2" height="14" fill="url(#p)"/>
 <text x="246.2" y="557" font-size="14" fill="#ffffff" font-weight="700">2.8x</text>
-<text x="232" y="571" font-size="12" fill="#b9c5d6">197 → 556 i/s</text>
+<text x="232" y="571" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">197</tspan> → 556 i/s</text>
 <rect x="456" y="545" width="64.8" height="14" fill="url(#a)"/>
 <text x="526.8" y="557" font-size="14" fill="#ffffff" font-weight="700">9.7x</text>
-<text x="456" y="571" font-size="12" fill="#b9c5d6">4 → 37 o/s</text>
+<text x="456" y="571" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">4</tspan> → 37 o/s</text>
 <text x="730" y="571" font-size="12.5" fill="#cbd5e1" text-anchor="end">51 s total</text>
 <text x="40" y="596" font-size="13.5" fill="#cbd5e1">Qwen3-Next 80B</text>
 <rect x="232" y="581" width="24.4" height="14" fill="url(#p)"/>
 <text x="262.4" y="593" font-size="14" fill="#ffffff" font-weight="700">8.4x</text>
-<text x="232" y="607" font-size="12" fill="#b9c5d6">617 → 5,208 i/s</text>
+<text x="232" y="607" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">617</tspan> → 5,208 i/s</text>
 <rect x="456" y="581" width="11.8" height="14" fill="url(#a)"/>
 <text x="473.8" y="593" font-size="14" fill="#ffffff" font-weight="700">1.8x</text>
-<text x="456" y="607" font-size="12" fill="#b9c5d6">84 → 147 o/s</text>
+<text x="456" y="607" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">84</tspan> → 147 o/s</text>
 <text x="730" y="607" font-size="12.5" fill="#cbd5e1" text-anchor="end">9 s total</text>
 <text x="40" y="632" font-size="13.5" fill="#cbd5e1">Hy 4.1 Flash</text>
 <rect x="232" y="617" width="19.9" height="14" fill="url(#p)"/>
 <text x="257.9" y="629" font-size="14" fill="#ffffff" font-weight="700">6.9x</text>
-<text x="232" y="643" font-size="12" fill="#b9c5d6">252 → 1,728 i/s</text>
+<text x="232" y="643" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">252</tspan> → 1,728 i/s</text>
 <rect x="456" y="617" width="11.9" height="14" fill="url(#a)"/>
 <text x="473.9" y="629" font-size="14" fill="#ffffff" font-weight="700">1.8x</text>
-<text x="456" y="643" font-size="12" fill="#b9c5d6">34 → 60 o/s</text>
+<text x="456" y="643" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">34</tspan> → 60 o/s</text>
 <text x="730" y="643" font-size="12.5" fill="#cbd5e1" text-anchor="end">27 s total</text>
 <text x="40" y="668" font-size="13.5" fill="#cbd5e1">NemoChonk Nano 95B</text>
 <rect x="232" y="653" width="11.6" height="14" fill="url(#p)"/>
 <text x="249.6" y="665" font-size="14" fill="#ffffff" font-weight="700">4.0x</text>
-<text x="232" y="679" font-size="12" fill="#b9c5d6">632 → 2,531 i/s, 2 GPUs</text>
+<text x="232" y="679" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">632</tspan> → 2,531 i/s, 2 GPUs</text>
 <rect x="456" y="653" width="9.2" height="14" fill="url(#a)"/>
 <text x="471.2" y="665" font-size="14" fill="#ffffff" font-weight="700">1.4x</text>
-<text x="456" y="679" font-size="12" fill="#b9c5d6">61 → 84 o/s, 2 GPUs</text>
+<text x="456" y="679" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">61</tspan> → 84 o/s, 2 GPUs</text>
 <text x="730" y="679" font-size="12.5" fill="#cbd5e1" text-anchor="end">17 s total</text>
 <text x="40" y="704" font-size="13.5" fill="#cbd5e1">Hy4 Flash</text>
 <rect x="232" y="689" width="9.7" height="14" fill="url(#p)"/>
 <text x="247.7" y="701" font-size="14" fill="#ffffff" font-weight="700">3.4x</text>
-<text x="232" y="715" font-size="12" fill="#b9c5d6">329 → 1,105 i/s</text>
+<text x="232" y="715" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">329</tspan> → 1,105 i/s</text>
 <rect x="456" y="689" width="9.4" height="14" fill="url(#a)"/>
 <text x="471.4" y="701" font-size="14" fill="#ffffff" font-weight="700">1.4x</text>
-<text x="456" y="715" font-size="12" fill="#b9c5d6">28 → 39 o/s</text>
+<text x="456" y="715" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">28</tspan> → 39 o/s</text>
 <text x="730" y="715" font-size="12.5" fill="#cbd5e1" text-anchor="end">37 s total</text>
 <text x="40" y="740" font-size="13.5" fill="#cbd5e1">Qwen3.6 35B-A3B</text>
 <rect x="232" y="725" width="7.7" height="14" fill="url(#p)"/>
 <text x="245.7" y="737" font-size="14" fill="#ffffff" font-weight="700">2.7x</text>
-<text x="232" y="751" font-size="12" fill="#b9c5d6">875 → 2,336 i/s</text>
+<text x="232" y="751" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">875</tspan> → 2,336 i/s</text>
 <rect x="456" y="725" width="9.7" height="14" fill="url(#a)"/>
 <text x="471.7" y="737" font-size="14" fill="#ffffff" font-weight="700">1.5x</text>
-<text x="456" y="751" font-size="12" fill="#b9c5d6">43 → 62 o/s</text>
+<text x="456" y="751" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">43</tspan> → 62 o/s</text>
 <text x="730" y="751" font-size="12.5" fill="#cbd5e1" text-anchor="end">22 s total</text>
 <text x="40" y="776" font-size="13.5" fill="#cbd5e1">Qwen4 35B-A3B</text>
 <rect x="232" y="761" width="4.5" height="14" fill="url(#p)"/>
 <text x="242.5" y="773" font-size="14" fill="#ffffff" font-weight="700">1.5x</text>
-<text x="232" y="787" font-size="12" fill="#b9c5d6">3,929 → 6,050 i/s</text>
+<text x="232" y="787" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">3,929</tspan> → 6,050 i/s</text>
 <rect x="456" y="761" width="8.2" height="14" fill="url(#a)"/>
 <text x="470.2" y="773" font-size="14" fill="#ffffff" font-weight="700">1.2x</text>
-<text x="456" y="787" font-size="12" fill="#b9c5d6">122 → 149 o/s</text>
+<text x="456" y="787" font-size="12" fill="#8a9ab0"><tspan fill="#b9c5d6">122</tspan> → 149 o/s</text>
 <text x="730" y="787" font-size="12.5" fill="#cbd5e1" text-anchor="end">9 s total</text>
 <text x="770" y="141" font-size="19" fill="#f1f5f9" font-weight="700">Pictures</text>
 <text x="770" y="160" font-size="12.5" fill="#8a9ab0">time of one image</text>
@@ -156,61 +156,61 @@
 <rect x="770" y="196" width="163.4" height="18" fill="url(#c)"/>
 <text x="1107" y="210.5" font-size="15" fill="#ffffff" font-weight="700">2.1x</text>
 <text x="926.4" y="209.5" font-size="12.5" fill="#052e16" text-anchor="end">1.1x</text>
-<text x="1162" y="188" font-size="13" fill="#b9c5d6" text-anchor="end">1 image 28 → <tspan fill="#ffffff" font-weight="700">13 s</tspan></text>
+<text x="1162" y="188" font-size="13" fill="#8a9ab0" text-anchor="end">1 image <tspan fill="#b9c5d6">28</tspan> → <tspan fill="#ffffff" font-weight="700">13 s</tspan></text>
 <text x="770" y="233" font-size="13.5" fill="#cbd5e1">Krea 2 Turbo</text>
 <rect x="770" y="241" width="312.9" height="18" fill="#0f766e"/>
 <rect x="770" y="241" width="165.0" height="18" fill="url(#c)"/>
 <text x="1089.9" y="255.5" font-size="15" fill="#ffffff" font-weight="700">2.0x</text>
 <text x="928" y="254.5" font-size="12.5" fill="#052e16" text-anchor="end">1.1x</text>
-<text x="1162" y="233" font-size="13" fill="#b9c5d6" text-anchor="end">1 image 13 → <tspan fill="#ffffff" font-weight="700">6 s</tspan></text>
+<text x="1162" y="233" font-size="13" fill="#8a9ab0" text-anchor="end">1 image <tspan fill="#b9c5d6">13</tspan> → <tspan fill="#ffffff" font-weight="700">6 s</tspan></text>
 <text x="770" y="278" font-size="13.5" fill="#cbd5e1">Stable Diffusion XL</text>
 <rect x="770" y="286" width="309.8" height="18" fill="#0f766e"/>
 <rect x="770" y="286" width="185.2" height="18" fill="url(#c)"/>
 <text x="1086.8" y="300.5" font-size="15" fill="#ffffff" font-weight="700">2.0x</text>
 <text x="948.2" y="299.5" font-size="12.5" fill="#052e16" text-anchor="end">1.2x</text>
-<text x="1162" y="278" font-size="13" fill="#b9c5d6" text-anchor="end">1 image 9 → <tspan fill="#ffffff" font-weight="700">4 s</tspan></text>
+<text x="1162" y="278" font-size="13" fill="#8a9ab0" text-anchor="end">1 image <tspan fill="#b9c5d6">9</tspan> → <tspan fill="#ffffff" font-weight="700">4 s</tspan></text>
 <text x="770" y="323" font-size="13.5" fill="#cbd5e1">Stable Diffusion 2.1</text>
 <rect x="770" y="331" width="308.2" height="18" fill="#0f766e"/>
 <rect x="770" y="331" width="193.0" height="18" fill="url(#c)"/>
 <text x="1085.2" y="345.5" font-size="15" fill="#ffffff" font-weight="700">2.0x</text>
 <text x="956" y="344.5" font-size="12.5" fill="#052e16" text-anchor="end">1.2x</text>
-<text x="1162" y="323" font-size="13" fill="#b9c5d6" text-anchor="end">1 image 4 → <tspan fill="#ffffff" font-weight="700">2 s</tspan></text>
+<text x="1162" y="323" font-size="13" fill="#8a9ab0" text-anchor="end">1 image <tspan fill="#b9c5d6">4</tspan> → <tspan fill="#ffffff" font-weight="700">2 s</tspan></text>
 <text x="770" y="368" font-size="13.5" fill="#cbd5e1">Stable Diffusion 1.5</text>
 <rect x="770" y="376" width="302.0" height="18" fill="#0f766e"/>
 <rect x="770" y="376" width="179.0" height="18" fill="url(#c)"/>
 <text x="1079" y="390.5" font-size="15" fill="#ffffff" font-weight="700">1.9x</text>
 <text x="942" y="389.5" font-size="12.5" fill="#052e16" text-anchor="end">1.2x</text>
-<text x="1162" y="368" font-size="13" fill="#b9c5d6" text-anchor="end">1 image 2 → <tspan fill="#ffffff" font-weight="700">1 s</tspan></text>
+<text x="1162" y="368" font-size="13" fill="#8a9ab0" text-anchor="end">1 image <tspan fill="#b9c5d6">2</tspan> → <tspan fill="#ffffff" font-weight="700">1 s</tspan></text>
 <text x="770" y="413" font-size="13.5" fill="#cbd5e1">FLUX.3 klein</text>
 <rect x="770" y="421" width="289.5" height="18" fill="#0f766e"/>
 <rect x="770" y="421" width="193.0" height="18" fill="url(#c)"/>
 <text x="1066.5" y="435.5" font-size="15" fill="#ffffff" font-weight="700">1.9x</text>
 <text x="956" y="434.5" font-size="12.5" fill="#052e16" text-anchor="end">1.2x</text>
-<text x="1162" y="413" font-size="13" fill="#b9c5d6" text-anchor="end">1 image 10 → <tspan fill="#ffffff" font-weight="700">6 s</tspan></text>
+<text x="1162" y="413" font-size="13" fill="#8a9ab0" text-anchor="end">1 image <tspan fill="#b9c5d6">10</tspan> → <tspan fill="#ffffff" font-weight="700">6 s</tspan></text>
 <text x="770" y="458" font-size="13.5" fill="#cbd5e1">Stable Diffusion 1.5 LCM</text>
 <rect x="770" y="466" width="269.3" height="18" fill="url(#c)"/>
 <text x="1046.3" y="480.5" font-size="15" fill="#ffffff" font-weight="700">1.7x</text>
-<text x="1162" y="458" font-size="13" fill="#b9c5d6" text-anchor="end">1 image 0.5 → <tspan fill="#ffffff" font-weight="700">0.3 s</tspan></text>
+<text x="1162" y="458" font-size="13" fill="#8a9ab0" text-anchor="end">1 image <tspan fill="#b9c5d6">0.5</tspan> → <tspan fill="#ffffff" font-weight="700">0.3 s</tspan></text>
 <text x="770" y="503" font-size="13.5" fill="#cbd5e1">FLUX.2 klein 4B</text>
 <rect x="770" y="511" width="260.0" height="18" fill="#0f766e"/>
 <rect x="770" y="511" width="180.6" height="18" fill="url(#c)"/>
 <text x="1037" y="525.5" font-size="15" fill="#ffffff" font-weight="700">1.7x</text>
 <text x="943.6" y="524.5" font-size="12.5" fill="#052e16" text-anchor="end">1.2x</text>
-<text x="1162" y="503" font-size="13" fill="#b9c5d6" text-anchor="end">1 image 3 → <tspan fill="#ffffff" font-weight="700">2 s</tspan></text>
+<text x="1162" y="503" font-size="13" fill="#8a9ab0" text-anchor="end">1 image <tspan fill="#b9c5d6">3</tspan> → <tspan fill="#ffffff" font-weight="700">2 s</tspan></text>
 <text x="770" y="548" font-size="13.5" fill="#cbd5e1">SD Turbo</text>
 <rect x="770" y="556" width="250.6" height="18" fill="url(#c)"/>
 <text x="1027.6" y="570.5" font-size="15" fill="#ffffff" font-weight="700">1.6x</text>
-<text x="1162" y="548" font-size="13" fill="#b9c5d6" text-anchor="end">1 image 0.5 → <tspan fill="#ffffff" font-weight="700">0.3 s</tspan></text>
+<text x="1162" y="548" font-size="13" fill="#8a9ab0" text-anchor="end">1 image <tspan fill="#b9c5d6">0.5</tspan> → <tspan fill="#ffffff" font-weight="700">0.3 s</tspan></text>
 <text x="770" y="593" font-size="13.5" fill="#cbd5e1">Z-Image Turbo</text>
 <rect x="770" y="601" width="250.6" height="18" fill="#0f766e"/>
 <rect x="770" y="601" width="158.8" height="18" fill="url(#c)"/>
 <text x="1027.6" y="615.5" font-size="15" fill="#ffffff" font-weight="700">1.6x</text>
 <text x="921.8" y="614.5" font-size="12.5" fill="#052e16" text-anchor="end">1.0x</text>
-<text x="1162" y="593" font-size="13" fill="#b9c5d6" text-anchor="end">1 image 7 → <tspan fill="#ffffff" font-weight="700">4 s</tspan></text>
+<text x="1162" y="593" font-size="13" fill="#8a9ab0" text-anchor="end">1 image <tspan fill="#b9c5d6">7</tspan> → <tspan fill="#ffffff" font-weight="700">4 s</tspan></text>
 <text x="770" y="638" font-size="13.5" fill="#cbd5e1">SDXL Lightning</text>
 <rect x="770" y="646" width="208.6" height="18" fill="url(#c)"/>
 <text x="985.6" y="660.5" font-size="15" fill="#ffffff" font-weight="700">1.3x</text>
-<text x="1162" y="638" font-size="13" fill="#b9c5d6" text-anchor="end">1 image 2 → <tspan fill="#ffffff" font-weight="700">1 s</tspan></text>
+<text x="1162" y="638" font-size="13" fill="#8a9ab0" text-anchor="end">1 image <tspan fill="#b9c5d6">2</tspan> → <tspan fill="#ffffff" font-weight="700">1 s</tspan></text>
 <text x="40" y="845" font-size="19" fill="#f1f5f9" font-weight="700">Video</text>
 <text x="40" y="864" font-size="12.5" fill="#8a9ab0">time of one clip</text>
 <text x="40" y="892" font-size="13.5" fill="#cbd5e1">Wan 2.2 14B</text>
@@ -218,43 +218,43 @@
 <rect x="40" y="900" width="316.5" height="18" fill="url(#clip)"/>
 <text x="667" y="914.5" font-size="15" fill="#ffffff" font-weight="700">2.4x</text>
 <text x="349.5" y="913.5" font-size="12.5" fill="#052e16" text-anchor="end">1.2x</text>
-<text x="730" y="892" font-size="13" fill="#b9c5d6" text-anchor="end">1 clip 73 → <tspan fill="#ffffff" font-weight="700">30 s</tspan></text>
+<text x="730" y="892" font-size="13" fill="#8a9ab0" text-anchor="end">1 clip <tspan fill="#b9c5d6">73</tspan> → <tspan fill="#ffffff" font-weight="700">30 s</tspan></text>
 <text x="40" y="937" font-size="13.5" fill="#cbd5e1">LTX 2.5, with sound</text>
 <rect x="40" y="945" width="425.4" height="18" fill="#3730a3"/>
 <rect x="40" y="945" width="324.3" height="18" fill="url(#sound)"/>
 <text x="472.4" y="959.5" font-size="15" fill="#ffffff" font-weight="700">1.6x</text>
 <text x="357.3" y="958.5" font-size="12.5" fill="#052e16" text-anchor="end">1.3x</text>
-<text x="730" y="937" font-size="13" fill="#b9c5d6" text-anchor="end">1 clip 14 → <tspan fill="#ffffff" font-weight="700">8 s</tspan></text>
+<text x="730" y="937" font-size="13" fill="#8a9ab0" text-anchor="end">1 clip <tspan fill="#b9c5d6">14</tspan> → <tspan fill="#ffffff" font-weight="700">8 s</tspan></text>
 <text x="40" y="982" font-size="13.5" fill="#cbd5e1">MiniMax H3, with sound</text>
 <rect x="40" y="990" width="404.7" height="18" fill="#3730a3"/>
 <rect x="40" y="990" width="277.6" height="18" fill="url(#sound)"/>
 <text x="451.7" y="1004.5" font-size="15" fill="#ffffff" font-weight="700">1.6x</text>
 <text x="310.6" y="1003.5" font-size="12.5" fill="#052e16" text-anchor="end">1.1x</text>
-<text x="730" y="982" font-size="13" fill="#b9c5d6" text-anchor="end">1 clip 30 → <tspan fill="#ffffff" font-weight="700">19 s</tspan></text>
+<text x="730" y="982" font-size="13" fill="#8a9ab0" text-anchor="end">1 clip <tspan fill="#b9c5d6">30</tspan> → <tspan fill="#ffffff" font-weight="700">19 s</tspan></text>
 <text x="40" y="1027" font-size="13.5" fill="#cbd5e1">LTX 2.3, with sound</text>
 <rect x="40" y="1035" width="378.7" height="18" fill="#3730a3"/>
 <rect x="40" y="1035" width="298.3" height="18" fill="url(#sound)"/>
 <text x="425.7" y="1049.5" font-size="15" fill="#ffffff" font-weight="700">1.5x</text>
 <text x="331.3" y="1048.5" font-size="12.5" fill="#052e16" text-anchor="end">1.2x</text>
-<text x="730" y="1027" font-size="13" fill="#b9c5d6" text-anchor="end">1 clip 13 → <tspan fill="#ffffff" font-weight="700">9 s</tspan></text>
+<text x="730" y="1027" font-size="13" fill="#8a9ab0" text-anchor="end">1 clip <tspan fill="#b9c5d6">13</tspan> → <tspan fill="#ffffff" font-weight="700">9 s</tspan></text>
 <text x="770" y="689" font-size="13" fill="#cbd5e1">MiniMax H3 Image 2K</text>
 <rect x="906" y="678" width="81.0" height="13" fill="#1e40af"/>
 <rect x="906" y="678" width="63.1" height="13" fill="url(#a)"/>
-<text x="1162" y="689" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 image 16, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">12 s</tspan></text>
+<text x="1162" y="689" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 image 16, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">12 s</tspan></text>
 <text x="770" y="713" font-size="13" fill="#cbd5e1">Ming-Image 0.2</text>
 <rect x="906" y="702" width="22.5" height="13" fill="#1e40af"/>
-<text x="1162" y="713" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 image, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">11 s</tspan></text>
+<text x="1162" y="713" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 image, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">11 s</tspan></text>
 <text x="770" y="737" font-size="13" fill="#cbd5e1">Ideogram 4.6</text>
 <rect x="906" y="726" width="18.0" height="13" fill="#1e40af"/>
-<text x="1162" y="737" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 image, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">14 s</tspan></text>
+<text x="1162" y="737" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 image, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">14 s</tspan></text>
 <text x="40" y="1078" font-size="13" fill="#cbd5e1">Wan 2.2 5B Turbo</text>
 <rect x="240" y="1067" width="315.0" height="13" fill="#1e40af"/>
 <rect x="240" y="1067" width="199.4" height="13" fill="url(#a)"/>
-<text x="730" y="1078" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 clip 10, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">7 s</tspan></text>
+<text x="730" y="1078" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 clip 10, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">7 s</tspan></text>
 <text x="40" y="1102" font-size="13" fill="#cbd5e1">MAGI 2, with sound</text>
 <rect x="240" y="1091" width="9.8" height="13" fill="#1e40af"/>
 <rect x="240" y="1091" width="6.5" height="13" fill="url(#a)"/>
-<text x="730" y="1102" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 clip 169, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">113 s</tspan></text>
+<text x="730" y="1102" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 clip 169, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">113 s</tspan></text>
 <rect x="758" y="816" width="418" height="312" fill="#1e293b"/>
 <text x="772" y="845" font-size="19" fill="#f1f5f9" font-weight="700">Music and speech</text>
 <text x="772" y="864" font-size="12.5" fill="#8a9ab0">time of one request, fastest first</text>
@@ -262,21 +262,21 @@
 <text x="772" y="918" font-size="13" fill="#cbd5e1">ACE-Step 1.5, 2 min</text>
 <rect x="908" y="907" width="79.0" height="13" fill="#1e40af"/>
 <rect x="908" y="907" width="66.4" height="13" fill="url(#a)"/>
-<text x="1162" y="918" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 song 4.3, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">3.6 s</tspan></text>
+<text x="1162" y="918" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 song 4.3, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">3.6 s</tspan></text>
 <text x="772" y="942" font-size="13" fill="#cbd5e1">YuE 2, 40 s</text>
 <rect x="908" y="931" width="5.8" height="13" fill="url(#a)"/>
-<text x="1162" y="942" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 song <tspan fill="#ffffff" font-size="14" font-weight="700">16 s</tspan></text>
+<text x="1162" y="942" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 song <tspan fill="#ffffff" font-size="14" font-weight="700">16 s</tspan></text>
 <text x="772" y="966" font-size="12.5" fill="#8a9ab0">Also supported: Stable Audio 3</text>
 <text x="772" y="994" font-size="12.5" fill="#fbbf24">Speech of 5 to 6 seconds</text>
 <text x="772" y="1020" font-size="13" fill="#cbd5e1">Kokoro 82M</text>
 <rect x="908" y="1009" width="79.0" height="13" fill="url(#a)"/>
-<text x="1162" y="1020" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 sentence <tspan fill="#ffffff" font-size="14" font-weight="700">0.4 s</tspan></text>
+<text x="1162" y="1020" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 sentence <tspan fill="#ffffff" font-size="14" font-weight="700">0.4 s</tspan></text>
 <text x="772" y="1044" font-size="13" fill="#cbd5e1">Chatterbox</text>
 <rect x="908" y="1033" width="24.8" height="13" fill="url(#a)"/>
-<text x="1162" y="1044" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 sentence <tspan fill="#ffffff" font-size="14" font-weight="700">1 s</tspan></text>
+<text x="1162" y="1044" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 sentence <tspan fill="#ffffff" font-size="14" font-weight="700">1 s</tspan></text>
 <text x="772" y="1068" font-size="13" fill="#cbd5e1">Qwen3-TTS 1.7B</text>
 <rect x="908" y="1057" width="14.9" height="13" fill="url(#a)"/>
-<text x="1162" y="1068" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 sentence <tspan fill="#ffffff" font-size="14" font-weight="700">2 s</tspan></text>
+<text x="1162" y="1068" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 sentence <tspan fill="#ffffff" font-size="14" font-weight="700">2 s</tspan></text>
 <rect x="24" y="1142" width="569" height="390" fill="#1e293b"/>
 <text x="38" y="1171" font-size="19" fill="#f1f5f9" font-weight="700">3D objects</text>
 <text x="38" y="1190" font-size="12.5" fill="#8a9ab0">time of one request, fastest first</text>
@@ -284,19 +284,19 @@
 <text x="38" y="1244" font-size="13" fill="#cbd5e1">Hunyuan3D 2.1</text>
 <rect x="208" y="1233" width="196.0" height="13" fill="#1e40af"/>
 <rect x="208" y="1233" width="137.9" height="13" fill="url(#a)"/>
-<text x="579" y="1244" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 mesh 76, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">54 s</tspan></text>
+<text x="579" y="1244" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 mesh 76, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">54 s</tspan></text>
 <text x="38" y="1268" font-size="13" fill="#cbd5e1">TRELLIS.2</text>
 <rect x="208" y="1257" width="70.7" height="13" fill="#1e40af"/>
 <rect x="208" y="1257" width="51.8" height="13" fill="url(#a)"/>
-<text x="579" y="1268" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 mesh 203, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">149 s</tspan></text>
+<text x="579" y="1268" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 mesh 203, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">149 s</tspan></text>
 <text x="38" y="1300" font-size="12.5" fill="#fbbf24">Gaussians</text>
 <text x="38" y="1326" font-size="13" fill="#cbd5e1">FLiTo</text>
 <rect x="208" y="1315" width="196.0" height="13" fill="url(#a)"/>
-<text x="579" y="1326" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 object <tspan fill="#ffffff" font-size="14" font-weight="700">4 s</tspan></text>
+<text x="579" y="1326" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 object <tspan fill="#ffffff" font-size="14" font-weight="700">4 s</tspan></text>
 <text x="38" y="1350" font-size="13" fill="#cbd5e1">Idol</text>
 <rect x="208" y="1339" width="26.5" height="13" fill="#1e40af"/>
 <rect x="208" y="1339" width="15.0" height="13" fill="url(#a)"/>
-<text x="579" y="1350" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 object 55, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">31 s</tspan></text>
+<text x="579" y="1350" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 object 55, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">31 s</tspan></text>
 <text x="38" y="1382" font-size="12.5" fill="#fbbf24">Whole scenes</text>
 <text x="38" y="1408" font-size="12.5" fill="#8a9ab0">Also supported: Grog3D, Mundus</text>
 <text x="38" y="1436" font-size="12.5" fill="#fbbf24">Skeleton, ready to animate</text>
@@ -307,30 +307,30 @@
 <text x="621" y="1218" font-size="12.5" fill="#fbbf24">Picture 2x, from 1024x1024</text>
 <text x="621" y="1244" font-size="13" fill="#cbd5e1">RelayVSR</text>
 <rect x="791" y="1233" width="196.0" height="13" fill="url(#a)"/>
-<text x="1162" y="1244" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 image <tspan fill="#ffffff" font-size="14" font-weight="700">5 s</tspan></text>
+<text x="1162" y="1244" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 image <tspan fill="#ffffff" font-size="14" font-weight="700">5 s</tspan></text>
 <text x="621" y="1268" font-size="13" fill="#cbd5e1">SeedVR2 3B</text>
 <rect x="791" y="1257" width="129.3" height="13" fill="#1e40af"/>
 <rect x="791" y="1257" width="110.3" height="13" fill="url(#a)"/>
-<text x="1162" y="1268" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 image 10, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">8 s</tspan></text>
+<text x="1162" y="1268" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 image 10, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">8 s</tspan></text>
 <text x="621" y="1292" font-size="13" fill="#cbd5e1">SUPIR</text>
 <rect x="791" y="1281" width="10.7" height="13" fill="#1e40af"/>
 <rect x="791" y="1281" width="7.4" height="13" fill="url(#a)"/>
-<text x="1162" y="1292" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 image 143, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">99 s</tspan></text>
+<text x="1162" y="1292" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 image 143, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">99 s</tspan></text>
 <text x="621" y="1324" font-size="12.5" fill="#fbbf24">Picture 4x, from 512x384</text>
 <text x="621" y="1350" font-size="13" fill="#cbd5e1">HAT</text>
 <rect x="791" y="1339" width="196.0" height="13" fill="url(#a)"/>
-<text x="1162" y="1350" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 image <tspan fill="#ffffff" font-size="14" font-weight="700">3 s</tspan></text>
+<text x="1162" y="1350" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 image <tspan fill="#ffffff" font-size="14" font-weight="700">3 s</tspan></text>
 <text x="621" y="1374" font-size="13" fill="#cbd5e1">Kandinsky ImageSR 4B</text>
 <rect x="791" y="1363" width="51.4" height="13" fill="url(#a)"/>
-<text x="1162" y="1374" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 image <tspan fill="#ffffff" font-size="14" font-weight="700">10 s</tspan></text>
+<text x="1162" y="1374" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 image <tspan fill="#ffffff" font-size="14" font-weight="700">10 s</tspan></text>
 <text x="621" y="1406" font-size="12.5" fill="#fbbf24">Clip 2x, 832x480, 33 frames</text>
 <text x="621" y="1432" font-size="13" fill="#cbd5e1">RelayVSR</text>
 <rect x="791" y="1421" width="196.0" height="13" fill="url(#a)"/>
-<text x="1162" y="1432" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 clip <tspan fill="#ffffff" font-size="14" font-weight="700">10 s</tspan></text>
+<text x="1162" y="1432" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 clip <tspan fill="#ffffff" font-size="14" font-weight="700">10 s</tspan></text>
 <text x="621" y="1456" font-size="13" fill="#cbd5e1">SeedVR2 3B</text>
 <rect x="791" y="1445" width="26.1" height="13" fill="#1e40af"/>
 <rect x="791" y="1445" width="12.6" height="13" fill="url(#a)"/>
-<text x="1162" y="1456" font-size="12.5" fill="#b9c5d6" text-anchor="end">1 clip 153, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">74 s</tspan></text>
+<text x="1162" y="1456" font-size="12.5" fill="#8a9ab0" text-anchor="end">1 clip 153, 2 GPUs <tspan fill="#ffffff" font-size="14" font-weight="700">74 s</tspan></text>
 <text x="621" y="1488" font-size="12.5" fill="#fbbf24">Background removal, 1024x1024</text>
 <text x="621" y="1514" font-size="12.5" fill="#8a9ab0">Also supported: BiRefNet V2, BiRefNet</text>
 <text x="36" y="1564" font-size="13" fill="#cbd5e1">Uses one or several GPUs, NVIDIA or AMD, on Linux and Windows. Planned: NVIDIA and AMD cards mixed in one computer.</text>
