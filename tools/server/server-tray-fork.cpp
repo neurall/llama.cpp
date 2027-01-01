@@ -9,6 +9,8 @@ void tray_stop() {}
 #include <windows.h>
 #include <shellapi.h>
 
+#include "build-info.h"
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -18,6 +20,9 @@ void tray_stop() {}
 namespace {
 constexpr UINT MSG_ICON = WM_APP + 1, MSG_TEXT = WM_APP + 2;
 constexpr UINT CMD_PAGE = 1, CMD_LOG = 2, CMD_QUIT = 3;
+
+// which build runs: an old one may still run beside a new file
+std::string version() { return "Sparky b" + std::to_string(llama_build_number()); }
 
 struct tray {
     std::string url;
@@ -29,7 +34,7 @@ struct tray {
     std::mutex mutex; // guards the three below
     std::condition_variable cv;
     bool stop = false, hover = false;
-    std::string text = "Sparky";
+    std::string text = version();
     HWND log = nullptr; // its own log window, nullptr: a terminal of somebody started it
     UINT taskbar = 0;   // the taskbar is new (Explorer started again): the icon has to be told again
 
@@ -49,6 +54,8 @@ struct tray {
 
     void menu() {
         HMENU m = CreatePopupMenu();
+        AppendMenuA(m, MF_STRING | MF_GRAYED, 0, version().c_str());
+        AppendMenuA(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuA(m, MF_STRING, CMD_PAGE, "Open chat page");
         if (log) { AppendMenuA(m, MF_STRING, CMD_LOG, IsWindowVisible(log) ? "Hide log" : "Show log"); }
         AppendMenuA(m, MF_STRING, CMD_QUIT, "Quit Sparky");
@@ -85,7 +92,7 @@ struct tray {
                 NOTIFYICONDATAA d = data();
                 d.uFlags |= NIF_INFO;
                 d.dwInfoFlags = NIIF_USER;
-                snprintf(d.szInfoTitle, sizeof d.szInfoTitle, "Sparky runs beside the clock");
+                snprintf(d.szInfoTitle, sizeof d.szInfoTitle, "%s runs beside the clock", version().c_str());
                 snprintf(d.szInfo, sizeof d.szInfo, "Chat page: %s\nA click on the icon opens it, a right click shows this window again or ends Sparky.", url.c_str());
                 Shell_NotifyIconA(NIM_MODIFY, &d);
             }
@@ -113,7 +120,8 @@ struct tray {
             const auto t = std::chrono::steady_clock::now();
             if (now == was && (!mouse || t - last < std::chrono::seconds(3))) { continue; }
             was = now;
-            std::string s = tray_text(memory());
+            const std::string first = version() + "\n";
+            std::string s = first + tray_text(memory(), 127 - first.size());
             last = std::chrono::steady_clock::now();
             { std::lock_guard<std::mutex> lock(mutex); text = std::move(s); }
             if (HWND w = window) { PostMessageA(w, MSG_TEXT, 0, 0); }
@@ -143,6 +151,7 @@ LRESULT CALLBACK tray::proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
 void tray_start(const std::string & url, std::function<std::string()> loaded, std::function<tray_memory()> memory, std::function<void()> quit) {
     if (g_tray) { return; }
     g_tray = new tray;
+    SetConsoleTitleA(version().c_str());
     g_tray->url    = url;
     g_tray->loaded = std::move(loaded);
     g_tray->memory = std::move(memory);

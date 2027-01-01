@@ -95,6 +95,7 @@ audio { display: block; width: 100%; margin: .3rem 0; }
 #mic[aria-pressed=true] { border-color: var(--mark); color: var(--mark); }
 #mic.talk { background: var(--mark); color: var(--back); }
 #doing progress { width: 100%; height: .35rem; accent-color: var(--mark); }
+#version { display: block; padding: .5rem; opacity: .6; }
 #doing, #heard { max-width: 50rem; width: 100%; margin: 0 auto; padding: .4rem 1.2rem 0; font-size: .8rem; opacity: .75; white-space: pre-wrap; max-height: 6rem; overflow: auto; }
 .page { width: calc(100vw - 3rem); margin: .4rem 0 .4rem calc(50% - 50vw + 1.5rem); white-space: normal; }
 .page iframe { display: block; width: 100%; height: 82dvh; border: 1px solid var(--line); border-radius: .5rem; background: var(--box); }
@@ -298,7 +299,7 @@ form:has(> #meadow) { position: relative; }
 </head>
 <body>
 <nav><button id="light" title="Dark or light" aria-label="Dark or light">◐</button><button id="list" title="Chats" aria-label="Chats">+</button></nav>
-<dialog id="chats" aria-label="Chats" closedby="any"><button id="fresh">+ New chat</button><div id="past"></div></dialog>
+<dialog id="chats" aria-label="Chats" closedby="any"><button id="fresh">+ New chat</button><div id="past"></div><small id="version"></small></dialog>
 <button type="button" id="dog" title="Support" aria-label="Support this project">♥</button>
 <main id="chat" aria-live="polite"></main>
 <section id="paint" aria-label="Drawing" hidden><div id="tools"></div><div id="board"><canvas id="sheet" tabindex="0" aria-label="Drawing"></canvas></div></section>
@@ -1947,6 +1948,7 @@ list_models().then(list => {
     pick.hidden = false;
     settings_shown(!PHONE.matches && load('sparky-sets', false));
     settings();
+    ask('props').then(got => got.json()).then(now => { const b = /b(\d+)/.exec(now.build_info)?.[0]; if (b) document.title = 'Sparky ' + b; $('version').textContent = b ? 'Sparky ' + b : ''; }).catch(() => {});
     ask('moe/settings').then(got => got.ok ? got.json() : null).then(kept => {
         if (!kept) return;
         if (Object.keys(kept).length) { sections = kept; keep('sparky-settings', kept); settings(true); }

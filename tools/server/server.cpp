@@ -467,6 +467,7 @@ static bool server_on_listening(server_http_context & ctx_http, const common_par
         }
     }
     if (params.ui && std::getenv("LLAMA_SERVER_ROUTER_PORT") == nullptr) { // fork: not for a model's own process behind the router
+        LOG("\nSparky b%d\n", llama_build_number());
         LOG("%s", chat_page_told(addresses, params.api_prefix, params.verbosity < LOG_LEVEL_INFO, network_address_fork()).c_str());
     }
 
