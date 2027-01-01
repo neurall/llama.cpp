@@ -103,6 +103,7 @@ private:
         std::string buf[SERVER_SUBPROC_STREAMS]; // partial line of each pipe
         bool eof = false;     // output closed, waiting for the process to be reaped
         int64_t deadline = 0; // force-kill time in ms, 0 when no stop is pending
+        bool stop_asked = false;
     };
 
     struct cmd_t {
@@ -143,6 +144,7 @@ private:
                         if (cmd.send_exit && !it->eof) {
                             request_child_exit(*it->proc);
                         }
+                        it->stop_asked = true;
                         it->deadline = ggml_time_ms() + (int64_t) cmd.stop_timeout * 1000;
                         break;
                     }
@@ -257,6 +259,9 @@ private:
                     int exit_code = it->proc->join();
                     it->proc->stopped.store(true, std::memory_order_release);
                     models.on_child_exit(it->name, it->proc, it->role, exit_code);
+                    if (exit_code != 0 && !it->stop_asked && it->role != SERVER_ROLE_MEASURE) { // it broke: its request only sees a closed connection
+                        SRV_ERR("the process of %s ended by itself with status %d (0x%x)\n", it->name.c_str(), exit_code, (unsigned) exit_code);
+                    }
                     SRV_INF("instance name=%s exited with status %d\n", it->name.c_str(), exit_code);
                     it = children.erase(it);
                 } else {
