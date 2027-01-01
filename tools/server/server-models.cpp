@@ -4,6 +4,7 @@
 #include "server-commands-fork.h"
 #include "splat-file-fork.h"
 #include "own-folder-fork.h"
+#include "server-settings-fork.h"
 #include "server-models-list-fork.h"
 #include "server-place-fork.h"
 #include "server-pictures-fork.h"
@@ -1640,7 +1641,7 @@ static int chat_named(const std::string & word, const std::vector<listed_model> 
     return !models_meant(there, word, false).empty() ? 1 : !models_meant(there, word, true).empty() ? 2 : chat_known(word).first.empty() ? 0 : 1;
 }
 
-// a message from the command line with the rules for the text model that answers it. Named none: 35b, without that one the largest text model that the cards and the RAM hold, and when none is here 35b from the web
+// a message from the command line with the rules for the text model that answers it. Named none: the one behind llm in models.ini, without that one the largest text model that the cards and the RAM hold, and when none is here the one behind llm in models.ini from the web
 // body: the chat it belongs to. One that stays with a model that is none of text goes there as it is
 static std::string chat_taught_here(const common_params & params, const std::string & text, const json & body = json::object()) {
     const auto there = models_find(model_folders_looked(params.models_dir, chat_download_folders()));
@@ -1774,10 +1775,17 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
         }
         std::string where;
         for (const auto & f : c.asked.empty() ? folders : c.asked) { where += (where.empty() ? "" : ", ") + f; }
+#ifdef _WIN32
+        const std::string where_models = "**Where are your models?** Write the folder behind the command: `.models D:\\models`. Several have commas between them. `sparky -sint --models-dir D:\\models` keeps it for every start.";
+#else
+        const std::string where_models = "**Where are your models?** Write the folder behind the command: `.models /home/me/models`. Several have commas between them. `sparky -sint --models-dir /home/me/models` keeps it for every start.";
+#endif
+        if (some.empty() && !loras && folders.empty()) { return where_models + "\n\n"; }
         if (some.empty()) { return "No " + std::string(loras ? "LoRA" : "model") + " lies in " + (where.empty() ? "the folder where sparky was started" : where) + ". " + cmd("mls /models") + " looks in another folder, `sparky -sint --models-dir /models` always.\n\n"; }
         std::string away;
         for (const auto & e : loras ? std::vector<named_model>() : chat_remotes(params)) { away += "| `@" + e.acronym + "` | " + e.model + " | " + e.oai + " |\n"; }
-        return models_table(some) + (away.empty() ? "" : "\n**Remote**\n\n| name | model | address |\n|---|---|---|\n" + away) + "\n";
+        const std::string ask = loras || !folders.empty() ? "" : where_models + "\n\n";
+        return ask + models_table(some) + (away.empty() ? "" : "\n**Remote**\n\n| name | model | address |\n|---|---|---|\n" + away) + "\n";
     };
     try {
         const bool open = chat_reached_from_elsewhere(params.hostnames);
@@ -4006,19 +4014,42 @@ void server_models_routes::init_routes() {
         return res;
     };
 
+    this->settings_fork = [](const server_http_req & req) {
+        auto res = std::make_unique<server_http_res>();
+        const json sent = req.body.empty() ? json() : json::parse(req.body);
+        if (!sent.is_null() && !chat_from_own_page(req.headers)) { throw std::invalid_argument("settings are taken from the page of this server only"); }
+        json all = json::object();
+        for (const auto & [name, keys] : settings_file(beside_program("settings.ini"), sent)) {
+            all[name] = json::object();
+            for (const auto & [key, value] : keys) { all[name][key] = value; }
+        }
+        res->data = safe_json_to_str(all);
+        return res;
+    };
+
     this->get_names_fork = [this](const server_http_req &) {
         json list = json::array();
         std::set<std::string> here;
         const auto title = [](const std::string & name) { for (const auto & e : chat_known_models()) { if (e.acronym == models_alias(name)) { return e.title; } } return std::string(); }; // for a page that speaks and listens
-        const auto put = [&](const std::string & name, const std::string & type, bool there, const std::string & licence) { if (here.insert(name).second) { list.push_back({ {"name", name}, {"type", type}, {"here", there}, {"title", title(name)}, {"licence", licence} }); } };
+        const auto file = [](const std::string & path) { return path.substr(path.find_last_of("/\\") + 1); };
+        std::map<std::string, shown_at> places;
+        std::map<std::string, std::string> names_of;
+        const auto put = [&](const std::string & name, const std::string & type, bool there, const std::string & licence, const std::string & all_names) { // all_names: its title and its file
+            const auto at = models_shown_at(type, all_names);
+            if (here.insert(name).second) { list.push_back({ {"name", name}, {"type", type}, {"here", there}, {"title", title(name)}, {"licence", licence}, {"group", at.title}, {"profiles", json::parse_no_throw(models_profiles(all_names))} }); places[name] = at; names_of[name] = all_names; }
+        };
         const auto licence = [](const std::vector<std::string> & files) { return licences_line(licences_of(chat_licences(), files)); };
         if (common_chat_commands_fork()) {
-            for (const auto & m : models_find(model_folders_looked(params.models_dir, chat_download_folders()))) { if (m.missing.empty()) { put(m.acronym, m.clips ? "Clips" : m.type, true, licence(string_split<std::string>(m.path, ','))); } }
-            for (const auto & e : chat_remotes(params)) { put("@" + e.acronym, "Text", true, ""); }
-            for (const auto & e : chat_known_models()) { put(e.acronym, e.type, false, licence(e.urls)); }
+            for (const auto & m : models_find(model_folders_looked(params.models_dir, chat_download_folders()))) { if (m.missing.empty()) { const std::string type = m.clips ? "Clips" : m.type; put(m.acronym, type, true, licence(string_split<std::string>(m.path, ',')), m.name + " " + file(m.path)); } }
+            for (const auto & e : chat_remotes(params)) { put("@" + e.acronym, "Text", true, "", e.model); }
+            for (const auto & e : chat_known_models()) { put(e.acronym, e.type, false, licence(e.urls), e.title + " " + file(e.urls[0])); }
             for (const auto & [task, model] : models_aliases()) { // by the name of the task too
-                for (const auto & m : json(list)) { if (m.at("name") == model) { put(task, m.at("type").get<std::string>(), m.at("here").get<bool>(), m.at("licence").get<std::string>()); } }
+                for (const auto & m : json(list)) { if (m.at("name") == model) { put(task, m.at("type").get<std::string>(), m.at("here").get<bool>(), m.at("licence").get<std::string>(), names_of.at(model)); } }
             }
+            const auto place = [&](const json & m) { const auto & at = places.at(m.at("name").get<std::string>()); return std::make_tuple(at.group, !m.at("here").get<bool>(), at.known); };
+            std::vector<json> all(list.begin(), list.end());
+            std::stable_sort(all.begin(), all.end(), [&](const json & a, const json & b) { return place(a) < place(b); });
+            list = all;
         }
         auto res = std::make_unique<server_http_res>();
         res->status = 200;

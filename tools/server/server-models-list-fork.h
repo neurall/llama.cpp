@@ -118,4 +118,8 @@ std::string link_name(const std::string & slot, double gbs); // "PCIe 4.0 x16, 3
 std::vector<card_memory> cards_of(const std::string & said); // what --list-devices prints; a card once, by the first backend that has it
 
 // one line for each: type as a heading, then size, acronym and path
-std::string models_table(const std::vector<listed_model> & models);
+// where a model stands in a list for people: text, pictures, clips, sound, objects, then the helpers; in a group the best known first, [popular] in models.ini
+struct shown_at { size_t group, known; std::string title; };
+std::string models_profiles(const std::string & name); // its settings for several uses, [profiles] in models.ini: {"code": {"temperature": 0.6}}, {} when none are known
+shown_at models_shown_at(const std::string & type, const std::string & name); // name: all that is known of it, its title and the name of its file
+std::string models_table(std::vector<listed_model> models);

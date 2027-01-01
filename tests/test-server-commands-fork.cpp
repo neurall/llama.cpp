@@ -301,6 +301,7 @@ int main() {
         assert(line(".sd a fox") == "2[sd]a fox" && line(".Sd a fox's hat. It runs.") == "2[sd]a fox's hat. It runs." && line(".sd. a fox") == "2[sd]a fox" && line(".sd --seed 7. a fox") == "2[sd --seed 7]a fox" && line(".sd") == "1[sd]");
         for (const char * text : { ".gitignore is a file", ".NET. What is it?", "...models", ". models", ".modelsx", "models", ".5 is a half" }) { assert(line(text) == "-" + std::string(text)); }
         // the server's own
+        assert(line(".models n:\\m") == "1[models n:\\m]" && line(".models D:\\models.") == "1[models D:\\models]" && line(".models /home/me/models") == "1[models /home/me/models]");
         assert(line("mls") == "1[models]" && line("mls /m,/n.") == "1[models /m,/n]" && line("frm") == "1[s]" && line("frm 12.") == "1[frame 12]" && line("xtr 25%.What?") == "2[extract 25%]What?" && line("sau.") == "1[set audio]");
         assert(line("rls 35b. a book") == "2[rules 35b]a book" && line("rma https://api.x.com/v1 sk.a-1 gpt") == "1[add oai https://api.x.com/v1 sk.a-1 gpt]" && line("models") == "-models" && line("set audio") == "-set audio");
         const auto chats = [&](json b) { const auto c = chat_commands_of(b, {}, "..", known); return std::pair { c, b["messages"] }; };
