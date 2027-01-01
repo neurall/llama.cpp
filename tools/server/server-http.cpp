@@ -836,7 +836,9 @@ static void process_handler_response(server_http_req_ptr && request, server_http
         };
         res.set_chunked_content_provider(content_type, chunked_content_provider, on_complete);
     } else {
-        res.status = response->status;
+        // a browser jumps in a clip or a sound by asking for a part of it: httplib cuts that out and says 206, but only when no status is set
+        const bool parts = request && request->path == "/media" && response->status == 200;
+        if (!parts) { res.status = response->status; } else { res.set_header("Accept-Ranges", "bytes"); }
         set_headers(res, response->headers);
         res.set_content(response->data, response->content_type);
         response->on_complete();

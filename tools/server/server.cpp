@@ -682,6 +682,13 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
         ctx.get ("/models/sse",           ex_wrapper(models_routes->get_router_models_sse));
         ctx.get ("/moe/defaults",         ex_wrapper(models_routes->get_defaults_fork));
         ctx.get ("/moe/names",            ex_wrapper(models_routes->get_names_fork));
+        ctx.get ("/moe/loaded",           ex_wrapper([&params, &models_routes](const server_http_req &) { // the models that run and what each holds, in GiB
+            json list = json::array();
+            for (const auto & m : models_routes->models.tray_memory_fork(params).models) { double cards = 0; for (const double v : m.vram) { cards += v; } list.push_back({ {"name", m.name}, {"ram", m.ram}, {"vram", cards} }); }
+            auto res = std::make_unique<server_http_res>();
+            res->data = list.dump();
+            return res;
+        }));
         ctx.get ("/moe/settings",         ex_wrapper(models_routes->settings_fork));
         ctx.post("/moe/settings",         ex_wrapper(models_routes->settings_fork));
         ctx.post("/moe/speed",            ex_wrapper(models_routes->speed_fork));

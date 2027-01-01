@@ -36,7 +36,6 @@ main > div { max-width: 48rem; margin: 0 auto 1rem; overflow-wrap: anywhere; whi
 #given img, #given video { display: block; height: 11rem; max-height: 30dvh; max-width: 100%; margin: 0; border-radius: .4rem; object-fit: contain; }
 #given > div:nth-last-child(n + 2), #given > div:nth-last-child(n + 2) ~ div { flex: 0 1 calc(50% - .25rem); }
 #given > div:nth-last-child(n + 2) :is(img, video), #given > div:nth-last-child(n + 2) ~ div :is(img, video) { width: 100%; height: 7rem; max-height: 15dvh; }
-#given audio { display: block; width: 18rem; max-width: 100%; }
 #given .file { padding: .5rem 2.4rem .5rem .7rem; background: var(--box); border: 1px solid var(--line); border-radius: .6rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 18rem; }
 #given button { position: absolute; top: .2rem; right: .2rem; min-width: 2rem; height: 2rem; padding: 0; z-index: 1; }
 #given b { position: absolute; left: .3rem; bottom: .3rem; padding: 0 .45rem; background: var(--box); border-radius: .4rem; pointer-events: none; }
@@ -94,7 +93,16 @@ button { cursor: pointer; }
 .live canvas { display: block; width: min(100%, 32rem); max-height: 60dvh; object-fit: contain; border-radius: .5rem; margin-bottom: .3rem; background: var(--box); }
 .live button { padding: .2rem .7rem; margin-left: .6rem; }
 img, video { display: block; max-width: 100%; max-height: 70dvh; border-radius: .5rem; margin: .3rem 0; }
-audio { display: block; width: 100%; margin: .3rem 0; }
+audio { display: none; }
+.player { display: flex; align-items: center; gap: .5rem; box-sizing: border-box; width: 22rem; max-width: 100%; height: 1.6rem; margin: .3rem 0; padding: 0 .6rem; background: var(--box); border: 1px solid var(--line); border-radius: .6rem; font-size: .8rem; line-height: 1; }
+.player button, .player a { flex: none; display: grid; place-items: center; height: 100%; padding: 0 .1rem; background: none; border: 0; color: inherit; text-decoration: none; cursor: pointer; }
+.player svg { width: .9rem; height: .9rem; fill: currentColor; }
+.player small { flex: none; color: var(--dim); font-variant-numeric: tabular-nums; }
+.player input { flex: 1; min-width: 0; height: 100%; margin: 0; padding: 0; background: none; border: 0; appearance: none; cursor: pointer; }
+.player input::-webkit-slider-runnable-track { height: .2rem; border-radius: .1rem; background: linear-gradient(to right, var(--mark) var(--at, 0%), var(--line) 0); }
+.player input::-moz-range-track { height: .2rem; border-radius: .1rem; background: linear-gradient(to right, var(--mark) var(--at, 0%), var(--line) 0); }
+.player input::-webkit-slider-thumb { appearance: none; width: .7rem; height: .7rem; margin-top: -.25rem; border-radius: 50%; background: var(--mark); }
+.player input::-moz-range-thumb { width: .7rem; height: .7rem; border: 0; border-radius: 50%; background: var(--mark); }
 #loads { max-width: 50rem; width: 100%; margin: 0 auto; padding: 0 1rem; font-size: .8rem; }
 #loads div { display: flex; gap: .5rem; align-items: center; margin-top: .3rem; }
 #loads progress { flex: 1; min-width: 3rem; height: .35rem; accent-color: var(--mark); }
@@ -274,6 +282,8 @@ form:has(> #meadow) { position: relative; }
     #form { gap: .3rem; padding: .4rem .5rem max(.5rem, env(safe-area-inset-bottom)); }
     #form > button { width: 2.2rem; height: 1.9rem; padding: 0; }
     #names { width: 5.5rem; height: 1.9rem; }
+    .player { height: 1.9rem; }
+    .player button, .player a { min-width: 1.6rem; }
     #tree summary, #tree button { padding-block: .5rem; }
     #text, #ghost { line-height: 1.8rem; }
     #form > button:focus:not(:focus-visible) { outline: 0; }
@@ -355,7 +365,34 @@ function link(to, words, url, shown) {
     const tag = !here ? 'a' : /\.(mp4|webm|mov)$/i.test(url) ? 'video' : /\.(wav|mp3|flac|ogg)$/i.test(url) ? 'audio' : shown ? 'img' : 'a', e = add(to, tag);
     if (tag === 'a') { e.href = url; e.textContent = words; e.target = '_blank'; e.rel = 'noopener noreferrer'; return; }
     e.src = url;
-    if (tag === 'img') e.alt = words; else e.controls = true;
+    if (tag === 'img') e.alt = words; else if (tag === 'audio') slim(e); else e.controls = true;
+}
+// a sound: play, where it is, how long it is, the file. The browser's own player is three times as tall and looks different in each
+function slim(sound) {
+    const box = document.createElement('span'), clock = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+    sound.before(box);
+    box.className = 'player';
+    const go = add(box, 'button'), at = add(box, 'input'), time = add(box, 'small'), file = add(box, 'a', '↓');
+    box.append(sound);
+    go.type = 'button';
+    at.type = 'range'; at.min = 0; at.max = 1000; at.value = 0;
+    at.ariaLabel = 'Position';
+    file.href = sound.src; file.download = new URL(sound.src, location.href).searchParams.get('file') || ''; file.title = file.ariaLabel = 'Save the file';
+    const show = () => {
+        const all = Number.isFinite(sound.duration) ? sound.duration : 0;
+        at.value = all ? 1000 * sound.currentTime / all : 0;
+        at.style.setProperty('--at', at.value / 10 + '%');
+        time.textContent = clock(sound.currentTime) + ' / ' + clock(Math.round(all));
+        at.ariaValueText = time.textContent;
+        go.innerHTML = '<svg viewBox="0 0 12 12"><path d="' + (sound.paused ? 'M2.5 1L11 6L2.5 11Z' : 'M2 1H5V11H2ZM7 1H10V11H7Z') + '"/></svg>';
+        go.title = go.ariaLabel = sound.paused ? 'Play' : 'Pause';
+    };
+    for (const e of ['loadedmetadata', 'timeupdate', 'play', 'pause', 'ended', 'seeked']) sound.addEventListener(e, show);
+    sound.addEventListener('play', () => { for (const other of document.querySelectorAll('.player audio')) if (other !== sound) other.pause(); });
+    sound.onerror = () => { time.textContent = 'The file is gone'; go.disabled = at.disabled = true; };
+    go.onclick = () => { if (sound.paused) sound.play(); else sound.pause(); };
+    at.oninput = () => { if (sound.duration) sound.currentTime = at.value / 1000 * sound.duration; };
+    show();
 }
 
 function inline(to, line) {
@@ -566,6 +603,7 @@ const shown_given = (to, g) => {
     e.preload = 'metadata';
     e.playsInline = true;
     e.src = 'media?file=' + g.name;
+    if (g.kind === 'audio') slim(e);
 };
 const files_of = m => Array.isArray(m.content) ? m.content.slice(1).filter(p => p.type === 'text').map(p => p.of_chat ? { kind: p.text.startsWith('sound-') ? 'audio' : 'video', name: p.text.trim() } : { kind: 'text', title: p.title }) : [];
 const pictures = m => Array.isArray(m.content) ? m.content.filter(p => p.image_url).map(p => p.image_url.url) : [];
@@ -723,11 +761,13 @@ async function* events(got) {
 }
 function tell(now) {
     if (now !== undefined) doing = now && { ...doing, share: null, left: null, ...now, since: Date.now() };
-    $('doing').hidden = !doing;
-    if (!doing) return;
+    const loaded = models.filter(m => m.held), named = m => (m.title || m.name) + ' · ' + m.held;
+    $('doing').hidden = !doing && !loaded.length;
+    if (!doing) return void ($('doing').textContent = loaded.map(named).join('\n')); // at rest: what is loaded and what it holds
     const s = Math.floor((Date.now() - doing.since) / 1000), short = c => { const m = /^(\S+?)(?: .*?)?\.(?:\s+([^]*))?$/.exec(c); return m ? m[1] + (m[2] ? ' ' + m[2].slice(0, 30) : '') : c.slice(0, 30); };
     const left = doing.left === null ? 0 : Math.ceil(doing.left - s); // counted from the last report
-    $('doing').textContent = doing.what + ' · ' + time(s) + (left > 0 ? ' · ' + time(left) + ' left' : '') +
+    const at_work = loaded.find(m => m.name === doing.of && !doing.what.includes('waiting for '));
+    $('doing').textContent = (at_work ? named(at_work) + ' · ' : '') + doing.what + ' · ' + time(s) + (left > 0 ? ' · ' + time(left) + ' left' : '') +
         (doing.all ? '\n' + doing.all.map((c, i) => (i > doing.at ? '· ' : i === doing.at ? '▸ ' : doing.bad.includes(i) ? '✗ ' : '✓ ') + short(c)).join('   ') : '');
     if (doing.share !== null) { const b = document.createElement('progress'); b.value = doing.share; $('doing').prepend(b); }
 }
@@ -794,7 +834,7 @@ let drawing = null, running = null, retaken = false, rest = 0; // drawing: { wor
 const full_name = name => models.find(m => m.name === name)?.title || name;
 // Qwen Image 2.1 q6 · qi21 · 19G · 20s: its name, its short name, all its files, how fast it was the last time (seconds for one output, tokens a second read and written for a text model)
 const size_of = bytes => !bytes ? '' : bytes < 2 ** 30 ? Math.max(1, Math.round(bytes / 2 ** 20)) + 'M' : (bytes / 2 ** 30).toFixed(bytes < 9.95 * 2 ** 30 ? 1 : 0).replace('.0', '') + 'G';
-const line_of = (m, short = true) => [letters(m.title || '') !== letters(m.name) && m.title, short && m.name, size_of(m.size), m.speed].filter(Boolean).join(' · ');
+const line_of = (m, short = true) => [letters(m.title || '') !== letters(m.name) && m.title, m.held, short && m.name, size_of(m.size), m.speed].filter(Boolean).join(' · ');
 const draws_for = name => /^(Pictures and|Clips)/.test(type_of(name));
 async function retake(other) { // other: with another seed
     clearTimeout(rest);
@@ -884,7 +924,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     const seen = live_view(place, () => ask('moe/enough', JSON.stringify({ id: made })), () => retake(true), large?.width && large);
     const fix = fixing ? 'Fix ' + fixing.size + ' · ' + [...fixing].at(-1).slice(0, 80) + ' · ' : '', bad = [];
     doing = null;
-    tell({ what: fix + 'waiting for ' + (line_of(models.find(m => m.name === words) || models.find(m => m.name === name) || { name }) || 'the model') });
+    tell({ of: models.find(m => m.name === words)?.name || name, what: fix + 'waiting for ' + (line_of(models.find(m => m.name === words) || models.find(m => m.name === name) || { name }) || 'the model') });
     let spot = null;
     const draw = ended => {
         const near = !spot && near_end();
@@ -940,7 +980,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
                 }
                 if (delta?.doing) tell({ ...delta.doing, bad, what: fix + 'command ' + (delta.doing.at + 1) + ' of ' + delta.doing.all.length + ' · starting' });
                 else if (doing?.all && /^\u2063?Not done/.test(delta?.content || '')) bad.push(doing.at);
-                else if (delta?.content || delta?.reasoning_content) { const now = first + (delta.content ? 'writing' : 'thinking'); if (now !== phase) tell({ what: phase = now }); }
+                else if (delta?.content || delta?.reasoning_content) { const now = first + (delta.content ? 'writing' : 'thinking'); if (now !== phase) { if (!phase) tell_held(); tell({ what: phase = now }); } }
             }
             draw();
         }
@@ -956,6 +996,8 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     }
     draw(true);
     if (times && answer && !wrong && !(doing?.all?.length > 1)) was_fast(who, times);
+    tell_held();
+    setTimeout(tell_held, 9000); // a voice has left by then
     if (/^\s*\.?(mls|models)\s+\S/i.test(words)) list_models().catch(() => {});
     const larger = type_of(who).startsWith('Larger') && !/--(image|video)/.test(words);
     if (larger) before_after(place, original(all.slice(0, since).concat(mine), since + 1));
@@ -1449,7 +1491,8 @@ tree.addEventListener('beforetoggle', e => {
         let to = all;
         for (const o of group.children) {
             if (o.disabled) { to = fold(all, o.textContent.replace(/^\S+ /, ''), o.style.color); continue; } // a model in several quantizations
-            const below = /^\s/.test(o.textContent), b = add(below ? to : to = all, 'button', o.textContent.replace(below ? /^[\s└]+/ : /^\S+ /, ''));
+            const below = /^\s/.test(o.textContent), b = add(below ? to : to = all, 'button', label_of(o));
+            b.of = o;
             b.type = 'button';
             b.style.color = o.style.color;
             b.title = o.title;
@@ -1465,6 +1508,7 @@ tree.addEventListener('beforetoggle', e => {
 });
 tree.addEventListener('toggle', e => {
     if (e.newState !== 'open') return;
+    tell_held();
     tree.style.left = Math.max(8, Math.min(parseFloat(tree.style.left), innerWidth - tree.offsetWidth - 8)) + 'px';
     const now = tree.querySelector('[aria-current]');
     now?.scrollIntoView({ block: 'center' });
@@ -2028,6 +2072,22 @@ $('dog').onclick = () => { goal_shown = -1; tell_goal(gifts.about); $('gifts').s
 
 const QUANT = / (i?q\d\w*|b?f\d+)$/i, family = m => (m.title || '').replace(QUANT, ''), bits = m => +/\d+/.exec(QUANT.exec(m.title)?.[1])?.[0] || 0;
 const option_of = m => (m.below ? '\u00a0\u00a0\u00a0└ ' + line_of({ ...m, title: QUANT.exec(m.title)?.[1] || m.title }) : m.group.split(' ')[0] + ' ' + line_of(m)) + (m.here ? '' : ' ↓');
+const relabel = m => {
+    for (const o of pick.options) if (o.value === m.name) { o.textContent = option_of(m); for (const b of $('tree').querySelectorAll('button')) if (b.of === o) b.textContent = label_of(o); }
+};
+const label_of = o => o.textContent.replace(/^\s/.test(o.textContent) ? /^[\s└]+/ : /^\S+ /, '');
+// what is loaded tells behind its name what it holds: "RAM 2g GPU 23g"
+function tell_held() {
+    ask('moe/loaded').then(got => got.ok ? got.json() : null).then(all => {
+        if (!all) return;
+        const g = n => (n < 9.95 ? n.toFixed(1).replace('.0', '') : Math.round(n)) + 'g';
+        for (const m of models) {
+            const now = all.find(l => l.name === m.name), held = now ? [now.ram >= .05 && 'RAM ' + g(now.ram), now.vram >= .05 && 'GPU ' + g(now.vram)].filter(Boolean).join(' ') || 'loaded' : '';
+            if (held !== (m.held || '')) { m.held = held; relabel(m); }
+        }
+        tell();
+    }).catch(() => {});
+}
 function was_fast(name, t) {
     const words = /^Text/.test(type_of(name)), seconds = t.seconds || ((t.prompt_ms || 0) + (t.predicted_ms || 0)) / 1000;
     const told = words ? { read: t.prompt_n >= 128 ? t.prompt_per_second : 0, written: t.predicted_n >= 16 ? t.predicted_per_second : 0 } : { seconds }; // a few tokens tell nothing
@@ -2036,7 +2096,7 @@ function was_fast(name, t) {
         const m = models.find(m => m.name === name);
         if (!speed || !m) return;
         m.speed = speed;
-        for (const o of pick.options) if (o.value === name) o.textContent = option_of(m);
+        relabel(m);
     }).catch(() => {});
 }
 // each kind of model in its own colour, readable on light and dark: bright when it is here, near the background when it downloads first
@@ -2065,6 +2125,7 @@ const list_models = () => ask('moe/names').then(got => got.ok ? got.json() : [])
         pick.append(group);
     }
     if (names.includes(chosen)) pick.value = chosen;
+    tell_held();
     return list;
 });
 list_models().then(list => {
