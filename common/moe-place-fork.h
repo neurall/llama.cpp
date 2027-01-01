@@ -75,17 +75,15 @@ static inline bool dense_entries_auto(bool opt_given, int n_layer, int n_gpu_lay
     const bool whole = n_layer > 0 && dense_card_layers(n_layer, n_gpu_layers) == n_layer + 1;
     return !opt_given && (whole ? kv_short : n_gpu_layers > 1 && dense_stay_refit(true, n_layer, n_gpu_layers)) && !(ram_b > 0 && ram_b < copy_b + copy_b / 10);
 }
-// Asked before the layers of the first fit are counted: that fit may leave the card none (Qwen3.8 27B on 2 GB: 0 of 65 layers, and the start was refused), this one some
-static inline bool dense_move_refit(bool opt_given, int n_layer, int n_gpu_layers, size_t copy_b, size_t ram_b) {
-    return !opt_given && dense_stay_refit(true, n_layer, n_gpu_layers) && !(ram_b > 0 && ram_b < copy_b + copy_b / 10);
-}
+// May the card's layers leave at all: no switch of the user says otherwise and the whole model has room in RAM (dense_entries_auto asks the same once they are counted)
+static inline bool dense_can_move(bool opt_given, int n_layer, size_t copy_b, size_t ram_b) { return !opt_given && n_layer > 0 && !(ram_b > 0 && ram_b < copy_b + copy_b / 10); }
 // How many layers of a model without experts lie on the cards when the pool owns them. The layer fit runs before there is a pool: it keeps a fixed 1 GiB free, puts the
 // output matrix on the card first whatever it weighs, and cannot know that the pool lends the same bytes to weights, KV and graphs in turn. Here the pool's own terms:
 // room[c] = a card's free bytes less what the pool keeps for the backend, less the graph of a small pass and the pool's rounding. The cards fill from the last
 // layer down, the last card first, each layer with the KV of an answer. The output matrix is a part like the others: it lies on the last card when that puts more bytes
 // of the model on the cards than layers in its place. Qwen3.8 27B (995 MiB of output, layers of 217) on 2 GB: the fit left no layer there, here 5 and the output in RAM.
 // out_fixed: the output matrix is the token table too and cannot be left out
-struct pool_count { int n = 0; bool out = false; std::vector<int> per; double bytes = 0.0; };
+struct pool_count { bool whole = false; int n = 0; bool out = false; std::vector<int> per; double bytes = 0.0; };
 static inline pool_count pool_layers_count(const std::vector<double> & layer_b, double out_b, double kv_layer_b, const std::vector<double> & room, bool out_fixed) {
     auto fill = [&](bool out) {
         pool_count r;

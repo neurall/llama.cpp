@@ -1019,9 +1019,8 @@ int main() {
                 check("pool count: two cards, the last one holds the output and the last layers", two.out && two.per == std::vector<int>({ 10, 10 }) && two.n == 20);
                 check("pool count: no room, no layer", pool_layers_count(qwen, 995 * MiB, 1 * MiB, { -5 * MiB }, false).n == 0);
             }
-            check("layers that can leave: fitted again also when the first fit left the card no layer", dense_move_refit(false, 65, 0, 15 * GiB, 200 * GiB) && dense_move_refit(false, 65, 4, 15 * GiB, 0));
-            check("layers that can leave: no second fit for a whole model, a switch of the user or too little RAM", !dense_move_refit(false, 65, -1, 15 * GiB, 200 * GiB) &&
-                  !dense_move_refit(true, 65, 0, 15 * GiB, 200 * GiB) && !dense_move_refit(false, 65, 0, 15 * GiB, 15 * GiB));
+            check("the pool counts the layers when they can leave", dense_can_move(false, 65, 15 * GiB, 200 * GiB) && dense_can_move(false, 65, 15 * GiB, 0));
+            check("the layer fit places them with a switch of the user or too little RAM", !dense_can_move(true, 65, 15 * GiB, 200 * GiB) && !dense_can_move(false, 65, 15 * GiB, 15 * GiB) && !dense_can_move(false, 0, 0, 0));
             {   // OLMoE on a 2 GB card: 1.74 GiB free, 16 layers with 0.2 GiB of dense weights, 0.01 GiB outside them (the output went to RAM), a layer of experts 0.23 GiB
                 const std::vector<double> small(16, 0.2 * GiB / 16);
                 const double least = 0.625 * GiB, guess = 1.75 * GiB;   // what an answer needs of KV and buffers, and the guess for the largest prompt pass
