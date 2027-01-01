@@ -839,7 +839,10 @@ llama_kv_cache::llama_kv_cache(
                     model.attn_rot ? "LLAMA_ATTN_ROT_DISABLE" : "llama_model_set_attn_rot");
         }
 
+        // the sparse attention of Ling 3.3 writes and reads its cache without the rotation for quantized types
+        const bool ling_sparse = model.arch == LLM_ARCH_BAILINGMOE3 && hparams.indexer_kpool > 0;
         bool attn_rot_k =
+            !ling_sparse &&
             !attn_rot_disable &&
             !g_kv_no_tier_rot_fork &&   // fork: rows its graph keeps plain in every type (DSV4.1 compressed rows) are stored plain: no base rotation either
             n_embd_head_k_all > 0 &&
@@ -852,6 +855,7 @@ llama_kv_cache::llama_kv_cache(
         }
 
         const bool attn_rot_v =
+            !ling_sparse &&
             !attn_rot_disable &&
             n_embd_head_v_all > 0 &&
             ggml_is_quantized(type_v) &&
