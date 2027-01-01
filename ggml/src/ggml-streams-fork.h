@@ -190,6 +190,14 @@ static inline bool ggml_stream_plan_check(const std::vector<ggml_stream_unit> & 
     return true;
 }
 
+// the first node that does work and that no launch of the note names, or -1: whoever ran it did not say so, and a plan made from such a note is wrong
+static inline int ggml_stream_first_unnoted(const std::vector<std::vector<int>> & members, const std::vector<char> & works) {
+    std::vector<char> noted(works.size(), 0);
+    for (const auto & m : members) { for (int j : m) { if (j >= 0 && (size_t) j < noted.size()) { noted[j] = 1; } } }
+    for (size_t j = 0; j < works.size(); ++j) { if (works[j] && !noted[j]) { return (int) j; } }
+    return -1;
+}
+
 // Which graphs the plan may split, and the scratch their side streams keep (ggml-cuda.cu: the plan at capture, ggml_backend_cuda_nodes_scratch_fork). A graph with
 // a node over GGML_STREAMS_NODE_MAX stays on one stream (a prompt pass's kernels fill the card one at a time; a view or a node that writes into another tensor
 // has that tensor's size and says nothing). A graph the plan may split keeps two pieces a side stream at the top of the lent region (ggml_cuda_pool_scratch_side),

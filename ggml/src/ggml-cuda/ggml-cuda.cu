@@ -6618,8 +6618,19 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
             }
             if (rec_on) {
                 rec_new.n_nodes = cgraph->n_nodes;
+                std::vector<char> works(cgraph->n_nodes);
+                for (int j = 0; j < cgraph->n_nodes; ++j) { works[j] = !ggml_cuda_is_view_or_noop(cgraph->nodes[j]) && (cgraph->nodes[j]->flags & GGML_TENSOR_FLAG_COMPUTE); }
+                // a node that no launch names was run by one that does not say so: the plan cannot know its memory, and the graph runs on one stream
+                const int lost = ggml_stream_first_unnoted(rec_new.members, works);
                 std::lock_guard<std::mutex> lock(g_cuda_stream_rec_mtx);
-                g_cuda_stream_recs[{ cuda_ctx->device, graph_key }] = std::move(rec_new);
+                if (lost < 0) {
+                    g_cuda_stream_recs[{ cuda_ctx->device, graph_key }] = std::move(rec_new);
+                } else {
+                    g_cuda_stream_recs.erase({ cuda_ctx->device, graph_key });
+                    GGML_LOG_ERROR("launch memory: CUDA%d %s (%s) ran in a launch that does not name it: the graph runs on one stream\n", cuda_ctx->device, cgraph->nodes[lost]->name, ggml_op_name(cgraph->nodes[lost]->op));
+                    static const bool strict = getenv("LLAMA_STRICT_FORK") && atoi(getenv("LLAMA_STRICT_FORK")) != 0;
+                    if (strict) { GGML_ABORT("launch memory: a launch ran a node that it does not name"); }
+                }
                 sp.rec = nullptr;
             }
             if (g_op_prof_every > 0 && !use_cuda_graph) { op_prof.mark(cuda_ctx->stream(), nullptr); }

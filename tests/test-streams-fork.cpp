@@ -26,6 +26,15 @@ static int waits_for(const ggml_stream_plan & p, int u) {
 
 int main() {
     const float sw = 1.0f;
+    {   // a note that leaves a node out: node 20 is run by the launch at node 0, which names only what lies within its first 16 (Kimi K3.1)
+        std::vector<char> works(22, 1);
+        works[3] = 0;   // a view
+        std::vector<std::vector<int>> m = { { 0, 1 } };
+        for (int j = 2; j < 22; ++j) { if (j != 20 && j != 3) { m.push_back({ j }); } }
+        assert(ggml_stream_first_unnoted(m, works) == 20);
+        m[0].push_back(20);
+        assert(ggml_stream_first_unnoted(m, works) == -1);
+    }
     {   // a chain: nothing to gain, everything stays on the main stream and nobody waits
         std::vector<ggml_stream_unit> u = { unit(0, true, 5, 1, {}), unit(1, true, 5, 2, {1}), unit(2, true, 5, 3, {2}), unit(3, true, 5, 4, {3}) };
         std::vector<uint8_t> cut(u.size(), 0);
