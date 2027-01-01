@@ -63,7 +63,7 @@ int main() {
         const std::string t = models_table({ { "3D objects", "Idol", "idol", "/i" }, { "Speech", "Kokoro_82M", "kkr", "/k" }, { "Pictures and clips", "wan", "wan", "/w", "", 1, true }, { "Text", "mine", "mn", "/n", "", 1 }, { "Pictures and clips", "flux", "fl2", "/f" },
             { "Text", "Gemma_4-31B", "g4", "/g", "", 2 }, { "Text, reads pictures or sound", "Qwen4-35B", "q4", "/q", "", 9 }, { "Text, reads pictures or sound", "Qwen3-ASR-0.6B", "q3asr", "/a" } });
         size_t at = 0;
-        for (const char * next : { "Text**", "| Qwen4 35B | `q4` | text 🖼", "`g4` | text |", "`mn`", "Pictures**", "`fl2`", "Clips**", "`wan`", "Listening**", "`q3asr`", "Speech**", "`kkr`", "3D objects**", "`idol`" }) {
+        for (const char * next : { "Text**", "| Qwen4 | `q4` | text 🖼", "`g4` | text |", "`mn`", "Pictures**", "`fl2`", "Clips**", "`wan`", "Listening**", "`q3asr`", "Speech**", "`kkr`", "3D objects**", "`idol`" }) {
             const size_t found = t.find(next, at);
             if (found == std::string::npos) { printf("%s\nno %s behind %zu\n", t.c_str(), next, at); }
             assert(found != std::string::npos);
@@ -114,7 +114,7 @@ int main() {
     assert(n("olmo") == 1 && n("OLMoE") == 1 && n("gemma") == 2 && n("gemma-4-31b") == 1 && n("31b") == 1 && n("27b") == 2 && n("same") == 1 && n("so") == 0 && n("pixel") == 0 && n("sd") == 2 && n("sdxl") == 1 && n("stable-diffusion-xl") == 1 && n("") == 0);
     assert(n("pixel", true) == 1 && n("olmo", true) == 0);
     const std::string t = models_table(m);
-    assert(t.find("**💬 Text**") == 0 && t.find("| 1.0\u00a0GiB | `olq4` | text | /m/OLMoE") != std::string::npos && t.find("| 1\u00a0MiB | `px` |") != std::string::npos);
+    assert(t.find("**💬 Text**") == 0 && t.find("| 1.0\u00a0GiB | OLMoE q4 | `olq4` | text | /m/OLMoE") != std::string::npos && t.find("| 1\u00a0MiB | pixel | `px` |") != std::string::npos);
     assert(model_folders("").empty() && model_folders("/a,/b").size() == 2);
     // a plain start names no folder: what a chat downloaded is found by its name the next time
         { // every "models" on the way up, the nearest first
@@ -414,6 +414,28 @@ int main() {
         std::filesystem::remove_all(d + "/byhand");
         std::filesystem::remove_all(d + "/3d");
     }
+    {   // a list of another computer: its paths are put right by the names of the files, those of files that are not here stay
+        std::filesystem::create_directories(d + "/moved/deep");
+        gguf_context * g = gguf_init_empty();
+        gguf_set_val_str(g, "general.architecture", "qwen3");
+        gguf_set_val_str(g, "tokenizer.ggml.model", "gpt2");
+        gguf_set_val_str(g, "tokenizer.chat_template", "x");
+        assert(gguf_write_to_file(g, (d + "/moved/deep/mine.gguf").c_str(), true));
+        gguf_free(g);
+        std::ofstream(d + "/moved/models.ini") << "; note\n[mymo]\nmodel = /somewhere/else/mine.gguf\n; url = https://h/mine.gguf\n\n[gone]\nmodel = C:\\far\\gone.gguf\n";
+        for (int pass = 0; pass < 2; pass++) { // the second one reads what the first one wrote
+            const auto there = models_find({ d + "/moved" });
+            assert(there.size() == 1 && there[0].acronym == "mymo" && there[0].path == d + "/moved/deep/mine.gguf");
+        }
+        const auto now = models_ini_read(d + "/moved");
+        assert(now.size() == 2 && now[0].files[0] == d + "/moved/deep/mine.gguf" && now[0].urls.size() == 1 && now[1].files[0] == "C:\\far\\gone.gguf");
+        std::filesystem::remove_all(d + "/moved");
+    }
+    assert(models_moved_file("/x/a.gguf", { "D:\\m\\a.gguf", "D:\\m\\b.gguf" }) == "D:\\m\\a.gguf");
+    assert(models_moved_file("/x/a.gguf", { "/m/1/a.gguf", "/m/2/a.gguf" }).empty()); // two of that name: none is taken
+    assert(models_moved_file("/x/flux/a.gguf", { "/m/qwen/a.gguf", "/m/flux/a.gguf" }) == "/m/flux/a.gguf");
+    assert(models_moved_file("/x/flux/model.safetensors", { "/m/other/model.safetensors" }).empty()); // such a name says nothing alone
+    assert(models_moved_file("C:\\x\\flux\\model.safetensors", { "/m/flux/model.safetensors" }) == "/m/flux/model.safetensors");
     {   // the size of a text model counts the largest draft beside it that fits: same vocabulary and width, small beside it. Those of a list stand in its comments
         const auto write = [&](const std::string & name, uint32_t width, int words, bool heads, int64_t n) {
             gguf_context * g = gguf_init_empty();

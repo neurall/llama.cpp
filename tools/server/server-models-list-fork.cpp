@@ -3,6 +3,7 @@
 #include "common.h"
 #include "ggml-cpp.h"
 #include "gguf.h"
+#include "log.h"
 #include "mtmd-parts.h"
 #include "mtmd.h"
 
@@ -306,6 +307,7 @@ std::string models_text_here(const std::vector<listed_model> & there, const std:
 }
 
 bool common_draft_for_fork(const std::string & model, const std::string & draft); // common.cpp
+static void ini_files_set(const std::string & folder, const named_model & entry);
 
 std::vector<listed_model> models_find(const std::vector<std::string> & folders) {
     static const std::regex shard("(.*)-([0-9]{5})-of-[0-9]{5}");
@@ -542,7 +544,17 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         return rank(a) != rank(b) ? rank(a) < rank(b) : a.size < b.size;
     });
     for (const auto & folder : folders) {
-        for (const auto & entry : models_ini_read(folder)) {
+        for (auto & entry : models_ini_read(folder)) {
+            if (bool moved = false; !entry.files.empty()) { // a file that is not where the list says, as in a list of another computer: the one of that name that is here
+                for (auto & path : entry.files) {
+                    std::error_code ec;
+                    if (fs::exists(fs::u8path(path), ec)) { continue; }
+                    std::vector<std::string> here;
+                    for (const auto & f : files) { here.push_back(f.path); }
+                    if (const std::string found = models_moved_file(path, here); !found.empty()) { path = found; moved = true; }
+                }
+                if (moved) { ini_files_set(folder, entry); }
+            }
             for (auto & m : res) {
                 if (!entry.files.empty() && (m.type == TYPES[4]) == entry.lora && m.path.substr(0, m.path.find(',')) == entry.files[0]) {
                     m.acronym = entry.acronym;
@@ -773,6 +785,45 @@ static void ini_replace(const fs::path & file, const std::string & text) {
     out.close();
     if (!out) { throw std::runtime_error("failed to write " + file.u8string()); }
     fs::rename(next, file);
+}
+
+std::string models_moved_file(const std::string & gone, const std::vector<std::string> & here) {
+    const auto parts = [](const std::string & p) {
+        std::vector<std::string> res(1);
+        for (const char c : p) { if (c == '/' || c == '\\') { res.emplace_back(); } else { res.back() += c; } }
+        std::reverse(res.begin(), res.end());
+        return res;
+    };
+    const auto want = parts(gone);
+    // names that many models have: they count only with the folder that holds them
+    const bool common = want[0].rfind("model", 0) == 0 || want[0].rfind("diffusion_pytorch_model", 0) == 0;
+    std::string res;
+    size_t best = common ? 1 : 0;
+    bool one = false;
+    for (const auto & path : here) {
+        const auto has = parts(path);
+        size_t n = 0;
+        while (n < has.size() && n < want.size() && has[n] == want[n]) { n++; }
+        if (n > best) { best = n; res = path; one = true; } else if (n == best && !res.empty()) { one = false; }
+    }
+    return one ? res : std::string();
+}
+
+// the files of an entry, all others stay. A list that cannot be written is right for this start
+static void ini_files_set(const std::string & folder, const named_model & entry) {
+    std::lock_guard<std::mutex> lock(ini_writes);
+    const fs::path file = fs::u8path(folder) / "models.ini";
+    std::string all;
+    {
+        std::ifstream in(file);
+        bool mine = false;
+        for (std::string line; std::getline(in, line);) {
+            const std::string t = trimmed(line), key = trimmed(t.substr(0, t.find('=')));
+            if (t.size() > 2 && t[0] == '[' && t.back() == ']') { mine = t.substr(1, t.size() - 2) == entry.acronym; }
+            all += (mine && t.find('=') != std::string::npos && (key == "model" || key == "lora") ? key + " = " + string_join(entry.files, ",") : line) + "\n";
+        }
+    }
+    try { ini_replace(file, all); } catch (const std::exception & e) { LOG_WRN("%s: %s\n", __func__, e.what()); }
 }
 
 std::string models_hardware(const std::vector<card_memory> & cards, std::string cpu, int dies, const std::string & memory, double ram) {
