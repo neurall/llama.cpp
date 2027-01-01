@@ -2581,40 +2581,48 @@ static int test_kv_file(const std::string & arch_filter, const size_t seed, cons
     for (const llm_arch & arch : llama_arch_all()) {
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch) || arch_encodes(arch)) { continue; }
         if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT || arch == LLM_ARCH_HY_V4_NEXT_DFLY) { continue; }
-        std::vector<float> l[2];   // K/V in the file, on the card
+        // twice: with 256 of up to 424 cells picked, and with room for all. Where two cells score nearly alike rounding decides which is picked, and the numbers move by 1e-6 to
+        // 1e-3 with nothing wrong: there the card against itself (the prompt in four passes) says how much. Without picks the numbers must agree
+        double e[2] = {}, own = 0;
         uint64_t gathers = 0;
         std::string error;
+        bool none_here = false;
+        for (const bool all : { false, true }) {
+        std::vector<float> l[3];   // K/V in the file, on the card, on the card with the prompt in four passes
         try {
             gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe_mandatory(arch));
-            gguf_set_val_u32(gguf_ctx.get(), LLM_KV(arch)(LLM_KV_ATTENTION_INDEXER_TOP_K).c_str(), 256); // the kernel for wide heads takes cells by 256, the published files say 2048
+            gguf_set_val_u32(gguf_ctx.get(), LLM_KV(arch)(LLM_KV_ATTENTION_INDEXER_TOP_K).c_str(), all ? 512 : 256); // the kernel for wide heads takes cells by 256, the published files say 2048
             llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, { gpu });
-            for (int k = 0; k < 2; ++k) {
+            for (int k = 0; k < 3; ++k) {
                 llama_context_params cp = llama_context_default_params();
                 cp.n_ctx = 512; cp.n_batch = n_prompt; cp.n_ubatch = n_prompt; cp.n_threads = 4; cp.n_threads_batch = 4;
                 cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;   // the gather is flash attention's
                 cp.kv_offload_dir  = k == 0 ? dir.c_str() : nullptr;
                 llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
-                if (!lctx) { if (k == 1) { error = "no context"; } break; }
+                if (!lctx) { if (k >= 1) { error = "no context"; } break; }
                 const uint32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
-                gathers = k == 0 ? llama_kv_file_gathers_fork() : gathers;
-                decode_range(lctx.get(), tokens.data(), n_prompt, 0, 0, false);
+                const uint64_t g0 = llama_kv_file_gathers_fork();
+                for (uint32_t a = 0, n = k == 2 ? n_prompt / 4 : n_prompt; a < n_prompt; a += n) { decode_range(lctx.get(), tokens.data() + a, n, a, 0, false); }
                 for (uint32_t i = 0; i < n_one; ++i) {
                     decode_range(lctx.get(), tokens.data() + n_prompt + i, 1, n_prompt + i, 0, true);
                     const float * lo = llama_get_logits_ith(lctx.get(), -1);
                     l[k].insert(l[k].end(), lo, lo + n_vocab);
                 }
-                gathers = k == 0 ? llama_kv_file_gathers_fork() - gathers : gathers;
+                if (k == 0 && !all) { gathers = llama_kv_file_gathers_fork() - g0; }
             }
         } catch (const std::exception & e) {
             error = e.what();
         }
-        if (l[0].empty() && error.empty()) { none += std::string(" ") + llama_arch_name(arch); continue; }
-        const double e = l[0].size() == l[1].size() && !l[0].empty() ? nmse(l[1], l[0]) : INFINITY;
+        if (l[0].empty() && error.empty()) { none_here = true; break; }
+        e[all] = l[0].size() == l[1].size() && !l[0].empty() ? nmse(l[1], l[0]) : INFINITY;
+        if (!all && l[2].size() == l[1].size()) { own = nmse(l[1], l[2]); }
+        }
+        if (none_here) { none += std::string(" ") + llama_arch_name(arch); continue; }
         // shortcut: Kimi K3.1 reads the whole window from the file for every token, as upstream does; gather its picked cells when someone runs it with the file
         const bool reads_all = arch == LLM_ARCH_KIMI_K31;
-        const bool ok = error.empty() && std::isfinite(e) && e <= 1e-6 && (gathers > 0 || reads_all);
+        const bool ok = error.empty() && std::isfinite(e[0]) && std::isfinite(e[1]) && e[0] <= std::max(1e-6, 10 * own) && e[1] <= 5e-6 && (gathers > 0 || reads_all);
         (ok ? n_ok : n_fail)++;
-        fprintf(stderr, "%s: %-16s nmse %.2e, %llu gathers built  %s%s\n", __func__, llama_arch_name(arch), e, (unsigned long long) gathers, ok ? "ok" : "FAIL ", error.c_str());
+        fprintf(stderr, "%s: %-16s nmse %.2e (card against itself %.2e), without picks %.2e, %llu gathers built  %s%s\n", __func__, llama_arch_name(arch), e[0], own, e[1], (unsigned long long) gathers, ok ? "ok" : "FAIL ", error.c_str());
     }
     llama_log_set(ud.cb, ud.ud);
     if (verbosity >= LOG_LEVEL_INFO) { fprintf(stderr, "%s: no layer in the file:%s\n", __func__, none.c_str()); }
@@ -2658,7 +2666,8 @@ static int test_launch_memory(const std::string & arch_filter, const size_t seed
                     if (!lctx) { if (!file) { error = "no context"; } break; }
                     decode_range(lctx.get(), tokens.data(), 40, 0, 0, false);
                     decode_range(lctx.get(), tokens.data() + 40, 3, 40, 0, true);
-                    for (int i = 43; i < 45; i++) { decode_range(lctx.get(), tokens.data() + i, 1, i, 0, true); }
+                    for (int i = 43; i < 47; i++) {   // one by one, warm-up, recorded, replayed
+                        decode_range(lctx.get(), tokens.data() + i, 1, i, 0, true); }
                 }
             } catch (const std::exception & e) { error = e.what(); }
             const int bad = g_launch_memory_bad - was;

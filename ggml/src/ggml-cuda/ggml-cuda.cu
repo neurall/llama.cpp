@@ -6272,6 +6272,8 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
             const std::vector<int> ran = launch_members(i, n_skip, fused, fused_was), & noted = sp.rec->members[sp.u0 + sp.cur];
             if (ran != noted || g_stream_also_fork != sp.rec->also[sp.u0 + sp.cur]) {
                 GGML_LOG_ERROR("launch memory: CUDA%d %s (%s) ran %zu nodes, %zu were noted for the stream plan and does not say so\n", cuda_ctx->device, cgraph->nodes[i]->name, ggml_op_name(cgraph->nodes[i]->op), ran.size(), noted.size());
+                static const bool strict = getenv("LLAMA_STRICT_FORK") && atoi(getenv("LLAMA_STRICT_FORK")) != 0;
+                if (strict) { GGML_ABORT("launch memory: a launch of other nodes than the stream plan was made for"); }
             }
             if (sp.plan.record[sp.cur]) {
                 CUDA_CHECK(cudaEventRecord(sp_event(GGML_STREAMS_MAX + (size_t) sp.cur), cuda_ctx->stream()));
