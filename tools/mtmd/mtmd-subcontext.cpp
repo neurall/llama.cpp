@@ -827,6 +827,20 @@ void mtmd_subcontext::warmup_steps() {
                 p.feats       = nullptr;
                 reserve_step(batch, p);
             } break;
+        case PROJECTOR_TYPE_VOXTRAL_GEN:
+            {
+                using g = mtmd_graph_voxtral_gen;
+                const std::vector<int32_t> row(g::n_codes, 0), frames((size_t) g::n_wav_frames_max * g::n_codes, 0);
+                const std::vector<float>   state((size_t) model.voxtral.state_w->ne[0] + g::n_values);
+                mtmd_subctx_encode_params p;
+                p.imgs = &batch1;
+                for (const auto & [proc, codes] : { std::make_pair(MTMD_SUBCTX_GEN_PROCESS_LATENT_IN, &row), { MTMD_SUBCTX_GEN_PROCESS_LATENT_OUT, nullptr }, { MTMD_SUBCTX_GEN_PROCESS_GEN_WAV, &frames } }) {
+                    p.gen_process = proc;
+                    p.codes       = codes;
+                    p.feats       = codes ? nullptr : &state;
+                    reserve_step(batch1, p);
+                }
+            } break;
         case PROJECTOR_TYPE_MOSS_GEN:
             {
                 using g = mtmd_graph_moss_gen;
@@ -2522,6 +2536,49 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
                     set_input_i32("inp_codes", ids);
                 }
             } break;
+        case PROJECTOR_TYPE_VOXTRAL_GEN:
+            {
+                using g = mtmd_graph_voxtral_gen;
+                if (params->gen_process == MTMD_SUBCTX_GEN_PROCESS_LATENT_OUT) {
+                    set_input_f32("inp_feats", *params->feats);
+                    const size_t n_embd = (size_t) model.voxtral.time_w->ne[0], half = n_embd / 2;
+                    std::vector<float> times(n_embd * g::n_steps);
+                    for (size_t s = 0; s < (size_t) g::n_steps; s++) {
+                        for (size_t i = 0; i < half; i++) {
+                            const float a = (float) s / g::n_steps * std::exp(-std::log(10000.0f) * (float) i / (float) half);
+                            times[s * n_embd + i]        = std::cos(a);
+                            times[s * n_embd + half + i] = std::sin(a);
+                        }
+                    }
+                    set_input_f32("inp_times", times);
+                    break;
+                }
+                const auto & codes = *params->codes;
+                std::vector<int32_t> ids;
+                if (params->gen_process == MTMD_SUBCTX_GEN_PROCESS_LATENT_IN) { // the tables of the codebooks are one
+                    for (int c = 0; c < g::n_codes; c++) {
+                        ids.push_back(c == 0 ? std::clamp<int32_t>(codes[0], 0, g::n_first + g::n_special - 1) :
+                                g::n_first + g::n_special + (c - 1) * (g::n_levels + g::n_special) + std::clamp<int32_t>(codes[c], 0, g::n_levels + g::n_special - 1));
+                    }
+                    set_input_i32("inp_codes", ids);
+                    break;
+                }
+                std::vector<float> values;
+                for (size_t i = 0; i < codes.size(); i++) {
+                    const int32_t v = codes[i] - g::n_special;
+                    if (i % g::n_codes == 0) { ids.push_back(std::clamp<int32_t>(v, 0, g::n_first - 1)); } else { values.push_back(std::clamp<int32_t>(v, 0, g::n_levels - 1) * 2.0f / (g::n_levels - 1) - 1.0f); }
+                }
+                set_input_i32("inp_codes", ids);
+                set_input_f32("inp_values", values);
+                for (int s = 0; s < g::n_stages; s++) {
+                    const int64_t n = (int64_t) ids.size() << s;
+                    std::vector<float> far(n * n, -INFINITY);
+                    for (int64_t q = 0; q < n; q++) {
+                        for (int64_t k = std::max<int64_t>(0, q - g::window[s] + 1); k <= q; k++) { far[q * n + k] = (float) (k - q); }
+                    }
+                    set_input_f32(("inp_far_" + std::to_string(s)).c_str(), far);
+                }
+            } break;
         case PROJECTOR_TYPE_MOSS_GEN:
             {
                 using g = mtmd_graph_moss_gen;
@@ -3966,7 +4023,7 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
 
         // drop the tail audio that comes from the code-0 rear padding, drama3, fish_s2, yue2 and minimax_music3 have no padding
         if (model.proj_type != PROJECTOR_TYPE_DRAMA3_GEN && model.proj_type != PROJECTOR_TYPE_FISH_S2_GEN && model.proj_type != PROJECTOR_TYPE_YUE2_GEN &&
-                model.proj_type != PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN && model.proj_type != PROJECTOR_TYPE_REVERB_GEN && model.proj_type != PROJECTOR_TYPE_MOSS_GEN) {
+                model.proj_type != PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN && model.proj_type != PROJECTOR_TYPE_REVERB_GEN && model.proj_type != PROJECTOR_TYPE_MOSS_GEN && model.proj_type != PROJECTOR_TYPE_VOXTRAL_GEN) {
             const int64_t n_codes    = params->codes ? model.gen_code_head_w->ne[2] + 1 : 0;
             const int64_t n_frames_w = hparams.wav_tfm_swa;
             const int64_t n_frames   = params->codes ? (int64_t) params->codes->size() / n_codes : n_frames_w;

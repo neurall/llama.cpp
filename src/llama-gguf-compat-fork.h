@@ -8,10 +8,12 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 std::string gguf_compat_qwen2_merges(); // llama-qwen2-merges-fork.cpp
+void gguf_compat_tekken(gguf_context * g, const std::string & data, size_t n_vocab); // llama-tokenizer-json-fork.cpp
 void gguf_compat_tokenizer_json(gguf_context * g, const std::string & json, size_t n_vocab); // llama-tokenizer-json-fork.cpp
 
 // Qwen3-VL as the picture models publish it: weights alone, by the names of Hugging Face, often without the last layers and the output norm (MiniMax H3)
@@ -26,8 +28,12 @@ static constexpr const char * GGUF_COMPAT_BREEZE = "breeze-tts-2";
 // Higgs Audio v3 TTS in one file: a Qwen3 that reads tokens and rows and hands out states, its codes and its codec are read by tools/mtmd
 static constexpr const char * GGUF_COMPAT_HIGGS = "higgs-tts";
 
-// a file without settings: which model it is by its tensors, "" when unknown
+// Voxtral TTS in one file: a Ministral reads tokens and rows, its words lie in a tensor
+static constexpr const char * GGUF_COMPAT_VOXTRAL = "voxtral_tts";
+
+// a file without settings: which model it is by its tensors, "" when unknown. Voxtral has settings, but its words are in a tensor too
 static inline std::string gguf_compat_bare_fork(const gguf_context * g) {
+    if (const int64_t i = gguf_find_key(g, "general.architecture"); i >= 0 && gguf_get_val_str(g, i) == std::string(GGUF_COMPAT_VOXTRAL)) { return GGUF_COMPAT_VOXTRAL; }
     if (gguf_find_key(g, "general.architecture") >= 0 || gguf_find_tensor(g, "model.layers.0.self_attn.q_norm.weight") < 0) { return ""; }
     if (gguf_find_tensor(g, "model.layers.0.layer_scalar") >= 0 && gguf_find_tensor(g, "tokenizer_json") >= 0) { return GGUF_COMPAT_GEMMA4; }
     return gguf_find_tensor(g, "visual.pos_embed.weight") >= 0 ? GGUF_COMPAT_QWEN3VL : "";
@@ -80,6 +86,21 @@ template <typename F> static inline void gguf_compat_gemma4_kv_fork(gguf_context
 
 // the settings and the tokenizer of such a file: sizes from its tensors, the rest is the same in all sizes of the model. size_of(name, dim): of a tensor. bytes_of(name): its data
 template <typename F, typename B> static inline void gguf_compat_bare_kv_fork(gguf_context * g, F && size_of, B && bytes_of) {
+    if (gguf_compat_bare_fork(g) == GGUF_COMPAT_VOXTRAL) {
+        gguf_set_val_str(g, "general.architecture", "llama");
+        for (const auto & [from, to] : { std::make_pair("n_layers", "block_count"), { "dim", "embedding_length" }, { "hidden_dim", "feed_forward_length" }, { "n_heads", "attention.head_count" }, { "n_kv_heads", "attention.head_count_kv" },
+                { "head_dim", "attention.key_length" }, { "head_dim", "attention.value_length" }, { "head_dim", "rope.dimension_count" } }) {
+            const int64_t i = gguf_find_key(g, (std::string("voxtral_tts.llm.") + from).c_str());
+            if (i < 0) { throw std::runtime_error(std::string("this file of Voxtral TTS lacks voxtral_tts.llm.") + from); }
+            gguf_set_val_u32(g, (std::string("llama.") + to).c_str(), gguf_get_val_u32(g, i));
+        }
+        gguf_set_val_u32 (g, "llama.context_length", 131072);
+        gguf_set_val_f32 (g, "llama.rope.freq_base", 1000000.0f);
+        gguf_set_val_f32 (g, "llama.attention.layer_norm_rms_epsilon", 1e-5f);
+        gguf_set_val_bool(g, "llama.states_only", true);
+        gguf_compat_tekken(g, bytes_of("tokenizer.tekken.vocab_tensor"), (size_t) size_of("token_embd.weight", 1));
+        return;
+    }
     uint32_t n_layer = 0;
     while (gguf_find_tensor(g, ("model.layers." + std::to_string(n_layer) + ".input_layernorm.weight").c_str()) >= 0) { n_layer++; }
     if (gguf_compat_bare_fork(g) == GGUF_COMPAT_GEMMA4) {
@@ -329,7 +350,7 @@ static inline void gguf_compat_kv_fork(gguf_context * g, const std::string & fro
 
 // tensors of such a file that hold metadata, not weights (read into keys by fork/ernie55_sidecar.py): left out of the model's tensors
 static inline bool gguf_compat_skip_tensor_fork(const std::string & arch, const std::string & name) {
-    return (arch == GGUF_COMPAT_HIGGS && (name == "output.weight" || name.compare(0, 6, "fused_") == 0 || name.compare(0, 6, "codec.") == 0)) ||
+    return (arch == GGUF_COMPAT_VOXTRAL && name.compare(0, 4, "blk.") != 0 && name != "token_embd.weight" && name != "output_norm.weight") || (arch == GGUF_COMPAT_HIGGS && (name == "output.weight" || name.compare(0, 6, "fused_") == 0 || name.compare(0, 6, "codec.") == 0)) ||
         (arch == GGUF_COMPAT_BREEZE && (name.compare(0, 9, "backbone.") != 0 || name == "backbone.audio_embd.weight")) ||
         (arch == "ernie55" && name.compare(0, 16, "output.multimax_") == 0) || (arch == GGUF_COMPAT_QWEN3VL && name.compare(0, 7, "visual.") == 0) ||
         (arch == GGUF_COMPAT_GEMMA4 && name.compare(0, 6, "model.") != 0); // shortcut: a bare file reads no pictures and no sound

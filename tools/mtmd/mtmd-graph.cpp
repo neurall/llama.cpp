@@ -1127,6 +1127,11 @@ std::unique_ptr<mtmd_graph> mtmd_get_graph_builder(mtmd_subcontext * ctx, const 
                 GGML_ASSERT(n_all > 0 && n_all % n_in == 0);
                 builder = std::make_unique<mtmd_graph_moss_gen>(ctx, img, proc, (int) (n_all / n_in));
             } break;
+        case PROJECTOR_TYPE_VOXTRAL_GEN:
+            {
+                const auto proc = params ? params->gen_process : MTMD_SUBCTX_GEN_PROCESS_LATENT_IN;
+                builder = std::make_unique<mtmd_graph_voxtral_gen>(ctx, img, proc, params && params->codes ? (int) params->codes->size() / mtmd_graph_voxtral_gen::n_codes : 1);
+            } break;
         case PROJECTOR_TYPE_BREEZE_GEN:
             {
                 const auto proc = params ? params->gen_process : MTMD_SUBCTX_GEN_PROCESS_GEN_CODE;

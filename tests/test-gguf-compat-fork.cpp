@@ -49,6 +49,28 @@ static void test_bare(const char * vocab) {
     ggml_free(ctx);
 }
 
+// the words of Voxtral TTS in a tensor: tokens as GPT-2 writes them, merges from their order, no more than the model has
+static void test_tekken() {
+    gguf_context * g = gguf_init_empty();
+    const char * special[] = { "<unk>", "<s>" };
+    gguf_set_arr_str(g, "tokenizer.tekken.specials", special, 2);
+    std::string data;
+    for (const std::string word : { "a", "b", "c", " ", "bc", "ab", "abc", " abc", "never" }) {
+        for (int b : { (int) word.size(), 0 }) { const float v = (float) b; data.append((const char *) &v, sizeof(v)); }
+        for (char c : word) { const float v = (float) (uint8_t) c; data.append((const char *) &v, sizeof(v)); }
+    }
+    gguf_compat_tekken(g, data, 10);
+    const int64_t t = gguf_find_key(g, "tokenizer.ggml.tokens"), m = gguf_find_key(g, "tokenizer.ggml.merges");
+    assert(gguf_get_arr_n(g, t) == 10 && gguf_get_arr_n(g, m) == 4);
+    assert(gguf_get_arr_str(g, t, 1) == std::string("<s>") && gguf_get_arr_str(g, t, 9) == std::string("\xC4\xA0" "abc"));
+    const char * want[] = { "b c", "a b", "a bc", "\xC4\xA0 abc" };
+    for (int i = 0; i < 4; i++) { assert(gguf_get_arr_str(g, m, i) == std::string(want[i])); }
+    bool refused = false;
+    try { gguf_compat_tekken(g, data, 12); } catch (const std::runtime_error &) { refused = true; }
+    assert(refused);
+    gguf_free(g);
+}
+
 // a safetensors file: tensors whose data lie at any place, no settings. false: it is refused
 static bool read_safetensors(const std::string & header, size_t n_data, size_t claimed = 0, gguf_context ** out = nullptr, ggml_context ** ctx = nullptr) {
     const char * path = "test-gguf-compat.safetensors";
@@ -137,6 +159,7 @@ static void test_gemma4() {
 int main(int argc, char ** argv) {
     test_safetensors();
     test_gemma4();
+    test_tekken();
     test_bare(argc > 1 ? argv[1] : VOCAB_QWEN2);
     const std::string target = "test-gguf-compat-target.gguf";
     gguf_context * t = gguf_init_empty();

@@ -406,6 +406,7 @@ static constexpr const char * ACE_FIRST = "decoder.proj_in.1.weight", * ACE_SOUN
 static constexpr const char * MING_TEXT_FIRST = "proj_directvlm.1.weight";
 static constexpr const char * BREEZE_ARCH = "breeze-tts-2", * BREEZE_CODEC_ARCH = "qwen3tts_tokenizer"; // what its two files call themselves
 static constexpr const char * HIGGS_ARCH = "higgs-tts"; // backbone, codes and codec in one file
+static constexpr const char * VOXTRAL_ARCH = "voxtral_tts"; // backbone, codes, codec and voices in one file
 static constexpr const char * MOSS_ARCH = "moss_tts_delay"; // codes and codec; its backbone is a file of its own, a plain Qwen3
 static constexpr const char * SA_FIRST = "dit.memory_tokens", * SA_TEXT_FIRST = "te.embed.weight", * SA_SOUND_FIRST = "ae.running_std", * SA_REST_FIRST = "te.padding_embedding", * SA_WORDS = "sa3-tokenizer"; // of Stable Audio 3
 static constexpr const char * MAGI_FIRST = "pre_adapter.video_embedder.weight";
@@ -532,7 +533,7 @@ static part_kind kind_of(const std::string & entry) {
         }
     }
     const std::string arch = arch_of(gguf.get());
-    return arch == "clip" ? PART_PACKED : arch == SA_WORDS ? PART_TO_ROWS : arch == BREEZE_ARCH || arch == HIGGS_ARCH ? PART_TEXT_TO_ROWS : arch == BREEZE_CODEC_ARCH || arch == MOSS_ARCH ? PART_SOUND : PART_TEXT;
+    return arch == "clip" ? PART_PACKED : arch == SA_WORDS ? PART_TO_ROWS : arch == BREEZE_ARCH || arch == HIGGS_ARCH || arch == VOXTRAL_ARCH ? PART_TEXT_TO_ROWS : arch == BREEZE_CODEC_ARCH || arch == MOSS_ARCH ? PART_SOUND : PART_TEXT;
 }
 
 mtmd_file_kind mtmd_file_kind_of(const std::string & path) {
@@ -606,7 +607,7 @@ mtmd_makes mtmd_models_make(const std::string & list) {
             const part_kind kind = kind_of(path);
             gguf_context_ptr gguf(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
             const std::string arch = gguf ? arch_of(gguf.get()) : "";
-            if (arch == BREEZE_ARCH || arch == BREEZE_CODEC_ARCH || arch == HIGGS_ARCH) {
+            if (arch == BREEZE_ARCH || arch == BREEZE_CODEC_ARCH || arch == HIGGS_ARCH || arch == VOXTRAL_ARCH) {
                 speaks = true;
                 continue;
             }
@@ -2925,6 +2926,35 @@ static mtmd_parts open_moss(const network & net, const network & backbone) {
     return res;
 }
 
+// all but the backbone and the tokenizer, as the file has it
+static mtmd_parts open_voxtral(const network & net) {
+    mtmd_parts res;
+    res.gguf.reset(gguf_init_empty());
+    gguf_context * g = res.gguf.get();
+    const int64_t n_embd = net.size_of("audio_embd.weight", 0);
+    gguf_set_val_str (g, "general.architecture", "clip");
+    gguf_set_val_str (g, "general.type", "mmproj");
+    gguf_set_val_str (g, "general.name", "Voxtral TTS");
+    gguf_set_val_bool(g, "clip.has_gen_audio_encoder", true);
+    gguf_set_val_str (g, "clip.gen.audio.projector_type", "voxtral_gen");
+    gguf_set_val_str (g, "clip.gen.audio.default_voice", "neutral_female");
+    gguf_set_val_f32 (g, "clip.gen.audio.attention.layer_norm_epsilon", mtmd_graph_voxtral_gen::flow_eps);
+    for (const auto & [key, value] : { std::make_pair("projection_dim", n_embd), { "embedding_length", n_embd }, { "feed_forward_length", n_embd }, { "block_count", (int64_t) 0 }, { "attention.head_count", (int64_t) 1 } }) {
+        gguf_set_val_u32(g, (std::string("clip.gen.audio.") + key).c_str(), (uint32_t) value);
+    }
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * net.tensors.size(), nullptr, true }));
+    res.files = { { net.path, 0, file_size(net.path) } };
+    res.size  = GGML_PAD(res.files[0].size, GRID);
+    for (const auto & [name, t] : net.tensors) {
+        if (name != "audio_embd.weight" && name.rfind("fm.", 0) != 0 && name.rfind("codec.", 0) != 0 && name.rfind("voice.", 0) != 0) { continue; }
+        ggml_tensor * own = ggml_new_tensor(res.meta.get(), t->type, ggml_n_dims(t), t->ne);
+        ggml_set_name(own, name.c_str());
+        gguf_add_tensor(g, own);
+        res.offsets[name] = net.offsets.at(name);
+    }
+    return res;
+}
+
 static mtmd_parts open_model(const std::vector<std::string> & paths, const std::string & list) {
     mtmd_parts res;
     if (mtmd_models_object(list)) { return open_object(paths); }
@@ -2946,6 +2976,9 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         if (network net(paths[i]); arch_of(net.gguf.get()) == HIGGS_ARCH) {
             if (paths.size() != 1) { throw std::runtime_error("Higgs Audio v3 TTS is one file: " + list); }
             return open_higgs(net);
+        } else if (arch_of(net.gguf.get()) == VOXTRAL_ARCH) {
+            if (paths.size() != 1) { throw std::runtime_error("Voxtral TTS is one file: " + list); }
+            return open_voxtral(net);
         }
         if (paths.size() != 2 || kind_of(paths[1 - i]) != PART_SOUND) {
             throw std::runtime_error("Breeze TTS 2 is its model and the codec of Qwen3-TTS, both GGUF: " + list);

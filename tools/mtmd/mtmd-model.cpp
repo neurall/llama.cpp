@@ -1207,6 +1207,7 @@ struct mtmd_model_loader {
                         hparams.audio_sample_rate = 48000;
                     } break;
                 case PROJECTOR_TYPE_REVERB_GEN:
+                case PROJECTOR_TYPE_VOXTRAL_GEN:
                 case PROJECTOR_TYPE_MOSS_GEN:
                     {
                         hparams.audio_sample_rate = 24000;
@@ -3644,6 +3645,69 @@ struct mtmd_model_loader {
                         throw std::runtime_error(mtmd_format("%s: moss: unexpected tensor shapes\n", __func__));
                     }
                 } break;
+            case PROJECTOR_TYPE_VOXTRAL_GEN:
+                {
+                    using g = mtmd_graph_voxtral_gen;
+                    auto & v = model.voxtral;
+                    v.code_embd = get_tensor("audio_embd.weight");
+                    v.first_w   = get_tensor("fm.semantic_output.weight");
+                    v.in_w      = get_tensor("fm.input_proj.weight");
+                    v.time_w    = get_tensor("fm.time_proj.weight");
+                    v.state_w   = get_tensor("fm.llm_proj.weight");
+                    v.norm_w    = get_tensor("fm.norm.weight");
+                    v.out_w     = get_tensor("fm.acoustic_output.weight");
+                    v.book      = get_tensor("codec.semantic_cb.weight");
+                    auto read = [&](const std::string & at, const char * o_name) {
+                        mtmd_layer layer;
+                        layer.q_w       = get_tensor(at + "attn_q.weight");
+                        layer.k_w       = get_tensor(at + "attn_k.weight");
+                        layer.v_w       = get_tensor(at + "attn_v.weight");
+                        layer.o_w       = get_tensor(at + o_name);
+                        layer.ln_1_w    = get_tensor(at + "attn_norm.weight");
+                        layer.ln_2_w    = get_tensor(at + "ffn_norm.weight");
+                        layer.ff_gate_w = get_tensor(at + "ffn_gate.weight");
+                        layer.ff_up_w   = get_tensor(at + "ffn_up.weight");
+                        layer.ff_down_w = get_tensor(at + "ffn_down.weight");
+                        return layer;
+                    };
+                    for (int il = 0; gguf_find_tensor(ctx_gguf.get(), ("fm.blk." + std::to_string(il) + ".attn_q.weight").c_str()) >= 0; il++) {
+                        v.flow.push_back(read("fm.blk." + std::to_string(il) + ".", "attn_output.weight"));
+                    }
+                    bool fits = v.code_embd->ne[1] >= g::n_first + g::n_special + g::n_values * (g::n_levels + g::n_special) && v.in_w->ne[0] == g::n_values && v.out_w->ne[1] == g::n_values &&
+                                v.first_w->ne[1] >= g::n_first + g::n_special && v.book->ne[1] == g::n_first && !v.flow.empty();
+                    for (int s = 0; s < g::n_stages; s++) {
+                        v.convs[s] = get_tensor("codec.dec.conv." + std::to_string(s) + ".weight");
+                        fits = fits && v.convs[s]->ne[0] == (s == 0 ? 3 : 4);
+                        for (int il = 0; il < g::n_layers; il++) {
+                            const std::string at = "codec.dec.tfm." + std::to_string(s) + ".blk." + std::to_string(il) + ".";
+                            auto layer = read(at, "attn_o.weight");
+                            layer.q_norm = get_tensor(at + "q_norm.weight");
+                            layer.k_norm = get_tensor(at + "k_norm.weight");
+                            layer.ls_1_w = get_tensor(at + "attn_scale");
+                            layer.ls_2_w = get_tensor(at + "ffn_scale");
+                            fits = fits && layer.q_w->ne[1] == 8 * g::head_dim; // the slopes are those of 8 heads
+                            v.stages[s].push_back(layer);
+                        }
+                    }
+                    v.convs[g::n_stages] = get_tensor("codec.output.weight");
+                    if (!fits || v.convs[g::n_stages]->ne[2] << (g::n_stages - 1) != g::hop) {
+                        throw std::runtime_error(mtmd_format("%s: voxtral: unexpected tensor shapes\n", __func__));
+                    }
+                    for (ggml_tensor * t = ggml_get_first_tensor(ctx_meta.get()); t; t = ggml_get_next_tensor(ctx_meta.get(), t)) {
+                        const std::string name = t->name;
+                        if (name.rfind("voice.", 0) != 0) { continue; }
+                        if (t->type != GGML_TYPE_F32 || ggml_n_dims(t) > 2 || t->ne[0] != v.code_embd->ne[0]) {
+                            throw std::runtime_error(mtmd_format("%s: invalid voice tensor %s\n", __func__, name.c_str()));
+                        }
+                        auto & rows = model.gen_voices[name.substr(6)].rows;
+                        rows.resize(ggml_nelements(t));
+                        fin.seekg(tensor_offset.at(name), std::ios::beg);
+                        if (!fin.read(reinterpret_cast<char *>(rows.data()), ggml_nbytes(t))) {
+                            throw std::runtime_error(mtmd_format("%s: failed to read %s\n", __func__, name.c_str()));
+                        }
+                    }
+                    LOG_INF("%s: %zu predefined voices\n", __func__, model.gen_voices.size());
+                } break;
             case PROJECTOR_TYPE_REVERB_SPKENC:
                 {
                     auto & r = model.reverb;
@@ -5772,6 +5836,7 @@ int mtmd_model::n_output_tokens(const mtmd_image_f32 * img, bool is_video) const
         case PROJECTOR_TYPE_FISH_S2_GEN:
         case PROJECTOR_TYPE_VOXCPM2_GEN:
         case PROJECTOR_TYPE_REVERB_GEN:
+        case PROJECTOR_TYPE_VOXTRAL_GEN:
         case PROJECTOR_TYPE_MOSS_GEN:
             {
                 // one hidden-state vector fed back to the talker per call
@@ -6000,6 +6065,8 @@ int mtmd_model::n_mmproj_embd() const {
         case PROJECTOR_TYPE_REVERB_SPKENC:
         case PROJECTOR_TYPE_MOSS_GEN:
             return reverb.code_embd->ne[0];
+        case PROJECTOR_TYPE_VOXTRAL_GEN:
+            return voxtral.code_embd->ne[0];
         case PROJECTOR_TYPE_BREEZE_GEN:
             return gen_code_embd_w->ne[0];
         case PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN:

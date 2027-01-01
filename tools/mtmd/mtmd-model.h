@@ -1612,6 +1612,13 @@ struct mtmd_model {
     std::vector<moss_stage> moss_stages;
     ggml_tensor * moss_books = nullptr; // entries of all codebooks, [8, n_codebooks * 1024]
     ggml_tensor * moss_slots = nullptr; // text embeddings of the tokens a frame can have
+    struct {
+        ggml_tensor * code_embd = nullptr; // of all codebooks, one after the other
+        ggml_tensor * first_w = nullptr, * in_w = nullptr, * time_w = nullptr, * state_w = nullptr, * norm_w = nullptr, * out_w = nullptr;
+        ggml_tensor * book = nullptr;      // entries of the first codebook
+        ggml_tensor * convs[5] = {};       // before each stage of the codec, and the one that gives the samples
+        std::vector<mtmd_layer> flow, stages[4];
+    } voxtral;
     mtmd_snake_vae snake_vae; // yue2, minimax_music3, reverb
     mtmd_tiny_voca tiny_voca;
 

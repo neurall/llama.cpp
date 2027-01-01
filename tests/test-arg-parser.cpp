@@ -56,6 +56,8 @@ static void test_model_files() {
     assert(split(breeze + "," + codec) == breeze + "|" + breeze + "," + codec);
     assert(split(codec + "," + breeze) == breeze + "|" + codec + "," + breeze);
     assert(split(higgs) == higgs + "|" + higgs);
+    write(higgs.c_str(), "voxtral_tts", nullptr);
+    assert(split(higgs) == higgs + "|" + higgs);
     assert(split(higgs + "," + higgs) == higgs + "|" + higgs);
     const std::string moss = "test-files-moss.gguf"; // its backbone is a text model
     write(moss.c_str(), "moss_tts_delay", nullptr);

@@ -636,6 +636,7 @@ enum mtmd_gen_audio_type {
     MTMD_GEN_AUDIO_TYPE_BREEZE,
     MTMD_GEN_AUDIO_TYPE_HIGGS,
     MTMD_GEN_AUDIO_TYPE_MOSS,
+    MTMD_GEN_AUDIO_TYPE_VOXTRAL,
 };
 
 struct mtmd_gen_audio_info {

@@ -1065,6 +1065,34 @@ struct mtmd_graph_moss_gen : mtmd_graph {
     int n_rows;
 };
 
+// Voxtral TTS: LATENT_IN:  the 37 codes of a frame -> a backbone row
+//              LATENT_OUT: a backbone state and 36 values of noise -> logits of the first code, values of the other 36
+//              GEN_WAV:    frames of 37 codes -> samples
+struct mtmd_graph_voxtral_gen : mtmd_graph {
+    mtmd_graph_voxtral_gen(mtmd_subcontext * ctx, const mtmd_image_f32 & img, mtmd_subctx_gen_process gen_process, int n_rows)
+        : mtmd_graph(ctx, img), gen_process(gen_process), n_rows(n_rows) {}
+    ggml_cgraph * build() override;
+    ggml_tensor * build_mm(ggml_tensor * w, ggml_tensor * x) const override;
+    ggml_tensor * flow(ggml_tensor * x) const;
+    ggml_tensor * conv(ggml_tensor * w, ggml_tensor * x) const;
+
+    static constexpr int n_values  = 36, n_codes = 1 + n_values;
+    static constexpr int n_special = 2;    // the first two of each codebook: nothing, and the end of the sound
+    static constexpr int n_first   = 8192; // codes of the first codebook
+    static constexpr int n_levels  = 21;   // of each other one, from -1 to 1
+    static constexpr int n_steps   = 7;
+    static constexpr float guidance = 1.2f;
+    static constexpr int n_stages  = 4, n_layers = 2;
+    static constexpr int window[n_stages] = { 2, 4, 8, 16 }; // positions that a position sees
+    static constexpr int head_dim  = 128;
+    static constexpr int hop       = 1920;
+    static constexpr float flow_eps = 1e-5f, codec_eps = 1e-2f, qk_eps = 1e-6f;
+    static constexpr int n_wav_frames_max = 128;
+
+    mtmd_subctx_gen_process gen_process;
+    int n_rows;
+};
+
 // Higgs Audio v2 codec encoder: 24 kHz waveform -> RVQ codes -> backbone rows
 // HuBERT runs at 16 kHz; activations are [C, T], a conv is one matmul per tap
 struct mtmd_graph_reverb_spkenc : mtmd_graph {
