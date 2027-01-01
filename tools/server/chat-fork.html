@@ -50,7 +50,7 @@ textarea, select, button { font: inherit; color: inherit; background: var(--box)
 #typed > * { grid-area: 1 / 1; min-width: 0; }
 #ghost { font: inherit; border: 1px solid transparent; padding: .5rem .7rem; white-space: pre-wrap; overflow: hidden; overflow-wrap: break-word; max-height: 40dvh; color: transparent; pointer-events: none; z-index: 1; }
 #ghost span { color: var(--text); opacity: .5; }
-#offers { max-width: 48rem; width: calc(100% - 2rem); margin: 0 auto; max-height: 30dvh; overflow-y: auto; background: var(--box); border: 1px solid var(--line); border-radius: .6rem; font-size: .9rem; }
+#offers { max-width: 48rem; width: calc(100% - 2rem); flex: none; margin: -.5rem auto .5rem; overflow-y: auto; background: var(--box); border: 1px solid var(--line); border-radius: .6rem; font-size: .9rem; }
 #offers div { display: flex; gap: .7rem; padding: .25rem .7rem; cursor: pointer; }
 #offers b { min-width: 6rem; }
 #offers span { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -297,7 +297,6 @@ form:has(> #meadow) { position: relative; }
 <div id="given"></div>
 <div id="loads" aria-label="Downloads"></div>
 <div id="doing" role="status" hidden></div>
-<div id="offers" role="listbox" aria-label="Commands" hidden></div>
 <div id="sets"><select id="name" aria-label="Model" hidden></select><b id="of"></b><span id="fields"></span></div>
 <form id="form">
 <button type="button" id="more" title="Add files" aria-label="Add files">+</button>
@@ -307,6 +306,7 @@ form:has(> #meadow) { position: relative; }
 <button type="button" id="cog" title="Model and settings" aria-label="Model and settings" aria-controls="sets"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M10.4 5.0L10.6 1.9L13.4 1.9L13.6 5.0L15.8 5.9L18.1 3.9L20.1 5.9L18.1 8.2L19.0 10.4L22.1 10.6L22.1 13.4L19.0 13.6L18.1 15.8L20.1 18.1L18.1 20.1L15.8 18.1L13.6 19.0L13.4 22.1L10.6 22.1L10.4 19.0L8.2 18.1L5.9 20.1L3.9 18.1L5.9 15.8L5.0 13.6L1.9 13.4L1.9 10.6L5.0 10.4L5.9 8.2L3.9 5.9L5.9 3.9L8.2 5.9Z"/></svg></button>
 <button type="button" id="mic" title="Speak" aria-label="Speak" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
 </form>
+<div id="offers" role="listbox" aria-label="Commands" hidden></div>
 <dialog id="gifts" aria-label="Support this project">
 <div id="things"></div>
 <a id="give" href="https://paypal.me/neuralll" target="_blank" rel="noopener noreferrer"><span>Thank you for any kind donation ♥<svg viewBox="0 0 20 26" aria-hidden="true"><path d="M20 24q-9 0 -11 -12"/><circle cx="7" cy="8" r="4"/></svg><svg viewBox="0 0 20 26" aria-hidden="true"><path d="M0 24q9 0 11 -12"/><circle cx="13" cy="8" r="4"/></svg></span></a>
@@ -578,7 +578,7 @@ function before_after(to, was) {
 // now: it was made just now, so objects and pages in it start
 const bubble = (m, at, now) => { const e = add(chat, 'div'); e.className = m.role; if (m.cells) { e.classList.add('grid'); for (const c of m.cells) { const cell = add(e, 'div'); add(cell, 'b', c.name); const to = add(cell, 'div'); show(to, c.content, true, now); if (c.larger) before_after(to, original(said, at)); } return e; } if (m.role === 'user') { e.textContent = m.shown ?? m.content; for (const url of pictures(m)) add(e, 'img').src = url; for (const g of files_of(m)) shown_given(e, g); } else show(e, m.content, true); if (m.larger) before_after(e, original(said, at)); return e; };
 const busy = on => { send.textContent = on ? 'Stop' : 'Enter'; send.classList.toggle('busy', on); };
-const down = () => { chat.scrollTop = chat.scrollHeight; };
+const down = () => { chat.scrollTop = chat.scrollHeight; }, near_end = () => chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
 // Every chat has its own entry, sparky-chats lists them, the last one used first. A browser keeps about 5 MB: a chat that does not fit is kept without the pictures that were added
 const past = () => load('sparky-chats', []);
 function save(all = said, as = id, name = told) {
@@ -752,6 +752,10 @@ function live_view(to, enough, other, large) { // large: the size on the page of
         end() { clearInterval(timer); box.remove(); },
         leave() { good.disabled = take.disabled = true; box.dataset.left = true; }, // it stays as it is until the next one is seen
         seen: () => box.isConnected && !canvas.hidden,
+        spot() { // where it is on the page, for the picture that is done
+            const { top, width, height } = canvas.getBoundingClientRect();
+            return { top, width, height, low: box.getBoundingClientRect().bottom, last: canvas.toDataURL() };
+        },
     };
 }
 // true: a picture or clip came
@@ -848,10 +852,21 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     const fix = fixing ? 'Fix ' + fixing.size + ' · ' + [...fixing].at(-1).slice(0, 80) + ' · ' : '', bad = [];
     doing = null;
     tell({ what: fix + 'waiting for ' + (full_name(name) || 'the model') });
+    let spot = null;
     const draw = ended => {
-        const near = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
+        const near = !spot && near_end();
         show(place, answer, ended, true);
         if (thought) { const d = document.createElement('details'); add(d, 'summary', 'Thinking'); d.append(thought); d.open = !answer; place.prepend(d); }
+        const done = spot && place.querySelector('img, video');
+        if (done) { // it loads over the last step, in the same place and size
+            done.style.cssText = `width: ${spot.width}px; height: ${spot.height}px; max-height: none; object-fit: contain; margin: 0 0 .3rem; background: url(${spot.last}) center / contain no-repeat`;
+            done.onload = done.onloadeddata = () => { done.style.background = ''; };
+            if (!spot.taken) {
+                spot.taken = true;
+                const off = spot.top - done.getBoundingClientRect().top;
+                if (off > 0) place.style.paddingTop = off + 'px'; else chat.scrollTop -= off;
+            }
+        }
         if (near) down();
     };
     try {
@@ -868,7 +883,14 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
                     if (data.live.n) in_place();
                     if (near) down();
                 }
-                if (delta?.content) { seen.end(); if (id === as) in_place(); }
+                if (delta?.content) {
+                    if (!spot && id === as && seen.seen()) {
+                        spot = seen.spot();
+                        place.style.minHeight = spot.low - Math.min(spot.top, place.getBoundingClientRect().top) + 'px';
+                    }
+                    seen.end();
+                    if (id === as) in_place();
+                }
                 answer += delta?.content || '';
                 const lines = (delta?.reasoning_content || '').split('\n').filter(Boolean), other = lines.filter(line => !load_row(now_runs, line));
                 if (lines.length && !other.length) { if (id === as) tell({ what: 'downloading' }); continue; }
@@ -1068,8 +1090,20 @@ function offer(fresh = true) {
         row.onpointerdown = e => e.preventDefault(); // the input keeps the keys
         row.onclick = () => take(o); // not at the touch: that may be the begin of scrolling
     });
+    const opens = list.hidden && offered.length, ends = near_end(), at = chat.scrollTop;
     list.hidden = !offered.length;
+    if (opens && !room_for(list, at) && ends) down(); // no picture to stay with: the end of the chat stays in sight
     list.children[chosen_offer]?.scrollIntoView({ block: 'nearest' });
+}
+// below the input, as high as what is free there: the last picture stays in sight. The height stays while they are open, so the input does not move with each key
+function room_for(list, at) {
+    const row = list.firstChild, all = innerHeight * .3, view = chat.getBoundingClientRect();
+    list.style.height = '0';
+    chat.scrollTop = at; // the browser moved the chat while the list had its full height
+    const seen = [...chat.querySelectorAll('img, video, canvas, iframe')].filter(e => e.offsetHeight).at(-1)?.getBoundingClientRect(), least = row.offsetHeight + 2;
+    const free = seen && seen.bottom > view.top && seen.top < view.bottom ? chat.getBoundingClientRect().bottom - seen.bottom - 8 : all;
+    list.style.height = Math.max(least, Math.min(all, free, list.scrollHeight + 2)) + 'px';
+    return free !== all;
 }
 function take(o) {
     text.value = o.put;
