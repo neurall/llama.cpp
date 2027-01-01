@@ -2107,7 +2107,8 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                         const std::string first = one.substr(0, one.size() - name.size());
                         const auto parts = common_download_get_all_parts(url);
                         std::error_code ec;
-                        const std::string same = parts.size() == 1 && !std::filesystem::exists(std::filesystem::u8path(one), ec) ? models_text_here(there, name, !known_as.empty()) : "";
+                        std::string same = parts.size() == 1 && !std::filesystem::exists(std::filesystem::u8path(one), ec) ? models_text_here(there, name, !known_as.empty()) : "";
+                        if (same.empty() && parts.size() == 1 && !known_as.empty() && !std::filesystem::exists(std::filesystem::u8path(one), ec)) { same = models_file_here(folders.empty() ? model_folders_looked("", chat_download_folders()) : folders, name); }
                         if (!same.empty()) { one = same; }
                         for (const auto & part : same.empty() ? parts : decltype(parts)()) {
                             const std::string path = first + chat_url_file(part).second;

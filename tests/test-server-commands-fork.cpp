@@ -418,6 +418,7 @@ int main() {
         assert(taught("olmo. draw a fox") == "olmo. \nrls.\ndraw a fox" && taught(".. olmo .. draw a fox") == ".. olmo .. \nrls.\ndraw a fox");
         assert(taught("--temp 0.5. a fox") == "35b.\nrls.\n--temp 0.5. a fox" && taught("well .. ok") == "35b.\nrls.\nwell .. ok");
         assert(stays("sd.fox") && stays("sd --steps 8. a fox") && stays(".. sd .. draw a fox") && stays("pixel. a fox") && stays("rls olmo. a book") && stays("mls") && stays("@olmo hi"));
+        assert(stays("sd sd. a cyborg") && stays("sd sd\na cyborg")); // a chain: the first one draws
         for (const char * text : { "olmo. draw a fox", ".. olmo .. draw a fox" }) { // read back: the rules reach that model
             json b = chat({ {"user", taught(text)} });
             const auto c = chat_commands_of(b, {}, "..", named, [] { return std::string("RULES"); });

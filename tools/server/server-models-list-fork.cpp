@@ -365,6 +365,19 @@ std::string models_text_here(const std::vector<listed_model> & there, const std:
     return "";
 }
 
+std::string models_file_here(const std::vector<std::string> & folders, const std::string & file) {
+    static const std::regex of_many("(model|pytorch_model|diffusion_pytorch_model|mmproj)([-._].*)?", std::regex::icase);
+    if (std::regex_match(file, of_many)) { return ""; }
+    for (const auto & folder : folders) {
+        std::error_code ec;
+        for (auto it = fs::recursive_directory_iterator(fs::u8path(folder), fs::directory_options::skip_permission_denied, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            std::error_code one;
+            if (it->path().filename().u8string() == file && it->is_regular_file(one) && it->file_size(one) > 0) { return it->path().u8string(); }
+        }
+    }
+    return "";
+}
+
 bool common_draft_for_fork(const std::string & model, const std::string & draft); // common.cpp
 static void ini_files_set(const std::string & folder, const named_model & entry);
 

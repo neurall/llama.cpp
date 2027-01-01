@@ -687,6 +687,8 @@ inline bool chat_teach_far(std::string & text, const std::string & sep, const st
 // `name`. is_text: this name or file is a text model. One that names a picture model, asks for a list or teaches by itself stays as it is
 inline std::string chat_taught(const std::string & text, const std::string & sep, const std::function<int(const std::string &)> & named, const std::function<bool(const std::string &)> & is_text, const std::string & name) {
     std::string rest = text, command, model;
+    if (!chat_chain_of(rest, named).empty()) { return text; } // models one after the other: the first makes a picture
+    rest = text;
     bool prompt = false;
     while (chat_command_of(rest, command, sep, named, &prompt)) {
         auto words = chat_words(command);

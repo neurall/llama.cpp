@@ -37,6 +37,8 @@ unsigned long long models_file_size(const std::string & path);
 std::vector<listed_model> models_find(const std::vector<std::string> & folders);
 // the text model of this file name among all files of the models that are here, "" = none: several picture models read the same one, which is not downloaded again.
 // listed: the name comes from the shipped list, whose GGUF names are used once: then a network is found too
+// a file that the shipped list names, by its name anywhere in the folders. "": not there, or a name that files of many models have
+std::string models_file_here(const std::vector<std::string> & folders, const std::string & file);
 std::string models_text_here(const std::vector<listed_model> & there, const std::string & file, bool listed = false);
 
 // how well a projector fits a text model, 0 = not: it names the model itself, lies beside it, or its file or folder has the same name. Always of the same width

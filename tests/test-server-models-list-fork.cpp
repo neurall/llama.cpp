@@ -517,6 +517,10 @@ int main() {
         const auto there = models_find({ d + "/music" });
         assert(models_text_here(there, "text.gguf") == d + "/music/text.gguf" && models_text_here(there, "a-language-model.gguf") == d + "/music/a-language-model.gguf");
         assert(models_text_here(there, "net.gguf").empty() && models_text_here(there, "ext.gguf").empty());
+        std::filesystem::create_directories(d + "/music/deep");
+        for (const char * name : { "Wan2.1_VAE.safetensors", "model.safetensors" }) { std::ofstream(d + "/music/deep/" + name) << "x"; }
+        assert(models_file_here({ d + "/none", d + "/music" }, "Wan2.1_VAE.safetensors") == d + "/music/deep/Wan2.1_VAE.safetensors"); // no model uses it yet
+        assert(models_file_here({ d + "/music" }, "model.safetensors").empty() && models_file_here({ d + "/music" }, "VAE.safetensors").empty());
         assert(models_text_here(there, "net.gguf", true) == d + "/music/net.gguf"); // named by the shipped list
         // MOSS-TTS: its backbone is a text model like any other, the file of its codec beside it makes speech of it
         std::filesystem::remove_all(d + "/music");
