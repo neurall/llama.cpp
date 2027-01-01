@@ -866,7 +866,7 @@ async function retake(other) { // other: with another seed
     if (other) words = words.replace(/ *--seed +\d+/, '');
     if (other) choose(name, 'seed', '');
     told = ''; // the message that named the model is not sent any more
-    ask_for(words, added, name, other || seed === undefined || /--seed\b/.test(words) ? {} : { seed }, since, first);
+    ask_for(words, added, name, /--seed\b/.test(words) ? {} : other ? { seed: Math.floor(Math.random() * 4294967294) } : seed === undefined ? {} : { seed }, since, first);
 }
 function kept_drawing() { clearTimeout(rest); drawing?.hint?.remove(); drawing = null; }
 // the command that the words begin with: "sd", "models"
@@ -1353,6 +1353,7 @@ function choose_all(name, values) { // '': what the model does by itself
 function settings_of(name) {
     const mine = { ...chosen_for(name) }, type = type_of(name);
     if (type.startsWith('Text')) mine.temperature ??= 0;
+    if (mine.seed === -1) delete mine.seed; else mine.seed ??= 0; // the same words make the same again
     if (mine.width || mine.height) { const own = defaults[name] || {}; mine.width ??= own.width; mine.height ??= own.height; }
     delete mine.larger; delete mine.times;
     return mine;
@@ -1472,7 +1473,7 @@ async function settings(again) {
             list('', 'scheduler', own.scheduler, [...(own.scheduler ? [] : [['', 'its own']]), ...(own.schedules || []).map(s => [s, s])], 'How the noise falls over the steps');
             number('shift', 'flow_shift', own.flow_shift || (clip ? 1 : ''), 0, 20, .1, 'Above 1 more steps work on the large shapes, empty: by the size').placeholder = 'by size';
         }
-        number('seed', 'seed', '', 0, 4294967294, 1, 'The same number makes the same again, empty: random').placeholder = 'random';
+        number('seed', 'seed', 0, -1, 4294967294, 1, 'The same number makes the same again, -1: random');
         if (type !== 'Music' && upscalers().length) {
             const l = list('upscaler', 'larger', '', [['', 'none'], ...upscalers().map(m => [m.name, m.name + (m.here ? '' : ' ↓')])], 'Makes the result larger when it is done; ↓: downloads first'), up = chosen_for(name).larger;
             l.addEventListener('change', () => { choose(name, 'times', ''); settings(true); });
@@ -1486,8 +1487,8 @@ async function settings(again) {
         const can = own.scales || [];
         if (can.length > 1) list('', 'scale', can[0], can.map(n => [n, '×' + n]), 'How many times larger');
         else if (can.length) add(to, 'span', '×' + can[0]);
-        number('seed', 'seed', '', 0, 4294967294, 1, 'Empty: random').placeholder = 'random';
-    } else if (type.startsWith('3D')) number('seed', 'seed', '', 0, 4294967294, 1, 'Empty: random').placeholder = 'random';
+        number('seed', 'seed', 0, -1, 4294967294, 1, 'The same number makes the same again, -1: random');
+    } else if (type.startsWith('3D')) number('seed', 'seed', 0, -1, 4294967294, 1, 'The same number makes the same again, -1: random');
     if (Object.keys(mine).length) { const b = add(to, 'button', '↺'); b.title = 'Back to what the model does by itself'; b.onclick = () => { choose_all(name, Object.fromEntries(Object.keys(mine).map(k => [k, '']))); settings(true); }; }
     sum_up(name);
 }
@@ -1507,7 +1508,7 @@ const tree = $('tree');
 tree.addEventListener('beforetoggle', e => {
     if (e.newState !== 'open') return;
     tree.replaceChildren();
-    const fold = (to, words, color) => { const d = add(to, 'details'); add(d, 'summary', words).style.color = color; return d; };
+    const fold = (to, words, color) => { const d = add(to, 'details'); d.name = to === tree ? 'kind' : 'quants'; add(d, 'summary', words).style.color = color; return d; };
     for (const group of pick.querySelectorAll('optgroup')) {
         const all = fold(tree, group.label, group.style.color);
         let to = all;
