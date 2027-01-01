@@ -3825,6 +3825,12 @@ struct llama_model_glm5_next : public llama_model_base {
                                          ggml_tensor * inp_pos = nullptr,
                                          const std::function<ggml_tensor *(ggml_tensor *, ggml_tensor *)> & rope = {});
 
+        // fork (dense split): the selection of a model with rotated pooled keys, one mask per token range (ds_r), each on its range's card. L: the layer as each card
+        // has it, layer: as the cache's card has it, pos: the ranges' positions. The fused mask op only
+        std::vector<ggml_tensor *> build_kpool_select_ranges(const std::vector<ggml_tensor *> & cur, const std::vector<ggml_tensor *> & qr, const std::vector<llama_layer> & L,
+                                         const llama_layer & layer, const llama_memory_hybrid_idx_context * mctx_hyb, llm_graph_input_kpool * inp_kpool, int il,
+                                         const std::vector<ggml_tensor *> & pos, const std::function<ggml_tensor *(ggml_tensor *, ggml_tensor *)> & rope);
+
         // attention output (cur) and the selection to carry to the next shared layer (sel)
         struct dsa_out {
             ggml_tensor * cur;

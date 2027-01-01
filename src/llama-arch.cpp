@@ -1802,6 +1802,7 @@ uint32_t llm_arch_caps_fork(llm_arch arch) {
         case LLM_ARCH_MINIMAX_M3: case LLM_ARCH_QWEN3NEXT: case LLM_ARCH_DEEPSEEK4: case LLM_ARCH_QWEN3MOE: case LLM_ARCH_INKLING2: case LLM_ARCH_INKLING2_LOOP:
             return FORK_CAP_RANGES | FORK_CAP_LAYERS;
         case LLM_ARCH_GLM_LOOP: case LLM_ARCH_GLM_DSA:   // no layer window: a repeated layer reads the picks and the cache of its first visit
+        case LLM_ARCH_BAILINGMOE3:    // no layer window yet
         case LLM_ARCH_OLMOE:          // its layer window gives wrong answers (llama-context.cpp, lm_whole)
         case LLM_ARCH_MUSE_GLIMMER:   // dense: no experts to upload once
         case LLM_ARCH_GEMMA4:         // dense: the 31B and 12B; llama_dsplit_gemma4_ranges_fork leaves the others out

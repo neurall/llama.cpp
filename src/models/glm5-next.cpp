@@ -1506,6 +1506,64 @@ ggml_tensor * llama_model_glm5_next::graph::build_kda_layer(
     return cur;
 }
 
+std::vector<ggml_tensor *> llama_model_glm5_next::graph::build_kpool_select_ranges(const std::vector<ggml_tensor *> & cur, const std::vector<ggml_tensor *> & qr,
+        const std::vector<llama_layer> & L, const llama_layer & layer, const llama_memory_hybrid_idx_context * mctx_hyb, llm_graph_input_kpool * inp_kpool, int il,
+        const std::vector<ggml_tensor *> & pos, const std::function<ggml_tensor *(ggml_tensor *, ggml_tensor *)> & rope) {
+    GGML_ASSERT(cparams.fused_top_k_mask && inp_kpool->new_pool_pos != nullptr);
+    const size_t  NR             = ds_r.size();
+    const auto *  mctx_lid       = mctx_hyb->get_idx();
+    const int64_t n_indexer_head = hparams.indexer_n_head;
+    const int64_t n_embd_indexer = hparams.indexer_head_size;
+    const int64_t kpool          = hparams.indexer_kpool;
+    const int64_t n_pool         = inp_kpool->pool_cells->ne[0];
+    const int64_t n_new          = inp_kpool->n_new;
+    const int64_t n_top_pool     = std::min<int64_t>(n_pool, hparams.indexer_top_k / kpool);
+    std::vector<ggml_tensor *> iq(NR), iw(NR), sel(NR);
+
+    // 1. per range on its card: the projections; every range's rows go into the cache before anything reads them
+    for (size_t r = 0; r < NR; ++r) {
+        const int64_t nr = ds_r[r].t1 - ds_r[r].t0;
+        ds_skip();
+        iq[r] = rope(ggml_reshape_3d(ctx0, build_lora_mm(L[r].indexer_attn_q_b, qr[r]), n_embd_indexer, n_indexer_head, nr), pos[r]);
+        iw[r] = build_lora_mm(L[r].indexer_proj, cur[r]);
+        ggml_tensor * ik = build_lora_mm(L[r].indexer_attn_k, cur[r]);
+        ggml_tensor * ig = build_lora_mm(L[r].indexer_kpool_gate, cur[r]);
+        ggml_tensor * pz = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_embd_indexer, nr), 0.0f);
+        ggml_tensor * packed = ggml_reshape_3d(ctx0, ggml_concat(ctx0, ggml_concat(ctx0, ik, ig, 0), pz, 0), 3*n_embd_indexer, 1, nr);
+        ds_pin(ds_r[r].b);
+        ggml_build_forward_expand(gf, mctx_lid->cpy_k(ctx0, packed, ds_rows(inp_kpool->k_idxs, r), il));
+        ds_skip();   // the cache writes run where the cache is
+    }
+
+    // 2. the pools this pass completes, once, where the cache is (they span the ranges), as build_kpool_select
+    auto kpool_cache = mctx_hyb->get_kpool_access(ctx0, il, n_embd_indexer);
+    ggml_tensor * rows = ggml_reshape_3d(ctx0, kpool_cache.gather_key_gate(inp_kpool->new_pool_idxs), 2*n_embd_indexer, kpool, n_new);
+    ggml_tensor * pk = ggml_view_3d(ctx0, rows, n_embd_indexer, kpool, n_new, rows->nb[1], rows->nb[2], 0);
+    ggml_tensor * pg = ggml_view_3d(ctx0, rows, n_embd_indexer, kpool, n_new, rows->nb[1], rows->nb[2], ggml_row_size(rows->type, n_embd_indexer));
+    ggml_tensor * lg = ggml_cont(ctx0, ggml_permute(ctx0, ggml_add(ctx0, pg, layer.indexer_kpool_ape), 1, 0, 2, 3));
+    ggml_tensor * pr = ggml_reshape_3d(ctx0, ggml_soft_max(ctx0, ggml_reshape_2d(ctx0, lg, kpool, n_embd_indexer*n_new)), kpool, n_embd_indexer, n_new);
+    ggml_tensor * pn = ggml_sum_rows(ctx0, ggml_mul(ctx0, pr, ggml_cont(ctx0, ggml_permute(ctx0, pk, 1, 0, 2, 3))));
+    pn = build_norm(ggml_reshape_2d(ctx0, pn, n_embd_indexer, n_new), layer.indexer_k_norm, layer.indexer_k_norm_b, LLM_NORM, il);
+    pn = rope(ggml_reshape_3d(ctx0, pn, n_embd_indexer, 1, n_new), inp_kpool->new_pool_pos);
+    ggml_build_forward_expand(gf, kpool_cache.scatter_pooled(ggml_reshape_2d(ctx0, pn, n_embd_indexer, n_new), inp_kpool->new_pool_rep));
+    ggml_tensor * pooled = ggml_reshape_3d(ctx0, kpool_cache.gather_pooled(inp_kpool->pool_cells), n_embd_indexer, 1, n_pool);
+    ggml_build_forward_expand(gf, pooled);
+    ds_skip();
+
+    // 3. per range on its card: the scores and the mask
+    for (size_t r = 0; r < NR; ++r) {
+        ds_skip();
+        ggml_tensor * score = ggml_lightning_indexer(ctx0, iq[r], pooled, iw[r], ds_rows(inp_kpool->pool_mask, r));
+        ggml_tensor * top_k = ggml_top_k(ctx0, score, n_top_pool);
+        ggml_tensor * tail  = hparams.indexer_kpool_select_tail ? ds_rows(inp_kpool->tail_idxs, r) : nullptr;
+        ggml_tensor * keep  = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, cparams.flash_attn ? GGML_TYPE_F16 : GGML_TYPE_F32, mctx_lid->get_n_kv()), 0.0f);
+        sel[r] = ggml_top_k_mask(ctx0, keep, top_k, score, inp_kpool->pool_idxs, tail);
+        res->add_fused_node({LLM_FUSED_OP_TOP_K_MASK, sel[r], il});
+        ds_pin(ds_r[r].b);
+    }
+    return sel;
+}
+
 // Scores pools of kpool consecutive tokens, expands the selected pools and the incomplete tail into an additive mask
 
 ggml_tensor * llama_model_glm5_next::graph::build_kpool_select(

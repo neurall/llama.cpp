@@ -1,10 +1,16 @@
 #include "models.h"
 #include "bailingmoe3-mrope.h"
+#include "../llama-dsplit-fork.h"
 #include "llama-memory-recurrent.h"
 #include "llama-memory-hybrid-idx.h"
 
 #include <algorithm>
 #include <array>
+
+// fork (llama-graph.cpp, llama-dsplit-fork.cpp): the dense split, as kimi-k31.cpp
+size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
+std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_dev_t> & range_devs, const ggml_tensor * cache);
+ggml_tensor * llama_ds_k_on_card_fork(ggml_context * ctx, ggml_tensor * k, ggml_backend_dev_t dev);
 
 class llm_graph_input_bailingmoe3_mrope : public llm_graph_input_i {
 public:
@@ -468,7 +474,236 @@ llama_model_bailingmoe3::graph::graph(const llm_graph_params & params) :
     GGML_ASSERT(ubatch.equal_seqs());
     GGML_ASSERT(ubatch.n_tokens == n_seq_tokens * n_seqs);
 
-    for (int il = 0; il < n_layer; ++il) {
+    // fork: dense split (token ranges, one per card; the shared kit in llama-graph.cpp). Every card computes its range of every layer with its own copies of the
+    // dense weights. What crosses: the KDA layers' conv window and state, from range to range (the last range writes both to the memory), the rows of the caches,
+    // the pooled keys, and what the routed experts read and give (build_moe_ffn with moe_ranges). Not in a pass short enough to be rolled back (n_rs_seq)
+    bool ds_done = false;
+    if (n_seqs == 1 && cparams.flash_attn && (!inp_kpool || cparams.fused_top_k_mask) &&
+            (cparams.n_rs_seq == 0 || (cparams.rs_replay && n_seq_tokens > (int64_t) cparams.n_rs_seq + 1)) && ds_plan(4 * d_conv)) {
+        ds_done = true;
+        const size_t NR = ds_r.size();
+        const size_t xr = llama_ds_xr_fork(ds_r);
+        const std::vector<ggml_tensor *> pos = ds_pos(inp_pos);
+        std::vector<ggml_tensor *> x(NR), cr(NR);
+        std::vector<int64_t> nr(NR);
+        std::vector<ggml_backend_dev_t> cards;
+        ds_skip();
+        for (size_t r = 0; r < NR; ++r) {
+            cards.push_back(ds_r[r].dev);
+            nr[r] = ds_r[r].t1 - ds_r[r].t0;
+            x[r]  = ggml_cont(ctx0, ds_rows(inpL, r));
+            ds_pin(ds_r[r].b);
+        }
+        for (int il = 0; il < n_layer; ++il) {
+            if (cparams.embeddings_layer_inp[il]) {   // a draft reads this layer's input
+                res->t_layer_inp[il] = ds_join(x, 1, ds_backend(model.dev_layer(il)));
+                ggml_build_forward_expand(gf, res->t_layer_inp[il]);
+            }
+            const auto & layer = model.layers[il];
+            std::vector<llama_layer> L;
+            for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, layer, ds_r[r].dev)); }
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                cr[r] = build_norm(x[r], L[r].attn_norm, nullptr, LLM_NORM_RMS, il);
+                ds_pin(ds_r[r].b);
+            }
+
+            if (hparams.is_recr(il)) {
+                const auto * mctx_cur = inp_rs->mctx;
+                const auto   kv_head  = mctx_cur->get_head();
+                ggml_tensor * conv_states_all = mctx_cur->get_r_l(il);
+                ggml_tensor * states_all      = mctx_cur->get_s_l(il);
+                ds_skip();
+                ggml_tensor * conv_state_all = build_rs(inp_rs, conv_states_all, conv_states_all->ne[0], n_seqs);
+                ggml_tensor * state = build_rs(inp_rs, states_all, hparams.n_embd_s(), n_seqs);
+                state = ggml_reshape_4d(ctx0, state, head_dim, head_dim, n_head, n_seqs);
+                // replay layout: the pending inputs the rollback kept, for the first range; nothing pending: not read
+                const bool rep0 = cparams.rs_replay && !inp_rs->rs_plain;
+                ggml_tensor * pk = nullptr, * pv = nullptr, * pgb = nullptr;
+                if (rep0) {
+                    const int64_t n_pend = (int64_t) cparams.n_rs_seq + 1;
+                    const auto pend = [&](ggml_tensor * rows, int64_t a, int64_t n) {
+                        return ggml_reshape_4d(ctx0, build_rs(inp_rs, rows, rows->ne[0], n_seqs, nullptr, true), a, n_head, n, n_seqs);
+                    };
+                    pk  = pend(mctx_cur->get_spk_l(il),  head_dim, n_pend);
+                    pv  = pend(mctx_cur->get_spv_l(il),  head_dim, n_pend);
+                    pgb = pend(mctx_cur->get_spgb_l(il), head_dim, 2 * n_pend);
+                }
+                ds_skip();   // the memory reads run where the memory is
+                const int64_t conv_state_size = (d_conv - 1) * d_inner;
+                const int64_t n_embd_r_total  = 3 * conv_state_size;
+                const int64_t n_hist          = d_conv - 1 + (int64_t) cparams.n_rs_seq + 1;   // columns of a history in the replay layout
+                const size_t  es_s = ggml_element_size(conv_state_all);
+                const size_t  es_m = ggml_element_size(conv_states_all);
+                ggml_tensor * tail[3] = { nullptr, nullptr, nullptr };
+                for (size_t r = 0; r < NR; ++r) {
+                    const int64_t n    = nr[r];
+                    const bool    last = r + 1 == NR;
+                    const llama_layer & Lr = L[r];
+                    ggml_tensor * qkv[3];
+                    ggml_tensor * conv_store[3] = { nullptr, nullptr, nullptr };
+                    for (int q = 0; q < 3; ++q) {
+                        ggml_tensor * W  = q == 0 ? Lr.wq : q == 1 ? Lr.wk : Lr.wv;
+                        ggml_tensor * Cw = q == 0 ? Lr.ssm_q_conv : q == 1 ? Lr.ssm_k_conv : Lr.ssm_v_conv;
+                        ggml_tensor * prev = tail[q] ? tail[q] : cparams.rs_replay ?
+                                ggml_cont(ctx0, ggml_transpose(ctx0, ggml_get_rows(ctx0, ggml_view_3d(ctx0, conv_state_all, d_inner, n_hist, n_seqs,
+                                    d_inner * es_s, conv_state_all->nb[1], q * n_hist * d_inner * es_s), inp_rs->rep_cols_r))) :
+                                ggml_view_3d(ctx0, conv_state_all, d_conv - 1, d_inner, n_seqs,
+                                (d_conv - 1) * es_s, n_embd_r_total * es_s, q * conv_state_size * es_s);
+                        ggml_tensor * x3 = ggml_reshape_3d(ctx0, build_lora_mm(W, cr[r]), d_inner, n, n_seqs);
+                        ggml_tensor * cx = ggml_concat(ctx0, prev, ggml_transpose(ctx0, x3), 0);
+                        // the last d_conv-1 tokens: the next range's conv window, or (last range) the conv state written to the memory
+                        ggml_tensor * win = llama_ds_conv_tail_fork(ctx0, x3, cx, d_conv - 1);
+                        if (last) {
+                            conv_store[q] = cparams.rs_replay ?
+                                ggml_cpy(ctx0, ggml_transpose(ctx0, win), ggml_view_3d(ctx0, conv_states_all, d_inner, d_conv - 1, n_seqs,
+                                    d_inner * es_m, conv_states_all->nb[1], kv_head * conv_states_all->nb[1] + q * n_hist * d_inner * es_m)) :
+                                ggml_cpy(ctx0, win, ggml_view_3d(ctx0, conv_states_all, d_conv - 1, d_inner, n_seqs,
+                                    (d_conv - 1) * es_m, n_embd_r_total * es_m, (kv_head * n_embd_r_total + q * conv_state_size) * es_m));
+                            if (!llama_ds_conv_apart_fork()) { ggml_build_forward_expand(gf, conv_store[q]); conv_store[q] = nullptr; }
+                        } else {
+                            tail[q] = win;
+                        }
+                        ggml_tensor * X = ggml_silu(ctx0, ggml_ssm_conv(ctx0, cx, ggml_reshape_2d(ctx0, Cw, d_conv, d_inner)));
+                        qkv[q] = ggml_reshape_4d(ctx0, X, head_dim, n_head, n, n_seqs);
+                    }
+                    ggml_tensor * gate = ggml_add(ctx0, build_lora_mm(Lr.ssm_f_a, cr[r]), Lr.ssm_dt_b);
+                    gate = ggml_mul(ctx0, ggml_reshape_3d(ctx0, gate, head_dim, n_head, n), ggml_reshape_3d(ctx0, Lr.ssm_a, 1, n_head, 1));
+                    gate = ggml_scale(ctx0, ggml_sigmoid(ctx0, gate), hparams.kda_gate_lower_bound);
+                    gate = ggml_reshape_4d(ctx0, gate, head_dim, n_head, n, n_seqs);
+                    ggml_tensor * beta = ggml_sigmoid(ctx0, ggml_reshape_4d(ctx0, build_lora_mm(Lr.ssm_beta, cr[r]), 1, n_head, n, n_seqs));
+                    ggml_tensor * Qc = build_gdn_l2_norm(ctx0, qkv[0], hparams.f_norm_rms_eps);
+                    ggml_tensor * Kc = build_gdn_l2_norm(ctx0, qkv[1], hparams.f_norm_rms_eps);
+                    std::pair<ggml_tensor *, ggml_tensor *> os;
+                    if (!(rep0 && r == 0)) {
+                        os = build_delta_net(Qc, Kc, qkv[2], gate, beta, state);
+                    } else {   // the kept tokens first, as the one-card op does (keep off: all tokens commit)
+                        ggml_tensor * o = ggml_gated_delta_net_ext(ctx0, Qc, Kc, qkv[2], gate, beta, state, pk, pv, pgb, inp_rs->rep_n, false);
+                        const size_t rh = ggml_row_size(o->type, head_dim), rt = rh * n_head * n;
+                        os.first  = ggml_view_4d(ctx0, o, head_dim, n_head, n, n_seqs, rh, rh * n_head, rt, 0);
+                        os.second = ggml_view_4d(ctx0, o, head_dim, head_dim, n_head, n_seqs, rh, rh * head_dim, rh * head_dim * n_head, rt * n_seqs);
+                    }
+                    ggml_tensor * out       = ggml_cont(ctx0, os.first);
+                    ggml_tensor * new_state = ggml_cont(ctx0, os.second);
+                    if (last) {
+                        ggml_build_forward_expand(gf, ggml_cpy(ctx0, new_state, ggml_view_2d(ctx0, states_all, hparams.n_embd_s(), n_seqs,
+                                states_all->nb[1], kv_head * hparams.n_embd_s() * ggml_element_size(states_all))));
+                        for (ggml_tensor * s : conv_store) { if (s) { ggml_build_forward_expand(gf, s); } }   // behind the first range's read of the windows they overwrite
+                    } else {
+                        state = new_state;
+                    }
+                    ggml_tensor * out_gate = ggml_reshape_3d(ctx0, build_lora_mm(Lr.ssm_g_a, cr[r]), head_dim, n_head, n);
+                    out = build_norm(ggml_reshape_3d(ctx0, out, head_dim, n_head, n), Lr.ssm_o_norm, nullptr, LLM_NORM_RMS, il);
+                    out = ggml_mul(ctx0, out, ggml_sigmoid(ctx0, out_gate));
+                    cr[r] = build_lora_mm(Lr.wo, ggml_reshape_2d(ctx0, out, d_inner, n));
+                    ds_pin(ds_r[r].b);
+                }
+            } else {
+                // MLA: per range the projections, every range's rows into the cache, per range the selection and the attention
+                const auto *  mla    = mctx_hyb ? mctx_hyb->get_attn() : inp_attn->mctx;
+                const int64_t n_rot  = hparams.n_rot(il);
+                const int64_t n_qk   = hparams.n_embd_head_k_mla();
+                const int64_t n_nope = n_qk - n_rot;
+                const int64_t n_v    = hparams.n_embd_head_v_mla();
+                const auto    rp     = model.get_rope_params(cparams, il);
+                ggml_tensor * k_rot  = nullptr;
+                std::vector<ggml_tensor *> q(NR), k(NR), qr(NR), sel(NR), att(NR);
+                for (size_t r = 0; r < NR; ++r) {
+                    const auto rope = [&](ggml_tensor * t) {
+                        return mrope_factors ? bailingmoe3_build_mrope(ctx0, t, pos[r], mrope_factors, hparams, rp) : build_rope(t, pos[r], il);
+                    };
+                    ds_skip();
+                    qr[r] = L[r].wq_a ? build_norm(build_lora_mm(L[r].wq_a, cr[r]), L[r].attn_q_a_norm, nullptr, LLM_NORM_RMS, il) : nullptr;
+                    ggml_tensor * qa = qr[r] ? build_lora_mm(L[r].wq_b, qr[r]) : build_lora_mm(L[r].wq, cr[r]);
+                    const size_t row = ggml_row_size(qa->type, n_qk);
+                    ggml_tensor * q_nope = ggml_view_3d(ctx0, qa, n_nope, n_head, nr[r], row, row * n_head, 0);
+                    ggml_tensor * q_pe   = ggml_view_3d(ctx0, qa, n_rot,  n_head, nr[r], row, row * n_head, ggml_row_size(qa->type, n_nope));
+                    q_nope = ggml_permute(ctx0, build_lora_mm(L[r].wk_b, ggml_permute(ctx0, q_nope, 0, 2, 1, 3)), 0, 2, 1, 3);
+                    q[r] = ggml_concat(ctx0, q_nope, rope(q_pe), 0);
+                    ggml_tensor * kv   = build_lora_mm(L[r].wkv_a_mqa, cr[r]);
+                    ggml_tensor * k_pe = ggml_view_3d(ctx0, kv, n_rot, 1, nr[r], kv->nb[1], kv->nb[1], ggml_row_size(kv->type, kv_lora_rank));
+                    ggml_tensor * kc   = build_norm(ggml_view_2d(ctx0, kv, kv_lora_rank, nr[r], kv->nb[1], 0), L[r].attn_kv_a_norm, nullptr, LLM_NORM_RMS, il);
+                    k[r] = ggml_concat(ctx0, ggml_reshape_3d(ctx0, kc, kv_lora_rank, 1, nr[r]), rope(k_pe), 0);
+                    k_rot = build_attn_k_rotate(mla, &q[r], &k[r], il);
+                    ds_pin(ds_r[r].b);
+                    ggml_build_forward_expand(gf, q[r]);
+                    ggml_build_forward_expand(gf, k[r]);
+                }
+                ds_skip();
+                for (size_t r = 0; r < NR; ++r) { ggml_build_forward_expand(gf, mla->cpy_k(ctx0, k[r], ds_rows(inp_attn->get_k_idxs(), r), il)); }
+                ds_skip();
+                if (inp_kpool) {
+                    sel = build_kpool_select_ranges(cr, qr, L, layer, mctx_hyb, inp_kpool, il, pos, [&](ggml_tensor * t, ggml_tensor * p) {
+                        return bailingmoe3_build_indexer_rope(ctx0, t, p, mrope_factors, hparams, rp);
+                    });
+                } else {
+                    sel = ds_slice(inp_attn->self_attn_mask.raw);
+                }
+                for (size_t r : llama_dsplit_attn_order_fork(cards, mla->get_k(ctx0, il))) {   // the range on the cache's own card last (see there)
+                    ds_skip();
+                    ggml_tensor * mask = inp_kpool ? ggml_reshape_4d(ctx0, sel[r], sel[r]->ne[0], nr[r], 1, 1) : sel[r];
+                    att[r] = build_attn_k_out(llama_ds_k_on_card_fork(ctx0, mla->get_k(ctx0, il), ds_r[r].dev), q[r], k_rot, mask, nullptr, nullptr, nullptr,
+                            L[r].wv_b, kv_lora_rank, inp_kpool ? kpool_n_sel(inp_kpool) : 0, kq_scale, il);
+                    ggml_tensor * gate = ggml_sigmoid(ctx0, ggml_reshape_3d(ctx0, build_lora_mm(L[r].wqkv_gate, cr[r]), 1, n_head, nr[r]));
+                    att[r] = ggml_mul(ctx0, ggml_reshape_3d(ctx0, att[r], n_v, n_head, nr[r]), gate);
+                    att[r] = build_lora_mm(L[r].wo, ggml_reshape_2d(ctx0, att[r], n_v * n_head, nr[r]));
+                    ds_pin(ds_r[r].b);
+                    ggml_build_forward_expand(gf, att[r]);
+                }
+                cr = att;
+            }
+
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                x[r]  = ggml_add(ctx0, cr[r], x[r]);
+                cr[r] = build_norm(x[r], L[r].ffn_norm, nullptr, LLM_NORM_RMS, il);
+                ds_pin(ds_r[r].b);
+            }
+            if ((uint32_t) il < hparams.n_layer_dense_lead) {
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    cr[r] = build_ffn(cr[r], L[r].ffn_up, nullptr, L[r].ffn_gate, nullptr, L[r].ffn_down, nullptr, nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                    ds_pin(ds_r[r].b);
+                }
+            } else {
+                // the router's logits per range on its card, the selection for all tokens on the expert card
+                std::vector<ggml_tensor *> lg(NR);
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    lg[r] = build_lora_mm(L[r].ffn_gate_inp, cr[r]);
+                    ds_pin(ds_r[r].b);
+                }
+                ds_skip();
+                ggml_tensor * logits = lg[0], * all = cr[0];
+                for (size_t r = 1; r < NR; ++r) { logits = ggml_concat(ctx0, logits, lg[r], 1); all = ggml_concat(ctx0, all, cr[r], 1); }
+                ds_pin(ds_r[xr].b);
+                moe_ranges.clear();
+                for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, cr[r], nullptr }); }
+                build_moe_ffn(all, nullptr, layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps, llama_dsplit_mirror_fork(model, layer.ffn_exp_probs_b, ds_r[xr].dev),
+                        n_expert, n_expert_used, LLM_FFN_SILU, hparams.expert_weights_norm, hparams.expert_weights_scale,
+                        (llama_expert_gating_func_type) hparams.expert_gating_func, il, logits);
+                std::vector<ggml_tensor *> mo(NR);
+                for (size_t r = 0; r < NR; ++r) { mo[r] = moe_ranges[r].out; }
+                moe_ranges.clear();
+                ds_skip();   // the router's selection follows its input; the expert chains are pinned inside
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    cr[r] = ggml_add(ctx0, mo[r], build_ffn(cr[r], L[r].ffn_up_shexp, nullptr, L[r].ffn_gate_shexp, nullptr, L[r].ffn_down_shexp, nullptr,
+                            nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il));
+                    ds_pin(ds_r[r].b);
+                }
+            }
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                x[r] = build_cvec(ggml_add(ctx0, cr[r], x[r]), il);
+                ds_pin(ds_r[r].b);
+                ggml_build_forward_expand(gf, x[r]);
+            }
+        }
+        inpL = ds_join(x, 1, ds_backend(model.dev_output()));
+    }
+
+    for (int il = 0; il < n_layer && !ds_done; ++il) {
         res->t_layer_inp[il] = inpL;
 
         const auto & layer = model.layers[il];
@@ -582,7 +817,7 @@ llama_model_bailingmoe3::graph::graph(const llm_graph_params & params) :
     }
 
     res->t_layer_inp[n_layer] = inpL;
-    if (keep_last_layer && crop_before_nextn(inp_out_ids)) {
+    if ((keep_last_layer || ds_done) && crop_before_nextn(inp_out_ids)) {
         inpL = ggml_get_rows(ctx0, inpL, inp_out_ids);
     }
 
