@@ -110,7 +110,7 @@ sparky -m network,text-encoder,vae --port 9931 --media-path /pictures
 | MAGI 2 | clips with sound; needs 256 GB of RAM and is slow |
 
 The licences are the models' own. Read them before commercial use. A chat downloads only files under MIT, Apache 2.0, BSD, ISC, Unlicense, CC0 or CC BY 4.0. For all others it
-shows the licence, the address of each file and the place to save it.
+shows the licence and a link to each file. Files saved under these names in the `models` folder are used the next time.
 
 - **Files:** give every file of the model in `-m`. Of the two Wan networks (high and low noise) one name is enough when the other file lies beside it.
 - **Output:** `-o FILE`; without it the file is named after the date. Clips need ffmpeg to become `.mp4`; without it the command line

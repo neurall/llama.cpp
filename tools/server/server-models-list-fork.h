@@ -74,7 +74,7 @@ model_licence licence_of_tags(const std::string & repo, const std::string & lice
 model_licence licence_of_copy(const std::vector<model_licence> & table, const model_licence & told, const std::string & url, const std::vector<std::string> & bases);
 bool licence_free(const model_licence & l); // free for any use in any country: only such files are loaded from the web without the user
 std::string licences_named(const std::vector<model_licence> & licences); // as named_model::licence
-// the answer for files that the user loads by hand: each with its licence, its address and the place it belongs to
+// the answer for files that are not loaded: the licence, then the name that each has in the folder of the models, as a link to it
 struct held_file { model_licence licence; std::string url, path; };
 std::string licence_held_text(const std::string & name, const std::vector<held_file> & files);
 std::vector<named_model> models_ini_read(const std::string & folder);

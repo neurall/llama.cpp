@@ -629,7 +629,7 @@ std::string licences_named(const std::vector<model_licence> & licences) {
 }
 
 std::string licence_held_text(const std::string & name, const std::vector<held_file> & files) {
-    std::string res = "can't download `" + name + "` due to its complicated licence. Load these files yourself, save each at the place shown with it, then send the message again.\n";
+    std::string res = "can't autodownload `" + name + "` due to the nature of its licence.\n";
     std::set<std::string> told;
     for (const auto & first : files) {
         if (!told.insert(first.licence.name).second) { continue; }
@@ -637,7 +637,7 @@ std::string licence_held_text(const std::string & name, const std::vector<held_f
         for (const auto & f : files) {
             if (f.licence.name != first.licence.name) { continue; }
             const std::string repo = licence_repo(f.url); // its page asks for a login when the owner wants one
-            res += "- [" + f.url.substr(f.url.rfind('/') + 1) + "](" + f.url + ") `" + f.path + "`" + (repo.empty() ? "" : " from [" + repo + "](https://huggingface.co/" + repo + ")") + "\n";
+            res += "- [" + f.path.substr(f.path.find_last_of("/\\") + 1) + "](" + f.url + ")" + (repo.empty() ? "" : " from [" + repo + "](https://huggingface.co/" + repo + ")") + "\n";
         }
     }
     return res;
