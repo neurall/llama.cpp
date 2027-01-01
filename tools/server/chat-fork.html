@@ -870,7 +870,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     const seen = live_view(place, () => ask('moe/enough', JSON.stringify({ id: made })), () => retake(true), large?.width && large);
     const fix = fixing ? 'Fix ' + fixing.size + ' · ' + [...fixing].at(-1).slice(0, 80) + ' · ' : '', bad = [];
     doing = null;
-    tell({ what: fix + 'waiting for ' + (line_of(models.find(m => m.name === name) || { name }) || 'the model') });
+    tell({ what: fix + 'waiting for ' + (line_of(models.find(m => m.name === words) || models.find(m => m.name === name) || { name }) || 'the model') });
     let spot = null;
     const draw = ended => {
         const near = !spot && near_end();
@@ -1542,6 +1542,19 @@ function called(words, list) {
 }
 // digits that the reader wrote as words, and "one 2 2" for Wan 2.2
 const DIGITS = { zero: 0, one: 1, two: 2, to: 2, too: 2, three: 3, four: 4, for: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, nula: 0, jedna: 1, dva: 2, tri: 3, štyri: 4, päť: 5, šesť: 6, sedem: 7, osem: 8, deväť: 9 };
+// "Qwen 4 4" is Qwen4 in q4, or the local one whose quantization is nearest; "Qwen 4 35" the one with 35B; "Wan 2" begins 2.2. What the digits leave open the order of the list decides
+function nearest(family, digits, here) {
+    const all = here.map(m => {
+        const t = (m.title || '').toLowerCase(), at = /^([^\d]*?)[\s-]*v?(\d+(?:\.\d+)*)(?!\d*b\b)/.exec(t), version = at && at[2].replace(/\./g, ''), size = / (\d+)b\b/.exec(t)?.[1], quant = +(/\b(?:q|bf|f)(\d+)/.exec(t)?.[1] || 0);
+        if (!at || letters(at[1]) !== family) return null;
+        if (!digits.startsWith(version)) return version.startsWith(digits) ? { m, used: 0, off: 0 } : null;
+        let rest = digits.slice(version.length);
+        const sized = !!size && rest.startsWith(size);
+        if (sized) rest = rest.slice(size.length);
+        return rest && !/^(?:[1-8]|16|32)$/.test(rest) ? null : { m, used: version.length + (sized ? size.length : 0), off: rest ? Math.abs(rest - quant) : 0 };
+    }).filter(Boolean);
+    return all.sort((a, b) => b.used - a.used || a.off - b.off)[0]?.m;
+}
 // "Wan 2 2 a red fox": a model that is here, named at the beginning with its first digits or named alone, switches by itself. Dictated words that only sound like one do not
 function switched(words, list) {
     const all = words.replace(/^(?:one|won|juan|van|when)(?=(?:[\s,.-]+(?:\d|two|to|too)\b){2})/i, 'wan').replace(/(\d)[.,](?=\d)/g, '$1 ').split(/[\s,]+/).filter(Boolean), here = list.filter(m => m.here && m.name[0] !== '@');
@@ -1549,7 +1562,7 @@ function switched(words, list) {
     for (let n = Math.min(all.length, 6); n > 0; n--) {
         const said = plain.slice(0, n).join(''), alone = n === all.length;
         if (!/^\p{L}+\d/u.test(said) && !alone) continue;
-        const m = here.find(m => letters(m.name) === said) || here.find(m => title(m) === said) || (/^\p{L}{2,}\d/u.test(said) && /\d$/.test(said) && here.find(m => title(m).startsWith(said)));
+        const both = /^(\p{L}{2,})(\d+)$/u.exec(said), m = here.find(m => letters(m.name) === said) || here.find(m => title(m) === said) || (both && nearest(both[1], both[2], here));
         if (m) return { model: m, words: all.slice(n).join(' ') };
     }
     return null;
