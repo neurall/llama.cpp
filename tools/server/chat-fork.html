@@ -95,7 +95,7 @@ audio { display: block; width: 100%; margin: .3rem 0; }
 #mic[aria-pressed=true] { border-color: var(--mark); color: var(--mark); }
 #mic.talk { background: var(--mark); color: var(--back); }
 #doing progress { width: 100%; height: .35rem; accent-color: var(--mark); }
-#doing { max-width: 50rem; width: 100%; margin: 0 auto; padding: .4rem 1.2rem 0; font-size: .8rem; opacity: .75; white-space: pre-wrap; max-height: 6rem; overflow: auto; }
+#doing, #heard { max-width: 50rem; width: 100%; margin: 0 auto; padding: .4rem 1.2rem 0; font-size: .8rem; opacity: .75; white-space: pre-wrap; max-height: 6rem; overflow: auto; }
 .page { width: calc(100vw - 3rem); margin: .4rem 0 .4rem calc(50% - 50vw + 1.5rem); white-space: normal; }
 .page iframe { display: block; width: 100%; height: 82dvh; border: 1px solid var(--line); border-radius: .5rem; background: var(--box); }
 .page iframe:focus { border-color: var(--mark); }
@@ -305,6 +305,7 @@ form:has(> #meadow) { position: relative; }
 <div id="given"></div>
 <div id="loads" aria-label="Downloads"></div>
 <div id="doing" role="status" hidden></div>
+<div id="heard" aria-label="What the microphone hears" hidden></div>
 <div id="sets"><b id="of"></b><span id="fields"></span></div>
 <form id="form">
 <select id="name" aria-label="Model" title="Model" hidden></select>
@@ -1524,7 +1525,7 @@ new ResizeObserver(() => { if (!$('paint').hidden) redraw(); }).observe($('board
 
 // The microphone: what is said goes phrase by phrase to a model that writes speech down, the phrase so far twice a second. "Sparky, SD" loads a model and says so,
 // "go" as a sentence of its own sends the message
-const TONGUES = { en: 'asr', sk: 'asrsk' }, RATE = 16000, letters = s => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').replace('quen', 'qwen');
+const TONGUES = { en: 'asr', sk: 'asrsk' }, letters = s => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').replace('quen', 'qwen');
 // the model that the first words name, by its short name or its title, and what follows
 function called(words, list) {
     const all = words.split(/\s+/).filter(Boolean);
@@ -1540,10 +1541,10 @@ function phrase(said) {
     const go = /(^|[.,!?;:]\s*)(?:(?:let['’]?s )?go|pošli|odošli)[.!]*\s*$/i.exec(said), rest = (go ? said.slice(0, go.index + (go[1] ? 1 : 0)) : said).trim(), call = /\bspark(?:y|ie|i|ey|e)\b[\s,.:;!?-]*([^]*)$/i.exec(rest);
     return { call: call ? call[1].trim() : null, words: call ? rest.slice(0, call.index).trim() : rest, go: !!go };
 }
-function wav(samples) {
+function wav(samples, rate) {
     const b = new DataView(new ArrayBuffer(44 + samples.length * 2)), word = (at, s) => [...s].forEach((c, i) => b.setUint8(at + i, c.charCodeAt()));
     word(0, 'RIFF'); b.setUint32(4, 36 + samples.length * 2, true); word(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true);
-    b.setUint32(24, RATE, true); b.setUint32(28, RATE * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); word(36, 'data'); b.setUint32(40, samples.length * 2, true);
+    b.setUint32(24, rate, true); b.setUint32(28, rate * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); word(36, 'data'); b.setUint32(40, samples.length * 2, true);
     samples.forEach((v, i) => b.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 32767, true));
     return b.buffer;
 }
@@ -1607,19 +1608,22 @@ $('tongue').onclick = () => {
     const all = Object.keys(TONGUES);
     keep('sparky-tongue', tongue = all[(all.indexOf(tongue) + 1) % all.length]);
     tongue_shown();
-    if (ear) { const of = { signal: ear.signal, abort: () => ear?.end() }; hear(of).catch(e => e.name === 'AbortError' || alert(e.message)); } // loaded before the next words
+    if (ear) {
+        heard('listens · ' + tongue);
+        const of = { signal: ear.signal, abort: () => ear?.end() }; hear(of).catch(e => e.name === 'AbortError' || alert(e.message)); } // loaded before the next words
 };
 tongue_shown();
 // what a model writes down of the samples; without samples it is only loaded
-async function hear(of, samples) {
-    const content = samples ? [{ type: 'text', text: TONGUES[tongue] + '.' }, { type: 'input_audio', input_audio: { format: 'wav', data: (await as_data(new Blob([wav(samples)]))).split(',')[1] } }] : TONGUES[tongue];
+async function hear(of, samples, rate) {
+    const content = samples ? [{ type: 'text', text: TONGUES[tongue] + '.' }, { type: 'input_audio', input_audio: { format: 'wav', data: (await as_data(new Blob([wav(samples, rate)]))).split(',')[1] } }] : TONGUES[tongue];
     return (await told_by(of, content, { language: tongue })).replace(/^[^]*<asr_text>/, '').trim();
 }
+const heard = words => { $('heard').hidden = !words; $('heard').textContent = '🎙 ' + words; $('heard').scrollTop = 1e6; };
 async function listen() {
     if (ear) { ear.end(); return; }
     if (!navigator.mediaDevices?.getUserMedia) return alert('The browser gives the microphone only to a page at https:// or at localhost.');
     const of = new AbortController(), mic = $('mic');
-    let sound, box, last = Promise.resolve(), busy = false;
+    let sound, box, tap, last = Promise.resolve(), busy = false;
     const end = why => {
         if (ear !== me) return;
         ear = null;
@@ -1629,20 +1633,24 @@ async function listen() {
         mic.ariaPressed = 'false';
         mic.className = '';
         text.placeholder = 'Message';
+        heard('');
         if (why) alert(why);
     }, me = ear = { end, signal: of.signal };
     of.signal.addEventListener('abort', () => end());
     mic.ariaPressed = 'true';
-    text.placeholder = 'The models that listen and speak are loaded';
+    heard('asks for the microphone');
     try {
+        box = new AudioContext(); // at the rate of the microphone: Firefox connects no other. The server makes it that of its model
         sound = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
-        for (const words of ['OK', 'Ready', 'The picture is ready', 'The answer is ready', 'That did not work', 'Please wait']) await sound_of(words); // before the model that listens: the next one to start moves the one before
+        heard('loads the model that listens');
         await hear(of);
-        sound_of('Loading'); // back beside it, for the names of models
-        box = new AudioContext({ sampleRate: RATE });
         await box.audioWorklet.addModule(URL.createObjectURL(new Blob(["registerProcessor('tap', class extends AudioWorkletProcessor { process([[c]]) { if (c) this.port.postMessage(c.slice()); return true; } })"], { type: 'text/javascript' })));
+        if (ear !== me) return;
+        box.resume();
+        box.createMediaStreamSource(sound).connect(tap = new AudioWorkletNode(box, 'tap'));
     } catch (e) { return end(e.name === 'AbortError' ? '' : 'The microphone does not work: ' + e.message); }
-    if (ear !== me) return;
+    heard('listens · ' + tongue);
+    (async () => { for (const words of ['OK', 'Ready', 'The picture is ready', 'The answer is ready', 'That did not work', 'Please wait', 'Loading']) if (ear === me) await sound_of(words); })(); // the browser's voice speaks until they are there
     text.placeholder = 'Speak. "Sparky" and a model loads it, "go" sends';
     let before = '', shown = '', sending = false; // the message without the phrase that is spoken now
     const write = words => { if (text.value !== shown) before = text.value; text.value = shown = [before.trimEnd(), words].filter(Boolean).join(' '); };
@@ -1668,11 +1676,11 @@ async function listen() {
     }
     const part = n => { const all = new Float32Array(n.reduce((a, c) => a + c.length, 0)); n.reduce((at, c) => (all.set(c, at), at + c.length), 0); return all; };
     let kept = [], voiced = 0, quiet = 0, floor = .01, told = 0; // blocks of the phrase, how many of them are speech, how many are silent at its end
-    const tap = new AudioWorkletNode(box, 'tap'), BLOCK = 128 / RATE;
+    const BLOCK = 128 / box.sampleRate;
     const over = () => {
         const all = voiced * BLOCK > .12 ? part(kept) : null;
         kept = []; voiced = quiet = told = 0;
-        if (all) last = last.then(() => hear(of, all)).then(done).catch(e => end(e.name === 'AbortError' ? '' : e.message));
+        if (all) last = last.then(() => hear(of, all, box.sampleRate)).then(said => { heard(said || 'listens · ' + tongue); return done(said); }).catch(e => end(e.name === 'AbortError' ? '' : e.message));
     };
     tap.port.onmessage = ({ data }) => {
         if (ear !== me) return;
@@ -1690,10 +1698,9 @@ async function listen() {
             const mine = kept;
             busy = true;
             told = kept.length;
-            last = last.then(() => hear(of, part(mine))).then(words => { if (mine === kept) write(phrase(words).call === null ? words : ''); }).catch(e => end(e.name === 'AbortError' ? '' : e.message)).finally(() => { busy = false; });
+            last = last.then(() => hear(of, part(mine), box.sampleRate)).then(words => { if (mine === kept && words) heard(words + ' …'); }).catch(e => end(e.name === 'AbortError' ? '' : e.message)).finally(() => { busy = false; });
         }
     };
-    box.createMediaStreamSource(sound).connect(tap);
 }
 $('mic').onclick = listen;
 
