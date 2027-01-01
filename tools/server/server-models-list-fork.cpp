@@ -629,7 +629,7 @@ std::string licences_named(const std::vector<model_licence> & licences) {
 }
 
 std::string licence_held_text(const std::string & name, const std::vector<held_file> & files) {
-    std::string res = "can't download `" + name + "` due to its complicated licence. Load these files yourself, save each under the name behind it, then send the message again.\n";
+    std::string res = "can't download `" + name + "` due to its complicated licence. Load these files yourself, save each at the place shown with it, then send the message again.\n";
     std::set<std::string> told;
     for (const auto & first : files) {
         if (!told.insert(first.licence.name).second) { continue; }

@@ -927,6 +927,7 @@ async function settings(again) {
     shown_for = name;
     const type = type_of(name), to = $('fields');
     if (!type.startsWith('Text') && !defaults[name]) {
+        to.replaceChildren(); // those of the model before mean nothing for this one
         const got = await ask('moe/defaults?name=' + encodeURIComponent(name)).catch(() => null);
         defaults[name] = got?.ok ? await got.json() : {};
         if (shown_for !== name) return;
