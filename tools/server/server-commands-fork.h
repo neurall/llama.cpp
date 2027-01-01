@@ -873,7 +873,7 @@ inline std::string chat_page_told(const std::vector<std::string> & addresses, co
             for (const char * any : { "://0.0.0.0:", "://[::]:" }) { // "every address": a browser wants one
                 if (const size_t at = a.find(any); at != std::string::npos) { a.replace(at, std::string(any).size(), "://localhost:"); }
             }
-            return "\nChat page: " + a + prefix + "/\n" + (quiet ? "To see the log, start with -lv 3\n\n" : "\n");
+            return "\nSparky is a performance-optimized llama.cpp fork that mostly added other model types, hoping to boost them too.\n\nChat page: " + a + prefix + "/\n" + (quiet ? "To see the log, start with -lv 3\n\n" : "\n");
         }
     }
     return "";
