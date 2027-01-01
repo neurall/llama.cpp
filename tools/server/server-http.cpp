@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <future>
 #include <memory>
@@ -1157,4 +1158,21 @@ void server_http_context::register_gcp_compat() const {
         res->data = safe_json_to_str({{"predictions", predictions}});
         return res;
     });
+}
+
+std::string network_address_fork() {
+    // connecting a UDP socket sends nothing, it only makes the system pick the way out. The address is one for documentation that nobody has
+    const socket_t sock = socket(AF_INET, SOCK_DGRAM, 0);
+    if (sock == INVALID_SOCKET) { return ""; }
+    sockaddr_in to = {}, own = {};
+    socklen_t size = sizeof(own);
+    to.sin_family = AF_INET;
+    to.sin_port   = htons(9);
+    inet_pton(AF_INET, "192.0.2.1", &to.sin_addr);
+    char text[INET_ADDRSTRLEN] = "";
+    if (connect(sock, (const sockaddr *) &to, sizeof(to)) == 0 && getsockname(sock, (sockaddr *) &own, &size) == 0) {
+        inet_ntop(AF_INET, &own.sin_addr, text, sizeof(text));
+    }
+    httplib::detail::close_socket(sock);
+    return strcmp(text, "0.0.0.0") == 0 ? "" : text;
 }

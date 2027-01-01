@@ -82,6 +82,9 @@ struct server_live_status {
 };
 extern server_live_status g_live_status;
 
+// the address other devices of the network reach this computer by, empty without a network
+std::string network_address_fork();
+
 struct server_http_context {
     class Impl;
     std::unique_ptr<Impl> pimpl;

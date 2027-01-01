@@ -345,8 +345,9 @@ int main() {
         const auto c4 = chat_commands_of(b4, {}, "..", distant, [] { return std::string("RULES"); });
         assert(c4.state.model.empty() && b4["messages"][0]["content"] == "@far a book" && b4["messages"][2]["content"] == "hi");
         const std::string about = "\nSparky is a performance-optimized llama.cpp fork that mostly added other model types, hoping to boost them too.\n\n";
-        assert(chat_page_told({ "unix:///tmp/a", "http://localhost:9931" }, "", true) == about + "Chat page: http://localhost:9931/\nTo see the log, start with -lv 3\n\n");
-        assert(chat_page_told({ "http://0.0.0.0:80" }, "/a", false) == about + "Chat page: http://localhost:80/a/\n\n" && chat_page_told({ "unix:///tmp/a" }, "", true).empty());
+        assert(chat_page_told({ "unix:///tmp/a", "http://localhost:9931" }, "", true, "10.0.0.2") == about + "Chat page: http://localhost:9931/\nTo see the log, start with -lv 3\n\n");
+        assert(chat_page_told({ "http://0.0.0.0:80" }, "/a", false, "10.0.0.2") == about + "Chat page: http://localhost:80/a/\nOn your phone: http://10.0.0.2:80/a/\n\n");
+        assert(chat_page_told({ "http://0.0.0.0:80" }, "", false, "") == about + "Chat page: http://localhost:80/\n\n" && chat_page_told({ "unix:///tmp/a" }, "", true, "").empty());
         { // the preview of a clip comes after the answer: who asks for it early gets it, not an error, and a file that nobody makes is not waited for
             const std::string gif = "test-clip-1.gif";
             std::ofstream(gif + MEDIA_PART).close();
