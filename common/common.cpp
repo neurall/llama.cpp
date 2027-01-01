@@ -81,6 +81,7 @@
 #endif
 #include <locale>
 #include <windows.h>
+#include <psapi.h>
 #include <string.h>
 #include <fcntl.h>
 #include <io.h>
@@ -1719,6 +1720,23 @@ static size_t common_ram_available(bool with_pool = false) {
 
 // fork: { free, all } bytes of RAM, for the .. stats .. of a chat
 std::pair<size_t, size_t> common_ram_fork() { return { common_ram_available(), common_ram_total() }; }
+// bytes of RAM this process holds: weights, caches and pinned memory, without the files that the system only keeps cached
+size_t common_ram_used_fork() {
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS pm = {};
+    return K32GetProcessMemoryInfo(GetCurrentProcess(), &pm, sizeof pm) ? pm.WorkingSetSize : 0;
+#elif defined(__linux__)
+    std::ifstream f("/proc/self/status");
+    std::string line;
+    size_t kib = 0;
+    while (std::getline(f, line)) {
+        if (line.rfind("RssAnon:", 0) == 0 || line.rfind("RssShmem:", 0) == 0) { kib += std::strtoull(line.c_str() + line.find(':') + 1, nullptr, 10); }
+    }
+    return kib * 1024;
+#else
+    return 0;
+#endif
+}
 
 // bytes swapped out since boot (Linux), to notice when pinning the weights pushed the system into swap
 static size_t common_swap_out_bytes() {

@@ -1368,6 +1368,7 @@ static chat_memory chat_memory_now(const std::vector<server_model_meta> & all, c
         cli.set_read_timeout(2);
         if (const auto r = cli.Get("/moe/stats"); r && r->status == 200) { try { now = json::parse(r->body); } catch (const std::exception &) {} }
         const int pid = now.is_object() ? json_value(now, "pid", 0) : 0;
+        if (now.is_object()) { held["RAM"] = std::max(held["RAM"], json_value(now, "ram_used", 0.0) / GIB); } // what it does not tell by itself: a voice, a picture model
         for (const auto & c : res.cards) { if (const auto it = used.find({ pid, c.device }); it != used.end()) { held[c.device] = it->second; } }
         if (now.is_object() && now.contains("map") && now["map"].is_object()) { // its pools take whole cards: their free blocks do not count
             const auto & map = now["map"];
@@ -1427,7 +1428,8 @@ tray_memory server_models::tray_memory_fork(const common_params & params) {
     for (const auto & c : now.cards) { res.vram_free.push_back(c.free); }
     for (const auto & [meta, held] : now.models) {
         tray_model m { chat_name_of(meta, there) };
-        for (const auto & [name, n] : held) { (name == "RAM" ? m.ram : m.vram) += n; }
+        for (const auto & [name, n] : held) { if (name == "RAM") { m.ram = n; } }
+        for (const auto & c : now.cards) { const auto it = held.find(c.device); m.vram.push_back(it == held.end() ? 0 : it->second); }
         res.models.push_back(std::move(m));
     }
     return res;

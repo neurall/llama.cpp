@@ -7809,6 +7809,7 @@ LLAMA_API double llama_moe_ram_read_gbs_fork(void);
 LLAMA_API double llama_moe_link_gbs_fork(ggml_backend_dev_t d);
 double llama_moe_ssd_max_get_fork();
 
+size_t common_ram_used_fork(); // common.cpp
 json server_moe_stats_fork() {
     // the length first, with slack, and again when the answer filled the buffer: the decisions list changes between the two calls (the thread search
     // rewrites its entry every few tokens), and a cut-off JSON would fail to parse and blank the status line during decode
@@ -7823,6 +7824,7 @@ json server_moe_stats_fork() {
 #else
     res["pid"] = getpid(); // the driver tells the memory of each process
 #endif
+    res["ram_used"] = common_ram_used_fork();
     if (const double ram = llama_moe_ram_read_gbs_fork(); ram > 0) { // measured at this start: the rates of the computer
         json links = json::array();
         for (size_t i = 0; i < ggml_backend_dev_count(); i++) { if (const auto d = ggml_backend_dev_get(i); ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_GPU) { links.push_back(llama_moe_link_gbs_fork(d)); } }
