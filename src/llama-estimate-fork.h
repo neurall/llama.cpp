@@ -1228,8 +1228,10 @@ static inline pp_decide_out pp_decide(const pp_decide_in & in) {
 
 // The pool of a dense model takes no more of a card than the model can ever use there:
 // its KV at the whole context in q8_0 ("calc max kv in q8 size"; f16 up to half of it), the largest pass's graph and that pass's mask over the whole context (f16, one row a token).
-// and draft_b: a draft's weights and graphs and the two-card split's weight copies ("take just what draft needs no need for all. some gpus are 80g vram"). whole: layers that come and go use whatever there is
-static inline size_t dense_pool_cap(size_t room, bool whole, size_t kv_q8_b, size_t graph_b, size_t cells, size_t pass, size_t draft_b) {
+// and draft_b: a draft's weights and graphs and the two-card split's weight copies ("take just what draft needs no need for all. some gpus are 80g vram"). whole: layers that come and go use whatever there is.
+// none_b: of a model that keeps no state at all (Kokoro's text encoder), the smallest pool: it holds the graphs alone. 0: the model has a state
+static inline size_t dense_pool_cap(size_t room, bool whole, size_t kv_q8_b, size_t graph_b, size_t cells, size_t pass, size_t draft_b, size_t none_b = 0) {
+    if (!whole && none_b > 0 && graph_b > 0) { return std::min(room, std::max(none_b, graph_b + draft_b)); }
     return whole || kv_q8_b == 0 || graph_b == 0 ? room : std::min(room, kv_q8_b + graph_b + cells * pass * 2 + draft_b);
 }
 

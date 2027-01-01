@@ -595,6 +595,9 @@ int main() {
               dense_pool_cap((size_t) (20 * G), false, (size_t) G, (size_t) (0.5 * G), 131072, 4096, 0) == (size_t) (2.5 * G) && dense_pool_cap((size_t) (2 * G), false, (size_t) G, (size_t) (0.5 * G), 131072, 4096, 0) == (size_t) (2 * G) &&
               dense_pool_cap((size_t) (20 * G), true, (size_t) G, (size_t) (0.5 * G), 131072, 4096, 0) == (size_t) (20 * G) && dense_pool_cap((size_t) (20 * G), false, (size_t) G, 0, 131072, 4096, 0) == (size_t) (20 * G) &&
               dense_pool_cap((size_t) (20 * G), false, (size_t) G, (size_t) (0.5 * G), 131072, 4096, (size_t) G) == (size_t) (3.5 * G));
+        check("dense pool: a model without a state takes its graph, not the card (Kokoro: 22 GiB for a graph of 10 MiB)",
+              dense_pool_cap((size_t) (22 * G), false, 0, (size_t) (0.01 * G), 0, 4096, 0, (size_t) (0.03 * G)) == (size_t) (0.03 * G) &&
+              dense_pool_cap((size_t) (22 * G), false, 0, (size_t) G, 0, 4096, 0, (size_t) (0.03 * G)) == (size_t) G && dense_pool_cap((size_t) (22 * G), false, 0, (size_t) G, 0, 4096, 0) == (size_t) (22 * G));
         check("one card for one-pass requests: equal cards the first, a card at night's limit is passed over whichever it is",
               one_pass_card(8e8, { 23e9, 23e9 }, { 1.0, 1.01 }) == 0 && one_pass_card(8e8, { 23e9, 23e9 }, { 1.0, 0.4 }) == 0 && one_pass_card(8e8, { 23e9, 23e9 }, { 0.4, 1.0 }) == 1);
         check("one card for one-pass requests: the fast card is full, three cards, no speed measured",

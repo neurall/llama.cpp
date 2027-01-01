@@ -1295,6 +1295,7 @@ struct chat_memory {
     std::vector<card_memory> cards;
     double ram_free = 0, ram_all = 0;
     std::vector<std::pair<server_model_meta, std::map<std::string, double>>> models; // "CUDA0", "RAM"
+    std::map<std::string, std::map<std::string, double>> spare; // by model: what it holds of a card and has no use for now
 };
 // 0000:41:00.0 and 00000000:41:00.0
 static bool same_bus(const std::string & a, const std::string & b) {
@@ -1365,6 +1366,7 @@ static chat_memory chat_memory_now(const std::vector<server_model_meta> & all, c
                 const double free = c["gb"]["f"].get<double>();
                 held[dev] = std::max(0.0, std::max(held[dev], c["gib"].get<double>()) - free);
                 for (auto & card : res.cards) { if (card.device == dev) { card.free += free; } }
+                res.spare[meta.name][dev] += free;
             }
             if (map.contains("ram")) {
                 const double free = map["ram"]["gb"]["f"].get<double>();
@@ -1424,7 +1426,9 @@ bool server_models::place_once_fork(const std::string & name) {
     place_share.erase(name);
     static const auto cards_known = chat_memory_now({}, bin_path); // while they are empty
     if (std::none_of(all.begin(), all.end(), [&](const server_model_meta & m) { return m.is_running() && m.name != name; })) { return true; }
-    const auto now = chat_memory_now(all, bin_path);
+    // what a model that is still loading will take is not known: it could take the room that is given away here
+    for (const auto & m : all) { if (m.name != name) { wait(m.name, [](const server_model_meta & o) { return o.status != SERVER_MODEL_STATUS_LOADING; }); } }
+    const auto now = chat_memory_now(get_all_meta(), bin_path);
     std::vector<double> cards;
     for (const auto & c : now.cards) { cards.push_back(c.all); }
     std::vector<place_model> running;
@@ -1441,6 +1445,11 @@ bool server_models::place_once_fork(const std::string & name) {
         if (const auto it = held.find("RAM"); it != held.end()) { m.ram = it->second; }
         // with a share of the cards it took what it got, not what it needs
         if (auto & took = place_took[meta.name]; m.share.empty() || sum > took.first) { took = { sum, m.ram }; }
+        // started without a share it does not always hold all there was: a small one leaves the rest free, and stays
+        if (const auto sp = now.spare.find(meta.name); m.share.empty() && sp != now.spare.end()) {
+            m.share = m.need;
+            for (size_t c = 0; c < now.cards.size(); c++) { if (const auto it = sp->second.find(now.cards[c].device); it != sp->second.end()) { m.share[c] += it->second; } }
+        }
         if (json_value(meta.architecture, "output_modalities", std::vector<std::string>()) == std::vector<std::string> { "image" } && sum > PLACE_STREAMED) {
             for (double & n : m.need) { n *= PLACE_STREAMED / sum; }
         }
@@ -1453,18 +1462,11 @@ bool server_models::place_once_fork(const std::string & name) {
     }
     double size = 0;
     for (const auto & f : string_split<std::string>(files, ',')) { size += models_file_size(f) / 1024.0 / 1024 / 1024; }
-    place_need need { size, size, 0 };
-    if (mtmd_models_make(files) == MTMD_MAKES_PICTURES) {
-        need.vram = std::min(size, PLACE_STREAMED);
-        need.ram  = size;
-        need.card = need.vram;
-    } else if (const auto it = place_took.find(name); it != place_took.end() && it->second.first > 0) {
-        need = { it->second.first, it->second.first, it->second.second };
-    } else {
-        double all_cards = 0;
-        for (const double c : cards) { all_cards += c; }
-        need.ram = std::max(0.0, size - all_cards);
-    }
+    double all_cards = 0;
+    for (const double c : cards) { all_cards += c; }
+    const auto took = place_took.find(name);
+    const bool ran = took != place_took.end();
+    const auto need = place_need_of(size, mtmd_models_make(files) == MTMD_MAKES_PICTURES, ran ? took->second.first : 0, ran ? took->second.second : 0, all_cards);
     const auto plan = place_for(cards, running, need, now.ram_free, base_params.models_max > 0 ? base_params.models_max - 1 : -1);
     for (const auto & other : plan.unload) {
         SRV_INF("%s goes, %s needs %.1f GiB of the cards and %.1f GiB of RAM, %.1f GiB of RAM are free\n", other.c_str(), name.c_str(), need.vram, need.ram, now.ram_free);

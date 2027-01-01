@@ -15800,8 +15800,10 @@ static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll, s
         if (open_pool_tail(dev)) { free = open_pool_left(dev); }
         const size_t room = free > margin ? free - margin : 0;
         size_t kv_b = 0, cells = 0, kv_fit_b = 0;
+        bool stateless = false;
         {
             std::lock_guard<std::mutex> lk(g_kvt_mtx);
+            stateless = g_kvt.empty();
             for (const auto & r : g_kvt) {
                 if (r.dev != dev || r.row == 0) { continue; }
                 const size_t q8 = r.convertible && r.layout ? r.layout(GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, nullptr, nullptr) : 0;
@@ -15817,7 +15819,7 @@ static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll, s
         }
         const auto gb = g_dense_graph_b_fork.find(dev);
         const size_t copies = i_dev < ll.beside.size() ? ll.beside[i_dev] : 0;
-        const size_t want = dense_pool_cap(room, whole, kv_b, gb == g_dense_graph_b_fork.end() ? 0 : gb->second, cells, g_dense_pass_fork, g_dense_draft_b_fork[dev] + copies);
+        const size_t want = dense_pool_cap(room, whole, kv_b, gb == g_dense_graph_b_fork.end() ? 0 : gb->second, cells, g_dense_pass_fork, g_dense_draft_b_fork[dev] + copies, stateless ? 16 * B : 0);
         if (!bufs) {
             LLAMA_LOG_WARN("dense-pool: %s: the pool takes %.0f of %.0f MiB free: the KV of all %zu tokens in q8_0 is %.0f MiB, the largest pass (%zu tokens) %.0f MiB, a draft %.0f MiB, the two-card split's weight copies %.0f MiB; %s\n",
                     ggml_backend_dev_name(dev), want / 1048576.0, room / 1048576.0, cells, kv_b / 1048576.0, g_dense_pass_fork, ((gb == g_dense_graph_b_fork.end() ? 0 : gb->second) + cells * g_dense_pass_fork * 2) / 1048576.0, g_dense_draft_b_fork[dev] / 1048576.0, copies / 1048576.0,

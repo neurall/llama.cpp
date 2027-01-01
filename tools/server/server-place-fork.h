@@ -33,6 +33,17 @@ struct place_need {
 // with 2 GB (measured 2026-12)
 constexpr double PLACE_STREAMED = 3;
 
+// What a model takes beside its files before anything was measured: the card's own context 0.2, the room kept for CUDA 0.5, the graphs of a sound or picture encoder 0.6, the
+// first rows of its context and a prompt pass 0.2. Qwen3-ASR (0.8 GiB) was started with 1.2 and had no room for its context. suspect: the encoder's share is that of one model
+constexpr double PLACE_BESIDE = 1.5;
+
+// pictures: a network of pictures or clips, by its files; took: GiB of the cards and of RAM the last time it ran, 0 = it did not run yet
+inline place_need place_need_of(double size, bool pictures, double took_vram, double took_ram, double all_cards) {
+    if (pictures) { return { std::min(size, PLACE_STREAMED), size, size, std::min(size, PLACE_STREAMED) }; }
+    if (took_vram > 0) { return { took_vram, took_vram, took_ram }; }
+    return { size + PLACE_BESIDE, size + PLACE_BESIDE, std::max(0.0, size - all_cards) };
+}
+
 // room: models that may run beside it, < 0 = any number
 inline place_plan place_for(const std::vector<double> & cards, std::vector<place_model> running, const place_need & need, double ram_free = 1e9, int room = -1) {
     const auto sum = [](const std::vector<double> & v) { return std::accumulate(v.begin(), v.end(), 0.0); };

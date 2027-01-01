@@ -65,5 +65,17 @@ int main() {
     g.share = {};
     q = place_for(two, { g }, { PLACE_STREAMED, 4, 4, PLACE_STREAMED }, 210);
     assert(q.unload == std::vector<std::string> { "gemma" } && q.share.size() == 2 && q.share[1] >= PLACE_STREAMED);
+    // measured: Kokoro held 22 of 24 GiB, the model that listens was started with 1.2 GiB for 0.8 GiB of files and had no room for its context
+    const std::vector<double> one = { 23.6 };
+    const auto hears = place_need_of(0.8, false, 0, 0, 23.6);
+    assert(hears.vram >= 0.8 + 1.4 && hears.ram == 0);
+    place_model kokoro { "kokoro", 2, false, { 0.6 }, { 22.6 } }, cohere { "cohere", 1, false, { 2.9 }, { 2.9 } };
+    q = place_for(one, { kokoro, cohere }, hears);
+    assert(!q.unload.empty() && sum(q.share) >= hears.vram);
+    // with a voice that takes only what it needs nobody goes
+    kokoro.share = kokoro.need;
+    assert(place_for(one, { kokoro, cohere }, hears).unload.empty());
+    // what a model took the last time counts more than its files; a picture network streams
+    assert(place_need_of(20, false, 7, 1, 23.6).vram == 7 && place_need_of(20, true, 7, 1, 23.6).vram == PLACE_STREAMED && place_need_of(30, false, 0, 0, 23.6).ram > 6);
     printf("ok\n");
 }
