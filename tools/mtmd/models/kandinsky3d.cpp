@@ -70,14 +70,12 @@ std::vector<voxel> mtmd_graph_kandinsky3d::lattice() {
 }
 
 std::vector<float> mtmd_graph_kandinsky3d::offset_table() {
-    static constexpr float most = 5.19615242f; // 3 times the diagonal of half a voxel
-    std::vector<float> res;
+    std::vector<float> res; // the reference eases ways longer than 4.6 halves of a voxel along an axis: from a corner none is
     for (const auto & at : corner_reach()) {
         float p[3], squares = 0.0f;
         std::vector<float> row;
         for (int c = 0; c < 3; c++) {
-            const float a = std::fabs((float) at[c]), over = (a / most - 0.9f) / 0.1f; // the last tenth of the way is eased
-            p[c] = std::copysign(over <= 0.0f ? a : most * (0.9f + 0.1f * over * (1.0f + over - over * over)), (float) at[c]) / std::sqrt(3.0f);
+            p[c] = at[c] / std::sqrt(3.0f);
             squares += p[c] * p[c];
             row.push_back(p[c]);
         }
@@ -116,6 +114,19 @@ ggml_tensor * mtmd_graph_kandinsky3d::heads(ggml_tensor * y, const std::string &
     return ggml_mul(ctx0, ggml_rms_norm(ctx0, y, KAN_EPS), ggml_scale_bias(ctx0, s, 1.0f, std::sqrt(strength / std::sqrt((float) s->ne[0]))));
 }
 
+// attention of heads of any size. The kernels of the GPUs know these sizes only: zeros behind the values change nothing but the scale
+ggml_tensor * mtmd_graph_kandinsky3d::padded(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const {
+    const int64_t head = q->ne[0], n_heads = q->ne[1], n = q->ne[2];
+    int wide = 0;
+    for (int size : {64, 72, 80, 96, 112, 128, 160}) { if (wide == 0 && size >= head) { wide = size; } }
+    GGML_ASSERT(wide > 0);
+    if (wide == head) { return attention(q, k, v); }
+    auto pad = [&](ggml_tensor * x) { return ggml_pad(ctx0, x, (int) (wide - head), 0, 0, 0); };
+    ggml_tensor * out = attention(pad(ggml_scale(ctx0, q, std::sqrt((float) wide / head))), pad(k), pad(v));
+    out = ggml_view_3d(ctx0, out, head, n_heads, n, wide * out->nb[0], out->nb[1], 0);
+    return ggml_cont_2d(ctx0, out, head * n_heads, n);
+}
+
 // each of the axes turns as many values of a head, those of a pair lie half of them apart
 ggml_tensor * mtmd_graph_kandinsky3d::turned(ggml_tensor * x, const std::vector<ggml_tensor *> & pos, float base, float scale) const {
     const int n = (int) (x->ne[0] / pos.size());
@@ -135,7 +146,7 @@ ggml_tensor * mtmd_graph_kandinsky3d::reads(const std::string & name, ggml_tenso
     ggml_tensor * from = scaled(name + "kvnorm", rows), * q = all(name + "qmap", scaled(name + "qnorm", x));
     const int64_t width = q->ne[0];
     ggml_tensor * k = heads(part(name + "kvmap", from, 0, width), name + "qk_norm.kscale", 20.0f), * v = ggml_reshape_3d(ctx0, part(name + "kvmap", from, width, width), KAN_HEAD, width / KAN_HEAD, rows->ne[1]);
-    x = added(name + "resnorm", x, all(name + "out", attention(heads(q, name + "qk_norm.qscale", 20.0f), k, v)));
+    x = added(name + "resnorm", x, all(name + "out", padded(heads(q, name + "qk_norm.qscale", 20.0f), k, v)));
     return added(name + "ffn_resnorm", x, mlp(name + "ffn.ffn0", name + "ffn.ffn1", scaled(name + "ffn.norm", x)));
 }
 
@@ -152,22 +163,22 @@ void mtmd_graph_kandinsky3d::block(const std::string & name, ggml_tensor *& x, g
     auto as_heads = [&](ggml_tensor * y, int64_t head) { return ggml_reshape_3d(ctx0, y, head, KAN_HEADS, y->ne[1]); };
 
     ggml_tensor * q = turned(heads(of_x(width), name + "qscale", 25.0f), pos, base), * k = turned(heads(of_x(width), name + "kscale", 25.0f), pos, base);
-    ggml_tensor * self = attention(q, k, as_heads(of_x(width), head));
+    ggml_tensor * self = padded(q, k, as_heads(of_x(width), head));
     ggml_tensor * q_cross = heads(of_x(width), name + "cross_qscale", 25.0f), * k_back = nullptr, * v_back = nullptr, * self_seen = nullptr, * q_back = nullptr;
     if (pair) {
         k_back = heads(of_x(width_seen), name + "cond_cross_kscale", 25.0f);
         v_back = as_heads(of_x(width_seen), width_seen / KAN_HEADS);
         ggml_tensor * q = turned(heads(of_seen(width_seen), name + "qscale_cond", 25.0f), pos_seen, base, scale_seen), * k = turned(heads(of_seen(width_seen), name + "kscale_cond", 25.0f), pos_seen, base, scale_seen);
-        self_seen = attention(q, k, as_heads(of_seen(width_seen), width_seen / KAN_HEADS));
+        self_seen = padded(q, k, as_heads(of_seen(width_seen), width_seen / KAN_HEADS));
         q_back    = heads(of_seen(width_seen), name + "cond_cross_qscale", 25.0f);
     }
     ggml_tensor * k_cross = heads(of_seen(width), name + "cross_kscale", 25.0f);
-    ggml_tensor * cross = attention(q_cross, k_cross, as_heads(of_seen(width), head));
+    ggml_tensor * cross = padded(q_cross, k_cross, as_heads(of_seen(width), head));
     ggml_tensor * gate = of_x(4 * width), * value = of_x(4 * width);
     x = ended(name + "obj_mod", x, all(name + "out", ggml_concat(ctx0, ggml_concat(ctx0, self, cross, 0), ggml_swiglu_split(ctx0, gate, value), 0)));
     if (pair) {
         ggml_tensor * gate = of_seen(6 * width_seen), * value = of_seen(6 * width_seen);
-        seen = ended(name + "cond_mod", seen, all(name + "cond_out", ggml_concat(ctx0, ggml_concat(ctx0, self_seen, attention(q_back, k_back, v_back), 0), ggml_swiglu_split(ctx0, gate, value), 0)));
+        seen = ended(name + "cond_mod", seen, all(name + "cond_out", ggml_concat(ctx0, ggml_concat(ctx0, self_seen, padded(q_back, k_back, v_back), 0), ggml_swiglu_split(ctx0, gate, value), 0)));
     }
 }
 
@@ -217,7 +228,7 @@ ggml_cgraph * mtmd_graph_kandinsky3d::build_rows(const std::string & top, int n_
             const std::string name = net + "blocks." + std::to_string(il) + ".";
             ggml_tensor * h = scaled(name + "attn_norm", x);
             auto of = [&](int i) { return part(name + "to_qkv", h, i * width, width); };
-            h = attention(heads(of(0), name + "qk_norm.qscale", 20.0f), heads(of(1), name + "qk_norm.kscale", 20.0f), ggml_reshape_3d(ctx0, of(2), KAN_HEAD, width / KAN_HEAD, n_rows));
+            h = padded(heads(of(0), name + "qk_norm.qscale", 20.0f), heads(of(1), name + "qk_norm.kscale", 20.0f), ggml_reshape_3d(ctx0, of(2), KAN_HEAD, width / KAN_HEAD, n_rows));
             x = added(name + "attn_resnorm", x, all(name + "to_out", h));
             x = added(name + "ffn_resnorm", x, mlp(name + "ffn0", name + "ffn1", scaled(name + "ffn_norm", x)));
         }
@@ -278,7 +289,7 @@ ggml_cgraph * mtmd_graph_kandinsky3d::build_voxels(const std::string & top, int 
             for (int64_t from = 0; from < n; from += n_piece) {
                 const int64_t m = std::min<int64_t>(n_piece, n - from), low = std::max<int64_t>(0, from - far_off), high = std::min<int64_t>(n, from + m + far_off);
                 auto cut = [&](ggml_tensor * y, int64_t a, int64_t b) { return ggml_view_3d(ctx0, y, KAN_HEAD, heads_all, b - a, KAN_HEAD * y->nb[0], y->nb[1], a * y->nb[1]); };
-                ggml_tensor * piece = attention(cut(q, from, from + m), cut(k, low, high), cut(v, low, high));
+                ggml_tensor * piece = padded(cut(q, from, from + m), cut(k, low, high), cut(v, low, high));
                 made = made ? ggml_concat(ctx0, made, piece, 1) : piece;
             }
             x = added(name + "attn_resnorm", x, all(self + "to_out", ggml_get_rows(ctx0, made, back[il % n_orders])));

@@ -1105,6 +1105,7 @@ private:
     ggml_tensor * added(const std::string & name, ggml_tensor * x, ggml_tensor * y) const;
     ggml_tensor * shifted(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * heads(ggml_tensor * y, const std::string & scale, float strength) const;
+    ggml_tensor * padded(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const;
     ggml_tensor * turned(ggml_tensor * x, const std::vector<ggml_tensor *> & pos, float base, float scale = 1.0f) const;
     ggml_tensor * mlp(const std::string & in, const std::string & out, ggml_tensor * x) const;
     ggml_tensor * reads(const std::string & name, ggml_tensor * x, ggml_tensor * rows) const;
