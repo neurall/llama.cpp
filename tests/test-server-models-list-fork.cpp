@@ -66,7 +66,7 @@ int main() {
     {   // names for models that are not here: the shipped list, and what is not whole in one
         std::ofstream(d + "/own.ini") << "[alias]\nrmb = brn1\nx = y\ny = x\nmine = b\n";
         models_alias_use({ d + "/none.ini", d + "/own.ini", KNOWN_MODELS_FILE });
-        assert(models_alias("rmb") == "brn1" && models_known_name("mine") == "b" && models_alias("asr") == "q3asr" && models_alias("fox") == "fox"); // the user's own wins
+        assert(models_alias("rmb") == "brn1" && models_known_name("mine") == "b" && models_alias("asr") == "coh" && models_alias("fox") == "fox"); // the user's own wins
         assert(models_aliases().count("x") + models_aliases().count("y") < 2);
         models_alias_use({ KNOWN_MODELS_FILE });
         const auto known = models_known(KNOWN_MODELS_FILE);

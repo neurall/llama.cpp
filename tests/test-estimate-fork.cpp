@@ -603,16 +603,16 @@ int main() {
               one_pass_card(8e8, { 5e8, 6e8 }, { 1.0, 1.0 }) == -1 && one_pass_card(8e8, { 23e9 }, { 1.0 }) == -1 && one_pass_card(0.0, { 23e9, 23e9 }, { 1.0, 1.0 }) == -1);
         {   // one card for a whole dense model unless several are 3 % faster. us of one layer of Qwen3-ASR 0.6B, the log: two RTX 3090, the second at 100 W
             const cut_in night { 28, { 1, 256, 512, 1024, 2048 }, { { 56, 359, 582, 1009, 1844 }, { 106, 858, 1390, 2410, 4494 } }, {}, {} };
-            cut_in day = night, far = night;
+            cut_in day = night, slow = night;
             day.card[1] = day.card[0];
-            for (double & v : far.card[1]) { v *= 20; }
+            for (double & v : slow.card[1]) { v *= 20; }
             const std::vector<double> both { 23e9, 23e9 };
             const one_card a = one_card_pick(night, 6000, 600, 1710, 1e9, both), b = one_card_pick(day, 6000, 600, 0, 1e9, both), c = one_card_pick(day, 200, 20, 0, 1e9, both);
             check("one card: the second at 100 W, 1.33 s on both and 1.10 alone: the fast card", a.card == 0 && fabs(a.several_ms / 1330 - 1) < 0.02 && fabs(a.one_ms / 1100 - 1) < 0.02);
             check("one card: equal cards and a prompt of three passes: both, their passes overlap", b.card == -1 && b.several_ms < 0.97 * b.one_ms);
             check("one card: equal cards and a prompt of one pass: the first card", c.card == 0);
             check("one card: the first card is full: the second; a full fast card: both beat the slow one alone; a card 20 times slower stays out", one_card_pick(day, 200, 20, 0, 1e9, { 5e8, 23e9 }).card == 1 &&
-                  one_card_pick(night, 200, 20, 0, 1e9, { 5e8, 23e9 }).card == -1 && one_card_pick(far, 6000, 600, 0, 1e9, both).card == 0);
+                  one_card_pick(night, 200, 20, 0, 1e9, { 5e8, 23e9 }).card == -1 && one_card_pick(slow, 6000, 600, 0, 1e9, both).card == 0);
             check("one card: 2 % faster on several cards is not enough, 4 % is", one_card_pick(day, 200, 20, 0.98 * c.one_ms, 1e9, both).card == 0 && one_card_pick(day, 200, 20, 0.96 * c.one_ms, 1e9, both).card == -1);
             check("one card: no card holds model and context, or nothing timed: several", one_card_pick(night, 6000, 600, 0, 24e9, both).card == -1 && one_card_pick(cut_in(), 6000, 600, 0, 1e9, both).card == -1);
         }

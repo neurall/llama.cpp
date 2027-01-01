@@ -849,6 +849,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     busy(false);
     if (!answer || answer.startsWith('\u2063Not done')) told = ''; // the server did not take the name either
     save();
+    if (ear) say(ending(answer, wrong, now_runs.signal.aborted));
     return !wrong && /media\?file=(picture|clip)-/.test(answer);
 }
 
@@ -1215,7 +1216,7 @@ new ResizeObserver(() => { if (!$('paint').hidden) redraw(); }).observe($('board
 
 // The microphone: what is said goes phrase by phrase to a model that writes speech down, the phrase so far twice a second. "Sparky, SD" loads a model and says so,
 // "go" as a sentence of its own sends the message
-const EAR = 'asr', RATE = 16000, letters = s => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const EAR = 'asr', RATE = 16000, letters = s => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').replace('quen', 'qwen');
 // the model that the first words name, by its short name or its title, and what follows
 function called(words, list) {
     const all = words.split(/\s+/).filter(Boolean);
@@ -1228,7 +1229,7 @@ function called(words, list) {
 }
 // a phrase: { call: what stands behind "Sparky", words: the rest, go: it ends with the word that sends }
 function phrase(said) {
-    const go = /(^|[.,!?;:]\s*)go[.!]*\s*$/i.exec(said), rest = (go ? said.slice(0, go.index + (go[1] ? 1 : 0)) : said).trim(), call = /\bspark(?:y|ie|i|ey|e)\b[\s,.:;!?-]*([^]*)$/i.exec(rest);
+    const go = /(^|[.,!?;:]\s*)(?:let['’]?s )?go[.!]*\s*$/i.exec(said), rest = (go ? said.slice(0, go.index + (go[1] ? 1 : 0)) : said).trim(), call = /\bspark(?:y|ie|i|ey|e)\b[\s,.:;!?-]*([^]*)$/i.exec(rest);
     return { call: call ? call[1].trim() : null, words: call ? rest.slice(0, call.index).trim() : rest, go: !!go };
 }
 function wav(samples) {
@@ -1239,7 +1240,24 @@ function wav(samples) {
     return b.buffer;
 }
 let saying = 0;
-const say = words => new Promise(end => { // by the voice of the browser: no model has to wait for it
+const VOICE = 'tts', spoken = new Map(); // words: their sound, a promise of its address
+function sound_of(words) {
+    if (!spoken.has(words)) spoken.set(words, told_by({ signal: ear?.signal, abort: () => ear?.end() }, VOICE + '. ' + words, { save_file: false })
+        .then(answer => /\((data:audio[^)]+)\)/.exec(answer)?.[1]).catch(() => null).then(url => { if (!url) spoken.delete(words); return url; }));
+    return spoken.get(words);
+}
+const soon = words => Promise.race([sound_of(words), new Promise(end => setTimeout(end, 1500))]); // a voice that is still loaded is not waited for
+let talk = Promise.resolve();
+const say = words => talk = talk.then(() => say_now(words)); // one after the other
+const say_now = async words => {
+    const url = await soon(words);
+    if (!url) return say_by_browser(words);
+    saying++;
+    const a = new Audio(url);
+    await new Promise(end => { a.onended = a.onerror = end; a.play().catch(end); setTimeout(end, 8000); });
+    saying--;
+};
+const say_by_browser = words => new Promise(end => {
     if (!window.speechSynthesis) return end();
     let over = false;
     const done = () => { if (!over) saying--; over = true; end(); };
@@ -1251,12 +1269,19 @@ const say = words => new Promise(end => { // by the voice of the browser: no mod
     setTimeout(done, 5000); // a browser without a voice never ends
 });
 let ear = null;
-// what a model writes down of the samples; without samples it is loaded, from the web when it is not here
-async function hear(of, samples) {
+// how a request ended, in words for the ear
+function ending(answer, wrong, stopped) {
+    if (stopped) return 'Stopped';
+    if (wrong || !answer || /^\u2063?Not done/.test(answer)) return 'That did not work';
+    if (/^\u2063Ready in /.test(answer)) return 'Ready';
+    const made = [...answer.matchAll(/media\?file=(\w+)-/g)].at(-1)?.[1];
+    return 'The ' + ({ picture: 'picture', clip: 'clip', sound: 'sound', object: 'object' }[made] || 'answer') + ' is ready';
+}
+// the whole answer of a model that works for the microphone; it is loaded first, from the web when it is not here
+async function told_by(of, content, fields = {}) {
     let words = '';
-    const content = samples ? [{ type: 'text', text: EAR + '.' }, { type: 'input_audio', input_audio: { format: 'wav', data: (await as_data(new Blob([wav(samples)]))).split(',')[1] } }] : EAR;
     try {
-        const got = await ask('v1/chat/completions', JSON.stringify({ stream: true, return_progress: true, temperature: 0, messages: [{ role: 'user', content }] }), of.signal);
+        const got = await ask('v1/chat/completions', JSON.stringify({ stream: true, return_progress: true, temperature: 0, ...fields, messages: [{ role: 'user', content }] }), of.signal);
         for await (const all of events(got)) for (const data of all) {
             const delta = data.choices?.[0]?.delta;
             for (const line of (delta?.reasoning_content || '').split('\n')) load_row(of, line);
@@ -1264,7 +1289,12 @@ async function hear(of, samples) {
         }
     } finally { load_end(of); }
     if (/^\u2063?Not done/.test(words)) throw new Error(words.split('\n')[0]);
-    return words.replace(/^[^]*<asr_text>/, '').trim();
+    return words;
+}
+// what a model writes down of the samples; without samples it is only loaded
+async function hear(of, samples) {
+    const content = samples ? [{ type: 'text', text: EAR + '.' }, { type: 'input_audio', input_audio: { format: 'wav', data: (await as_data(new Blob([wav(samples)]))).split(',')[1] } }] : EAR;
+    return (await told_by(of, content)).replace(/^[^]*<asr_text>/, '').trim();
 }
 async function listen() {
     if (ear) { ear.end(); return; }
@@ -1281,7 +1311,7 @@ async function listen() {
         mic.className = '';
         text.placeholder = 'Message';
         if (why) alert(why);
-    }, me = ear = { end };
+    }, me = ear = { end, signal: of.signal };
     of.signal.addEventListener('abort', () => end());
     mic.ariaPressed = 'true';
     text.placeholder = 'The model that listens is loaded';
@@ -1292,10 +1322,11 @@ async function listen() {
         await box.audioWorklet.addModule(URL.createObjectURL(new Blob(["registerProcessor('tap', class extends AudioWorkletProcessor { process([[c]]) { if (c) this.port.postMessage(c.slice()); return true; } })"], { type: 'text/javascript' })));
     } catch (e) { return end(e.name === 'AbortError' ? '' : 'The microphone does not work: ' + e.message); }
     if (ear !== me) return;
+    (async () => { for (const words of ['OK', 'Ready', 'The picture is ready', 'The answer is ready', 'That did not work', 'Please wait']) await sound_of(words); })(); // ready before they are needed
     text.placeholder = 'Speak. "Sparky" and a model loads it, "go" sends';
     let before = '', shown = '', sending = false; // the message without the phrase that is spoken now
     const write = words => { if (text.value !== shown) before = text.value; text.value = shown = [before.trimEnd(), words].filter(Boolean).join(' '); };
-    const send_it = () => { if (stop) sending = true; else { sending = false; $('form').requestSubmit(); before = shown = text.value; } };
+    const send_it = () => { if (stop) sending = true; else { sending = false; say('OK'); $('form').requestSubmit(); before = shown = text.value; } };
     async function done(said) {
         const it = phrase(said);
         write(it.words);
@@ -1305,15 +1336,16 @@ async function listen() {
             if (!c) await say('I know no model ' + it.call);
             else if (stop) await say('Please wait');
             else {
-                say(c.model.title || c.model.name);
-                run(c.model.name).then(() => { say(/^\u2063?Not done/.test(said_last()) ? 'It was not loaded' : 'Ready'); if (sending) send_it(); });
+                const words = 'Loading ' + (c.model.title || c.model.name);
+                await soon(words); // asked for before the large model is
+                say(words);
+                run(c.model.name).then(() => { if (sending) send_it(); });
                 write(c.words);
                 before = shown;
             }
         }
         if (it.go) send_it();
     }
-    const said_last = () => said.at(-1)?.content ?? '';
     const part = n => { const all = new Float32Array(n.reduce((a, c) => a + c.length, 0)); n.reduce((at, c) => (all.set(c, at), at + c.length), 0); return all; };
     let kept = [], voiced = 0, quiet = 0, floor = .01, told = 0; // blocks of the phrase, how many of them are speech, how many are silent at its end
     const tap = new AudioWorkletNode(box, 'tap'), BLOCK = 128 / RATE;

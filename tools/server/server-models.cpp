@@ -2534,6 +2534,8 @@ static server_http_res_ptr chat_speak(const common_params & params, server_http_
     std::string text;
     if (got->status != 200 || sound.compare(0, 4, "RIFF") != 0) {
         text = std::string(CHAT_OWN) + CHAT_NOT_DONE + "the model did not speak. " + sound.substr(0, 300);
+    } else if (!json_value(body, "save_file", true)) { // the page's spoken confirmations: nothing for the folder of made files
+        text = "[sound](data:audio/wav;base64," + base64::encode(sound) + ")";
     } else {
         const std::string name = media_new_name("sound-", ".wav", media_words(picture_prompt_of(words)));
         std::ofstream file(std::filesystem::u8path(params.media_path + name), std::ios::binary);
