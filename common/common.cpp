@@ -4731,19 +4731,21 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         // the layers the CPU computes lie in RAM too, nothing is loaded yet: the whole model must fit there. Only the card layers' part was asked for: Gemma 4 31B with
         // 14 GiB free "needed" 3.5 GiB and took 19 (6 GB card, 16 GB of RAM)
         const size_t copy_b = common_model_file_size(params.model.path), ram_b = common_ram_available();
-        if (dense_entries_auto(g_dense_layers_given_fork, g_dense_movable_fork, mparams.n_gpu_layers, copy_b, ram_b, kv_short)) {
-            llama_moe_set_opt("dense-layers", "entries");
-            g_dense_stay_fork = false;
-            const bool was_whole = n_card > g_dense_movable_fork;
+        const bool was_whole = n_card > g_dense_movable_fork;
+        if (dense_move_refit(g_dense_layers_given_fork, g_dense_movable_fork, mparams.n_gpu_layers, copy_b, ram_b)) {   // the card's layers can leave: as many as an answer can hold
             size_t keep = 0;
             for (ggml_backend_dev_t d : g_gpu_used) { keep = std::max(keep, llama_moe_cache_vram_margin_fork(d)); }
             std::vector<size_t> target = params.fit_params_target;
             for (size_t & t : target) { t = dense_move_target(t, common_params().fit_params_target[0], keep); }
-            if (!was_whole && keep > 0 && target != params.fit_params_target) {   // the card's layers can leave: as many as an answer can hold
+            if (keep > 0 && target != params.fit_params_target) {
                 fit_from_start(std::min<uint32_t>(n_ubatch_before_fit, 512), target, nullptr);
                 cparams.n_ubatch = n_ubatch_before_fit;
                 n_card = dense_card_layers(g_dense_movable_fork, mparams.n_gpu_layers);
             }
+        }
+        if (dense_entries_auto(g_dense_layers_given_fork, g_dense_movable_fork, mparams.n_gpu_layers, copy_b, ram_b, kv_short || (!was_whole && n_card > g_dense_movable_fork))) {
+            llama_moe_set_opt("dense-layers", "entries");
+            g_dense_stay_fork = false;
             whole_moves = n_card > g_dense_movable_fork;
             decide_fork("dense_layers", "entries", string_format("%s (%d of %d layers and the output beside a pass of 512 tokens): the weights of its card layers "
                         "leave for %s and come back for the answer; %.1f GiB of RAM for the whole model, %.1f GiB free (--moe dense-layers=stay: fixed layers)",

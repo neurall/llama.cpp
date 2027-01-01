@@ -1006,6 +1006,9 @@ int main() {
             const std::vector<double> dl(45, 220.0 * 1048576);
             check("expert model: the fit walk gives the layers for the answer", moe_spill_from(dl, 4.5 * GiB) == 20 && moe_spill_from(dl, 1.0) == 0);
             check("layers that can leave: the fit leaves what the pool keeps, not the general 1 GiB", dense_move_target(1u << 30, 1u << 30, 484u << 20) == 484u << 20);
+            check("layers that can leave: fitted again also when the first fit left the card no layer", dense_move_refit(false, 65, 0, 15 * GiB, 200 * GiB) && dense_move_refit(false, 65, 4, 15 * GiB, 0));
+            check("layers that can leave: no second fit for a whole model, a switch of the user or too little RAM", !dense_move_refit(false, 65, -1, 15 * GiB, 200 * GiB) &&
+                  !dense_move_refit(true, 65, 0, 15 * GiB, 200 * GiB) && !dense_move_refit(false, 65, 0, 15 * GiB, 15 * GiB));
             check("the user's own fit target stays", dense_move_target(700u << 20, 1u << 30, 484u << 20) == 700u << 20);
             {   // OLMoE on a 2 GB card: 1.74 GiB free, 16 layers with 0.2 GiB of dense weights, 0.01 GiB outside them (the output went to RAM), a layer of experts 0.23 GiB
                 const std::vector<double> small(16, 0.2 * GiB / 16);
