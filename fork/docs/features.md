@@ -109,7 +109,8 @@ sparky -m network,text-encoder,vae --port 9931 --media-path /pictures
 | LTX 2.3, LTX 2.5 | clips with sound, when the sound decoder is among the files |
 | MAGI 2 | clips with sound; needs 256 GB of RAM and is slow |
 
-The licences are the models' own. Read them before commercial use.
+The licences are the models' own. Read them before commercial use. A chat downloads only files under MIT, Apache 2.0, BSD, ISC, Unlicense, CC0 or CC BY 4.0. For all others it
+shows the licence, the address of each file and the place to save it.
 
 - **Files:** give every file of the model in `-m`. Of the two Wan networks (high and low noise) one name is enough when the other file lies beside it.
 - **Output:** `-o FILE`; without it the file is named after the date. Clips need ffmpeg to become `.mp4`; without it the command line
@@ -119,8 +120,8 @@ The licences are the models' own. Read them before commercial use.
 - **From a picture:** `-i FILE` starts from a picture (`--strength`, default 0.75) and is the first frame of a Wan clip.
 - **3D objects:** `sparky -m FILES -i PICTURE -o OBJECT.glb`, in the chat `t3d.` after a picture. BiRefNet removes the background;
   `-o CUT.png` writes only the picture without it. A picture with transparent parts is taken as it is. Without the BiRefNet file the background is cut off by its colour:
-  take a strong one that the thing does not have, blue or green. The first use of `t3d` downloads 14.3 GB. Its picture encoder DINOv3
-  needs its licence accepted on huggingface.co and sparky started with `HF_TOKEN=hf_...`.
+  take a strong one that the thing does not have, blue or green. The first use of `t3d` names the files to load, 14.3 GB. Its picture encoder DINOv3
+  needs its licence accepted on huggingface.co.
 - **Seen while it is made:** the chat page shows a picture, clip or 3D object at every step. Your words stay in the input: change them and a new take starts with the
   same seed, so only what you changed looks different. "Other take" keeps the words and changes the seed, "Good enough" finishes at the current step.
   For a page of your own: `"live": true` beside `"stream": true` puts `live` into the events (step, steps, width, height and the pixels as base64), and
