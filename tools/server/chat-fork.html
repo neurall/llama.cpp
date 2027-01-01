@@ -211,6 +211,7 @@ form:has(> #meadow) { position: relative; }
 #give { --near: 0; position: relative; isolation: isolate; display: block; width: fit-content; margin: 0 auto .8rem; color: #6b3326; font-weight: bold; text-align: center; text-decoration: none; }
 #give span { position: relative; display: block; padding: .7rem 1.4rem; background: #ffc9d6; border: 2px solid #94705d; border-radius: 1.2rem; }
 #give:hover span, #give:focus-visible span { background: #ffb3c6; }
+@media (max-width: 430px) { #give { font-size: .8rem; white-space: nowrap; } #give span { padding: .7rem .6rem; } }
 #give svg { position: absolute; top: -.5rem; width: 2rem; height: 2.6rem; fill: #fffaf2; stroke: #94705d; stroke-width: 2.2; stroke-linecap: round; opacity: var(--near); }
 #give svg path { fill: none; }
 #give svg:first-of-type { right: 100%; transform-origin: 100% 100%; }
@@ -294,7 +295,7 @@ form:has(> #meadow) { position: relative; }
 </form>
 <dialog id="gifts" aria-label="Support this project">
 <div id="things"></div>
-<a id="give" href="https://paypal.me/neuralll" target="_blank" rel="noopener noreferrer"><span>♥ Support with PayPal<svg viewBox="0 0 20 26" aria-hidden="true"><path d="M20 24q-9 0 -11 -12"/><circle cx="7" cy="8" r="4"/></svg><svg viewBox="0 0 20 26" aria-hidden="true"><path d="M0 24q9 0 11 -12"/><circle cx="13" cy="8" r="4"/></svg></span></a>
+<a id="give" href="https://paypal.me/neuralll" target="_blank" rel="noopener noreferrer"><span>Thank you for any kind donation ♥<svg viewBox="0 0 20 26" aria-hidden="true"><path d="M20 24q-9 0 -11 -12"/><circle cx="7" cy="8" r="4"/></svg><svg viewBox="0 0 20 26" aria-hidden="true"><path d="M0 24q9 0 11 -12"/><circle cx="13" cy="8" r="4"/></svg></span></a>
 <p id="story"></p>
 <form method="dialog" style="padding:0"><div id="meadow"></div><button autofocus>Close</button></form>
 </dialog>
