@@ -24,6 +24,17 @@ static void check(const char * name, const std::string & what, const std::string
 }
 
 int main() {
+#ifndef _WIN32
+    {   // a switch for each fix: named alone or among others, never by a part of a name
+        unsetenv("GGML_CUDA_FUSE_OFF");
+        bool ok = ggml_cuda_fuse_on_fork("first-norm");
+        setenv("GGML_CUDA_FUSE_OFF", "GLU+first-norm", 1);
+        ok = ok && !ggml_cuda_fuse_on_fork("first-norm") && ggml_cuda_fuse_on_fork("norm") && ggml_cuda_fuse_on_fork("sum-rows");
+        unsetenv("GGML_CUDA_FUSE_OFF");
+        printf("  %-62s %s\n", "a switch for each fix", ok ? "OK" : "FAILED");
+        bad += !ok;
+    }
+#endif
     const auto F = GGML_TYPE_F32;
     const auto named = [](ggml_tensor * t, const char * n) { ggml_set_name(t, n); return t; };
     const auto vec = [&](ggml_context * c, int64_t n = 64, int64_t m = 4) { ggml_tensor * t = ggml_new_tensor_2d(c, GGML_TYPE_F32, n, m); ggml_set_input(t); return t; };

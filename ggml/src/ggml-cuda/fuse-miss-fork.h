@@ -7,6 +7,7 @@
 
 #include <functional>
 #include <map>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <set>
@@ -14,6 +15,17 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+// a switch for each fix, to time it on and off in one build: --moe fuse-off=NAME+NAME (GGML_CUDA_FUSE_OFF). Asked last, after the nodes matched: the line proves that it took effect
+static inline bool ggml_cuda_fuse_on_fork(const char * name) {
+    const char * off = getenv("GGML_CUDA_FUSE_OFF");
+    if (!off || ("+" + std::string(off) + "+").find("+" + std::string(name) + "+") == std::string::npos) { return true; }
+    static std::mutex one;
+    static std::set<std::string> said;
+    std::lock_guard<std::mutex> lock(one);
+    if (said.insert(name).second) { GGML_LOG_WARN("fused kernels: %s is switched off\n", name); }
+    return false;
+}
 
 struct ggml_cuda_fuse_miss_fork {
     const ggml_cgraph * g;

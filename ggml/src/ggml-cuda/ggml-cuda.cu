@@ -7325,7 +7325,8 @@ static void ggml_cuda_hoist_leaf_views_fork(ggml_cgraph * cgraph) {
     }
     int k = 0;
     // a norm or the experts' products at the front keep what belongs to them (weight, bias, sum): with the views between, the first layer's norm was never fused
-    const size_t lead = ggml_cuda_lead_fork(front[0], rest, hoisted, in_graph);
+    size_t lead = ggml_cuda_lead_fork(front[0], rest, hoisted, in_graph);
+    if (lead > 0 && !ggml_cuda_fuse_on_fork("first-norm")) { lead = 0; }
     cgraph->nodes[k++] = front[0];
     for (size_t i = 0; i < lead; ++i)             { cgraph->nodes[k++] = rest[i]; }
     for (size_t i = 1; i < front.size(); ++i)     { cgraph->nodes[k++] = front[i]; }
@@ -7614,7 +7615,7 @@ static void ggml_backend_cuda_graph_optimize_mmvq_groups(ggml_backend_t backend,
     if (hoist && !batched) {
         ggml_cuda_hoist_leaf_views_fork(cgraph);
     }
-    if (!ggml_cuda_fusion_disabled()) {
+    if (!ggml_cuda_fusion_disabled() && ggml_cuda_fuse_on_fork("gates-to-products")) {
         ggml_cuda_sink_gates_fork(cgraph);
     }
     // without the interleave the reorder runs first, so the deps pass and the convert scratch lifetimes see the final order
