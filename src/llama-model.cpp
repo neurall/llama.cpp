@@ -75,6 +75,16 @@ void llama_dsplit_bench_fork(const llama_model & model);   // llama-dsplit-fork.
 // the largest pass a dense split can run (llama-dsplit-fork.cpp): the sliding-window caches need room for it
 uint32_t llama_dsplit_max_pass_fork(const llama_model * model, uint32_t n_ubatch);
 bool     llama_rowread_add_fork(const ggml_tensor * t, int fd_file, uint64_t off);   // llama-rowread-fork.cpp: a lazy row table read as O_DIRECT pages, not through the mapping
+bool     llama_rowread_has_fork(const ggml_tensor * t);
+void     llama_rowread_drop_fork(const ggml_tensor * t);
+void     llama_rowread_table_fork(const ggml_tensor * t, uint64_t first);            // the whole table into RAM, if it holds it beside `first` bytes
+// the per-layer embedding's rows into RAM, once the weights are read; the experts go first (counted whole: the loader may have read them or left them to the pool)
+static void rows_into_ram_fork(const llama_model & m) {
+    if (!m.per_layer_tok_embd || !llama_rowread_has_fork(m.per_layer_tok_embd)) { return; }
+    uint64_t exps = 0;
+    for (const auto & [name, t] : m.tensors_by_name) { if (t && name.find("_exps") != std::string::npos) { exps += ggml_nbytes(t); } }
+    llama_rowread_table_fork(m.per_layer_tok_embd, exps);
+}
 
 static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params & params) {
     switch (arch) {
@@ -1675,6 +1685,7 @@ llama_model::~llama_model() {
     llama_draft_shape_forget_fork(this);   // what is kept by this address: the next model may get it
     if (load_thr.joinable()) { load_thr.join(); }
     llama_dsplit_mirror_free_fork(*this);
+    if (per_layer_tok_embd) { llama_rowread_drop_fork(per_layer_tok_embd); }
     llama_dense_ram_free_fork(this);   // its readers stop before their file handles close
     for (int fd : exps_fds) {
 #ifdef _WIN32
@@ -2751,6 +2762,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 pimpl->mapping_paths.emplace_back(ml_keep->files.at(idx)->path());
                 pimpl->mappings.emplace_back(std::move(ml_keep->mappings[idx]));
             }
+            if (load_ok) { rows_into_ram_fork(*this); }
         });
     } else {
     mmvq_tune();
@@ -2822,6 +2834,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     load_tensors_hadamard();
 
     llama_dsplit_mirror_build_fork(*this);   // fork: --moe dense-split=1 copies the dense weights to the other GPUs once (llama-dsplit-fork.cpp); after the rotations, which the copies take over
+    if (!async_load) { rows_into_ram_fork(*this); }
 
     return true;
 }

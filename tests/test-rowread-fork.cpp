@@ -49,6 +49,14 @@ int main() {
     }
     assert(rowread_minus({ 1, 2, 5 }, { 2, 3 }) == (std::vector<int32_t>{ 1, 5 }));
     assert(rowread_minus({ 1 }, {}) == (std::vector<int32_t>{ 1 }));
+    {   // a table on its way into RAM: a row counts once its last byte is there
+        const std::vector<int32_t> u = { 0, 1, 4, 9 };
+        assert(rowread_loaded(u.data(), u.size(), 10, 0) == 0);
+        assert(rowread_loaded(u.data(), u.size(), 10, 19) == 1);
+        assert(rowread_loaded(u.data(), u.size(), 10, 20) == 2);
+        assert(rowread_loaded(u.data(), u.size(), 10, 99) == 3);
+        assert(rowread_loaded(u.data(), u.size(), 10, 100) == 4);
+    }
     printf("test-rowread-fork: all passed\n");
     return 0;
 }

@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
@@ -25,8 +26,17 @@
 #include <vector>
 
 namespace {
-struct row_src { int fd = -1; uint64_t off = 0; };
+// a table read whole into RAM beside the runs (row_table_load): rows below `have` bytes are served from `rows`
+struct row_table {
+    uint8_t * buf = nullptr, * rows = nullptr;
+    std::atomic<uint64_t> have{0};
+    std::atomic<bool> stop{false};
+    std::thread th;
+    ~row_table();
+};
+struct row_src { int fd = -1; uint64_t off = 0; std::shared_ptr<row_table> tab; };
 }  // namespace
+extern "C" size_t ggml_backend_host_over_floor_fork(void);   // ggml-backend.cpp: RAM over the pool's floor, SIZE_MAX before the pool is there
 extern "C" bool ggml_backend_host_ask_fork(size_t size);   // ggml-backend.cpp: the RAM pool's door for host memory taken outside a buffer
 extern "C" void ggml_pheap_lent_fork(bool on);
 namespace {
@@ -50,8 +60,18 @@ void page_free(uint8_t * p) {
     free(p);
 #endif
 }
+row_table::~row_table() {
+    stop = true;
+    if (th.joinable()) { th.join(); }
+    if (buf) { page_free(buf); }
+}
 std::mutex g_mu;
 std::unordered_map<const ggml_tensor *, row_src> g_src;
+std::shared_ptr<row_table> table_of(const ggml_tensor * t) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    const auto it = g_src.find(t);
+    return it == g_src.end() ? nullptr : it->second.tab;
+}
 }
 
 // rows kept in the RAM pool by their histories (ggml-rampool-fork.cpp, rows part); declared where used, as in llama-moecache-fork.cpp
@@ -84,13 +104,31 @@ bool llama_rowread_add_fork(const ggml_tensor * t, int fd_file, uint64_t off) {
     page_free(buf);
     if (!ok) { LLAMA_LOG_WARN("%s: %s stays read through the mapping (no async page reads here)\n", __func__, ggml_get_name(t)); return false; }
     std::lock_guard<std::mutex> lk(g_mu);
-    g_src[t] = { fd, off };
+    g_src[t] = { fd, off, nullptr };
     const char * ep = getenv("LLAMA_ROWREAD_POOL");   // =0: every pass reads all its rows (A/B)
     const bool pool = !ep || atoi(ep) != 0;
     if (pool) { ggml_rampool_rows_add_fork(t, ggml_row_size(t->type, t->ne[0])); }
     LLAMA_LOG_INFO("%s: %s read straight from the file (O_DIRECT pages, kernel AIO), not through the mapping%s\n", __func__, ggml_get_name(t),
             pool ? "; rows read again soon stay in RAM by their last-10 histories" : "");
     return true;
+}
+
+// the model of t goes: its table leaves the RAM and its file closes
+void llama_rowread_drop_fork(const ggml_tensor * t) {
+    row_src s;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        const auto it = g_src.find(t);
+        if (it == g_src.end()) { return; }
+        s = std::move(it->second);
+        g_src.erase(it);
+    }
+    s.tab.reset();   // its reader stops before the file closes
+#ifdef _WIN32
+    _close(s.fd);
+#else
+    close(s.fd);
+#endif
 }
 
 bool llama_rowread_has_fork(const ggml_tensor * t) {
@@ -194,6 +232,78 @@ row_reader & reader() {
     std::call_once(once, [] { r.th = std::thread(reader_loop, &r); });
     return r;
 }
+
+// The whole table into RAM while there is room for it over the pool's floor: a prompt needs about 6 distinct rows a token, and a drive of 90k reads a second gives them
+// slower than two cards (one in a single pass) compute. In file order, 32 MiB at a time, and it stands back while a pass's rows are read. The pool gives
+// nothing for it: the room must hold `first` (the experts) too, or the rows stay on the drive.
+// shortcut: the table stays until its model goes; give it back to the pool when a long run on a small RAM is seen to miss it
+void row_table_load(row_table * b, const ggml_tensor * t, int fd, uint64_t off, uint64_t first) {
+    constexpr size_t BLK = (size_t) 1 << 20, N = 32;
+    const uint64_t size = (uint64_t) t->ne[1]*ggml_row_size(t->type, t->ne[0]);
+    size_t over = SIZE_MAX;
+    while (!b->stop && (over = ggml_backend_host_over_floor_fork()) == SIZE_MAX) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); }   // the pool is not there yet
+    const uint64_t a = off / BLK * BLK;
+    const uint64_t room = off - a + (size + BLK - 1) / BLK * BLK + BLK;
+    if (b->stop) { return; }
+    if (over < room + first) {
+        LLAMA_LOG_WARN("%s: %s (%.1f GiB) stays on the drive: %.1f GiB of RAM over the floor, %.1f GiB of experts go first\n", __func__, ggml_get_name(t),
+                size / 1073741824.0, over / 1073741824.0, first / 1073741824.0);
+        return;
+    }
+    b->buf = page_alloc(room + direct_align());
+    if (!b->buf) { return; }
+    b->rows = b->buf + (off - a);
+    const int64_t t0 = ggml_time_us();
+    for (uint64_t o = a; o < off + size && !b->stop; ) {
+        {
+            row_reader & r = reader();
+            std::unique_lock<std::mutex> lk(r.mu);
+            if (std::any_of(r.q.begin(), r.q.end(), [](const std::shared_ptr<row_job> & x) { return !x->done; })) {
+                r.cv.wait_for(lk, std::chrono::milliseconds(5));
+                continue;
+            }
+        }
+        uint64_t at[N];
+        size_t n = 0;
+        for (; n < N && o + n*BLK < off + size; ++n) { at[n] = o + n*BLK; }
+        // another owner took the room meanwhile, or a read failed: what is here stays, the other rows come from the drive
+        if (ggml_backend_host_over_floor_fork() < n*BLK || !sr_read_pages(fd, at, n, BLK, b->buf + (o - a))) {
+            LLAMA_LOG_WARN("%s: %s: %.1f of %.1f GiB in RAM, the rest stays on the drive\n", __func__, ggml_get_name(t), b->have / 1073741824.0, size / 1073741824.0);
+            return;
+        }
+        o += n*BLK;
+        b->have.store(std::min(o, off + size) - off, std::memory_order_release);
+    }
+    LLAMA_LOG_WARN("%s: %s: %.1f GiB in RAM after %.1f s, no row is read from the drive any more\n", __func__, ggml_get_name(t), b->have / 1073741824.0, (ggml_time_us() - t0) / 1e6);
+}
+
+// how many of u (ascending) the table in RAM holds from its first row on; *tab keeps it alive
+size_t table_rows(const ggml_tensor * t, const int32_t * u, size_t n, std::shared_ptr<row_table> * tab) {
+    *tab = table_of(t);
+    return *tab ? rowread_loaded(u, n, ggml_row_size(t->type, t->ne[0]), (*tab)->have.load(std::memory_order_acquire)) : 0;
+}
+
+// u (ascending) without the rows in RAM: the table's, and the ones the pool keeps by their histories
+void drop_rows_in_ram(const ggml_tensor * t, std::vector<int32_t> & u) {
+    std::shared_ptr<row_table> tab;
+    u.erase(u.begin(), u.begin() + (std::ptrdiff_t) table_rows(t, u.data(), u.size(), &tab));
+    std::vector<uint8_t> in(u.size());
+    ggml_rampool_rows_has_fork(t, u.data(), u.size(), in.data());
+    size_t w = 0;
+    for (size_t k = 0; k < u.size(); ++k) { if (!in[k]) { u[w++] = u[k]; } }
+    u.resize(w);
+}
+}
+
+// starts reading the table of t into RAM, on a thread of its own; called once its model is loaded
+void llama_rowread_table_fork(const ggml_tensor * t, uint64_t first) {
+    const char * e = getenv("LLAMA_ROWREAD_TABLE");   // =0: rows from the drive only (A/B)
+    if (e && atoi(e) == 0) { return; }
+    std::lock_guard<std::mutex> lk(g_mu);
+    const auto it = g_src.find(t);
+    if (it == g_src.end() || it->second.tab) { return; }
+    it->second.tab = std::make_shared<row_table>();
+    it->second.tab->th = std::thread(row_table_load, it->second.tab.get(), t, it->second.fd, it->second.off, first);
 }
 
 // the rows ids[0..n) of t for gather `part` of the next pass, read on the reader thread from now (parts in the order asked): the pass finds them in RAM. A job of
@@ -206,13 +316,7 @@ void llama_rowread_ahead_fork(const ggml_tensor * t, int part, const int32_t * i
     j->u.assign(ids, ids + n);
     std::sort(j->u.begin(), j->u.end());
     j->u.erase(std::unique(j->u.begin(), j->u.end()), j->u.end());
-    {   // rows in RAM now are not read; the fill takes them from there (nothing evicts between: only a fill of t puts rows of t)
-        std::vector<uint8_t> in(j->u.size());
-        ggml_rampool_rows_has_fork(t, j->u.data(), j->u.size(), in.data());
-        size_t w = 0;
-        for (size_t k = 0; k < j->u.size(); ++k) { if (!in[k]) { j->u[w++] = j->u[k]; } }
-        j->u.resize(w);
-    }
+    drop_rows_in_ram(t, j->u);   // not read; the fill takes them from there (nothing evicts between: only a fill of t puts rows of t)
     row_reader & r = reader();
     {
         std::lock_guard<std::mutex> lk(r.mu);
@@ -231,18 +335,13 @@ void llama_rowread_ahead_fork(const ggml_tensor * t, int part, const int32_t * i
 void llama_rowread_call_fork(const ggml_tensor * t, const int32_t * ids, size_t n) {
     if (n == 0 || !llama_rowread_has_fork(t)) { return; }
     auto reads = rowread_call_reads(ids, n, MAXP);
-    std::vector<uint8_t> in;
     row_reader & r = reader();
     {
         std::lock_guard<std::mutex> lk(r.mu);
         for (auto & x : r.q) { if (x->t == t && x->part == ROW_CALL && !x->started) { x->started = x->done = true; } }   // ok stays false: nobody waits for a read that never comes
         r.q.erase(std::remove_if(r.q.begin(), r.q.end(), [&](const std::shared_ptr<row_job> & x) { return x->t == t && x->part == ROW_CALL; }), r.q.end());
         for (auto & u : reads) {
-            in.resize(u.size());
-            ggml_rampool_rows_has_fork(t, u.data(), u.size(), in.data());
-            size_t w = 0;
-            for (size_t k = 0; k < u.size(); ++k) { if (!in[k]) { u[w++] = u[k]; } }
-            u.resize(w);
+            drop_rows_in_ram(t, u);
             if (u.empty()) { continue; }
             auto j = std::make_shared<row_job>();
             j->t = t;
@@ -312,6 +411,13 @@ void llama_rowread_next_fork(int arch, const llama_model & model, llama_memory_i
 // come from the pool, rows a read-ahead of (t, part) holds from it (its newest job, waited for), the rest are read now. False: a read failed.
 bool llama_rowread_fill_rows_fork(const ggml_tensor * t, int part, const int32_t * u, size_t nu, uint8_t * dst) {
     const size_t rs = ggml_row_size(t->type, t->ne[0]);
+    {
+        std::shared_ptr<row_table> tab;
+        const size_t m = table_rows(t, u, nu, &tab);
+        for (size_t k = 0; k < m; ++k) { memcpy(dst + k*rs, tab->rows + (size_t) u[k]*rs, rs); }
+        if (m == nu) { return true; }
+        u += m; nu -= m; dst += m*rs;
+    }
     // rows in RAM first (each recall goes into its history), then the misses: from the read-ahead, else read now; the misses are handed to the pool, which keeps
     // the ones whose histories say they will be read again during a stay
     std::vector<uint8_t> hit(nu);

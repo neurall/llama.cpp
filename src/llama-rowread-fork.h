@@ -39,3 +39,8 @@ static inline std::vector<int32_t> rowread_minus(const std::vector<int32_t> & u,
     std::set_difference(u.begin(), u.end(), have.begin(), have.end(), std::back_inserter(r));
     return r;
 }
+
+// the whole table in RAM, filled from its first row on: how many of u (ascending) lie in the first `have` bytes of it
+static inline size_t rowread_loaded(const int32_t * u, size_t n, size_t rs, uint64_t have) {
+    return (size_t) (std::partition_point(u, u + n, [&](int32_t r) { return ((uint64_t) r + 1)*rs <= have; }) - u);
+}
