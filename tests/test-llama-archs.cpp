@@ -455,7 +455,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
         n_layer = 6; // 1 layer per stack x 2 h-cycles x (2 l-cycles + 1) cache slots
     } else if (arch == LLM_ARCH_INKLING2 || arch == LLM_ARCH_INKLING2_LOOP) {
         n_embd  = 128;
-        n_head  = 4;
+        n_head  = 2; // heads of 64: no card has a kernel for 32
         n_ff    = 24;
         n_layer = 3;
     }
@@ -2572,7 +2572,7 @@ static int test_kv_file(const std::string & arch_filter, const size_t seed, cons
         fprintf(stderr, "%s: no GPU: nothing tested\n", __func__);
         return 0;
     }
-    const uint32_t n_prompt = 200, n_one = 24;
+    const uint32_t n_prompt = 400, n_one = 24;
     const std::string dir = std::filesystem::temp_directory_path().string();
     const std::vector<llama_token> tokens = get_tokens(n_prompt + n_one, 128, seed);
     int n_fail = 0, n_ok = 0;
@@ -2585,7 +2585,7 @@ static int test_kv_file(const std::string & arch_filter, const size_t seed, cons
         std::string error;
         try {
             gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe_mandatory(arch));
-            gguf_set_val_u32(gguf_ctx.get(), LLM_KV(arch)(LLM_KV_ATTENTION_INDEXER_TOP_K).c_str(), 16);
+            gguf_set_val_u32(gguf_ctx.get(), LLM_KV(arch)(LLM_KV_ATTENTION_INDEXER_TOP_K).c_str(), 256); // the kernel for wide heads takes cells by 256, the published files say 2048
             llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, { gpu });
             for (int k = 0; k < 2; ++k) {
                 llama_context_params cp = llama_context_default_params();

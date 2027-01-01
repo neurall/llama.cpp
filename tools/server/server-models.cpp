@@ -3744,6 +3744,9 @@ void server_models::handle_child_state(const std::string & name, server_role_typ
         case SERVER_STATE_SLEEPING:
             {
                 update_status(name, { SERVER_MODEL_STATUS_SLEEPING });
+                // fork: a voice on the CPU ends: asleep it keeps half of its RAM, and to start again takes as long as to wake up
+                const auto meta = get_meta(name);
+                if (std::string files; meta && meta->preset.get_option("LLAMA_ARG_MODEL", files) && models_on_cpu(files)) { unload_idle_fork(name); }
             } break;
         default:
             // should never happen, but just in case
