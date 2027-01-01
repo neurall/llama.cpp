@@ -57,6 +57,15 @@ sparky -m "kr2 upscale removebg t3d rig" -p "a cyborg"                          
 
 `-m` takes files, as it always did in llama.cpp, or a short name. A file comes first. When there is no file of that name, Sparky looks the name up in `models.ini` and finds its files in your models folder. What is missing is downloaded when its licence allows that. `sparky -p mls` lists the names.
 
+Short names are made for people with many models in many folders: nobody has to remember paths or which files belong together. A model that lies somewhere else gets its folders in `config.ini` beside the program:
+
+```ini
+models-dir = /models
+
+[fl2]
+path = /disk2/flux, /disk3/text-encoders
+```
+
 Several names work one after the other, each on what the one before it made, in the chat too: `kr2 upscale removebg t3d rig. a cyborg`. Every step stays as a file of its own in the folder you are in, named by what was done:
 
 ```
@@ -65,15 +74,6 @@ picture-cyborg-1024x1024-20270102-001500-0a1b2c3d_kr2_x2_up2.png
 picture-cyborg-1024x1024-20270102-001500-0a1b2c3d_kr2_x2_up2_nobg.png
 picture-cyborg-1024x1024-20270102-001500-0a1b2c3d_kr2_x2_up2_nobg_t3d.glb
 picture-cyborg-1024x1024-20270102-001500-0a1b2c3d_kr2_x2_up2_nobg_t3d_rig.glb
-```
-
-This is made for people with many models in many folders: nobody has to remember paths or which files belong together. A model that lies somewhere else gets its folders in `config.ini` beside the program:
-
-```ini
-models-dir = /models
-
-[fl2]
-path = /disk2/flux, /disk3/text-encoders
 ```
 
 The switches are the same as in `llama-cli` and `llama-server`, just in one program: with `--port` or without any switch it is the server.
