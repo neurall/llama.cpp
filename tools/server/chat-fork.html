@@ -21,9 +21,8 @@ main > div { max-width: 48rem; margin: 0 auto 1rem; overflow-wrap: anywhere; whi
 #past div { display: flex; gap: .3rem; margin-top: .3rem; }
 #past button:first-child { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #past [aria-current] { border-color: var(--mark); }
-#dog { position: fixed; top: .35rem; left: .5rem; z-index: 1; background: none; border: 0; padding: 0; }
-#dog svg { display: block; height: 1.3rem; fill: #e5484d; fill-opacity: .25; stroke: #e5484d; stroke-width: 1.5; opacity: .6; }
-#dog:is(:hover, :focus-visible) svg { opacity: 1; }
+#dog { position: fixed; top: .2rem; left: .5rem; z-index: 1; background: none; border: 0; padding: .2rem .35rem; font-size: .8rem; line-height: 1; color: var(--text); opacity: .12; }
+#dog:is(:hover, :focus-visible) { opacity: 1; }
 #paint { flex: none; height: 72dvh; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
 #paint[hidden] { display: none; }
 #tools { display: flex; flex-wrap: wrap; gap: .3rem; padding: .3rem .5rem; }
@@ -212,7 +211,7 @@ form:has(> #meadow) { position: relative; }
 <nav><button id="light" title="Dark or light" aria-label="Dark or light">◐</button><button id="list" title="Chats" aria-label="Chats">+</button></nav>
 <dialog id="chats" aria-label="Chats" closedby="any"><button id="fresh">+ New chat</button><div id="past"></div></dialog>
 <dialog id="licence" aria-label="Licence"><form method="dialog"><p>This model has a strict licence. Nothing was downloaded yet.</p><div id="limits"></div><p>Does the licence allow what you do, and do you want to download it?</p><button value="no" autofocus>No</button> <button value="yes">Yes, download</button></form></dialog>
-<button type="button" id="dog" title="Support" aria-label="Support this project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5C4 14.5 2.5 11 2.5 8.2A5 5 0 0 1 12 6.1A5 5 0 0 1 21.5 8.2C21.5 11 20 14.5 12 20.5Z"/></svg></button>
+<button type="button" id="dog" title="Support" aria-label="Support this project">♥</button>
 <main id="chat" aria-live="polite"></main>
 <section id="paint" aria-label="Drawing" hidden><div id="tools"></div><div id="board"><canvas id="sheet" tabindex="0" aria-label="Drawing"></canvas></div></section>
 <div id="given"></div>
