@@ -4189,7 +4189,8 @@ mtmd_gen_audio_info mtmd_gen_audio_get_info(const mtmd_context * ctx) {
             info.sample_rate = 44100;
             break;
         case PROJECTOR_TYPE_REVERB_GEN:
-            info.type = MTMD_GEN_AUDIO_TYPE_REVERB;
+            info.states_only = ctx->ctx_gen_a->model.reverb.code_embd->ne[1] == mtmd_graph_reverb_gen::n_codes_higgs;
+            info.type = info.states_only ? MTMD_GEN_AUDIO_TYPE_HIGGS : MTMD_GEN_AUDIO_TYPE_REVERB;
             info.sample_rate = 24000;
             break;
         case PROJECTOR_TYPE_VOXCPM2_GEN:
@@ -4693,6 +4694,9 @@ mtmd_gen_inp mtmd_gen_inp_default(const mtmd_context * ctx) {
             inp.temp      = 1.0f;
             inp.n_steps   = mtmd_graph_voxcpm2_gen::n_steps_default;
             inp.cfg_scale = mtmd_graph_voxcpm2_gen::cfg_default;
+            break;
+        case PROJECTOR_TYPE_REVERB_GEN:
+            inp.temp = 0.9f; // of Higgs: Reverb has none
             break;
         case PROJECTOR_TYPE_BREEZE_GEN:
             inp.top_k          = mtmd_graph_breeze_gen::top_k; // fixed in the graph

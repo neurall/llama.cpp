@@ -11,6 +11,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <numeric>
 #include <random>
 #include <string>
 #include <unordered_map>
@@ -6357,26 +6358,94 @@ private:
     bool sent    = false;
 };
 
+// a model whose backbone reads rows and hands out states: no token is sampled outside, the pipeline makes the frames by itself
+class states_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
+public:
+    using mtmd_gen_audio_pipeline::mtmd_gen_audio_pipeline;
+    int32_t max_frames() const override { return 0; } // step_gen() stops by itself
+
+    int32_t get_output(int32_t * out_sample_rate, const char ** out_data, size_t * out_data_len, int64_t * out_n_samples) override {
+        *out_sample_rate = info.sample_rate;
+        if (!sound.stream && !make_sound()) { return 1; }
+        const size_t from = sound.n_sent, n_new = sound.pcm.size() - from;
+        sound.n_sent = sound.pcm.size();
+        if (out_n_samples) { *out_n_samples = (int64_t) n_new; }
+        if (sound.out_type == MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM) {
+            *out_data     = (const char *) (sound.pcm.data() + from);
+            *out_data_len = n_new * sizeof(float);
+            return 0;
+        }
+        sound.wav.clear();
+        if (!sound.stream) {
+            if (!write_wav16(sound.wav, sound.pcm, info.sample_rate)) {
+                LOG_ERR("mtmd_helper_gen_audio: output too large for WAV\n");
+                return 1;
+            }
+        } else {
+            if (from == 0 && !sound.header) { write_wav16_header(sound.wav, UINT32_MAX, info.sample_rate); sound.header = true; }
+            append_wav16_pcm(sound.wav, sound.pcm.data() + from, n_new);
+        }
+        *out_data     = sound.wav.data();
+        *out_data_len = sound.wav.size();
+        return 0;
+    }
+
+    int32_t flush() override { return make_sound() ? 0 : 1; }
+
+protected:
+    virtual bool make_sound() = 0; // of the frames that are not heard yet
+
+    std::vector<llama_token> tokens_of(const std::string & text, bool special = false) const {
+        std::vector<llama_token> ids(text.size() + 16);
+        const int32_t n = llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), ids.data(), (int32_t) ids.size(), false, special);
+        ids.resize((size_t) std::max(0, n));
+        return ids;
+    }
+    bool add_row(llama_batch_ext * batch, llama_seq_id seq, const float * row, llama_pos pos, bool output) {
+        const int32_t i = llama_batch_ext_add_embd(batch, seq, { row, 1, (size_t) n_embd });
+        if (i < 0) {
+            LOG_ERR("mtmd_helper_gen_audio: failed to add a row to the batch (error %d)\n", i);
+            return false;
+        }
+        llama_batch_ext_set_pos(batch, i, &pos);
+        if (output) { llama_batch_ext_set_output_logits(batch, i, true); }
+        return true;
+    }
+    bool decode(llama_batch_ext * batch) {
+        if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch) == 0) { return true; }
+        LOG_ERR("mtmd_helper_gen_audio: decode failed\n");
+        return false;
+    }
+
+    struct {
+        std::vector<float> pcm;
+        std::vector<char>  wav;
+        size_t n_sent = 0;
+        bool   stream = false, header = false;
+        mtmd_helper_gen_audio_outtype out_type = MTMD_HELPER_GEN_AUDIO_OUTTYPE_WAV;
+    } sound;
+};
+
 // Breeze TTS 2: the pieces of text go through its text encoder, a Qwen3 reads their rows and gives one state a frame,
 // the codes of the frame are sampled in one graph, and the codec of Qwen3-TTS turns them into sound
 // "(a calm old man) Hello" speaks in the way the parentheses describe
-class breeze_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
+class breeze_gen_audio_pipeline : public states_gen_audio_pipeline {
 public:
-    using mtmd_gen_audio_pipeline::mtmd_gen_audio_pipeline;
+    using states_gen_audio_pipeline::states_gen_audio_pipeline;
     uint32_t settings() const override { return MTMD_HELPER_GEN_AUDIO_SETTING_TEMP; }
     bool supports_cfg() const override { return true; }
-    int32_t max_frames() const override { return 0; } // step_gen() stops by itself
 
     void reset() override {
         out = {};
+        sound = {};
         gen_state.reset();
     }
 
     int32_t set_input(const mtmd_helper_gen_audio_inp * inp) override {
         reset();
         out.seq[0]   = inp->seq_id;
-        out.out_type = inp->out_type;
-        out.stream   = inp->stream;
+        sound.out_type = inp->out_type;
+        sound.stream   = inp->stream;
         out.temp     = inp->temp >= 0.0f ? inp->temp : mtmd_gen_inp_default(mctx).temp;
         out.seed     = inp->seed == UINT32_MAX ? std::random_device{}() : inp->seed;
         if (inp->speaker_ref) {
@@ -6462,7 +6531,7 @@ public:
                 const int32_t n = std::min<int32_t>(n_batch, out.n_prompt[s] - pos);
                 llama_batch_ext_ptr batch(llama_batch_ext_init(lctx));
                 for (int32_t i = 0; i < n; i++) {
-                    if (!add_row(batch.get(), s, out.rows[s].data() + (size_t) (pos + i) * n_embd, pos + i, pos + i + 1 == out.n_prompt[s])) { return -1; }
+                    if (!add_row(batch.get(), out.seq[s], out.rows[s].data() + (size_t) (pos + i) * n_embd, pos + i, pos + i + 1 == out.n_prompt[s])) { return -1; }
                 }
                 if (!decode(batch.get())) { return -1; }
                 pos += n;
@@ -6504,7 +6573,7 @@ public:
             out.codes.insert(out.codes.end(), o.codes, o.codes + o.n_codes);
 
             const bool full = (size_t) (std::max(out.pos[0], out.pos[1]) + 1) * out.n_seq > (size_t) llama_n_ctx_seq(lctx);
-            if (out.spoken.size() >= out.n_expected && !out.stream && out.n_takes < 3) {
+            if (out.spoken.size() >= out.n_expected && !sound.stream && out.n_takes < 3) {
                 LOG_WRN("mtmd_helper_gen_audio: take %d ran past its text (%zu frames), speaking it again\n", ++out.n_takes, out.spoken.size());
                 if (!again()) { return 1; }
                 continue;
@@ -6517,43 +6586,15 @@ public:
             }
             llama_batch_ext_ptr batch(llama_batch_ext_init(lctx));
             for (int s = 0; s < out.n_seq; s++) {
-                if (!add_row(batch.get(), s, o.embd, out.pos[s]++, true)) { return 1; }
+                if (!add_row(batch.get(), out.seq[s], o.embd, out.pos[s]++, true)) { return 1; }
             }
             if (!decode(batch.get())) { return 1; }
             for (int s = 0; s < out.n_seq; s++) { save_state(s, s); }
-            if (out.stream && out.codes.size() >= window_frames * n_codebooks && !make_sound()) { return 1; }
+            if (sound.stream && out.codes.size() >= window_frames * n_codebooks && !make_sound()) { return 1; }
             *h_state_out = out.states.data();
             return 0;
         }
     }
-
-    int32_t get_output(int32_t * out_sample_rate, const char ** out_data, size_t * out_data_len, int64_t * out_n_samples) override {
-        *out_sample_rate = info.sample_rate;
-        if (!out.stream && !make_sound()) { return 1; }
-        const size_t from = out.n_sent, n_new = out.pcm.size() - from;
-        out.n_sent = out.pcm.size();
-        if (out_n_samples) { *out_n_samples = (int64_t) n_new; }
-        if (out.out_type == MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM) {
-            *out_data     = (const char *) (out.pcm.data() + from);
-            *out_data_len = n_new * sizeof(float);
-            return 0;
-        }
-        out.wav.clear();
-        if (!out.stream) {
-            if (!write_wav16(out.wav, out.pcm, info.sample_rate)) {
-                LOG_ERR("mtmd_helper_gen_audio: output too large for WAV\n");
-                return 1;
-            }
-        } else {
-            if (from == 0 && !out.header) { write_wav16_header(out.wav, UINT32_MAX, info.sample_rate); out.header = true; }
-            append_wav16_pcm(out.wav, out.pcm.data() + from, n_new);
-        }
-        *out_data     = out.wav.data();
-        *out_data_len = out.wav.size();
-        return 0;
-    }
-
-    int32_t flush() override { return make_sound() ? 0 : 1; }
 
 private:
     static constexpr llama_token tok_bos = 2, tok_speaker = 262146 /* [S0] */, tok_ins_bos = 262156, tok_ins_eos = 262157; // the file marks none of them as special
@@ -6561,27 +6602,6 @@ private:
     static constexpr size_t  n_frames_max  = 750;
     static constexpr size_t  window_frames = 72;   // mtmd_hparams::wav_tfm_swa
 
-    std::vector<llama_token> tokens_of(const std::string & text) const {
-        std::vector<llama_token> ids(text.size() + 16);
-        const int32_t n = llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), ids.data(), (int32_t) ids.size(), false, false);
-        ids.resize((size_t) std::max(0, n));
-        return ids;
-    }
-    bool add_row(llama_batch_ext * batch, int s, const float * row, llama_pos pos, bool output) {
-        const int32_t i = llama_batch_ext_add_embd(batch, out.seq[s], { row, 1, (size_t) n_embd });
-        if (i < 0) {
-            LOG_ERR("mtmd_helper_gen_audio: failed to add a row to the batch (error %d)\n", i);
-            return false;
-        }
-        llama_batch_ext_set_pos(batch, i, &pos);
-        if (output) { llama_batch_ext_set_output_logits(batch, i, true); }
-        return true;
-    }
-    bool decode(llama_batch_ext * batch) {
-        if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch) == 0) { return true; }
-        LOG_ERR("mtmd_helper_gen_audio: decode failed\n");
-        return false;
-    }
     void save_state(int s, int32_t i) {
         const float * h = llama_get_embeddings_ith(lctx, i);
         out.states.resize((size_t) out.n_seq * n_embd);
@@ -6602,7 +6622,7 @@ private:
         return init_gen_state(out.seed + (uint32_t) out.n_takes);
     }
     // the codec keeps its state from window to window; only the last window may be short
-    bool make_sound() {
+    bool make_sound() override {
         const size_t n_win = window_frames * n_codebooks;
         for (size_t at = 0; at < out.codes.size(); at += n_win) {
             mtmd_gen_inp in = mtmd_gen_inp_default(mctx);
@@ -6614,7 +6634,7 @@ private:
                 LOG_ERR("mtmd_helper_gen_audio: the codec failed\n");
                 return false;
             }
-            out.pcm.insert(out.pcm.end(), o.audio, o.audio + o.n_samples);
+            sound.pcm.insert(sound.pcm.end(), o.audio, o.audio + o.n_samples);
         }
         out.codes.clear();
         return true;
@@ -6634,11 +6654,184 @@ private:
         std::vector<float>   states, first_states; // the backbone's last state of each sequence, and as it was behind the text
         std::vector<int32_t> spoken;  // the first code of every frame
         std::vector<int32_t> codes;   // whole frames the codec has not seen yet
-        std::vector<float>   pcm;
-        std::vector<char>    wav;
-        size_t n_sent = 0;
-        bool   stream = false, header = false;
-        mtmd_helper_gen_audio_outtype out_type = MTMD_HELPER_GEN_AUDIO_OUTTYPE_WAV;
+    } out;
+};
+
+// Higgs Audio v3 TTS: a Qwen3 reads the text, then one row a frame, which is the sum of the embeddings of its 8 codes. Codebook c speaks c frames late.
+// The codec is the one of Reverb. Tags in the text, <|emotion:elation|>, <|style:whispering|>, <|prosody:pause|>, are tokens of their own
+class higgs_gen_audio_pipeline : public states_gen_audio_pipeline {
+public:
+    using states_gen_audio_pipeline::states_gen_audio_pipeline;
+    uint32_t settings() const override { return MTMD_HELPER_GEN_AUDIO_SETTING_TEMP; }
+
+    void reset() override {
+        out = {};
+        sound = {};
+        gen_state.reset();
+    }
+
+    int32_t set_input(const mtmd_helper_gen_audio_inp * inp) override {
+        reset();
+        out.seq        = inp->seq_id;
+        sound.out_type = inp->out_type;
+        sound.stream   = inp->stream;
+        out.temp       = inp->temp >= 0.0f ? inp->temp : mtmd_gen_inp_default(mctx).temp;
+        const uint32_t seed = inp->seed == UINT32_MAX ? std::random_device{}() : inp->seed;
+        rng.seed(seed);
+        if (inp->speaker_ref) {
+            LOG_ERR("mtmd_helper_gen_audio: higgs cannot copy a voice here yet\n");
+            return 2;
+        }
+        if (!init_gen_state(seed)) { return 1; }
+
+        const auto words = tokens_of(std::string(inp->prompt, inp->prompt_len), true);
+        if (words.empty()) {
+            LOG_ERR("mtmd_helper_gen_audio: no text to speak\n");
+            return 2;
+        }
+        for (const char * t : { "<|tts|>", "<|text|>" }) { out.text.push_back(find_special_token(vocab, t)); }
+        out.text.insert(out.text.end(), words.begin(), words.end());
+        out.text.push_back(find_special_token(vocab, "<|audio|>"));
+        if (std::count(out.text.begin(), out.text.end(), LLAMA_TOKEN_NULL) > 0) {
+            LOG_ERR("mtmd_helper_gen_audio: the vocab of the backbone has no speech tokens\n");
+            return 1;
+        }
+        out.n_steps_max = words.size() * 12 + 200;
+        if (out.text.size() + 2 > (size_t) llama_n_ctx_seq(lctx)) {
+            LOG_ERR("mtmd_helper_gen_audio: the text does not fit in the context\n");
+            return 1;
+        }
+        if (!llama_memory_seq_rm(llama_get_memory(lctx), out.seq, 0, -1)) {
+            LOG_ERR("mtmd_helper_gen_audio: cannot reset the sequence\n");
+            return 1;
+        }
+        return 0;
+    }
+
+    int32_t step_prompt(int32_t n_batch) override {
+        GGML_ASSERT(n_batch > 0);
+        const int32_t n_all = (int32_t) out.text.size(), n = std::min<int32_t>(n_batch, n_all - out.pos);
+        if (n > 0) {
+            llama_batch_ext_ptr batch(llama_batch_ext_init(lctx));
+            for (int32_t i = 0; i < n; i++) {
+                const llama_pos pos = out.pos + i;
+                const int32_t   at  = llama_batch_ext_add_token(batch.get(), out.seq, out.text[pos]);
+                if (at < 0) {
+                    LOG_ERR("mtmd_helper_gen_audio: failed to add a token to the batch (error %d)\n", at);
+                    return -1;
+                }
+                llama_batch_ext_set_pos(batch.get(), at, &pos);
+                if (pos + 1 == n_all) { llama_batch_ext_set_output_logits(batch.get(), at, true); }
+            }
+            if (!decode(batch.get())) { return -1; }
+            out.pos += n;
+            if (out.pos == n_all) { save_state(); }
+        }
+        return n_all - out.pos;
+    }
+
+    int32_t step_gen(llama_token, const float *, const float ** h_state_out, bool * out_stop) override {
+        *h_state_out = nullptr;
+        *out_stop    = false;
+        mtmd_gen_inp in = mtmd_gen_inp_default(mctx);
+        in.type    = MTMD_GEN_PROCESS_TYPE_GEN_CODE;
+        in.feats   = out.state.data();
+        in.n_feats = out.state.size();
+        mtmd_gen_out o{};
+        if (mtmd_gen_audio_process(mctx, gen_state.get(), &in, &o) != 0 || o.n_feats % n_cb != 0) {
+            LOG_ERR("mtmd_helper_gen_audio: the codes of a frame failed\n");
+            return 1;
+        }
+        const size_t n_step = out.late.size() / n_cb, n_voc = o.n_feats / n_cb;
+        int32_t codes[n_cb];
+        for (size_t c = 0; c < n_cb; c++) { codes[c] = c > n_step ? code_begin : draw(o.feats + c * n_voc, n_voc); }
+        if (codes[0] == code_end && n_step >= n_cb && out.n_last < 0) { out.n_last = n_cb - 2; } // the other codebooks are still to end
+        out.late.insert(out.late.end(), codes, codes + n_cb);
+        if (out.n_last >= 0 && out.n_last-- == 0) {
+            *out_stop = true;
+            return 0;
+        }
+        if (n_step + 1 >= out.n_steps_max || out.pos + 1 > (llama_pos) llama_n_ctx_seq(lctx)) {
+            LOG_WRN("mtmd_helper_gen_audio: the speech is cut at %zu frames\n", n_step + 1);
+            *h_state_out = out.state.data();
+            *out_stop    = true;
+            return 0;
+        }
+        in.feats   = nullptr;
+        in.n_feats = 0;
+        in.codes   = codes;
+        in.n_codes = n_cb;
+        if (mtmd_gen_audio_process(mctx, gen_state.get(), &in, &o) != 0 || o.n_feats != (size_t) n_embd) {
+            LOG_ERR("mtmd_helper_gen_audio: the row of a frame failed\n");
+            return 1;
+        }
+        llama_batch_ext_ptr batch(llama_batch_ext_init(lctx));
+        if (!add_row(batch.get(), out.seq, o.feats, out.pos++, true) || !decode(batch.get())) { return 1; }
+        save_state();
+        if (sound.stream && n_frames() >= out.n_heard + wav_core + wav_ctx && !make_sound()) { return 1; }
+        *h_state_out = out.state.data();
+        return 0;
+    }
+
+    int32_t flush() override { out.over = true; return make_sound() ? 0 : 1; }
+
+private:
+    static constexpr size_t  n_cb = 8, top_k = 50;
+    static constexpr int32_t code_begin = 1024, code_end = 1025;
+    static constexpr size_t  wav_core = 64, wav_ctx = 16; // frames of a pass of the codec, and those around it that are heard in another one
+
+    // the most likely top_k by their probability
+    int32_t draw(const float * logits, size_t n) {
+        std::vector<int32_t> ids(n);
+        std::iota(ids.begin(), ids.end(), 0);
+        const size_t k = out.temp > 0.0f ? std::min(top_k, n) : 1;
+        std::partial_sort(ids.begin(), ids.begin() + k, ids.end(), [&](int32_t a, int32_t b) { return logits[a] > logits[b]; });
+        std::vector<float> p(k, 1.0f);
+        for (size_t i = 0; k > 1 && i < k; i++) { p[i] = std::exp((logits[ids[i]] - logits[ids[0]]) / out.temp); }
+        return ids[std::discrete_distribution<size_t>(p.begin(), p.end())(rng)];
+    }
+    void save_state() {
+        const float * h = llama_get_embeddings_ith(lctx, -1);
+        out.state.assign(h, h + n_embd);
+    }
+    // whole ones: the last codebook is late by n_cb - 1
+    size_t n_frames() const { const size_t n = out.late.size() / n_cb; return n < n_cb ? 0 : n - (n_cb - 1); }
+
+    bool make_sound() override {
+        const size_t n_all = n_frames(), hop = (size_t) info.sample_rate / 25;
+        while (out.n_heard < n_all && (!sound.stream || out.over || n_all >= out.n_heard + wav_core + wav_ctx)) {
+            const size_t from = out.n_heard - std::min(out.n_heard, wav_ctx), core = std::min(wav_core, n_all - out.n_heard), to = std::min(n_all, out.n_heard + core + wav_ctx);
+            std::vector<int32_t> codes;
+            for (size_t t = from; t < to; t++) {
+                for (size_t c = 0; c < n_cb; c++) { codes.push_back(std::min(out.late[(t + c) * n_cb + c], code_begin - 1)); }
+            }
+            mtmd_gen_inp in = mtmd_gen_inp_default(mctx);
+            in.type    = MTMD_GEN_PROCESS_TYPE_GEN_WAV;
+            in.codes   = codes.data();
+            in.n_codes = codes.size();
+            mtmd_gen_out o{};
+            if (mtmd_gen_audio_process(mctx, gen_state.get(), &in, &o) != 0 || o.n_samples != (to - from) * hop) {
+                LOG_ERR("mtmd_helper_gen_audio: the codec failed\n");
+                return false;
+            }
+            const float * begin = o.audio + (out.n_heard - from) * hop;
+            sound.pcm.insert(sound.pcm.end(), begin, begin + core * hop);
+            out.n_heard += core;
+        }
+        return true;
+    }
+
+    std::mt19937 rng;
+    struct {
+        llama_seq_id seq = 0;
+        llama_pos    pos = 0;
+        float        temp = 0.9f;
+        std::vector<llama_token> text;
+        std::vector<float>   state; // the backbone's last one
+        std::vector<int32_t> late;  // the codes of each step, codebook c of a frame stands c steps later
+        size_t n_steps_max = 0, n_heard = 0;
+        int    n_last = -1;         // steps that are left once the first codebook has ended
+        bool   over = false;
     } out;
 };
 
@@ -6672,6 +6865,8 @@ static std::unique_ptr<mtmd_gen_audio_pipeline> make_pipeline(llama_context * lc
             return std::unique_ptr<mtmd_gen_audio_pipeline>(new moshi_gen_audio_pipeline(lctx, mctx));
         case MTMD_GEN_AUDIO_TYPE_VOXCPM2:
             return std::unique_ptr<mtmd_gen_audio_pipeline>(new voxcpm2_gen_audio_pipeline(lctx, mctx));
+        case MTMD_GEN_AUDIO_TYPE_HIGGS:
+            return std::unique_ptr<mtmd_gen_audio_pipeline>(new higgs_gen_audio_pipeline(lctx, mctx));
         case MTMD_GEN_AUDIO_TYPE_BREEZE:
             return std::unique_ptr<mtmd_gen_audio_pipeline>(new breeze_gen_audio_pipeline(lctx, mctx));
         case MTMD_GEN_AUDIO_TYPE_REVERB:

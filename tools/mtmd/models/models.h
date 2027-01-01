@@ -1028,6 +1028,7 @@ struct mtmd_graph_reverb_gen : mtmd_graph_snake_vae {
 
     static constexpr int n_codebooks  = 8;
     static constexpr int n_codes      = 1025; // 1024 codes and the mask
+    static constexpr int n_codes_higgs = 1026; // Higgs Audio v3 has the same codec: 1024 codes, begin and end
     static constexpr int mask_code    = 1024;
     static constexpr int hop          = 960;  // samples per frame
     static constexpr int n_rows_max   = 512;  // rows per LATENT_IN / LATENT_OUT pass, longer inputs are split

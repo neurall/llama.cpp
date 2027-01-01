@@ -2498,7 +2498,7 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
                 } else {
                     // frame-major codes -> table rows, only the embd table has a mask row
                     const bool    embd    = params->gen_process == MTMD_SUBCTX_GEN_PROCESS_LATENT_IN;
-                    const int32_t n_entry = embd ? g::n_codes : g::mask_code;
+                    const int32_t n_entry = embd ? (int32_t) model.reverb.code_embd->ne[1] : g::mask_code;
                     std::vector<int32_t> ids(params->codes->size());
                     for (size_t i = 0; i < ids.size(); i++) {
                         const int32_t c = (int32_t) (i % g::n_codebooks);

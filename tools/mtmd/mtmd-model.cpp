@@ -3564,7 +3564,7 @@ struct mtmd_model_loader {
                     r.rvq_b     = get_tensor("a.gen.rvq.bias");
                     load_snake_vae();
                     model.snake_vae.out_pad = true;
-                    if (r.code_embd->ne[1] != g::n_codes || r.code_embd->ne[2] != g::n_codebooks || !ggml_are_same_shape(r.code_embd, r.code_head) ||
+                    if ((r.code_embd->ne[1] != g::n_codes && r.code_embd->ne[1] != g::n_codes_higgs) || r.code_embd->ne[2] != g::n_codebooks || !ggml_are_same_shape(r.code_embd, r.code_head) ||
                             r.rvq_w->ne[1] != (int64_t) g::n_codebooks * g::mask_code || r.rvq_w->ne[0] != model.snake_vae.n_latent() ||
                             model.snake_vae.ratio() != g::hop || model.snake_vae.out_w->ne[2] != 1) {
                         throw std::runtime_error(mtmd_format("%s: reverb: unexpected tensor shapes\n", __func__));
