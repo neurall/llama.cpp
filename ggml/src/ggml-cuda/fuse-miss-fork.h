@@ -93,7 +93,7 @@ struct ggml_cuda_fuse_miss_fork {
             case GGML_OP_ADD: case GGML_OP_ADD_ID:
                 if ((a = own_mm(t->src[0])) && weight(t->src[1]) && (t->op == GGML_OP_ADD_ID || ggml_are_same_shape(t, t->src[1]))) { say("matmul and its bias", t, { a }); }
                 else if ((a = own(t->src[1], GGML_OP_MUL)) && ((b = own(a->src[0], GGML_OP_SQR)) || (b = own(a->src[1], GGML_OP_SQR))) && own(b->src[0], GGML_OP_SIN)) { say("snake", t, { a, b }); }
-                else if (t->op == GGML_OP_ADD && t->src[0]->op == GGML_OP_VIEW && t->src[1]->op == GGML_OP_VIEW && (a = through(t->src[0])) == through(t->src[1]) && a->op == GGML_OP_MUL && at.count(a) && alone[at[a]] && a->ne[1] > 1 && a->ne[2] == t->ne[1]) { say("the experts' weighted sum", t, { a }); }
+                else if (t->op == GGML_OP_ADD && t->src[0]->op == GGML_OP_VIEW && t->src[1]->op == GGML_OP_VIEW && (a = through(t->src[0])) == through(t->src[1]) && a->op == GGML_OP_MUL && at.count(a) && alone[at[a]] && a->ne[1] > 1 && (a->ne[2] == t->ne[1] || (t->ne[1] == 1 && a->ne[2] == t->ne[2]))) { say("the experts' weighted sum", t, { a }); }
                 break;
             case GGML_OP_SET_ROWS: case GGML_OP_CPY:
                 if ((a = own(t->src[0], GGML_OP_ROPE)) && (t->op == GGML_OP_SET_ROWS || t->src[0] == a)) { say("rope and its write to the KV", t, { a }); }
@@ -152,14 +152,14 @@ struct ggml_cuda_fuse_miss_fork {
     }
 };
 
-// fork: how many of the nodes behind the first one stay with it when the views of leaves move to the front: a norm's weight and bias, the experts' products and their sum
+// fork: how many of the nodes behind the first one stay with it when the views of leaves move to the front: a norm's weight and bias, a matmul's bias, the experts' products and their sum
 static inline size_t ggml_cuda_lead_fork(const ggml_tensor * first, const std::vector<ggml_tensor *> & rest, const std::unordered_set<const ggml_tensor *> & hoisted,
         const std::unordered_set<const ggml_tensor *> & in_graph) {
-    if (first->op != GGML_OP_RMS_NORM && first->op != GGML_OP_NORM && first->op != GGML_OP_MUL) { return 0; }
+    if (first->op != GGML_OP_RMS_NORM && first->op != GGML_OP_NORM && first->op != GGML_OP_MUL && first->op != GGML_OP_MUL_MAT) { return 0; }
     std::unordered_set<const ggml_tensor *> lead = { first };
     for (size_t i = 0; i < rest.size(); i++) {
         const ggml_tensor * t = rest[i];
-        bool ok = t->op == GGML_OP_MUL || t->op == GGML_OP_ADD || t->op == GGML_OP_VIEW, reads = false;
+        bool ok = t->op == GGML_OP_MUL || t->op == GGML_OP_ADD || t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE, reads = false;
         for (const ggml_tensor * s : t->src) {
             ok    = ok && (!s || lead.count(s) || (!in_graph.count(s) && !hoisted.count(s)));
             reads = reads || lead.count(s);
@@ -168,4 +168,33 @@ static inline size_t ggml_cuda_lead_fork(const ggml_tensor * first, const std::v
         lead.insert(t);
     }
     return rest.size();
+}
+
+// fork: a gate (silu, sigmoid, softplus) that only its product reads goes, with its reshape, right before that product: what stood between kept the two from one kernel
+static inline void ggml_cuda_sink_gates_fork(ggml_cgraph * g) {
+    std::unordered_set<const ggml_tensor *> moved; // once each: two gates of one product would pass each other for ever
+    for (int i = 1; i + 1 < g->n_nodes; i++) {   // the first node stays first: it names the split
+        ggml_tensor * a = g->nodes[i];
+        if (a->op != GGML_OP_UNARY || ggml_node_get_use_count(g, i) != 1 || (a->flags & GGML_TENSOR_FLAG_OUTPUT) || moved.count(a)) { continue; }
+        const ggml_unary_op op = ggml_get_unary_op(a);
+        if (op != GGML_UNARY_OP_SILU && op != GGML_UNARY_OP_SIGMOID && op != GGML_UNARY_OP_SOFTPLUS) { continue; }
+        const ggml_tensor * x = a->src[0]->op == GGML_OP_ADD ? a->src[0]->src[0] : a->src[0];
+        if (x->op == GGML_OP_SSM_CONV) { continue; }   // fused with the convolution
+        const auto reader = [&](const ggml_tensor * t, int from) {
+            for (int j = from; j < g->n_nodes; j++) { for (const ggml_tensor * s : g->nodes[j]->src) { if (s == t) { return j; } } }
+            return -1;
+        };
+        int r = -1, m = reader(a, i + 1);
+        if (m > 0 && g->nodes[m]->op == GGML_OP_RESHAPE && ggml_node_get_use_count(g, m) == 1 && !(g->nodes[m]->flags & GGML_TENSOR_FLAG_OUTPUT)) { r = m; m = reader(g->nodes[r], r + 1); }
+        const int n = r < 0 ? 1 : 2;
+        if (m < 0 || m == i + n || g->nodes[m]->op != GGML_OP_MUL || g->nodes[m]->src[0] == g->nodes[m]->src[1]) { continue; }
+        ggml_tensor * shape = r < 0 ? nullptr : g->nodes[r], * mul = g->nodes[m];
+        if (!ggml_are_same_shape(mul->src[0], mul->src[1])) { continue; }
+        moved.insert(a);
+        int k = i;
+        for (int j = i + 1; j < m; j++) { if (j != r) { g->nodes[k++] = g->nodes[j]; } }
+        g->nodes[k++] = a;
+        if (shape) { g->nodes[k++] = shape; }
+        i--;   // what stands here now was not looked at
+    }
 }

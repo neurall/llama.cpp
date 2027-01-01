@@ -95,6 +95,27 @@ int main() {
         bad += !ok;
         ggml_free(c);
     }
+    {   // a gate goes right before its product; with its reshape; two gates of one product end; the matmul at the front keeps its bias, a norm its reshape and weight
+        ggml_context * c = ggml_init({ 1 << 20, nullptr, true });
+        const auto order = [&](ggml_tensor * out) {
+            ggml_cgraph * g = ggml_new_graph(c);
+            ggml_build_forward_expand(g, out);
+            ggml_cuda_sink_gates_fork(g);
+            std::string s;
+            for (int i = 0; i < ggml_graph_n_nodes(g); i++) { s += std::string(i ? " " : "") + ggml_op_desc(ggml_graph_node(g, i)); }
+            return s;
+        };
+        ggml_tensor * y = vec(c), * w = ggml_new_tensor_1d(c, F, 64);
+        const std::string one = order(ggml_mul(c, ggml_sigmoid(c, ggml_sqr(c, y)), ggml_mul(c, ggml_rms_norm(c, y, 1e-6f), w)));
+        const std::string two = order(ggml_mul(c, ggml_reshape_3d(c, ggml_sigmoid(c, ggml_sqr(c, y)), 16, 4, 4), ggml_sin(c, ggml_reshape_3d(c, y, 16, 4, 4))));
+        const std::string both = order(ggml_mul(c, ggml_sigmoid(c, ggml_sqr(c, y)), ggml_silu(c, ggml_sin(c, y))));
+        ggml_tensor * mm = ggml_mul_mat(c, ggml_new_tensor_2d(c, GGML_TYPE_Q8_0, 64, 64), y), * b = ggml_add(c, mm, w), * n = ggml_rms_norm(c, ggml_reshape_3d(c, y, 16, 4, 4), 1e-6f), * r = ggml_reshape_2d(c, n, 64, 4), * p = ggml_mul(c, r, w);
+        const size_t bias = ggml_cuda_lead_fork(mm, { b, n }, {}, { mm, b, n }), groups = ggml_cuda_lead_fork(n, { r, p, mm }, {}, { n, r, p, mm });
+        const bool ok = one == "SQR RMS_NORM MUL SIGMOID MUL" && two == "SQR RESHAPE SIN SIGMOID RESHAPE MUL" && both.size() == strlen("SQR SIGMOID SIN SILU MUL") && bias == 1 && groups == 2;
+        printf("  %-62s %s\n", "gates go to their products", ok ? "OK" : ("FAILED: " + one + " | " + two + " | " + both).c_str());
+        bad += !ok;
+        ggml_free(c);
+    }
     printf("%s\n", bad ? "missed fusions: FAILED" : "missed fusions: all passed");
     return bad != 0;
 }

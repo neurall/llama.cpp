@@ -1559,8 +1559,9 @@ static bool ggml_cuda_match_moe_weighted_reduction(
             const int expert = (int) views.size();
             if (expert >= n_expert_used || candidate->src[0] != weighted || candidate->view_src != weighted ||
                     candidate->type != GGML_TYPE_F32 || candidate->ne[0] != weighted->ne[0] ||
-                    candidate->ne[1] != n_tokens || candidate->ne[2] != 1 || candidate->ne[3] != 1 ||
-                    candidate->nb[0] != weighted->nb[0] || candidate->nb[1] != weighted->nb[2] ||
+                    !((candidate->ne[1] == n_tokens && candidate->ne[2] == 1 && candidate->nb[1] == weighted->nb[2]) ||
+                      (candidate->ne[1] == 1 && candidate->ne[2] == n_tokens && candidate->nb[2] == weighted->nb[2])) || candidate->ne[3] != 1 ||   // fork: also [n, 1, tokens]
+                    candidate->nb[0] != weighted->nb[0] ||
                     candidate->view_offs != (size_t) expert * weighted->nb[1]) {
                 return false;
             }
@@ -1584,7 +1585,7 @@ static bool ggml_cuda_match_moe_weighted_reduction(
         return false;
     }
     if (!ggml_is_contiguous(previous) || previous->ne[0] != weighted->ne[0] ||
-            previous->ne[1] != n_tokens || previous->ne[2] != 1 || previous->ne[3] != 1) {
+            previous->ne[1]*previous->ne[2] != n_tokens || previous->ne[3] != 1) {
         return false;
     }
 
@@ -1607,8 +1608,16 @@ const char * ggml_cuda_fuse_no_kernel_fork(const ggml_tensor * a, const ggml_ten
     if (out->op == GGML_OP_SET_ROWS) {
         return a->ne[2] >= 128 ? "a pass of 128 or more tokens keeps its order, which was measured to be faster" : nullptr;
     }
+    if (a->op == GGML_OP_NORM) {
+        const ggml_tensor * w = out->src[0] == a ? out->src[1] : out->src[0];
+        return !ggml_is_vector(w) ? "a layer norm with a weight of its own for each head" : nullptr;
+    }
     if (a->op != GGML_OP_MUL_MAT && a->op != GGML_OP_MUL_MAT_ID) {
         return nullptr;
+    }
+    if (out->op == GGML_OP_GLU) {
+        const ggml_glu_op op = ggml_get_glu_op(out);
+        if (op != GGML_GLU_OP_SWIGLU && op != GGML_GLU_OP_GEGLU && op != GGML_GLU_OP_SWIGLU_OAI && op != GGML_GLU_OP_SWIGLU_CLAMP) { return "a gate function that no kernel has"; }
     }
     const int           device = ggml_cuda_get_device();
     const int           cc     = ggml_cuda_info().devices[device].cc;
@@ -1639,6 +1648,28 @@ const char * ggml_cuda_fuse_no_kernel_fork(const ggml_tensor * a, const ggml_ten
     return !ggml_cuda_mmq_fusion_is_efficient(w->type, ggml_prec_get_src(b, 1), w->ne[1], ncols, nch, device) ? "the tiles of this pass would stay half empty" : nullptr;
 }
 
+// fork: out is written over s other than number for number at the same place: one kernel would read what it has written
+static bool ggml_cuda_overlaps_shifted_fork(const ggml_tensor * out, const ggml_tensor * s) {
+    return ggml_cuda_tensors_overlap(out, s) && !(out->data == s->data && out->type == s->type && ggml_nbytes(out) == ggml_nbytes(s) && ggml_is_contiguous(out) && ggml_is_contiguous(s));
+}
+
+// fork: a norm in groups (or with its rows in another shape), a RESHAPE of it and its weight: the kernel takes the weight in the norm's shape
+static bool ggml_cuda_norm_reshape_fork(const ggml_cgraph * cgraph, int i) {
+    if (i + 2 >= cgraph->n_nodes || cgraph->nodes[i]->op != GGML_OP_RMS_NORM || cgraph->nodes[i + 1]->op != GGML_OP_RESHAPE || cgraph->nodes[i + 2]->op != GGML_OP_MUL) {
+        return false;
+    }
+    const ggml_op ops[] = { GGML_OP_RMS_NORM, GGML_OP_RESHAPE, GGML_OP_MUL };
+    const int out = i + 2;
+    const ggml_tensor * a = cgraph->nodes[i], * r = cgraph->nodes[i + 1], * m = cgraph->nodes[i + 2], * w = m->src[0] == r ? m->src[1] : m->src[0];
+    if (!ggml_can_fuse_subgraph(cgraph, i, 3, ops, &out, 1) || r->src[0] != a || w == r || a->src[0]->type != a->type || m->type != a->type ||
+            (a->type != GGML_TYPE_F32 && a->type != GGML_TYPE_BF16) || a->src[0]->nb[0] != ggml_type_size(a->type) || !ggml_is_contiguous(a) || !ggml_is_contiguous(m)) {
+        return false;
+    }
+    const int64_t groups = r->ne[0] / a->ne[0];
+    return ggml_are_same_shape(m, r) && w->type == GGML_TYPE_F32 && ggml_is_vector(w) && ggml_is_contiguous(w) && w->ne[0] == r->ne[0] && groups >= 1 && groups*a->ne[0] == r->ne[0] &&
+        (groups == 1 || a->ne[1] == groups) && !ggml_cuda_overlaps_shifted_fork(m, a->src[0]) && !ggml_cuda_tensors_overlap(m, w);
+}
+
 // fork: first, a RESHAPE of it, then: an activation and the product it gates, or a short convolution and its silu, with another shape in between. The elements keep their order
 static bool ggml_cuda_act_reshape_fork(const ggml_cgraph * cgraph, int i, ggml_op first, ggml_op then) {
     if (i + 2 >= cgraph->n_nodes || cgraph->nodes[i]->op != first || cgraph->nodes[i + 1]->op != GGML_OP_RESHAPE || cgraph->nodes[i + 2]->op != then) {
@@ -1648,16 +1679,17 @@ static bool ggml_cuda_act_reshape_fork(const ggml_cgraph * cgraph, int i, ggml_o
     const int out = i + 2;
     const ggml_tensor * a = cgraph->nodes[i], * r = cgraph->nodes[i + 1], * b = cgraph->nodes[i + 2];
     if (!ggml_can_fuse_subgraph(cgraph, i, 3, ops, &out, 1) || r->src[0] != a || !ggml_is_contiguous(a) || !ggml_is_contiguous(b) || a->type != b->type ||
-            (a->type != GGML_TYPE_F32 && a->type != GGML_TYPE_BF16) || !ggml_cuda_check_fusion_memory_ranges(cgraph, i, 3, &out, 1)) {
+            (a->type != GGML_TYPE_F32 && a->type != GGML_TYPE_BF16)) {
         return false;
     }
     if (first == GGML_OP_SSM_CONV) {
-        return b->src[0] == r && ggml_get_unary_op(b) == GGML_UNARY_OP_SILU;
+        return ggml_cuda_check_fusion_memory_ranges(cgraph, i, 3, &out, 1) && b->src[0] == r && ggml_get_unary_op(b) == GGML_UNARY_OP_SILU;
     }
     const ggml_unary_op op = ggml_get_unary_op(a);
     const ggml_tensor * other = b->src[0] == r ? b->src[1] : b->src[0];
     return (op == GGML_UNARY_OP_SILU || op == GGML_UNARY_OP_SIGMOID || op == GGML_UNARY_OP_SOFTPLUS) && other != r && a->src[0]->type == a->type && ggml_is_contiguous(a->src[0]) &&
-        other->type == a->type && ggml_is_contiguous_1(other) && ggml_are_same_shape(other, r) && ggml_are_same_shape(r, b);
+        other->type == a->type && ggml_is_contiguous_1(other) && ggml_are_same_shape(other, r) && ggml_are_same_shape(r, b) &&
+        !ggml_cuda_overlaps_shifted_fork(b, a->src[0]) && !ggml_cuda_overlaps_shifted_fork(b, other);
 }
 
 static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
@@ -3858,6 +3890,17 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
         ggml_tensor prod = *mul;
         prod.src[mul->src[0] == cgraph->nodes[i + 1] ? 0 : 1] = &act;
         ggml_cuda_op_unary_mul(*cuda_ctx, &act, &prod);
+        return 2;
+    }
+
+    if (ggml_cuda_norm_reshape_fork(cgraph, i)) {
+        ggml_tensor prod = *cgraph->nodes[i + 2];
+        const int at = prod.src[0] == cgraph->nodes[i + 1] ? 1 : 0;
+        ggml_tensor w = *prod.src[at];
+        w.ne[0] = node->ne[0]; w.ne[1] = prod.ne[0] / node->ne[0];
+        w.nb[1] = w.ne[0]*w.nb[0]; w.nb[2] = w.nb[3] = w.ne[1]*w.nb[1];
+        prod.src[at] = &w; prod.src[1 - at] = node;
+        ggml_cuda_op_rms_norm_fused(*cuda_ctx, node, &prod);
         return 2;
     }
 

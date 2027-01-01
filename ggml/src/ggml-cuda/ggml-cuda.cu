@@ -7614,6 +7614,9 @@ static void ggml_backend_cuda_graph_optimize_mmvq_groups(ggml_backend_t backend,
     if (hoist && !batched) {
         ggml_cuda_hoist_leaf_views_fork(cgraph);
     }
+    if (!ggml_cuda_fusion_disabled()) {
+        ggml_cuda_sink_gates_fork(cgraph);
+    }
     // without the interleave the reorder runs first, so the deps pass and the convert scratch lifetimes see the final order
     if (!batched && !ggml_cuda_fusion_disabled() && !ggml_cuda_graph_opt_enabled()) {
         ggml_cuda_fusion_reorder_mul_mat_vec_q(cuda_ctx, cgraph);
