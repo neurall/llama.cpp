@@ -46,15 +46,23 @@ textarea, select, button { font: inherit; color: inherit; background: var(--box)
 #offers [aria-selected=true] { background: var(--line); }
 textarea { width: 100%; resize: none; field-sizing: content; max-height: 40dvh; }
 select { max-width: 8rem; }
-#sets { max-width: 50rem; width: 100%; margin: 0 auto; padding: .4rem 1rem 0; display: flex; gap: .5rem; align-items: start; font-size: .8rem; flex: none; }
-#sets select, #sets input, #sets button { padding: .15rem .35rem; border-radius: .4rem; }
-#sets input[type=number] { font: inherit; color: inherit; background: var(--box); border: 1px solid var(--line); width: 4.2rem; }
-#sets input[type=range] { width: 5rem; padding: 0; accent-color: var(--mark); }
-#sets output { min-width: 1.8rem; }
-#fields { display: flex; flex-wrap: wrap; gap: .3rem .7rem; align-items: center; }
-#fields label { display: flex; gap: .3rem; align-items: center; color: var(--dim); white-space: nowrap; }
+#sets { max-width: 50rem; width: 100%; margin: 0 auto; padding: .4rem 1rem 0; display: flex; gap: .5rem; align-items: center; font-size: .8rem; flex: none; }
+#sets select, #sets button { padding: .15rem .35rem; border-radius: .4rem; }
+#tune { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: .2rem .6rem; border: 0; background: none; color: var(--dim); font-size: inherit; }
+#tune::after { content: ' ▴'; }
+#tune:hover, #tune:focus-visible, #tune.own { color: var(--mark); }
+#fields { position: fixed; inset: auto auto 0 50%; translate: -50%; width: min(34rem, 100vw - 1rem); max-height: 70dvh; overflow: auto; margin: 0; padding: .9rem; color: var(--text); background: var(--box); border: 1px solid var(--line); border-radius: .75rem; font-size: .85rem; }
+#fields:popover-open { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .7rem 1rem; align-items: end; }
+#fields label { display: grid; grid-template-columns: 1fr auto; gap: .2rem; color: var(--dim); }
+#fields input, #fields select { grid-row: 2; grid-column: 1 / -1; width: 100%; height: 2.2rem; box-sizing: border-box; font-size: 1rem; }
+#fields input[type=number] { font: inherit; font-size: 1rem; color: inherit; background: var(--back); border: 1px solid var(--line); border-radius: .4rem; padding: .15rem .5rem; }
+#fields input[type=range] { padding: 0; accent-color: var(--mark); }
+#fields select { max-width: none; padding: 0 .4rem; }
+#fields input[type=range] { margin: 0; }
+#fields > button { grid-column: 1 / -1; }
 #fields .own { color: var(--mark); }
 #of:empty { display: none; }
+@media (max-width: 30rem) { #form { gap: .3rem; padding: .4rem .5rem .6rem; } #form > button { padding-inline: .6rem; } #sets { padding-inline: .5rem; } }
 button { cursor: pointer; }
 #send { background: var(--mark); border-color: var(--mark); color: var(--back); }
 :focus-visible { outline: 2px solid var(--mark); outline-offset: 1px; }
@@ -216,7 +224,8 @@ form:has(> #meadow) { position: relative; }
 <div id="loads" aria-label="Downloads"></div>
 <div id="doing" role="status" hidden></div>
 <div id="offers" role="listbox" aria-label="Commands" hidden></div>
-<div id="sets"><select id="name" aria-label="Model" hidden></select><b id="of"></b><span id="fields"></span></div>
+<div id="sets"><select id="name" aria-label="Model" hidden></select><b id="of"></b><button type="button" id="tune" popovertarget="fields" title="Settings of this model" hidden></button></div>
+<div id="fields" popover aria-label="Settings of this model"></div>
 <form id="form">
 <button type="button" id="more" title="Add pictures" aria-label="Add pictures">+</button>
 <input type="file" id="files" accept="image/*" multiple hidden>
@@ -927,7 +936,7 @@ async function settings(again) {
     shown_for = name;
     const type = type_of(name), to = $('fields');
     if (!type.startsWith('Text') && !defaults[name]) {
-        to.replaceChildren(); // those of the model before mean nothing for this one
+        $('tune').hidden = true; // those of the model before mean nothing for this one
         const got = await ask('moe/defaults?name=' + encodeURIComponent(name)).catch(() => null);
         defaults[name] = got?.ok ? await got.json() : {};
         if (shown_for !== name) return;
@@ -935,7 +944,7 @@ async function settings(again) {
     const own = defaults[name] || {}, mine = chosen_for(name);
     to.replaceChildren();
     const label = (words, key, title) => { const l = add(to, 'label', words); l.title = title || words; l.classList.toggle('own', key in mine); return l; };
-    const set = (l, key, value, usual) => { choose(name, key, String(value) === String(usual ?? '') ? '' : value); l.classList.toggle('own', key in chosen_for(name)); };
+    const set = (l, key, value, usual) => { choose(name, key, String(value) === String(usual ?? '') ? '' : value); l.classList.toggle('own', key in chosen_for(name)); sum_up(name); };
     const number = (words, key, usual, min, max, step, title) => {
         const l = label(words, key, title), i = add(l, 'input');
         Object.assign(i, { type: 'number', min, max, step, value: mine[key] ?? (usual && Math.round(usual * 100) / 100) ?? '', placeholder: 'auto' });
@@ -966,7 +975,7 @@ async function settings(again) {
     } else if (/^(Pictures and|Clips|Music)/.test(type)) {
         const clip = type === 'Clips' || own.makes === 'clip';
         if (type !== 'Music') {
-            const w = number('size', 'width', own.width, 64, 4096, 1, 'Width in pixels'), h = number('×', 'height', own.height, 64, 4096, 1, 'Height in pixels'), l = add(to, 'label', 'ratio'), r = add(l, 'select');
+            const w = number('width', 'width', own.width, 64, 4096, 1, 'Width in pixels'), h = number('height', 'height', own.height, 64, 4096, 1, 'Height in pixels'), l = add(to, 'label', 'ratio'), r = add(l, 'select');
             const now = () => { const at = w.value / h.value; r.value = Object.keys(RATIOS).find(k => Math.abs(RATIOS[k] / at - 1) < .03) || ''; };
             for (const k of ['', ...Object.keys(RATIOS)]) add(r, 'option', k || 'other').value = k;
             r.onchange = () => { // as many pixels as before
@@ -993,17 +1002,28 @@ async function settings(again) {
             if (up) {
                 if (!defaults[up]) { const got = await ask('moe/defaults?name=' + up).catch(() => null); defaults[up] = got?.ok ? await got.json() : {}; if (shown_for !== name) return; }
                 const can = defaults[up].scales || [];
-                if (can.length) list('', 'times', can[0], can.map(n => [n, '×' + n]), 'How many times larger');
+                if (can.length) list('times', 'times', can[0], can.map(n => [n, '×' + n]), 'How many times larger');
             }
         }
     } else if (type.startsWith('Larger')) {
         const can = own.scales || [];
-        if (can.length > 1) list('', 'scale', can[0], can.map(n => [n, '×' + n]), 'How many times larger');
+        if (can.length > 1) list('times', 'scale', can[0], can.map(n => [n, '×' + n]), 'How many times larger');
         else if (can.length) add(to, 'span', '×' + can[0]);
         number('seed', 'seed', '', 0, 4294967294, 1, 'Empty: random').placeholder = 'random';
     } else if (type.startsWith('3D')) number('seed', 'seed', '', 0, 4294967294, 1, 'Empty: random').placeholder = 'random';
-    if (Object.keys(mine).length) { const b = add(to, 'button', '↺'); b.title = 'Back to what the model does by itself'; b.onclick = () => { const all = load('sparky-set', {}); delete all[name]; keep('sparky-set', all); settings(true); }; }
+    if (Object.keys(mine).length) { const b = add(to, 'button', '↺ as the model does by itself'); b.title = 'Back to what the model does by itself'; b.onclick = () => { const all = load('sparky-set', {}); delete all[name]; keep('sparky-set', all); settings(true); }; }
+    sum_up(name);
 }
+// the settings in one line, a click opens them all
+function sum_up(name) {
+    const mine = chosen_for(name), now = { ...defaults[name], ...mine }, b = $('tune'), type = type_of(name);
+    const parts = type.startsWith('Text') ? Object.entries(mine).map(([k, v]) => k.replace(/_/g, ' ') + ' ' + v) :
+        [now.width && now.width + '×' + now.height, now.seconds && Math.round(now.seconds) + ' s', now.steps && now.steps + ' steps', now.scale && '×' + now.scale, mine.seed && 'seed ' + mine.seed, mine.larger && 'then ' + mine.larger];
+    b.textContent = parts.filter(Boolean).join(' · ') || 'settings';
+    b.classList.toggle('own', Object.keys(mine).length > 0);
+    b.hidden = !$('fields').childElementCount;
+}
+$('fields').onbeforetoggle = () => { $('fields').style.bottom = innerHeight - $('sets').getBoundingClientRect().top + 6 + 'px'; };
 const typed_key = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!stop || tweaked()) $('form').requestSubmit(); } };
 pick.onchange = () => { keep('sparky-name', pick.value); settings(); text.focus(); };
 $('fresh').onclick = () => enter();
