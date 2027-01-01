@@ -954,7 +954,7 @@ static int server_run_instance(common_params & params, server_role & role, commo
     {   // fork: build the decode graphs of the first request's sizes before the server answers (common_warmup_decode_fork, common.cpp); a draft verifies up to n_max + 1 tokens
         void common_warmup_decode_fork(llama_context * lctx, int n_max, int n_widest);
         void common_threads_at_start_fork(llama_context * lctx);
-        if (llama_context * wl = ctx_server.get_llama_context()) {
+        if (llama_context * wl = params.warmup ? ctx_server.get_llama_context() : nullptr) {
             common_warmup_decode_fork(wl, params.speculative.has_dft() ? std::max(1, (int) params.speculative.draft.n_max + 1) : 1,
                                       common_speculative_n_max(&params.speculative) + 1);
             common_threads_at_start_fork(wl);   // after the graphs: the decode thread count on whole tokens, without a card (common.cpp)

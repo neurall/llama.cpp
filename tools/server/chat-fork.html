@@ -1552,11 +1552,16 @@ function wav(samples, rate) {
     return b.buffer;
 }
 let saying = 0;
-const VOICE = 'tts', spoken = new Map(); // words: their sound, a promise of its address
+const VOICES = { en: 'tts', sk: 'ttssk' }, spoken = new Map(); // language and words: their sound, a promise of its address
+const IN_SLOVAK = { OK: 'Dobre', Ready: 'Hotovo', 'The picture is ready': 'Obrázok je hotový', 'The clip is ready': 'Video je hotové', 'The sound is ready': 'Zvuk je hotový', 'The object is ready': 'Objekt je hotový',
+    'The answer is ready': 'Odpoveď je hotová', 'That did not work': 'To sa nepodarilo', 'Please wait': 'Počkaj, prosím', Stopped: 'Zastavené' };
+// as it is said in the language of the microphone
+const said_in = words => tongue !== 'sk' ? words : IN_SLOVAK[words] || words.replace(/^Loading/, 'Načítavam').replace(/^I know no model/, 'Nepoznám model');
 function sound_of(words) {
-    if (!spoken.has(words)) spoken.set(words, told_by({ signal: ear?.signal, abort: () => ear?.end() }, VOICE + '. ' + words, { save_file: false })
-        .then(answer => /\((data:audio[^)]+)\)/.exec(answer)?.[1]).catch(e => { if (ear && e.name !== 'AbortError') heard('✗ the voice: ' + e.message); return null; }).then(url => { if (!url) spoken.delete(words); return url; }));
-    return spoken.get(words);
+    const key = tongue + words;
+    if (!spoken.has(key)) spoken.set(key, told_by({ signal: ear?.signal, abort: () => ear?.end() }, VOICES[tongue] + '. ' + said_in(words), { save_file: false, lang: tongue })
+        .then(answer => /\((data:audio[^)]+)\)/.exec(answer)?.[1]).catch(e => { if (ear && e.name !== 'AbortError') heard('✗ the voice: ' + e.message); return null; }).then(url => { if (!url) spoken.delete(key); return url; }));
+    return spoken.get(key);
 }
 const soon = words => Promise.race([sound_of(words), new Promise(end => setTimeout(end, 1500))]); // a voice that is still loaded is not waited for
 let talk = Promise.resolve();
@@ -1574,8 +1579,8 @@ const say_by_browser = words => new Promise(end => {
     let over = false;
     const done = () => { if (!over) saying--; over = true; end(); };
     saying++;
-    const u = new SpeechSynthesisUtterance(words);
-    u.lang = 'en-US';
+    const u = new SpeechSynthesisUtterance(said_in(words));
+    u.lang = tongue === 'sk' ? 'sk-SK' : 'en-US';
     u.onend = u.onerror = done;
     speechSynthesis.speak(u);
     setTimeout(done, 5000); // a browser without a voice never ends
@@ -1613,7 +1618,7 @@ $('tongue').onclick = () => {
     tongue_shown();
     if (ear) {
         heard('listens · ' + tongue);
-        const of = { signal: ear.signal, abort: () => ear?.end() }; hear(of).catch(e => e.name === 'AbortError' || heard('✗ ' + e.message)); } // loaded before the next words
+        const of = { signal: ear.signal, abort: () => ear?.end() }; hear(of).catch(e => e.name === 'AbortError' || heard('✗ ' + e.message)); voices_ready(ear); } // loaded before the next words
 };
 tongue_shown();
 // what a model writes down of the samples; without samples it is only loaded
@@ -1622,6 +1627,11 @@ async function hear(of, samples, rate) {
     return (await told_by(of, content, { language: tongue })).replace(/^[^]*<asr_text>/, '').trim();
 }
 const heard = words => { $('heard').hidden = !words; $('heard').textContent = (words[0] === '✗' ? '' : '🎙 ') + words; $('heard').scrollTop = 1e6; };
+// the confirmations, made ahead: until they are there the browser's voice speaks
+async function voices_ready(mine) {
+    const of = tongue;
+    for (const words of ['OK', 'Ready', 'The picture is ready', 'The answer is ready', 'That did not work', 'Please wait', 'Loading']) if (ear !== mine || tongue !== of || !await sound_of(words)) break;
+}
 async function listen() {
     if (ear) { ear.end(); return; }
     if (!navigator.mediaDevices?.getUserMedia) return heard('✗ The browser gives the microphone only to a page at https:// or at localhost.');
@@ -1652,7 +1662,7 @@ async function listen() {
         box.createMediaStreamSource(sound).connect(tap = new AudioWorkletNode(box, 'tap'));
     } catch (e) { return end(e.name === 'AbortError' ? '' : 'The microphone does not work: ' + e.message); }
     heard('listens · ' + tongue);
-    (async () => { for (const words of ['OK', 'Ready', 'The picture is ready', 'The answer is ready', 'That did not work', 'Please wait', 'Loading']) if (ear !== me || !await sound_of(words)) break; })(); // the browser's voice speaks until they are there
+    voices_ready(me);
     text.placeholder = 'Speak. "Sparky" and a model loads it, "go" sends';
     let before = '', shown = '', sending = false; // the message without the phrase that is spoken now
     const write = words => { if (text.value !== shown) before = text.value; text.value = shown = [before.trimEnd(), words].filter(Boolean).join(' '); };
