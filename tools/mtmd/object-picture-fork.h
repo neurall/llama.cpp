@@ -19,7 +19,7 @@ inline std::vector<float> object_resize(const std::vector<float> & in, int w, in
     auto along = [&](const std::vector<float> & x, int n, int to, int n_rows, bool rows) { // the side n becomes to
         std::vector<float> res((size_t) to * n_rows * n_values, 0.0f);
         const double scale = (double) n / to, wide = std::max(scale, 1.0), reach = 3.0 * wide;
-        static constexpr double pi = 3.14159265358979323846; // Windows has M_PI on request only
+        static constexpr double pi = 3.14159265358979323846; // not every compiler has a name for it
         auto sinc = [](double x) { return x == 0.0 ? 1.0 : std::sin(pi * x) / (pi * x); };
         for (int i = 0; i < to; i++) {
             const double middle = (i + 0.5) * scale;
