@@ -2572,11 +2572,11 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
                 set_input_f32("inp_values", values);
                 for (int s = 0; s < g::n_stages; s++) {
                     const int64_t n = (int64_t) ids.size() << s;
-                    std::vector<float> far(n * n, -INFINITY);
+                    std::vector<float> back(n * n, -INFINITY);
                     for (int64_t q = 0; q < n; q++) {
-                        for (int64_t k = std::max<int64_t>(0, q - g::window[s] + 1); k <= q; k++) { far[q * n + k] = (float) (k - q); }
+                        for (int64_t k = std::max<int64_t>(0, q - g::window[s] + 1); k <= q; k++) { back[q * n + k] = (float) (k - q); }
                     }
-                    set_input_f32(("inp_far_" + std::to_string(s)).c_str(), far);
+                    set_input_f32(("inp_far_" + std::to_string(s)).c_str(), back);
                 }
             } break;
         case PROJECTOR_TYPE_MOSS_GEN:
