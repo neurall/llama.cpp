@@ -4255,6 +4255,15 @@ static void test_few_steps_sd(testing & t) {
 // every new model came with names that the reader refused, each time others: Qwen-Image, Stable Diffusion, LTX
 static void test_long_names(testing & t) {
     const std::string path = "test-mtmd-long-names.gguf", again = "test-mtmd-long-names-again.gguf", same(200, 'n');
+    { // the server asks of a file that is none too: that is an answer and no error on its console
+        std::ofstream(path, std::ios::binary) << std::string(8, '\x02') + "{}";
+        static int n_errors;
+        n_errors = 0;
+        ggml_log_set([](ggml_log_level level, const char *, void *) { n_errors += level == GGML_LOG_LEVEL_ERROR; }, nullptr);
+        t.assert_true("no GGUF file", gguf_init_from_file_long_names(path.c_str(), { true, nullptr }) == nullptr);
+        ggml_log_set(nullptr, nullptr);
+        t.assert_equal("errors", 0, n_errors);
+    }
     const std::string a = same + ".weight", b = same + ".bias"; // alike in all that a tensor can hold of them
     t.assert_true("file written", write_long_names(path, { { a.c_str(), { 3, 5 } }, { b.c_str(), { 7 } }, { "short", { 2 } } }));
     t.assert_true("without being asked for they are refused", gguf_init_from_file(path.c_str(), { true, nullptr }) == nullptr);

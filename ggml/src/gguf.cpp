@@ -1185,6 +1185,15 @@ struct gguf_context * gguf_init_from_file_long_names(const char * fname, struct 
         return nullptr;
     }
 
+    char magic[4] = {}; // callers ask of any model file whether it is one
+    const bool is_gguf = fread(magic, 1, sizeof(magic), file) == sizeof(magic) && memcmp(magic, GGUF_MAGIC, sizeof(magic)) == 0;
+    rewind(file);
+    if (!is_gguf) {
+        GGML_LOG_DEBUG("%s: '%s' is no GGUF file\n", __func__, fname);
+        fclose(file);
+        return nullptr;
+    }
+
     gguf_file_reader reader = {
         /*.file   = */ file,
         /*.offset = */ 0,
