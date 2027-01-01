@@ -128,10 +128,8 @@ and per setting with the environment variable FORK_<SECTION>_<KEY> (upper case),
 
     def models_ini():
         """fork/models.ini: [alias] path = full model file, url = where it came from; {alias: {path, url}}"""
-        import configparser
-        here = os.path.dirname(os.path.abspath(__file__))
-        cp = configparser.ConfigParser(defaults={"dir": os.environ.get("FORK_MODELS_DIR") or _FILE.get("models", {}).get("dir") or _BASE + "/models"})
-        cp.read(os.path.join(here, "models.ini"))
+        import configparser, modelpaths   # modelpaths: the folders come from config.ini, not in git
+        cp = modelpaths.read(os.path.dirname(os.path.abspath(__file__)), _FILE.get("models", {}).get("dir") or _BASE + "/models")
         base = {k: dict(cp[k]) for k in cp.sections()}
         hp = os.path.join(hw_dir(), "models.ini")
         if os.path.exists(hp):   # this hardware's own values (bestpp, maxpp ...): fork/cfg/<key>/models.ini over the [alias] sections of fork/models.ini
