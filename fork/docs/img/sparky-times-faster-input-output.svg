@@ -11,127 +11,144 @@
 <text x="40" y="160" font-size="12.5" fill="#8a9ab0">best test of each</text>
 <text x="232" y="141" font-size="16" fill="#fbbf24" font-weight="700">Input</text>
 <text x="232" y="160" font-size="12.5" fill="#8a9ab0">tokens per second (i/s)</text>
-<text x="486" y="141" font-size="16" fill="#38bdf8" font-weight="700">Output</text>
-<text x="486" y="160" font-size="12.5" fill="#8a9ab0">tokens per second (o/s)</text>
+<text x="456" y="141" font-size="16" fill="#38bdf8" font-weight="700">Output</text>
+<text x="456" y="160" font-size="12.5" fill="#8a9ab0">tokens per second (o/s)</text>
 <text x="40" y="200" font-size="13.5" fill="#cbd5e1">Kimi K3.1 Pro</text>
-<rect x="232" y="185" width="170.0" height="14" fill="url(#p)"/>
-<text x="408" y="197" font-size="14" fill="#ffffff" font-weight="700">52x</text>
+<rect x="232" y="185" width="150.0" height="14" fill="url(#p)"/>
+<text x="388" y="197" font-size="14" fill="#ffffff" font-weight="700">52x</text>
 <text x="232" y="211" font-size="11.5" fill="#8a9ab0">1.5 → 77 i/s</text>
-<rect x="486" y="185" width="74.1" height="14" fill="url(#a)"/>
-<text x="566.1" y="197" font-size="14" fill="#ffffff" font-weight="700">9.8x</text>
-<text x="486" y="211" font-size="11.5" fill="#8a9ab0">0.3 → 3 o/s</text>
+<rect x="456" y="185" width="65.4" height="14" fill="url(#a)"/>
+<text x="527.4" y="197" font-size="14" fill="#ffffff" font-weight="700">9.8x</text>
+<text x="456" y="211" font-size="11.5" fill="#8a9ab0">0.3 → 3 o/s</text>
+<text x="730" y="211" font-size="12.5" fill="#cbd5e1" text-anchor="end">9 min total</text>
 <text x="40" y="236" font-size="13.5" fill="#cbd5e1">MiMo 2.6 Flash</text>
-<rect x="232" y="221" width="82.4" height="14" fill="url(#p)"/>
-<text x="320.4" y="233" font-size="14" fill="#ffffff" font-weight="700">25x</text>
+<rect x="232" y="221" width="72.7" height="14" fill="url(#p)"/>
+<text x="310.7" y="233" font-size="14" fill="#ffffff" font-weight="700">25x</text>
 <text x="232" y="247" font-size="11.5" fill="#8a9ab0">49 → 1,241 i/s</text>
-<rect x="486" y="221" width="40.1" height="14" fill="url(#a)"/>
-<text x="532.1" y="233" font-size="14" fill="#ffffff" font-weight="700">5.3x</text>
-<text x="486" y="247" font-size="11.5" fill="#8a9ab0">7 → 36 o/s</text>
+<rect x="456" y="221" width="35.4" height="14" fill="url(#a)"/>
+<text x="497.4" y="233" font-size="14" fill="#ffffff" font-weight="700">5.3x</text>
+<text x="456" y="247" font-size="11.5" fill="#8a9ab0">7 → 36 o/s</text>
+<text x="730" y="247" font-size="12.5" fill="#cbd5e1" text-anchor="end">32 s total</text>
 <text x="40" y="272" font-size="13.5" fill="#cbd5e1">DeepSeek 4.1 Flash</text>
-<rect x="232" y="257" width="17.3" height="14" fill="url(#p)"/>
-<text x="255.3" y="269" font-size="14" fill="#ffffff" font-weight="700">5.3x</text>
+<rect x="232" y="257" width="15.3" height="14" fill="url(#p)"/>
+<text x="253.3" y="269" font-size="14" fill="#ffffff" font-weight="700">5.3x</text>
 <text x="232" y="283" font-size="11.5" fill="#8a9ab0">81 → 427 i/s</text>
-<rect x="486" y="257" width="170.0" height="14" fill="url(#a)"/>
-<text x="662" y="269" font-size="14" fill="#ffffff" font-weight="700">22x</text>
-<text x="486" y="283" font-size="11.5" fill="#8a9ab0">1.5 → 33 o/s</text>
+<rect x="456" y="257" width="150.0" height="14" fill="url(#a)"/>
+<text x="612" y="269" font-size="14" fill="#ffffff" font-weight="700">22x</text>
+<text x="456" y="283" font-size="11.5" fill="#8a9ab0">1.5 → 33 o/s</text>
+<text x="730" y="283" font-size="12.5" fill="#cbd5e1" text-anchor="end">50 s total</text>
 <text x="40" y="308" font-size="13.5" fill="#cbd5e1">Ling 3.2 Flash</text>
-<rect x="232" y="293" width="70.1" height="14" fill="url(#p)"/>
-<text x="308.1" y="305" font-size="14" fill="#ffffff" font-weight="700">21x</text>
+<rect x="232" y="293" width="61.8" height="14" fill="url(#p)"/>
+<text x="299.8" y="305" font-size="14" fill="#ffffff" font-weight="700">21x</text>
 <text x="232" y="319" font-size="11.5" fill="#8a9ab0">37 → 782 i/s</text>
-<rect x="486" y="293" width="26.4" height="14" fill="url(#a)"/>
-<text x="518.4" y="305" font-size="14" fill="#ffffff" font-weight="700">3.5x</text>
-<text x="486" y="319" font-size="11.5" fill="#8a9ab0">6 → 19 o/s</text>
+<rect x="456" y="293" width="23.3" height="14" fill="url(#a)"/>
+<text x="485.3" y="305" font-size="14" fill="#ffffff" font-weight="700">3.5x</text>
+<text x="456" y="319" font-size="11.5" fill="#8a9ab0">6 → 19 o/s</text>
+<text x="730" y="319" font-size="12.5" fill="#cbd5e1" text-anchor="end">69 s total</text>
 <text x="40" y="344" font-size="13.5" fill="#cbd5e1">GLM 5.4</text>
-<rect x="232" y="329" width="69.6" height="14" fill="url(#p)"/>
-<text x="307.6" y="341" font-size="14" fill="#ffffff" font-weight="700">21x</text>
+<rect x="232" y="329" width="61.4" height="14" fill="url(#p)"/>
+<text x="299.4" y="341" font-size="14" fill="#ffffff" font-weight="700">21x</text>
 <text x="232" y="355" font-size="11.5" fill="#8a9ab0">24 → 515 i/s</text>
-<rect x="486" y="329" width="15.5" height="14" fill="url(#a)"/>
-<text x="507.5" y="341" font-size="14" fill="#ffffff" font-weight="700">2.0x</text>
-<text x="486" y="355" font-size="11.5" fill="#8a9ab0">7 → 14 o/s</text>
+<rect x="456" y="329" width="13.7" height="14" fill="url(#a)"/>
+<text x="475.7" y="341" font-size="14" fill="#ffffff" font-weight="700">2.0x</text>
+<text x="456" y="355" font-size="11.5" fill="#8a9ab0">7 → 14 o/s</text>
+<text x="730" y="355" font-size="12.5" fill="#cbd5e1" text-anchor="end">98 s total</text>
 <text x="40" y="380" font-size="13.5" fill="#cbd5e1">GLM 5.3 Flash</text>
-<rect x="232" y="365" width="68.4" height="14" fill="url(#p)"/>
-<text x="306.4" y="377" font-size="14" fill="#ffffff" font-weight="700">21x</text>
+<rect x="232" y="365" width="60.4" height="14" fill="url(#p)"/>
+<text x="298.4" y="377" font-size="14" fill="#ffffff" font-weight="700">21x</text>
 <text x="232" y="391" font-size="11.5" fill="#8a9ab0">42 → 870 i/s</text>
-<rect x="486" y="365" width="11.8" height="14" fill="url(#a)"/>
-<text x="503.8" y="377" font-size="14" fill="#ffffff" font-weight="700">1.6x</text>
-<text x="486" y="391" font-size="11.5" fill="#8a9ab0">13 → 20 o/s</text>
+<rect x="456" y="365" width="10.4" height="14" fill="url(#a)"/>
+<text x="472.4" y="377" font-size="14" fill="#ffffff" font-weight="700">1.6x</text>
+<text x="456" y="391" font-size="11.5" fill="#8a9ab0">13 → 20 o/s</text>
+<text x="730" y="391" font-size="12.5" fill="#cbd5e1" text-anchor="end">66 s total</text>
 <text x="40" y="416" font-size="13.5" fill="#cbd5e1">Ergo</text>
-<rect x="232" y="401" width="48.6" height="14" fill="url(#p)"/>
-<text x="286.6" y="413" font-size="14" fill="#ffffff" font-weight="700">15x</text>
+<rect x="232" y="401" width="42.9" height="14" fill="url(#p)"/>
+<text x="280.9" y="413" font-size="14" fill="#ffffff" font-weight="700">15x</text>
 <text x="232" y="427" font-size="11.5" fill="#8a9ab0">26 → 378 i/s</text>
-<rect x="486" y="401" width="95.2" height="14" fill="url(#a)"/>
-<text x="587.2" y="413" font-size="14" fill="#ffffff" font-weight="700">13x</text>
-<text x="486" y="427" font-size="11.5" fill="#8a9ab0">0.8 → 11 o/s</text>
+<rect x="456" y="401" width="84.0" height="14" fill="url(#a)"/>
+<text x="546" y="413" font-size="14" fill="#ffffff" font-weight="700">13x</text>
+<text x="456" y="427" font-size="11.5" fill="#8a9ab0">0.8 → 11 o/s</text>
+<text x="730" y="427" font-size="12.5" fill="#cbd5e1" text-anchor="end">2 min total</text>
 <text x="40" y="452" font-size="13.5" fill="#cbd5e1">ERNIE 5.5 Flash</text>
-<rect x="232" y="437" width="43.7" height="14" fill="url(#p)"/>
-<text x="281.7" y="449" font-size="14" fill="#ffffff" font-weight="700">13x</text>
+<rect x="232" y="437" width="38.6" height="14" fill="url(#p)"/>
+<text x="276.6" y="449" font-size="14" fill="#ffffff" font-weight="700">13x</text>
 <text x="232" y="463" font-size="11.5" fill="#8a9ab0">116 → 1,549 i/s</text>
-<rect x="486" y="437" width="13.6" height="14" fill="url(#a)"/>
-<text x="505.6" y="449" font-size="14" fill="#ffffff" font-weight="700">1.8x</text>
-<text x="486" y="463" font-size="11.5" fill="#8a9ab0">18 → 32 o/s</text>
+<rect x="456" y="437" width="12.0" height="14" fill="url(#a)"/>
+<text x="474" y="449" font-size="14" fill="#ffffff" font-weight="700">1.8x</text>
+<text x="456" y="463" font-size="11.5" fill="#8a9ab0">18 → 32 o/s</text>
+<text x="730" y="463" font-size="12.5" fill="#cbd5e1" text-anchor="end">39 s total</text>
 <text x="40" y="488" font-size="13.5" fill="#cbd5e1">Qwen3.8 Flash Next</text>
-<rect x="232" y="473" width="35.9" height="14" fill="url(#p)"/>
-<text x="273.9" y="485" font-size="14" fill="#ffffff" font-weight="700">11x</text>
+<rect x="232" y="473" width="31.7" height="14" fill="url(#p)"/>
+<text x="269.7" y="485" font-size="14" fill="#ffffff" font-weight="700">11x</text>
 <text x="232" y="499" font-size="11.5" fill="#8a9ab0">177 → 1,934 i/s</text>
-<rect x="486" y="473" width="13.7" height="14" fill="url(#a)"/>
-<text x="505.7" y="485" font-size="14" fill="#ffffff" font-weight="700">1.8x</text>
-<text x="486" y="499" font-size="11.5" fill="#8a9ab0">29 → 52 o/s</text>
+<rect x="456" y="473" width="12.0" height="14" fill="url(#a)"/>
+<text x="474" y="485" font-size="14" fill="#ffffff" font-weight="700">1.8x</text>
+<text x="456" y="499" font-size="11.5" fill="#8a9ab0">29 → 52 o/s</text>
+<text x="730" y="499" font-size="12.5" fill="#cbd5e1" text-anchor="end">26 s total</text>
 <text x="40" y="524" font-size="13.5" fill="#cbd5e1">NemoChonk Flash 422B</text>
-<rect x="232" y="509" width="27.1" height="14" fill="url(#p)"/>
-<text x="265.1" y="521" font-size="14" fill="#ffffff" font-weight="700">8.3x</text>
+<rect x="232" y="509" width="23.9" height="14" fill="url(#p)"/>
+<text x="261.9" y="521" font-size="14" fill="#ffffff" font-weight="700">8.3x</text>
 <text x="232" y="535" font-size="11.5" fill="#8a9ab0">146 → 1,204 i/s</text>
-<rect x="486" y="509" width="80.5" height="14" fill="url(#a)"/>
-<text x="572.5" y="521" font-size="14" fill="#ffffff" font-weight="700">11x</text>
-<text x="486" y="535" font-size="11.5" fill="#8a9ab0">3 → 36 o/s</text>
+<rect x="456" y="509" width="71.0" height="14" fill="url(#a)"/>
+<text x="533" y="521" font-size="14" fill="#ffffff" font-weight="700">11x</text>
+<text x="456" y="535" font-size="11.5" fill="#8a9ab0">3 → 36 o/s</text>
+<text x="730" y="535" font-size="12.5" fill="#cbd5e1" text-anchor="end">38 s total</text>
 <text x="40" y="560" font-size="13.5" fill="#cbd5e1">Inkling 2 Mini</text>
-<rect x="232" y="545" width="9.3" height="14" fill="url(#p)"/>
-<text x="247.3" y="557" font-size="14" fill="#ffffff" font-weight="700">2.8x</text>
+<rect x="232" y="545" width="8.2" height="14" fill="url(#p)"/>
+<text x="246.2" y="557" font-size="14" fill="#ffffff" font-weight="700">2.8x</text>
 <text x="232" y="571" font-size="11.5" fill="#8a9ab0">197 → 556 i/s</text>
-<rect x="486" y="545" width="73.4" height="14" fill="url(#a)"/>
-<text x="565.4" y="557" font-size="14" fill="#ffffff" font-weight="700">9.7x</text>
-<text x="486" y="571" font-size="11.5" fill="#8a9ab0">4 → 37 o/s</text>
+<rect x="456" y="545" width="64.8" height="14" fill="url(#a)"/>
+<text x="526.8" y="557" font-size="14" fill="#ffffff" font-weight="700">9.7x</text>
+<text x="456" y="571" font-size="11.5" fill="#8a9ab0">4 → 37 o/s</text>
+<text x="730" y="571" font-size="12.5" fill="#cbd5e1" text-anchor="end">51 s total</text>
 <text x="40" y="596" font-size="13.5" fill="#cbd5e1">Qwen3-Next 80B</text>
-<rect x="232" y="581" width="27.7" height="14" fill="url(#p)"/>
-<text x="265.7" y="593" font-size="14" fill="#ffffff" font-weight="700">8.4x</text>
+<rect x="232" y="581" width="24.4" height="14" fill="url(#p)"/>
+<text x="262.4" y="593" font-size="14" fill="#ffffff" font-weight="700">8.4x</text>
 <text x="232" y="607" font-size="11.5" fill="#8a9ab0">617 → 5,208 i/s</text>
-<rect x="486" y="581" width="13.4" height="14" fill="url(#a)"/>
-<text x="505.4" y="593" font-size="14" fill="#ffffff" font-weight="700">1.8x</text>
-<text x="486" y="607" font-size="11.5" fill="#8a9ab0">84 → 147 o/s</text>
+<rect x="456" y="581" width="11.8" height="14" fill="url(#a)"/>
+<text x="473.8" y="593" font-size="14" fill="#ffffff" font-weight="700">1.8x</text>
+<text x="456" y="607" font-size="11.5" fill="#8a9ab0">84 → 147 o/s</text>
+<text x="730" y="607" font-size="12.5" fill="#cbd5e1" text-anchor="end">9 s total</text>
 <text x="40" y="632" font-size="13.5" fill="#cbd5e1">Hy 4.1 Flash</text>
-<rect x="232" y="617" width="22.5" height="14" fill="url(#p)"/>
-<text x="260.5" y="629" font-size="14" fill="#ffffff" font-weight="700">6.9x</text>
+<rect x="232" y="617" width="19.9" height="14" fill="url(#p)"/>
+<text x="257.9" y="629" font-size="14" fill="#ffffff" font-weight="700">6.9x</text>
 <text x="232" y="643" font-size="11.5" fill="#8a9ab0">252 → 1,728 i/s</text>
-<rect x="486" y="617" width="13.5" height="14" fill="url(#a)"/>
-<text x="505.5" y="629" font-size="14" fill="#ffffff" font-weight="700">1.8x</text>
-<text x="486" y="643" font-size="11.5" fill="#8a9ab0">34 → 60 o/s</text>
+<rect x="456" y="617" width="11.9" height="14" fill="url(#a)"/>
+<text x="473.9" y="629" font-size="14" fill="#ffffff" font-weight="700">1.8x</text>
+<text x="456" y="643" font-size="11.5" fill="#8a9ab0">34 → 60 o/s</text>
+<text x="730" y="643" font-size="12.5" fill="#cbd5e1" text-anchor="end">27 s total</text>
 <text x="40" y="668" font-size="13.5" fill="#cbd5e1">NemoChonk Nano 95B</text>
-<rect x="232" y="653" width="13.1" height="14" fill="url(#p)"/>
-<text x="251.1" y="665" font-size="14" fill="#ffffff" font-weight="700">4.0x</text>
+<rect x="232" y="653" width="11.6" height="14" fill="url(#p)"/>
+<text x="249.6" y="665" font-size="14" fill="#ffffff" font-weight="700">4.0x</text>
 <text x="232" y="679" font-size="11.5" fill="#8a9ab0">632 → 2,531 i/s, 2 GPUs</text>
-<rect x="486" y="653" width="10.4" height="14" fill="url(#a)"/>
-<text x="502.4" y="665" font-size="14" fill="#ffffff" font-weight="700">1.4x</text>
-<text x="486" y="679" font-size="11.5" fill="#8a9ab0">61 → 84 o/s, 2 GPUs</text>
+<rect x="456" y="653" width="9.2" height="14" fill="url(#a)"/>
+<text x="471.2" y="665" font-size="14" fill="#ffffff" font-weight="700">1.4x</text>
+<text x="456" y="679" font-size="11.5" fill="#8a9ab0">61 → 84 o/s, 2 GPUs</text>
+<text x="730" y="679" font-size="12.5" fill="#cbd5e1" text-anchor="end">17 s total</text>
 <text x="40" y="704" font-size="13.5" fill="#cbd5e1">Hy4 Flash</text>
-<rect x="232" y="689" width="11.0" height="14" fill="url(#p)"/>
-<text x="249" y="701" font-size="14" fill="#ffffff" font-weight="700">3.4x</text>
+<rect x="232" y="689" width="9.7" height="14" fill="url(#p)"/>
+<text x="247.7" y="701" font-size="14" fill="#ffffff" font-weight="700">3.4x</text>
 <text x="232" y="715" font-size="11.5" fill="#8a9ab0">329 → 1,105 i/s</text>
-<rect x="486" y="689" width="10.6" height="14" fill="url(#a)"/>
-<text x="502.6" y="701" font-size="14" fill="#ffffff" font-weight="700">1.4x</text>
-<text x="486" y="715" font-size="11.5" fill="#8a9ab0">28 → 39 o/s</text>
+<rect x="456" y="689" width="9.4" height="14" fill="url(#a)"/>
+<text x="471.4" y="701" font-size="14" fill="#ffffff" font-weight="700">1.4x</text>
+<text x="456" y="715" font-size="11.5" fill="#8a9ab0">28 → 39 o/s</text>
+<text x="730" y="715" font-size="12.5" fill="#cbd5e1" text-anchor="end">37 s total</text>
 <text x="40" y="740" font-size="13.5" fill="#cbd5e1">Qwen3.6 35B-A3B</text>
-<rect x="232" y="725" width="8.8" height="14" fill="url(#p)"/>
-<text x="246.8" y="737" font-size="14" fill="#ffffff" font-weight="700">2.7x</text>
+<rect x="232" y="725" width="7.7" height="14" fill="url(#p)"/>
+<text x="245.7" y="737" font-size="14" fill="#ffffff" font-weight="700">2.7x</text>
 <text x="232" y="751" font-size="11.5" fill="#8a9ab0">875 → 2,336 i/s</text>
-<rect x="486" y="725" width="11.0" height="14" fill="url(#a)"/>
-<text x="503" y="737" font-size="14" fill="#ffffff" font-weight="700">1.5x</text>
-<text x="486" y="751" font-size="11.5" fill="#8a9ab0">43 → 62 o/s</text>
+<rect x="456" y="725" width="9.7" height="14" fill="url(#a)"/>
+<text x="471.7" y="737" font-size="14" fill="#ffffff" font-weight="700">1.5x</text>
+<text x="456" y="751" font-size="11.5" fill="#8a9ab0">43 → 62 o/s</text>
+<text x="730" y="751" font-size="12.5" fill="#cbd5e1" text-anchor="end">22 s total</text>
 <text x="40" y="776" font-size="13.5" fill="#cbd5e1">Qwen4 35B-A3B</text>
-<rect x="232" y="761" width="5.1" height="14" fill="url(#p)"/>
-<text x="243.1" y="773" font-size="14" fill="#ffffff" font-weight="700">1.5x</text>
+<rect x="232" y="761" width="4.5" height="14" fill="url(#p)"/>
+<text x="242.5" y="773" font-size="14" fill="#ffffff" font-weight="700">1.5x</text>
 <text x="232" y="787" font-size="11.5" fill="#8a9ab0">3,929 → 6,050 i/s</text>
-<rect x="486" y="761" width="9.3" height="14" fill="url(#a)"/>
-<text x="501.3" y="773" font-size="14" fill="#ffffff" font-weight="700">1.2x</text>
-<text x="486" y="787" font-size="11.5" fill="#8a9ab0">122 → 149 o/s</text>
+<rect x="456" y="761" width="8.2" height="14" fill="url(#a)"/>
+<text x="470.2" y="773" font-size="14" fill="#ffffff" font-weight="700">1.2x</text>
+<text x="456" y="787" font-size="11.5" fill="#8a9ab0">122 → 149 o/s</text>
+<text x="730" y="787" font-size="12.5" fill="#cbd5e1" text-anchor="end">9 s total</text>
 <text x="770" y="141" font-size="19" fill="#f1f5f9" font-weight="700">Pictures</text>
 <text x="770" y="160" font-size="12.5" fill="#8a9ab0">seconds a picture</text>
 <text x="770" y="188" font-size="13.5" fill="#cbd5e1">MOSS-Image SFT</text>
@@ -341,6 +358,6 @@
 <text x="815.333" y="1654" font-size="12.5" fill="#8a9ab0">Also supported: BiRefNet V2, BiRefNet</text>
 <text x="36" y="1719" font-size="13" fill="#cbd5e1">Uses one or several GPUs, NVIDIA or AMD, on Linux and Windows. Planned: NVIDIA and AMD cards mixed in one computer.</text>
 <text x="36" y="1741" font-size="12" fill="#8a9ab0">Every group has its own scale. Sparky up to b20857, llama.cpp up to b13729, stable-diffusion.cpp master-1352 (on one GPU).</text>
-<text x="36" y="1759" font-size="12" fill="#8a9ab0">Kimi: llama.cpp read a shorter prompt. All tests and builds: fork/bench/readme-gains.csv.</text>
+<text x="36" y="1759" font-size="12" fill="#8a9ab0">Total: 13,000 tokens in and 1,000 out, calculated from the two speeds of one test. Kimi: llama.cpp read a shorter prompt. All tests and builds: fork/bench/readme-gains.csv.</text>
 <text x="36" y="1784" font-size="15" fill="#fbbf24" font-weight="700" xml:space="preserve">https://github.com/neurall/Sparky  by Ladislav Nevery ... looking for a job</text>
 </svg>
