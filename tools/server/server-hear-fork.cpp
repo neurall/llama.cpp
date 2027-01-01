@@ -230,8 +230,8 @@ struct hear_model_fork {
         std::vector<float> rel(n_head * n_rel * d_pos), wave(n_pos);
         const double root = std::sqrt((double) n_pos);
         for (int64_t r = 0; r < n_rel; r++) {
-            const double far = (double) (r - (n - 1)), sign = far < 0 ? -1 : far > 0 ? 1 : 0;
-            const double angle = std::atan(root * sign * (std::log(std::abs(far) + root) - std::log(root)) / (n_pos / (2 * PI)));
+            const double away = (double) (r - (n - 1)), sign = away < 0 ? -1 : away > 0 ? 1 : 0;
+            const double angle = std::atan(root * sign * (std::log(std::abs(away) + root) - std::log(root)) / (n_pos / (2 * PI)));
             for (int64_t i = 0; i < n_pos / 2; i++) { wave[2 * i] = std::cos(angle * (i + 1)); wave[2 * i + 1] = std::sin(angle * (i + 1)); }
             wave[n_pos - 1] = 1;
             for (int64_t o = 0; o < n_head * d_pos; o++) {
@@ -240,9 +240,9 @@ struct hear_model_fork {
                 rel[(o / d_pos * n_rel + r) * d_pos + o % d_pos] = v;
             }
         }
-        ggml_tensor * far = ggml_mul_mat(ctx, give(d_pos, n_rel, n_head, std::move(rel)), at); // [distance, query, heads]
-        far = ggml_view_3d(ctx, far, n, n, n_head, far->nb[1] - far->nb[0], far->nb[2], (n - 1) * far->nb[0]);
-        return ggml_soft_max(ctx, ggml_add(ctx, ggml_mul_mat(ctx, k, q), ggml_cont(ctx, far)));
+        ggml_tensor * away = ggml_mul_mat(ctx, give(d_pos, n_rel, n_head, std::move(rel)), at); // [distance, query, heads]
+        away = ggml_view_3d(ctx, away, n, n, n_head, away->nb[1] - away->nb[0], away->nb[2], (n - 1) * away->nb[0]);
+        return ggml_soft_max(ctx, ggml_add(ctx, ggml_mul_mat(ctx, k, q), ggml_cont(ctx, away)));
     }
 
     ggml_tensor * attend(ggml_tensor * x, ggml_tensor * look, const std::string & p, int64_t n_head) {
@@ -363,7 +363,7 @@ struct hear_model_fork {
         return std::vector<float>((const float *) x->data, (const float *) x->data + ggml_nelements(x));
     }
 
-    // --- what was said so far, and the next token ---
+    // --- what was said so away, and the next token ---
 
     state after(const state & s, int32_t token) {
         const float * a = embedding.data() + s.token * n_dec, * b = embedding.data() + token * n_dec, * k = (const float *) w("decoder.conv.weight")->data; // [2, width, n_dec]

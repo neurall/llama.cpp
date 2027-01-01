@@ -359,6 +359,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
     uint32_t n_vocab = 128;
     uint32_t n_embd  = 256;
     uint32_t n_head  = 2;
+    bool one_latent_key = false;
     uint32_t n_ff    = 384;
     uint32_t n_layer = 2;
     if (arch == LLM_ARCH_LLAMA4) {
@@ -424,6 +425,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
             || arch == LLM_ARCH_HY_V4_NEXT_DFLY
             || arch == LLM_ARCH_XING4_0) {
         n_embd = 128;
+        one_latent_key = true;
         n_head = 4; // fork: many query heads share the one latent key, as in the real models: with one head no CUDA kernel takes the 576 wide rows and the CPU ran them
         n_ff   = 192;
         if (arch == LLM_ARCH_GLM_LOOP) {
@@ -458,7 +460,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
         n_layer = 3;
     }
 
-    uint32_t n_head_kv = n_head;
+    uint32_t n_head_kv = one_latent_key ? 1 : n_head; // as the files of these models say
     if (arch == LLM_ARCH_QWEN3) {
         n_head_kv = 1; // MQA coverage
     } else if (arch == LLM_ARCH_MUSE_GLIMMER || arch == LLM_ARCH_MUSE_SPARK || arch == LLM_ARCH_AFMOE || arch == LLM_ARCH_MAION_CODER ||
