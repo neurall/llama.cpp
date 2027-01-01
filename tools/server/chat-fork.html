@@ -74,8 +74,17 @@ select { max-width: 8rem; }
 #of:empty { display: none; }
 button { cursor: pointer; }
 #form > button { flex: none; height: 1.6rem; padding: 0 .6rem; display: grid; place-items: center; line-height: 1; }
-#form > select { flex: none; height: 1.6rem; width: 11rem; max-width: 30%; padding: 0 .3rem; font-size: .8rem; text-overflow: ellipsis; }
-#form > select[hidden] { display: none; }
+#names { position: relative; flex: none; height: 1.6rem; width: 11rem; max-width: 30%; }
+#names:has(select[hidden]) { display: none; }
+#names select { width: 100%; max-width: none; height: 100%; padding: 0 .3rem; font-size: .8rem; text-overflow: ellipsis; pointer-events: none; }
+#names button { position: absolute; inset: 0; background: none; border-color: transparent; padding: 0; }
+#tree { position: fixed; inset: auto; margin: 0; padding: .3rem; width: max-content; max-width: calc(100vw - 1rem); overflow-y: auto; overscroll-behavior: contain; background: var(--box); border: 1px solid var(--line); border-radius: .6rem; font-size: .85rem; }
+#tree summary, #tree button { display: block; width: 100%; box-sizing: border-box; padding: .15rem .5rem; border: 0; border-radius: .3rem; background: none; color: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+#tree summary::before { content: '▸ '; }
+#tree details[open] > summary::before { content: '▾ '; }
+#tree > details > summary { font-weight: 600; }
+#tree details > :not(summary) { margin-left: 1rem; width: calc(100% - 1rem); }
+#tree summary:hover, #tree button:hover, #tree [aria-current] { background: var(--line); }
 #text, #ghost { padding: 0 .5rem; line-height: 1.5rem; }
 #send:not(.busy) { display: none; } /* the key sends; while something is made it stops that */
 #send { background: var(--mark); border-color: var(--mark); color: var(--back); }
@@ -264,7 +273,8 @@ form:has(> #meadow) { position: relative; }
     main { padding: 3.2rem .7rem .7rem; overscroll-behavior: contain; }
     #form { gap: .3rem; padding: .4rem .5rem max(.5rem, env(safe-area-inset-bottom)); }
     #form > button { width: 2.2rem; height: 1.9rem; padding: 0; }
-    #form > select { width: 5.5rem; height: 1.9rem; }
+    #names { width: 5.5rem; height: 1.9rem; }
+    #tree summary, #tree button { padding-block: .5rem; }
     #text, #ghost { line-height: 1.8rem; }
     #form > button:focus:not(:focus-visible) { outline: 0; }
     #form svg { width: 1.2rem; height: 1.2rem; }
@@ -308,8 +318,9 @@ form:has(> #meadow) { position: relative; }
 <div id="doing" role="status" hidden></div>
 <div id="heard" aria-label="What the microphone hears" hidden></div>
 <div id="sets"><b id="of"></b><span id="fields"></span></div>
+<div id="tree" popover aria-label="Models"></div>
 <form id="form">
-<select id="name" aria-label="Model" title="Model" hidden></select>
+<span id="names"><select id="name" tabindex="-1" aria-hidden="true" hidden></select><button type="button" id="unfold" popovertarget="tree" aria-label="Model" aria-haspopup="true"></button></span>
 <button type="button" id="more" title="Add files" aria-label="Add files">+</button>
 <input type="file" id="files" accept="image/*,video/*,audio/*,text/*,.md,.json,.csv,.log,.ini,.lst" multiple hidden>
 <div id="typed"><textarea id="text" rows="1" placeholder="Message" aria-label="Message" aria-controls="offers" autocomplete="off" enterkeyhint="send" autofocus></textarea><div id="ghost" aria-hidden="true"></div></div>
@@ -1286,7 +1297,7 @@ async function settings(again) {
     const name = meant();
     $('of').textContent = name === pick.value ? '' : name;
     const now = models.find(m => m.name === name);
-    $('of').title = pick.title = now ? about(now) : '';
+    $('of').title = $('unfold').title = now ? about(now) : '';
     if (name === shown_for && !again) return;
     shown_for = name;
     const type = type_of(name), to = $('fields');
@@ -1427,6 +1438,46 @@ let read_to = 0;
 chat.addEventListener('scroll', () => { const at = chat.scrollTop; if (Math.abs(at - read_to) > 8) { document.body.classList.toggle('reads', at > read_to && at > 40); read_to = at; } }, { passive: true });
 const typed_key = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!stop || tweaked()) $('form').requestSubmit(); } };
 pick.onchange = () => { keep('sparky-name', pick.value); settings(); if (!PHONE.matches) text.focus(); };
+// The list of models: kinds and the quantizations of one model fold, only what holds the picked one is open. A select of the browser cannot do that, it still keeps the names and shows the picked one
+const tree = $('tree');
+tree.addEventListener('beforetoggle', e => {
+    if (e.newState !== 'open') return;
+    tree.replaceChildren();
+    const fold = (to, words, color) => { const d = add(to, 'details'); add(d, 'summary', words).style.color = color; return d; };
+    for (const group of pick.querySelectorAll('optgroup')) {
+        const all = fold(tree, group.label, group.style.color);
+        let to = all;
+        for (const o of group.children) {
+            if (o.disabled) { to = fold(all, o.textContent.replace(/^\S+ /, ''), o.style.color); continue; } // a model in several quantizations
+            const below = /^\s/.test(o.textContent), b = add(below ? to : to = all, 'button', o.textContent.replace(below ? /^[\s└]+/ : /^\S+ /, ''));
+            b.type = 'button';
+            b.style.color = o.style.color;
+            b.title = o.title;
+            b.onclick = () => { pick.value = o.value; tree.hidePopover(); pick.onchange(); };
+            if (o.selected) { b.ariaCurrent = 'true'; for (let d = b.parentNode; d !== tree; d = d.parentNode) d.open = true; }
+        }
+    }
+    const at = $('names').getBoundingClientRect(), above = at.top > innerHeight / 2;
+    tree.style.left = Math.max(8, at.left) + 'px';
+    tree.style.top = above ? 'auto' : at.bottom + 4 + 'px';
+    tree.style.bottom = above ? innerHeight - at.top + 4 + 'px' : 'auto';
+    tree.style.maxHeight = (above ? at.top : innerHeight - at.bottom) - 12 + 'px';
+});
+tree.addEventListener('toggle', e => {
+    if (e.newState !== 'open') return;
+    tree.style.left = Math.max(8, Math.min(parseFloat(tree.style.left), innerWidth - tree.offsetWidth - 8)) + 'px';
+    const now = tree.querySelector('[aria-current]');
+    now?.scrollIntoView({ block: 'center' });
+    (now || tree.querySelector('summary'))?.focus({ preventScroll: true });
+});
+tree.onkeydown = e => {
+    const all = [...tree.querySelectorAll('summary, button')].filter(b => b.checkVisibility()), now = document.activeElement, at = all.indexOf(now), d = now.closest('details');
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') all[at + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
+    else if (e.key === 'ArrowRight' && now.tagName === 'SUMMARY') d.open = true;
+    else if (e.key === 'ArrowLeft' && d) { const to = now.tagName === 'SUMMARY' && !d.open ? d.parentNode.closest('details') : d; if (to) { to.open = false; to.querySelector('summary').focus(); } }
+    else return;
+    e.preventDefault();
+};
 $('fresh').onclick = () => enter();
 $('list').onclick = () => { list(); $('chats').showModal(); };
 
