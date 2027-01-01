@@ -1618,7 +1618,6 @@ $('tongue').onclick = () => {
     keep('sparky-tongue', tongue = all[(all.indexOf(tongue) + 1) % all.length]);
     tongue_shown();
     if (ear) {
-        heard('listens · ' + tongue);
         const of = { signal: ear.signal, abort: () => ear?.end() }; hear(of).catch(e => e.name === 'AbortError' || heard('✗ ' + e.message)); voices_ready(ear); } // loaded before the next words
 };
 tongue_shown();
@@ -1637,7 +1636,7 @@ async function listen() {
     if (ear) { ear.end(); return; }
     if (!navigator.mediaDevices?.getUserMedia) return heard('✗ The browser gives the microphone only to a page at https:// or at localhost.');
     const of = new AbortController(), mic = $('mic');
-    let sound, box, tap, last = Promise.resolve(), busy = false;
+    let sound, box, tap, track, last = Promise.resolve(), busy = false;
     const end = why => {
         if (ear !== me) return;
         ear = null;
@@ -1648,13 +1647,15 @@ async function listen() {
         mic.className = '';
         text.placeholder = 'Message';
         heard(why ? '✗ ' + why : ''); // it stays until the microphone is used again
-    }, me = ear = { end, signal: of.signal };
+    }, me = ear = { end, signal: of.signal, track: () => track };
     of.signal.addEventListener('abort', () => end());
     mic.ariaPressed = 'true';
     heard('asks for the microphone');
     try {
         box = new AudioContext(); // at the rate of the microphone: Firefox connects no other. The server makes it that of its model
-        sound = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+        sound = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, ...(load('sparky-mic', '') && { deviceId: load('sparky-mic', '') }) } });
+        track = sound.getAudioTracks()[0];
+        $('heard').title = 'Tap for the next microphone';
         heard('loads the model that listens');
         await hear(of);
         await box.audioWorklet.addModule(URL.createObjectURL(new Blob(["registerProcessor('tap', class extends AudioWorkletProcessor { process([[c]]) { if (c) this.port.postMessage(c.slice()); return true; } })"], { type: 'text/javascript' })));
@@ -1662,7 +1663,10 @@ async function listen() {
         box.resume();
         box.createMediaStreamSource(sound).connect(tap = new AudioWorkletNode(box, 'tap'));
     } catch (e) { return end(e.name === 'AbortError' ? '' : 'The microphone does not work: ' + e.message); }
-    heard('listens · ' + tongue);
+    let at = 0, peak = 0, since = 0, silent = 0; // of the level that is shown
+    const waits = () => heard('listens · ' + tongue + ' · ' + track.label + ' ' + '▁▂▃▄▅▆▇█'[Math.max(0, Math.min(7, Math.round(7 + Math.log2(peak + 1e-9) * .8)))] +
+        (silent > 3 ? '\n✗ No sound comes from this microphone. Tap here for the next one.' : ''));
+    waits();
     voices_ready(me);
     text.placeholder = 'Speak. "Sparky" and a model loads it, "go" sends';
     let before = '', shown = '', sending = false; // the message without the phrase that is spoken now
@@ -1688,17 +1692,20 @@ async function listen() {
         if (it.go) send_it();
     }
     const part = n => { const all = new Float32Array(n.reduce((a, c) => a + c.length, 0)); n.reduce((at, c) => (all.set(c, at), at + c.length), 0); return all; };
-    let kept = [], voiced = 0, quiet = 0, floor = .01, told = 0; // blocks of the phrase, how many of them are speech, how many are silent at its end
+    let kept = [], voiced = 0, quiet = 0, floor = .003, told = 0; // blocks of the phrase, how many of them are speech, how many are silent at its end
     const BLOCK = 128 / box.sampleRate;
     const over = () => {
         const all = voiced * BLOCK > .12 ? part(kept) : null;
         kept = []; voiced = quiet = told = 0;
-        if (all) last = last.then(() => hear(of, all, box.sampleRate)).then(said => { heard(said || 'listens · ' + tongue); return done(said); }).catch(e => end(e.name === 'AbortError' ? '' : e.message));
+        if (all) last = last.then(() => hear(of, all, box.sampleRate)).then(said => { if (said) { heard(said); since = Date.now(); } return done(said); }).catch(e => end(e.name === 'AbortError' ? '' : e.message));
     };
     tap.port.onmessage = ({ data }) => {
         if (ear !== me) return;
         if (saying) { if (voiced) over(); kept = []; return; } // it does not hear itself: what was said until now is a phrase
-        const loud = Math.sqrt(data.reduce((a, v) => a + v * v, 0) / data.length), talks = loud > Math.max(.006, floor * 3);
+        const loud = Math.sqrt(data.reduce((a, v) => a + v * v, 0) / data.length), talks = loud > Math.max(.0015, floor * 3);
+        peak = Math.max(peak * .97, loud);
+        silent = loud > 1e-5 ? 0 : silent + BLOCK;
+        if (!voiced && Date.now() - at > 150 && Date.now() - since > 4000) { at = Date.now(); waits(); } // the last words stay a moment
         floor += (loud < floor ? .05 : .0005) * (loud - floor);
         kept.push(data);
         voiced += talks;
@@ -1716,6 +1723,14 @@ async function listen() {
     };
 }
 $('mic').onclick = listen;
+$('heard').onclick = async () => {
+    if (!ear) return;
+    const all = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput' && !/^(default|communications)$/.test(d.deviceId)), now = ear.track?.()?.label;
+    if (all.length < 2) return;
+    keep('sparky-mic', all[(all.findIndex(d => d.label === now) + 1) % all.length].deviceId);
+    ear.end();
+    listen();
+};
 
 const light = on => { document.documentElement.toggleAttribute('data-light', on); keep('sparky-light', on); document.querySelectorAll('.page iframe').forEach(f => f.wear?.()); };
 light(load('sparky-light', false));
