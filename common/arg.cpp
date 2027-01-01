@@ -509,7 +509,30 @@ void common_models_split_fork(common_params & params);
 void common_models_split_fork(common_params & params) {
     std::error_code ec;
     const std::string list = params.model.path;
-    if (list.find(',') == std::string::npos || !params.mmproj.path.empty() || std::filesystem::exists(std::filesystem::u8path(list), ec)) {
+    if (list.empty() || !params.mmproj.path.empty()) {
+        return;
+    }
+    const auto arch_of = [](const std::string & path) {
+        gguf_context_ptr g(path.size() > 5 && path.compare(path.size() - 5, 5, ".gguf") == 0 ? gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }) : nullptr);
+        const int64_t key = g ? gguf_find_key(g.get(), "general.architecture") : -1;
+        return key >= 0 ? std::string(gguf_get_val_str(g.get(), key)) : std::string();
+    };
+    const bool one = list.find(',') == std::string::npos || std::filesystem::exists(std::filesystem::u8path(list), ec);
+    {
+        // speech whose backbone and other networks are in one file, some with a codec beside it: that file is both
+        std::vector<std::string> paths;
+        std::stringstream in(list);
+        for (std::string path; !one && std::getline(in, path, ',');) { if (std::find(paths.begin(), paths.end(), path) == paths.end()) { paths.push_back(path); } }
+        if (one) { paths = { list }; }
+        for (const auto & path : paths) {
+            if (const std::string arch = arch_of(path); arch == "breeze-tts-2" || arch == "higgs-tts") {
+                params.model.path = path;
+                for (const auto & p : paths) { params.mmproj.path += (params.mmproj.path.empty() ? "" : ",") + p; }
+                return;
+            }
+        }
+    }
+    if (one) {
         return;
     }
     std::string text, sound;
