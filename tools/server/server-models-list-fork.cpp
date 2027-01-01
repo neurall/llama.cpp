@@ -363,7 +363,15 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
             if (it != object.end()) { m.path += "," + it->second->path; m.size += it->second->size; }
             else if (part != std::string("cutter_1")) { m.missing = "its other parts"; }
         }
-        res.push_back(std::move(m));
+        res.push_back(m);
+        if (const auto vae = object.find("kan_vae"); vae != object.end()) { // the same with colours: the painter stands in one file or in several
+            m.name = "Kandinsky3D with colours";
+            size_t n = 0;
+            for (auto it = object.lower_bound("kan_paint."); it != object.end() && it->first.rfind("kan_paint.", 0) == 0; ++it, ++n) { m.path += "," + it->second->path; m.size += it->second->size; }
+            m.path += "," + vae->second->path; m.size += vae->second->size;
+            if (n == 0) { m.missing = "its other parts"; }
+            res.push_back(std::move(m));
+        }
     }
     if (const auto net = object.find("bones"); net != object.end()) { res.push_back({ TYPES[8], "SkinTokens", "", net->second->path, "", net->second->size }); }
     if (const auto net = object.find("hunyuan3d"); net != object.end()) {

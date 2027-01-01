@@ -196,6 +196,14 @@ int main() {
             one("kan/" + name + "-decoder.safetensors", { { "vae.occ_decoder.coarse_pos.weight", "4,4" }, { "vae.decoder.input_map.weight", "4," + n } });
         }
         assert(kan().missing.empty() && kan().path.find("/kan/fine.safetensors," + d + "/3d/kan/low.safetensors," + d + "/3d/kan/low-decoder.safetensors," + d + "/3d/kan/fine-decoder.safetensors," + d + "/3d/idol/an-eye.safetensors") != std::string::npos);
+        // its colours are an entry of their own, the painter may stand in several files
+        const auto coloured = [&] { for (const auto & m : models_find({ d + "/3d" })) { if (m.name == "Kandinsky3D with colours") { return m; } } return listed_model {}; };
+        assert(coloured().name.empty());
+        one("kan/looks-vae.safetensors", { { "decoder.conv_in.weight", "1024,16,3,3" }, { "decoder.up_blocks.0.resnets.3.conv1.weight", "4,4,3,3" } });
+        assert(!coloured().missing.empty());
+        one("kan/looks-1.safetensors", { { "transformer_blocks.0.norm1.linear.weight", "49152,512" } });
+        one("kan/looks-2.safetensors", { { "transformer_blocks.9.norm1.linear.weight", "49152,512" } });
+        assert(coloured().missing.empty() && kan().path.find("looks") == std::string::npos && coloured().path == kan().path + "," + d + "/3d/kan/looks-1.safetensors," + d + "/3d/kan/looks-2.safetensors," + d + "/3d/kan/looks-vae.safetensors");
         // Grog3D: networks of the same shape as those of TRELLIS, whose eye and decoders it takes
         const auto grog = [&] { for (const auto & m : models_find({ d + "/3d" })) { if (m.name == "Grog3D") { return m; } } return listed_model {}; };
         for (const auto & [name, n] : { std::pair<std::string, std::string> { "shape", "4,32" }, { "places", "4,8" }, { "looks", "4,64" } }) {
