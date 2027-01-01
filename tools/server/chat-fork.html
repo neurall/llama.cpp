@@ -1555,14 +1555,16 @@ function nearest(family, digits, here) {
     }).filter(Boolean);
     return all.sort((a, b) => b.used - a.used || a.off - b.off)[0]?.m;
 }
+// how a name sounds: "Quinn 44" is Qwen 4 4, "Jemma 4" is Gemma 4. "One" for Wan has no letter in common
+const sound = s => s === 'one' ? 'wn' : s.replace(/qu|qw|kw|[cq]/g, 'k').replace(/^wh|^hu|^ju|^v/, 'w').replace(/ph/g, 'f').replace(/nk/g, 'ng').replace(/j/g, 'g').replace(/z/g, 's').replace(/(?!^)[aeiouywh]/g, '').replace(/(.)\1+/g, '$1');
 // "Wan 2 2 a red fox": a model that is here, named at the beginning with its first digits or named alone, switches by itself. Dictated words that only sound like one do not
 function switched(words, list) {
-    const all = words.replace(/^(?:one|won|juan|van|when)(?=(?:[\s,.-]+(?:\d|two|to|too)\b){2})/i, 'wan').replace(/(\d)[.,](?=\d)/g, '$1 ').split(/[\s,]+/).filter(Boolean), here = list.filter(m => m.here && m.name[0] !== '@');
+    const all = words.replace(/(\d)[.,](?=\d)/g, '$1 ').split(/[\s,]+/).filter(Boolean), here = list.filter(m => m.here && m.name[0] !== '@');
     const plain = all.map((w, i) => i && DIGITS[letters(w)] !== undefined ? String(DIGITS[letters(w)]) : letters(w)), title = m => letters(m.title || '');
     for (let n = Math.min(all.length, 6); n > 0; n--) {
         const said = plain.slice(0, n).join(''), alone = n === all.length;
         if (!/^\p{L}+\d/u.test(said) && !alone) continue;
-        const both = /^(\p{L}{2,})(\d+)$/u.exec(said), m = here.find(m => letters(m.name) === said) || here.find(m => title(m) === said) || (both && nearest(both[1], both[2], here));
+        const both = /^(\p{L}{2,})(\d+)$/u.exec(said), m = here.find(m => letters(m.name) === said) || here.find(m => title(m) === said) || (both && (nearest(both[1], both[2], here) || ((alone || both[2].length > 1) && here.map(m => /^\p{L}+/u.exec(title(m))?.[0]).filter(f => f && sound(f) === sound(both[1])).map(f => nearest(f, both[2], here)).find(Boolean))));
         if (m) return { model: m, words: all.slice(n).join(' ') };
     }
     return null;
@@ -1706,7 +1708,7 @@ async function listen() {
         write(by_name ? '' : it.words);
         before = shown;
         if (it.call !== null || by_name) {
-            const local = models.filter(m => m.here), c = by_name || called(it.call, local), known = c || called(it.call, models);
+            const local = models.filter(m => m.here), c = by_name || switched(it.call, local) || called(it.call, local), known = c || switched(it.call, models.map(m => ({ ...m, here: true }))) || called(it.call, models);
             // a voice starts no download: that is picked or typed
             if (!c) { if (known) heard('✗ ' + line_of(known.model) + ' is not on this computer. Pick it in the list and press Enter to download it.'); await say(known ? 'That model is not downloaded' : 'I know no model ' + it.call); }
             else if (stop) await say('Please wait');

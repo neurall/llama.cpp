@@ -537,6 +537,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
             // MLA-as-MQA: one latent KV head on every layer, whatever the query head count
             ms.add_kv(LLM_KV_ATTENTION_HEAD_COUNT_KV, uint32_t(1));
         } else {
+            if (one_latent_key) { for (uint32_t & n : n_head_per_layer) { n = std::min(n, uint32_t(1)); } }
             ms.add_kv(LLM_KV_ATTENTION_HEAD_COUNT_KV, n_head_per_layer);
         }
     } else if (arch == LLM_ARCH_METIS16) {
