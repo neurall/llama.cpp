@@ -12,8 +12,8 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/")
 
 find_program(GIT_EXE NAMES git git.exe NO_CMAKE_FIND_ROOT_PATH)
 if(GIT_EXE)
-    # Get current git commit hash
-    execute_process(COMMAND ${GIT_EXE} rev-parse --short HEAD
+    # fork: the last commit that changed ggml, so a change elsewhere leaves its libraries as they are
+    execute_process(COMMAND ${GIT_EXE} log -1 --format=%h -- .
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         OUTPUT_VARIABLE GGML_BUILD_COMMIT
         OUTPUT_STRIP_TRAILING_WHITESPACE
