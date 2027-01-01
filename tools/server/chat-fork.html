@@ -212,7 +212,7 @@ form:has(> #meadow) { position: relative; }
 #home button:last-child svg { height: 1.7rem; max-width: 100%; }
 /* phones and tablets: targets for a finger, what is not needed now hides */
 @media (pointer: coarse), (max-width: 40rem) {
-    main { padding: 2.6rem .7rem .7rem; overscroll-behavior: contain; }
+    main { padding: 3.2rem .7rem .7rem; overscroll-behavior: contain; }
     #form { gap: .3rem; padding: .4rem .5rem max(.5rem, env(safe-area-inset-bottom)); }
     #form > button { width: 2.75rem; height: 2.75rem; padding: 0; }
     #form > button:focus:not(:focus-visible) { outline: 0; }
@@ -223,12 +223,13 @@ form:has(> #meadow) { position: relative; }
     #paint[hidden] ~ #form:has(#text:placeholder-shown) #send:not(.busy, .given), #form:not(:has(#text:placeholder-shown)) #mic[aria-pressed=false], #form:has(#send:is(.busy, .given)) #mic[aria-pressed=false], #paint:not([hidden]) ~ #form #mic[aria-pressed=false] { display: none; }
     #sets { font-size: .8rem; gap: .6rem; margin: 0; width: auto; padding-right: 2rem; mask-image: linear-gradient(to left, transparent, #000 2rem); }
     #sets select, #sets input, #sets button { height: 2.1rem; min-width: 2.1rem; text-align: center; }
-    body::before { content: ''; position: fixed; inset: 0 0 auto; height: 2.8rem; z-index: 1; pointer-events: none; background: linear-gradient(var(--back) 65%, transparent); }
+    body::before { content: ''; position: fixed; inset: 0 0 auto; height: 3.4rem; z-index: 1; pointer-events: none; background: linear-gradient(var(--back) 65%, transparent); }
     nav, #dog, body::before { transition: translate .2s; }
     .reads :is(nav, #dog), .reads::before { translate: 0 -3.5rem; }
     nav { top: 0; right: .3rem; }
-    nav button, #dog { min-width: 2.75rem; height: 2.5rem; font-size: 1.1rem; }
-    nav button { opacity: .6; }
+    nav button, #dog { min-width: 3rem; height: 3rem; padding: 0; font-size: 1.7rem; vertical-align: top; }
+    #light { font-size: 2.1rem; } /* its sign is drawn smaller */
+    nav button { opacity: .7; }
     #dog { top: 0; left: .2rem; opacity: .25; }
     #chats { margin: auto .5rem .5rem; width: auto; max-width: none; max-height: 75dvh; }
     #chats button { min-height: 2.75rem; }
