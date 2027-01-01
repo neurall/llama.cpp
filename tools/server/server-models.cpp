@@ -1413,6 +1413,25 @@ static std::string chat_stats(server_models & models, const std::string & progra
     return res + (rows.empty() ? "\nNo model is loaded." : "\n| model | state | takes |\n|---|---|---|\n" + rows);
 }
 
+std::string server_models::tray_loaded_fork() {
+    std::string res;
+    for (const auto & meta : get_all_meta()) { if (meta.is_running()) { res += meta.name + " " + server_model_status_to_string(meta.status) + "\n"; } }
+    return res;
+}
+tray_memory server_models::tray_memory_fork(const common_params & params) {
+    const auto now   = chat_memory_now(get_all_meta(), bin_path);
+    const auto there = models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()));
+    tray_memory res;
+    res.ram_free = now.ram_free;
+    for (const auto & c : now.cards) { res.vram_free.push_back(c.free); }
+    for (const auto & [meta, held] : now.models) {
+        tray_model m { chat_name_of(meta, there) };
+        for (const auto & [name, n] : held) { (name == "RAM" ? m.ram : m.vram) += n; }
+        res.models.push_back(std::move(m));
+    }
+    return res;
+}
+
 // makes a place for a model that is loaded next: which others go, and what it may take of each card
 void server_models::place_fork(const std::string & name) {
     std::lock_guard<std::mutex> one(place_mutex);

@@ -67,6 +67,8 @@ add_library(${TARGET}
     server-picture-request-fork.h
     server-service.cpp
     server-service.h
+    server-tray-fork.cpp
+    server-tray-fork.h
 )
 set_target_properties(${TARGET} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
@@ -84,6 +86,10 @@ install(FILES rules.ini models.ini DESTINATION ${CMAKE_INSTALL_BINDIR})
 target_include_directories(${TARGET} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(${TARGET} PRIVATE ../mtmd ${PROJECT_SOURCE_DIR})
 target_link_libraries(${TARGET} PUBLIC server-context llama-ui cpp-httplib ${CMAKE_THREAD_LIBS_INIT})
+
+if(WIN32)
+    target_link_libraries(${TARGET} PRIVATE user32 shell32)
+endif()
 
 add_dependencies(${TARGET} llama-ui-assets)
 

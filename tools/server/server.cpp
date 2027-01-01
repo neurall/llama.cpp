@@ -789,7 +789,11 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
         }
     }
 
+    tray_start(string_format("%s://localhost:%d%s/", params.ssl_file_key.empty() || params.ssl_file_cert.empty() ? "http" : "https", ctx_http.port, params.api_prefix.c_str()), [&]() { return models_routes->models.tray_loaded_fork(); },
+               [&]() { return models_routes->models.tray_memory_fork(params); }, []() { llama_server_terminate(); }); // fork
+
     ctx_http.join(); // keep the main thread alive
+    tray_stop();     // before the models it asks about go
 
     // when the HTTP server stops, clean up and exit
     clean_up();

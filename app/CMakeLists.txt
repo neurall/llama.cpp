@@ -34,6 +34,10 @@ add_executable(sparky llama.cpp download.cpp service.cpp ${CMAKE_BINARY_DIR}/lic
 get_target_property(APP_LIBS ${TARGET} LINK_LIBRARIES)
 target_link_libraries(sparky PRIVATE ${APP_LIBS})
 target_compile_features(sparky PRIVATE cxx_std_17)
+if(WIN32)
+    enable_language(RC)
+    target_sources(sparky PRIVATE sparky.rc)
+endif()
 
 if(LLAMA_TOOLS_INSTALL)
     install(TARGETS ${TARGET} sparky RUNTIME)

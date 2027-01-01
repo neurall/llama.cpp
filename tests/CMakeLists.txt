@@ -405,6 +405,8 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
 
     llama_build_and_test(test-server-place-fork.cpp        LABEL behavior) # several models of a chat server at once
     target_include_directories(test-server-place-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/server)
+    llama_build_and_test(test-server-tray-fork.cpp         LABEL behavior) # the text at the icon beside the clock
+    target_include_directories(test-server-tray-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/server)
 
     llama_build_and_test(test-server-models-list-fork.cpp  LABEL behavior) # short names of the models in a chat
     target_include_directories(test-server-models-list-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/server ${PROJECT_SOURCE_DIR}/tools/mtmd)

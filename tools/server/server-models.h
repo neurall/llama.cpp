@@ -7,6 +7,7 @@
 #include "server-http.h"
 #include "server-models-sched.h"
 #include "server-queue.h"
+#include "server-tray-fork.h"
 
 #include <atomic>
 #include <chrono>
@@ -424,6 +425,8 @@ public:
 
     // return a copy of all model metadata (thread-safe)
     std::vector<server_model_meta> get_all_meta();
+    std::string tray_loaded_fork();                                   // fork: the models that run, for the icon beside the clock
+    tray_memory tray_memory_fork(const common_params & params);       // what each takes and what is free
 
     struct load_options {
         server_role_type role = SERVER_ROLE_INSTANCE;
