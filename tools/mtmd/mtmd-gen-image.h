@@ -912,7 +912,7 @@ struct mtmd_graph_vecshape : mtmd_graph_trellis {
     static std::vector<float> point_waves(const std::array<float, 3> * points, size_t n); // [n_point_values, n]
     // the values of a head lie together over all of `parts`: part i, [head, heads, rows]
     static ggml_tensor * head_first(ggml_context * ctx0, const std::vector<ggml_tensor *> & parts, int n_heads, int i, int n_parts);
-    ggml_tensor * experts(const std::string & name, ggml_tensor * x) const; // in place of the two layers ff of a block
+    ggml_tensor * experts(const std::string & name, ggml_tensor * x, std::vector<ggml_tensor *> & stops) const; // in place of the two layers ff of a block. stops: what stands before each product whose start waits for the card
 
     // "inp_patches" [3 * n_patch_side^2, n_patches] to "out" [n_seen_width, n_seen]
     ggml_cgraph * build_seen();

@@ -78,14 +78,17 @@ ggml_cgraph * mtmd_graph_vecshape::build_seen() {
 }
 
 // a row is read by the two experts that its gate likes most, each counts as much as the gate says, and by one that reads all rows
-ggml_tensor * mtmd_graph_vecshape::experts(const std::string & name, ggml_tensor * x) const {
+ggml_tensor * mtmd_graph_vecshape::experts(const std::string & name, ggml_tensor * x, std::vector<ggml_tensor *> & stops) const {
     static constexpr int n_used = 2;
     const int64_t width = x->ne[0], n = x->ne[1];
     ggml_tensor * part   = ggml_soft_max(ctx0, ggml_mul_mat(ctx0, weight(name + "gate.weight"), x)); // [experts, rows]
     ggml_tensor * chosen = ggml_argsort_top_k(ctx0, part, n_used);
     part = ggml_reshape_3d(ctx0, ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, part, 1, part->ne[0], n), chosen), 1, n_used, n);
     auto read = [&](const std::string & layer, ggml_tensor * y) { return ggml_add_id(ctx0, ggml_mul_mat_id(ctx0, weight(name + "experts." + layer + ".weight"), y, chosen), weight(name + "experts." + layer + ".bias"), chosen); };
-    ggml_tensor * y = ggml_mul(ctx0, read("2", ggml_gelu_erf(ctx0, read("0", ggml_reshape_3d(ctx0, x, width, 1, n)))), part);
+    stops.push_back(chosen);
+    stops.push_back(ggml_gelu_erf(ctx0, read("0", ggml_reshape_3d(ctx0, x, width, 1, n))));
+    stops.push_back(read("2", stops.back()));
+    ggml_tensor * y = ggml_mul(ctx0, stops.back(), part);
     ggml_tensor * out = linear(name + "ff.2", ggml_gelu_erf(ctx0, linear(name + "ff.0", x)));
     for (int i = 0; i < n_used; i++) { out = ggml_add(ctx0, out, ggml_view_2d(ctx0, y, width, n, y->nb[2], i * y->nb[1])); }
     return out;
@@ -95,6 +98,8 @@ ggml_cgraph * mtmd_graph_vecshape::build_velocity(const std::vector<int> & n_see
     make_room(n_seen.size());
     lane_rows = (int) n_seen.size();
     ggml_tensor * first = nullptr;
+    std::vector<std::vector<ggml_tensor *>> stops(n_seen.size());
+    std::vector<ggml_tensor *> ends;
     for (size_t j = 0; j < n_seen.size(); j++) { on_lane(j, [&](int, int) {
         const std::string top = "vec_flow.", of = j == 0 ? "" : "_1";
         ggml_tensor * x    = linear(top + "x_embedder", input(GGML_TYPE_F32, ("inp_latent" + of).c_str(), n_values, n_rows));
@@ -125,7 +130,7 @@ ggml_cgraph * mtmd_graph_vecshape::build_velocity(const std::vector<int> & n_see
             x = ggml_add(ctx0, x, linear(cross + "output", h));
 
             h = normed(name + "norm2", x, VEC_EPS);
-            x = ggml_add(ctx0, x, has(name + "gate.weight") ? experts(name, h) : linear(name + "ff.2", ggml_gelu_erf(ctx0, linear(name + "ff.0", h))));
+            x = ggml_add(ctx0, x, has(name + "gate.weight") ? experts(name, h, stops[j]) : linear(name + "ff.2", ggml_gelu_erf(ctx0, linear(name + "ff.0", h))));
             if (il < n_all / 2) { kept.push_back(x); }
         }
         x = normed(top + "output_norm", ggml_view_2d(ctx0, x, width, n_rows, x->nb[1], x->nb[1]), VEC_EPS);
@@ -133,8 +138,13 @@ ggml_cgraph * mtmd_graph_vecshape::build_velocity(const std::vector<int> & n_see
         if (j == 0) { first = x; return; }
         ggml_set_name(x, "out_1");
         ggml_set_output(x);
-        ggml_build_forward_expand(gf, x);
+        ends.push_back(x);
     }); }
+    // the passes stop in turn: while the host waits for one GPU the other one has its work
+    for (size_t i = 0; i < stops[0].size(); i++) {
+        for (const auto & of_pass : stops) { ggml_build_forward_expand(gf, of_pass[i]); }
+    }
+    for (ggml_tensor * x : ends) { ggml_build_forward_expand(gf, x); }
     return finish(first);
 }
 

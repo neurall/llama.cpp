@@ -2051,6 +2051,53 @@ static void test_video_network_in_pieces(testing & t) {
     t.assert_true("work memory in 1, 4, 16 pieces: " + std::to_string(mib[0]) + ", " + std::to_string(mib[1]) + ", " + std::to_string(mib[2]) + " MiB", mib[1] < 1000.0 && mib[2] <= mib[1]);
 }
 
+// Hunyuan3D's shape: a product with the matrices of experts waits for the card, so the two passes come to theirs in turn. One behind the other, the second GPU stood still while the host waited for the first
+struct small_vecshape {
+    ggml_context_ptr ctx{ ggml_init({ (size_t) 1 << 20, nullptr, true }) };
+    mtmd_gen_image_weights weights;
+    void add(const std::string & name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1) { weights[mtmd_tensor_name("v.gen." + name)] = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, ne0, ne1, ne2); }
+    small_vecshape() {
+        const std::string top = "vec_flow.", block = top + "layers.0.";
+        auto layer = [&](const std::string & name, int from, int to) { add(name + ".weight", from, to); add(name + ".bias", to); };
+        layer(top + "x_embedder", 64, 128);
+        layer(top + "t_embedder.mlp.0", 128, 128);
+        layer(top + "t_embedder.mlp.2", 128, 128);
+        layer(top + "out_proj", 128, 64);
+        for (const std::string & norm : { block + "norm0", block + "norm1", block + "norm2", top + "output_norm" }) { add(norm + ".weight", 128); add(norm + ".bias", 128); }
+        for (const std::string attn : { "self_attn.", "cross_attn." }) {
+            const int seen = attn[0] == 'c' ? 1024 : 128;
+            add(block + attn + "query.weight", 128, 128);
+            add(block + attn + "key.weight", seen, 128);
+            add(block + attn + "value.weight", seen, 128);
+            add(block + attn + "query_norm.weight", 128);
+            add(block + attn + "key_norm.weight", 128);
+            layer(block + attn + "output", 128, 128);
+        }
+        layer(block + "ff.0", 128, 256);
+        layer(block + "ff.2", 256, 128);
+        add(block + "gate.weight", 128, 8);
+        add(block + "experts.0.weight", 128, 256, 8);
+        add(block + "experts.0.bias", 256, 8);
+        add(block + "experts.2.weight", 256, 128, 8);
+        add(block + "experts.2.bias", 128, 8);
+    }
+};
+
+static void test_passes_stop_in_turn(testing & t) {
+    small_vecshape w;
+    mtmd_graph_vecshape g(w.weights);
+    std::map<const ggml_tensor *, size_t> card;
+    g.lanes = { { &w.weights, 1 }, { &w.weights, 2 } };
+    g.place = [&](size_t i, ggml_tensor * op) { card[op] = i; };
+    ggml_cgraph * gf = g.build_velocity({ 5, 5 });
+    std::string order;
+    for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
+        const ggml_tensor * op = ggml_graph_node(gf, i);
+        if (op->op == GGML_OP_MUL_MAT_ID) { order += std::to_string(card.at(op)); }
+    }
+    t.assert_equal("the experts of two passes", std::string("0101"), order);
+}
+
 // the network of FLUX.2 klein: layers with matrices of their own for text and picture, then layers that share them
 struct small_flux : small_network {
     int n_text, n_image;
@@ -4418,6 +4465,7 @@ int main(int argc, char ** argv) {
     t.test("the sound decoder of MiniMax H3", test_h3_sound);
     t.test("the picture decoder of MiniMax H3", test_h3_pictures);
     t.test("the noise of Stable Diffusion", test_sd_levels);
+    t.test("two passes with experts stop in turn", test_passes_stop_in_turn);
     t.test("the tokens of CLIP", test_clip_tokens);
     t.test("one file of Stable Diffusion", test_one_file_sd);
     t.test("one safetensors file of Stable Diffusion", test_one_file_sd_safetensors);
