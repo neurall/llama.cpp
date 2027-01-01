@@ -852,7 +852,7 @@ let drawing = null, running = null, retaken = false, rest = 0; // drawing: { wor
 const full_name = name => models.find(m => m.name === name)?.title || name;
 // Qwen Image 2.1 q6 · qi21 · 19G · 20s: its name, its short name, all its files, how fast it was the last time (seconds for one output, tokens a second read and written for a text model)
 const size_of = bytes => !bytes ? '' : bytes < 2 ** 30 ? Math.max(1, Math.round(bytes / 2 ** 20)) + 'M' : (bytes / 2 ** 30).toFixed(bytes < 9.95 * 2 ** 30 ? 1 : 0).replace('.0', '') + 'G';
-const line_of = (m, short = true) => [letters(m.title || '') !== letters(m.name) && m.title, m.held, short && m.name, size_of(m.size), m.speed].filter(Boolean).join(' · ');
+const line_of = (m, short = true) => [letters(m.title || '') !== letters(m.name) && m.title, short && m.name, size_of(m.size), m.speed].filter(Boolean).join(' · ');
 const draws_for = name => /^(Pictures and|Clips)/.test(type_of(name));
 async function retake(other) { // other: with another seed
     clearTimeout(rest);
@@ -1513,8 +1513,7 @@ tree.addEventListener('beforetoggle', e => {
         let to = all;
         for (const o of group.children) {
             if (o.disabled) { to = fold(all, o.textContent.replace(/^\S+ /, ''), o.style.color); continue; } // a model in several quantizations
-            const below = /^\s/.test(o.textContent), b = add(below ? to : to = all, 'button', label_of(o));
-            b.of = o;
+            const below = /^\s/.test(o.textContent), b = add(below ? to : to = all, 'button', o.textContent.replace(below ? /^[\s└]+/ : /^\S+ /, ''));
             b.type = 'button';
             b.style.color = o.style.color;
             b.title = o.title;
@@ -1530,7 +1529,6 @@ tree.addEventListener('beforetoggle', e => {
 });
 tree.addEventListener('toggle', e => {
     if (e.newState !== 'open') return;
-    tell_held();
     tree.style.left = Math.max(8, Math.min(parseFloat(tree.style.left), innerWidth - tree.offsetWidth - 8)) + 'px';
     const now = tree.querySelector('[aria-current]');
     now?.scrollIntoView({ block: 'center' });
@@ -2094,18 +2092,14 @@ $('dog').onclick = () => { goal_shown = -1; tell_goal(gifts.about); $('gifts').s
 
 const QUANT = / (i?q\d\w*|b?f\d+)$/i, family = m => (m.title || '').replace(QUANT, ''), bits = m => +/\d+/.exec(QUANT.exec(m.title)?.[1])?.[0] || 0;
 const option_of = m => (m.below ? '\u00a0\u00a0\u00a0└ ' + line_of({ ...m, title: QUANT.exec(m.title)?.[1] || m.title }) : m.group.split(' ')[0] + ' ' + line_of(m)) + (m.here ? '' : ' ↓');
-const relabel = m => {
-    for (const o of pick.options) if (o.value === m.name) { o.textContent = option_of(m); for (const b of $('tree').querySelectorAll('button')) if (b.of === o) b.textContent = label_of(o); }
-};
-const label_of = o => o.textContent.replace(/^\s/.test(o.textContent) ? /^[\s└]+/ : /^\S+ /, '');
-// what is loaded tells behind its name what it holds: "RAM 2g GPU 23g"
+// the status line tells what is loaded and what it holds: "RAM 2g GPU 23g"
 function tell_held() {
     ask('moe/loaded').then(got => got.ok ? got.json() : null).then(all => {
         if (!all) return;
         const g = n => (n < 9.95 ? n.toFixed(1).replace('.0', '') : Math.round(n)) + 'g';
         for (const m of models) {
             const now = all.find(l => l.name === m.name), held = now ? [now.ram >= .05 && 'RAM ' + g(now.ram), now.vram >= .05 && 'GPU ' + g(now.vram)].filter(Boolean).join(' ') || 'loaded' : '';
-            if (held !== (m.held || '')) { m.held = held; relabel(m); }
+            m.held = held;
         }
         tell();
     }).catch(() => {});
@@ -2118,7 +2112,7 @@ function was_fast(name, t) {
         const m = models.find(m => m.name === name);
         if (!speed || !m) return;
         m.speed = speed;
-        relabel(m);
+        for (const o of pick.options) if (o.value === name) o.textContent = option_of(m);
     }).catch(() => {});
 }
 // each kind of model in its own colour, readable on light and dark: bright when it is here, near the background when it downloads first
