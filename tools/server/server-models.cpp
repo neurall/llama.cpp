@@ -2817,9 +2817,9 @@ void server_models::load(const std::string & name, const load_options & opts) {
         child_env.push_back(std::string(SERVER_ENV_ROUTER_PORT) + "=" + std::to_string(base_params.port));
         if (std::string files; opts.role == SERVER_ROLE_INSTANCE && inst.meta.preset.get_option("LLAMA_ARG_MODEL", files) && models_on_cpu(files)) {
             child_args.push_back("--no-warmup"); // it is started for one sentence, which is its warm-up
+            child_args.insert(child_args.end(), { "--sleep-idle-seconds", "5" }); // one sentence often follows the other, then it leaves the RAM
             set_child_env(child_env, "LLAMA_ARG_DEVICE", "none");
             set_child_env(child_env, "LLAMA_ARG_MMPROJ_OFFLOAD", "0");
-            set_child_env(child_env, "LLAMA_ARG_SLEEP_IDLE_SECONDS", "5"); // one sentence often follows the other
         }
         if (const auto it = place_share.find(name); it != place_share.end() && opts.role == SERVER_ROLE_INSTANCE && !it->second.empty()) {
             std::string mib;
