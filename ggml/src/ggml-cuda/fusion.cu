@@ -1714,6 +1714,26 @@ static int ggml_cuda_conv_silu_fork(const ggml_cgraph * cgraph, int i) {
     return ggml_cuda_check_fusion_memory_ranges(cgraph, i, j - i + 1, &j, 1) && ggml_cuda_fuse_on_fork(reshape ? "conv-reshape" : "conv-views") ? j : -1;
 }
 
+// fork: a short convolution, its bias and its silu with views of other results between them, which compute nothing. Returns the index of the silu, -1: not fused
+static int ggml_cuda_conv_bias_silu_fork(const ggml_cgraph * cgraph, int i, int & add) {
+    const auto is_view = [](const ggml_tensor * t) { return t->op == GGML_OP_RESHAPE || t->op == GGML_OP_VIEW || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE; };
+    const auto next = [&](int k) { for (k++; k < cgraph->n_nodes && is_view(cgraph->nodes[k]); k++) {} return k; };
+    const auto own  = [&](int k) { return ggml_node_get_use_count(cgraph, k) == 1 && !(cgraph->nodes[k]->flags & GGML_TENSOR_FLAG_OUTPUT); };
+    const ggml_tensor * a = cgraph->nodes[i];
+    if (a->op != GGML_OP_SSM_CONV || (a->type != GGML_TYPE_F32 && a->type != GGML_TYPE_BF16) || !ggml_is_contiguous(a) || !own(i)) {
+        return -1;
+    }
+    add = next(i);
+    const int silu = add < cgraph->n_nodes ? next(add) : add;
+    if (silu >= cgraph->n_nodes || silu == i + 2 || cgraph->nodes[add]->op != GGML_OP_ADD || !own(add)) {
+        return -1;
+    }
+    const ggml_tensor * s = cgraph->nodes[add], * b = s->src[0] == a ? s->src[1] : s->src[0], * u = cgraph->nodes[silu];
+    return (s->src[0] == a || s->src[1] == a) && b != a && b->type == GGML_TYPE_F32 && ggml_is_contiguous(b) && ggml_nelements(b) == a->ne[0] && b->ne[0] == a->ne[0] &&
+        s->type == a->type && ggml_is_contiguous(s) && u->op == GGML_OP_UNARY && ggml_get_unary_op(u) == GGML_UNARY_OP_SILU && u->src[0] == s && u->type == a->type && ggml_is_contiguous(u) &&
+        !ggml_cuda_tensors_overlap(u, b) && ggml_cuda_check_fusion_memory_ranges(cgraph, i, silu - i + 1, &silu, 1) && ggml_cuda_fuse_on_fork("conv-views") ? silu : -1;
+}
+
 // fork: a matmul of one row, a RESHAPE of it and a bias of as many elements
 static bool ggml_cuda_bias_reshape_fork(const ggml_cgraph * cgraph, int i) {
     const ggml_op ops[] = { GGML_OP_MUL_MAT, GGML_OP_RESHAPE, GGML_OP_ADD };
@@ -3972,6 +3992,10 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
         return 2;
     }
 
+    if (int add = 0, silu = ggml_cuda_conv_bias_silu_fork(cgraph, i, add); silu > 0) {
+        ggml_cuda_op_ssm_conv(*cuda_ctx, node, cgraph->nodes[add], cgraph->nodes[silu]);
+        return silu - i;
+    }
     if (const int silu = ggml_cuda_conv_silu_fork(cgraph, i); silu > 0) {   // fork: the kernel writes the silu in the convolution's shape
         ggml_tensor out = *node;
         out.data = cgraph->nodes[silu]->data;

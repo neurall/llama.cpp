@@ -45,19 +45,19 @@ sparky -m model.gguf --port 8080                                                
 sparky -m q4 -p "write a story"                                                    # the same with a short name instead of files
 sparky -m fl2 -p "a red fox sitting in the snow" -o fox.png                        # picture
 sparky -m fl2 --image fox.png -p "make the fox white" -o white.png                 # edit a picture
-sparky -m hat --image fox.png -o big.png                                           # make a picture 4 times larger
-sparky -m rmb --image fox.png -o cut.png                                           # remove the background
+sparky -m upscale --image fox.png -o big.png                                       # make a picture 2 times larger
+sparky -m removebg --image fox.png -o cut.png                                      # remove the background
 sparky -m t3d --image fox.png -o fox.glb                                           # 3D object from a picture
 sparky -m w22t -p "a red fox runs through deep snow" -o run.mp4                    # clip from text
 sparky -m w22t --image fox.png -p "the fox stands up and walks away" -o walk.mp4   # clip from a picture
 sparky -m as15 -p "calm piano with soft rain" -o rain.wav                          # music
 sparky -m kkr -p "The red fox sits in the snow." -o fox.wav                        # speech
-sparky -m "kr2 ups bgr t3d rig" -p "a cyborg"                                      # one after the other: picture, larger, background off, 3D object, bones
+sparky -m "kr2 upscale removebg t3d rig" -p "a cyborg"                             # one after the other: picture, larger, background off, 3D object, bones
 ```
 
 `-m` takes files, as it always did in llama.cpp, or a short name. A file comes first. When there is no file of that name, Sparky looks the name up in `models.ini` and finds its files in your models folder. What is missing is downloaded when its licence allows that. `sparky -p mls` lists the names.
 
-Several names work one after the other, each on what the one before it made, in the chat too: `kr2 ups bgr t3d rig. a cyborg`. Every step stays as a file of its own in the folder you are in, named by what was done:
+Several names work one after the other, each on what the one before it made, in the chat too: `kr2 upscale removebg t3d rig. a cyborg`. Every step stays as a file of its own in the folder you are in, named by what was done:
 
 ```
 picture-cyborg-1024x1024-20270102-001500-0a1b2c3d_kr2.png
