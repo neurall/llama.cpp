@@ -1611,6 +1611,10 @@ const char * ggml_cuda_fuse_no_kernel_fork(const ggml_tensor * a, const ggml_ten
     if (out->op == GGML_OP_SET_ROWS) {
         return a->ne[2] >= 128 ? "a pass of 128 or more tokens keeps its order, which was measured to be faster" : nullptr;
     }
+    if (a->op == GGML_OP_SSM_SCAN) {   // as in ggml_cuda_try_ssm_scan_cache_fusion
+        if (a->src[3]->nb[1] != sizeof(float)) { return "Mamba 1: its kernel does not write the state"; }
+        return a->src[1]->ne[3] != 1 ? "several sequences: one may read a state that another writes" : nullptr;
+    }
     if (a->op == GGML_OP_NORM) {
         const ggml_tensor * w = out->src[0] == a ? out->src[1] : out->src[0];
         return !ggml_is_vector(w) ? "a layer norm with a weight of its own for each head" : nullptr;
