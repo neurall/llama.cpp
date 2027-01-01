@@ -1419,6 +1419,7 @@ static void test_direct3d(testing & t) {
     { // Kandinsky3D: the places of its coarse rows, and what a corner knows of the way to a voxel
         using kan = mtmd_graph_kandinsky3d;
         static_assert(kan::rows_seen(64) == 2048 && kan::rows_seen(128) == 8192, "half a window of the decoder that the publisher trained, 4096 and 16384");
+        t.assert_true("its eye ends before the norm that it learned, that of Direct3D does not", mtmd_eye_without_norm("eye_large", true) && mtmd_eye_without_norm("eye", false) && !mtmd_eye_without_norm("eye_large", false));
         const auto at = kan::lattice();
         t.assert_true("a lattice with two voxels a cell", at.size() == 7471 && at[0] == voxel{ -14, -14, -14 } && at[1] == voxel{ -14, -14, -12 } && at[3375] == voxel{ -15, -15, -15 } && at.back() == voxel{ 15, 15, 15 });
         const auto ways = kan::offset_table();

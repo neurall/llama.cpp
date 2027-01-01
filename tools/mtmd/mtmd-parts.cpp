@@ -2325,7 +2325,7 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
     };
     for (const auto & [part, file] : files) {
         for (const auto & [key, info] : file.tensors.items()) {
-            if (key == "embeddings.mask_token" || (part == "eye" && key.rfind("norm.", 0) == 0)) { continue; } // it reads whole pictures, and TRELLIS puts another norm behind its last layer
+            if (key == "embeddings.mask_token" || (mtmd_eye_without_norm(part, lattice) && key.rfind("norm.", 0) == 0)) { continue; } // it reads whole pictures, and another norm stands behind its last layer
             if (part == "vae" && key.rfind("encoder.", 0) != 0 && key != "bn.running_mean" && key != "bn.running_var") { continue; }
             if (part == "flow_idol" && (key.find(".freqs_1") != std::string::npos || key.find(".freqs_2") != std::string::npos)) { continue; } // read with the first
             if (part == "idol_splats" && (key == "points_offset_perturbation" || key == "base_offset_scale")) { continue; }
