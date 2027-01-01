@@ -22,6 +22,7 @@ static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or
 
 static std::vector<named_model> g_known; // set once, before the first chat
 static std::map<std::string, std::string> g_alias;
+static std::vector<std::pair<std::string, std::string>> g_profiles; // part of a name, its settings as JSON
 static std::vector<std::string> g_popular; // parts of names, the best known first
 
 void models_known_use(std::vector<named_model> known) { g_known = std::move(known); }
@@ -29,9 +30,11 @@ void models_known_use(std::vector<named_model> known) { g_known = std::move(know
 void models_alias_use(const std::vector<std::string> & files) {
     g_alias.clear();
     g_popular.clear();
+    g_profiles.clear();
     for (const auto & file : files) {
         for (const auto & e : models_ini_file(file)) {
             for (size_t i = 0; e.acronym == "alias" && i < e.also.size(); i++) { g_alias.insert({ e.also[i], e.needs[i] }); } // the first file wins
+            for (size_t i = 0; e.acronym == "profiles" && i < e.also.size(); i++) { g_profiles.push_back({ e.also[i], e.needs[i] }); }
             if (e.acronym == "popular" && g_popular.empty()) { g_popular = e.also; }
         }
     }
@@ -100,7 +103,8 @@ static file_facts read_facts(const std::string & path) {
         return res;
     }
     gguf_context_ptr gguf(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
-    if (!gguf) {
+    const auto keys = [&](const char * key) { return gguf_find_key(gguf.get(), key) >= 0; };
+    if (!gguf || (gguf_get_n_tensors(gguf.get()) == 0 && keys("tokenizer.ggml.tokens") && !keys("split.count"))) { // the second: a vocabulary alone, llama.cpp's sources have many
         res.kind = MTMD_FILE_UNKNOWN;
         return res;
     }
@@ -491,6 +495,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
                 pictures(m.type) == pictures(k.type) && m.type != TYPES[4] && std::any_of(k.urls.begin(), k.urls.end(), [&](const std::string & u) { return file_of(u) == first; });
             if (m.acronym.empty() && m.missing.empty() && same) {
                 m.acronym = k.acronym;
+                if (k.type == TYPES[2]) { m.type = k.type; } // a speech model with a template for a chat looks like one that talks
                 break;
             }
         }
@@ -522,7 +527,7 @@ static std::vector<named_model> read_ini(const fs::path & file) {
         const std::string key = trimmed(line.substr(0, is));
         const auto values = string_split<std::string>(trimmed(line.substr(is + 1)), ',');
         const std::string value = trimmed(line.substr(is + 1));
-        if (res.back().acronym == "alias") { // rmb = brn2
+        if (res.back().acronym == "alias" || res.back().acronym == "profiles") { // rmb = brn2
             if (key[0] != ';' && !value.empty()) { res.back().also.push_back(key); res.back().needs.push_back(value); }
             continue;
         }
@@ -758,7 +763,7 @@ void models_name(std::vector<listed_model> & models) {
             more = m[3].str().substr(m[3].str().find_last_of('_') + 1, 1);
             s.erase(m.position(), m.length());
         }
-        for (const char c : s) { if (c >= 'a' && c <= 'z' && !strchr("aeiouy", c)) { letters += c; } }
+        for (const char c : s) { if (c >= 'a' && c <= 'z' && (letters.empty() || !strchr("aeiouy", c))) { letters += c; } } // OLMoE: olm
         if (letters.empty()) { letters = "x"; }
         for (auto it = std::sregex_iterator(s.begin(), s.end(), number); it != std::sregex_iterator(); ++it) { // 31b, 82m and e4b are sizes, 0125 is a date
             const size_t end = it->position() + it->length();
@@ -767,11 +772,14 @@ void models_name(std::vector<listed_model> & models) {
             const bool is_size = end < s.size() && strchr("bmk", s[end]);
             if (std::string & to = is_size ? size : generation; to.empty() && n.size() <= 3) { to = n; }
         }
-        const std::string first = letters.substr(0, 1) + generation;
+        const std::string first = letters.substr(0, !generation.empty() ? 1 : more.empty() || bits.empty() ? 3 : 2) + generation; // without a generation more of the name: olq4
         std::vector<std::string> res;
         const auto add = [&](const std::string & a) { if (a.size() > 1 && a.size() <= 5) { res.push_back(a); } };
-        for (size_t k = 1; k <= 3; k++)   { add(letters.substr(0, k) + generation); }
-        for (const auto & b : { bits, size, bits + more }) { if (!b.empty()) { add(first + b); } }
+        const bool word = generation.empty() && strchr("aeiouy", letters[0]); // as, old: no command may be one
+        for (size_t k = generation.empty() ? 2 : 1; !word && k <= (generation.empty() ? 3 : 1); k++) { add(letters.substr(0, k) + generation); }
+        for (const auto & b : { bits, size }) { if (!b.empty()) { add(first + b); } }
+        for (size_t k = 2; k <= 3 && !generation.empty(); k++) { add(letters.substr(0, k) + generation); }
+        if (!bits.empty() && !more.empty()) { add(first + bits + more); }
         if (res.empty()) { res.push_back(letters.substr(0, 1) + "1"); }
         return std::make_tuple(res, first + bits, first + bits + more);
     };
@@ -905,12 +913,24 @@ std::string link_name(const std::string & slot, double gbs) {
     return res.empty() ? "not told" : res;
 }
 
+// lower letters and - alone: Qwen3.6_27B is found by qwen3.6-27b
+static std::string plainly(const std::string & name) {
+    std::string res = lower(name);
+    std::replace(res.begin(), res.end(), '_', '-');
+    return res;
+}
+
+std::string models_profiles(const std::string & name) {
+    const std::string plain = plainly(name);
+    for (const auto & [part, profiles] : g_profiles) { if (plain.find(part) != std::string::npos) { return profiles; } }
+    return "{}";
+}
+
 shown_at models_shown_at(const std::string & type, const std::string & name) {
     static const std::vector<std::pair<std::string, std::string>> groups = { { "Text", "💬 Text" }, { "Text, reads pictures or sound", "💬 Text" }, { "Pictures and clips", "🎨 Pictures" }, { "Clips", "🎬 Clips" },
         { "Listening", "🎤 Listening" }, { "Speech", "🔊 Speech" }, { "Music", "🎵 Music" }, { "3D objects", "🧊 3D objects" }, { "Larger pictures and clips", "🔍 Larger pictures and clips" },
         { "Pictures without background", "🪄 Pictures without background" }, { "Text, no chat", "📄 Text, no chat" } };
-    std::string plain = lower(name);
-    std::replace(plain.begin(), plain.end(), '_', '-');
+    const std::string plain = plainly(name);
     const auto known = std::find_if(g_popular.begin(), g_popular.end(), [&](const std::string & p) { return plain.find(p) != std::string::npos; });
     static const std::regex listens("[- ]asr\\b|transcribe|whisper"); // no file says that it only writes down what it hears
     const std::string kind = type == TYPES[1] && std::regex_search(plain, listens) ? "Listening" : type;
@@ -931,10 +951,10 @@ std::string models_table(std::vector<listed_model> models) {
             type = of;
         }
         const double gib = (double) m.size / (1024.0 * 1024.0 * 1024.0);
-        std::string path = m.path;
+        std::string path = m.path.substr(0, m.path.find(','));
         string_replace_all(path, "|", "\\|");
-        string_replace_all(path, ",", ", ");
-        res += "| " + (gib < 1.0 ? string_format("%.0f MiB", gib * 1024.0) : string_format("%.1f GiB", gib)) + " | `" + m.acronym + "` | " + (!text ? "" : m.type == TYPES[1] ? "text, pictures or sound | " : "text | ") +
+        if (const auto more = std::count(m.path.begin(), m.path.end(), ','); more > 0) { path += " and " + std::to_string(more) + " more"; }
+        res += "| " + (gib < 1.0 ? string_format("%.0f\u00a0MiB", gib * 1024.0) : string_format("%.1f\u00a0GiB", gib)) + " | `" + m.acronym + "` | " + (!text ? "" : m.type == TYPES[1] ? "text 🖼 | " : "text | ") +
             path + (m.missing.empty() ? "" : " (not found beside it: " + m.missing + ")") + " |\n";
     }
     return res;

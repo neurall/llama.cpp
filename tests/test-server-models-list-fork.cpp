@@ -1,6 +1,7 @@
 // the list of models of a chat (tools/server/server-models-list-fork.h): short names and what a word means, no model needed
 #include "ca-certs-fork.h"
 #include "server-models-list-fork.h"
+#include "server-settings-fork.h"
 #include "own-folder-fork.h"
 #include "hf-cache.h"
 #include "common.h"
@@ -22,7 +23,7 @@ int main() {
     }
     m.push_back({ "LoRA", "pixel-art-xl", "", "/l/pixel-art-xl.safetensors", "", 1ull << 20 });
     models_name(m);
-    const char * want[] = { "lm", "g412", "g431", "q3635", "q36q4", "q36q8", "sm", "sm-2", "s10", "s1", "px" };
+    const char * want[] = { "olq4", "g412", "g431", "q3635", "q36q4", "q36q8", "sm", "sm-2", "s10", "s1", "px" };
     for (size_t i = 0; i < m.size(); i++) { if (m[i].acronym != want[i]) { printf("%s\n", m[i].acronym.c_str()); } assert(m[i].acronym == want[i]); }
     {   // .models: text, pictures, clips, sound, objects; the best known first, one that no list knows last
         const auto dir = std::filesystem::temp_directory_path() / "test-models-order-fork";
@@ -32,7 +33,7 @@ int main() {
         const std::string t = models_table({ { "3D objects", "Idol", "idol", "/i" }, { "Speech", "Kokoro_82M", "kkr", "/k" }, { "Pictures and clips", "wan", "wan", "/w", "", 1, true }, { "Text", "mine", "mn", "/n", "", 1 }, { "Pictures and clips", "flux", "fl2", "/f" },
             { "Text", "Gemma_4-31B", "g4", "/g", "", 2 }, { "Text, reads pictures or sound", "Qwen4-35B", "q4", "/q", "", 9 }, { "Text, reads pictures or sound", "Qwen3-ASR-0.6B", "q3asr", "/a" } });
         size_t at = 0;
-        for (const char * next : { "Text**", "`q4` | text, pictures", "`g4` | text |", "`mn`", "Pictures**", "`fl2`", "Clips**", "`wan`", "Listening**", "`q3asr`", "Speech**", "`kkr`", "3D objects**", "`idol`" }) {
+        for (const char * next : { "Text**", "`q4` | text 🖼", "`g4` | text |", "`mn`", "Pictures**", "`fl2`", "Clips**", "`wan`", "Listening**", "`q3asr`", "Speech**", "`kkr`", "3D objects**", "`idol`" }) {
             const size_t found = t.find(next, at);
             if (found == std::string::npos) { printf("%s\nno %s behind %zu\n", t.c_str(), next, at); }
             assert(found != std::string::npos);
@@ -40,6 +41,24 @@ int main() {
         }
         models_alias_use({});
         std::filesystem::remove_all(dir);
+    }
+    {   // settings.ini: whole sections, null takes one away, nothing changes when a part does not fit into the file
+        settings_sections all = settings_read("; mine\n[model q36]\ntemperature = 0.6\n\n[profile Text my prose]\r\ntop_p=0.9\r\n");
+        assert(all.size() == 2 && all["model q36"]["temperature"] == "0.6" && all["profile Text my prose"]["top_p"] == "0.9");
+        settings_change(all, common_json::parse("{\"model q36\":null,\"global\":{\"on\":1},\"model sd\":{\"sampling_method\":\"euler\",\"steps\":20}}"));
+        assert(all.size() == 3 && !all.count("model q36") && settings_read(settings_text(all)) == all && all["global"]["on"] == "1" && all["model sd"]["sampling_method"] == "euler");
+        const auto before = all;
+        for (const char * bad : { "{\"model a]\":{}}", "{\"other\":{}}", "{\"model a\":{\"k\":\"1\\n[global]\"}}", "{\"model a\":{\"k=\":1}}", "{\"global\":null,\"model a\":3}", "[1]" }) {
+            bool threw = false;
+            try { settings_change(all, common_json::parse(bad)); } catch (const std::invalid_argument &) { threw = true; }
+            assert(threw && all == before);
+        }
+    }
+    {   // the settings of the publishers' pages: every quantization of a model finds them
+        models_alias_use({ KNOWN_MODELS_FILE });
+        assert(models_profiles("Qwen3.6_35B-A3B-GSQ-hybrid").find("\"code\"") != std::string::npos && models_profiles("nobody-knows-it") == "{}");
+        for (const auto & e : models_ini_file(KNOWN_MODELS_FILE)) { if (e.acronym == "profiles") { for (const auto & p : e.needs) { assert(common_json::parse(p).is_object()); } } }
+        models_alias_use({});
     }
     {   // a folder full of quantizations: the generation and the quantization show, 5 characters at most, each name once (it was qwnxpsqs41)
         models_known_use({ { "q4", false, {}, { "https://h/qwen4-35b.gguf" }, "Text" } });
@@ -56,7 +75,7 @@ int main() {
     assert(n("olmo") == 1 && n("OLMoE") == 1 && n("gemma") == 2 && n("gemma-4-31b") == 1 && n("31b") == 1 && n("27b") == 2 && n("same") == 1 && n("so") == 0 && n("pixel") == 0 && n("sd") == 2 && n("sdxl") == 1 && n("stable-diffusion-xl") == 1 && n("") == 0);
     assert(n("pixel", true) == 1 && n("olmo", true) == 0);
     const std::string t = models_table(m);
-    assert(t.find("**💬 Text**") == 0 && t.find("| 1.0 GiB | `lm` | text | /m/OLMoE") != std::string::npos && t.find("| 1 MiB | `px` |") != std::string::npos);
+    assert(t.find("**💬 Text**") == 0 && t.find("| 1.0\u00a0GiB | `olq4` | text | /m/OLMoE") != std::string::npos && t.find("| 1\u00a0MiB | `px` |") != std::string::npos);
     assert(model_folders("").empty() && model_folders("/a,/b").size() == 2);
     // a plain start names no folder: what a chat downloaded is found by its name the next time
     assert((model_folders_looked("", { "/dl", "/old" }) == std::vector<std::string> { ".", "/dl", "/old" }) && (model_folders_looked("/a", { "/dl" }) == std::vector<std::string> { "/a" }));
