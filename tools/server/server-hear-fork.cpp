@@ -26,13 +26,14 @@ namespace {
 constexpr int RATE = 16000, N_MEL = 80, N_WIN = 400, N_HOP = 160, N_FFT = 512;
 constexpr int N_BEAM = 4, MAX_SYMBOLS = 10, MIN_FRAMES = 25;
 constexpr int MAX_SPAN = 20 * RATE, QUIET_SEARCH = 5 * RATE, QUIET_WIN = RATE / 10; // the network reads at most 20 s at once
+constexpr double PI = 3.14159265358979323846;
 const float NONE = -std::numeric_limits<float>::infinity();
 
 // 80 log mel bands of 25 ms every 10 ms: Kaldi's, windows centred (snip_edges = false)
 std::vector<float> mel_bands(const float * pcm, int64_t n) {
     static const std::vector<float> window = [] {
         std::vector<float> w(N_WIN);
-        for (int i = 0; i < N_WIN; i++) { w[i] = std::pow(0.5 - 0.5 * std::cos(2 * M_PI * i / (N_WIN - 1)), 0.85); }
+        for (int i = 0; i < N_WIN; i++) { w[i] = std::pow(0.5 - 0.5 * std::cos(2 * PI * i / (N_WIN - 1)), 0.85); }
         return w;
     }();
     static const std::vector<float> bank = [] {
@@ -46,7 +47,7 @@ std::vector<float> mel_bands(const float * pcm, int64_t n) {
     }();
     static const std::vector<std::complex<float>> turn = [] {
         std::vector<std::complex<float>> t(N_FFT / 2);
-        for (int i = 0; i < N_FFT / 2; i++) { t[i] = std::polar(1.0, -2 * M_PI * i / N_FFT); }
+        for (int i = 0; i < N_FFT / 2; i++) { t[i] = std::polar(1.0, -2 * PI * i / N_FFT); }
         return t;
     }();
     const auto at = [&](int64_t i) { while (i < 0 || i >= n) { i = i < 0 ? -i - 1 : 2 * n - 1 - i; } return pcm[i]; };
@@ -230,7 +231,7 @@ struct hear_model_fork {
         const double root = std::sqrt((double) n_pos);
         for (int64_t r = 0; r < n_rel; r++) {
             const double far = (double) (r - (n - 1)), sign = far < 0 ? -1 : far > 0 ? 1 : 0;
-            const double angle = std::atan(root * sign * (std::log(std::abs(far) + root) - std::log(root)) / (n_pos / (2 * M_PI)));
+            const double angle = std::atan(root * sign * (std::log(std::abs(far) + root) - std::log(root)) / (n_pos / (2 * PI)));
             for (int64_t i = 0; i < n_pos / 2; i++) { wave[2 * i] = std::cos(angle * (i + 1)); wave[2 * i + 1] = std::sin(angle * (i + 1)); }
             wave[n_pos - 1] = 1;
             for (int64_t o = 0; o < n_head * d_pos; o++) {
