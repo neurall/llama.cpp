@@ -2239,7 +2239,7 @@ static void dsplit_part_bench(const llama_model & model, ggml_backend_dev_t d, g
             ggml_tensor * x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, U->ne[0], 1, T[t]), * w = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 1, k, T[t]);
             const auto chain = [&](ggml_tensor * id) {
                 ggml_tensor * h = ggml_mul_mat_id(ctx, U, x, id);
-                h = V ? ggml_mul(ctx, ggml_silu(ctx, ggml_mul_mat_id(ctx, V, x, id)), h) : l.ffn_up_exps ? ggml_silu(ctx, h) : ggml_swiglu(ctx, h);
+                h = V ? ggml_swiglu_split(ctx, ggml_mul_mat_id(ctx, V, x, id), h) : l.ffn_up_exps ? ggml_silu(ctx, h) : ggml_swiglu(ctx, h);
                 ggml_tensor * e = ggml_mul(ctx, ggml_mul_mat_id(ctx, D, h, id), w), * sum = ggml_view_2d(ctx, e, e->ne[0], T[t], e->nb[2], 0);
                 for (int64_t i = 1; i < k; ++i) { sum = ggml_add(ctx, sum, ggml_view_2d(ctx, e, e->ne[0], T[t], e->nb[2], i * e->nb[1])); }
                 return sum;

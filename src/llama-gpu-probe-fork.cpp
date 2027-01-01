@@ -307,7 +307,7 @@ static bool layer_us(ggml_backend_dev_t dev, ggml_type type, int64_t n_embd, dou
                 ggml_tensor * a = ggml_mul(g.ctx, ggml_rms_norm(g.ctx, x, 1e-6f), norm);
                 x = ggml_add(g.ctx, ggml_mul_mat(g.ctx, o, ggml_mul_mat(g.ctx, q, a)), x);
                 ggml_tensor * f = ggml_mul(g.ctx, ggml_rms_norm(g.ctx, x, 1e-6f), norm);
-                f = ggml_mul(g.ctx, ggml_silu(g.ctx, ggml_mul_mat(g.ctx, gate, f)), ggml_mul_mat(g.ctx, up, f));
+                f = ggml_swiglu_split(g.ctx, ggml_mul_mat(g.ctx, gate, f), ggml_mul_mat(g.ctx, up, f));
                 x = ggml_add(g.ctx, ggml_mul_mat(g.ctx, down, f), x);
             }
             ggml_cgraph * gf = ggml_new_graph(g.ctx);
