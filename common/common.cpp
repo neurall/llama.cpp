@@ -5475,6 +5475,9 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max, int n_widest) {
     if (o && atoi(o) == 0) { return; }
     const llama_model * model = llama_get_model(lctx);
     if (!llama_model_has_decoder(model) || llama_model_has_encoder(model)) { return; }
+    char arch[64] = {}, rows[8] = {};
+    llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
+    if (llama_model_meta_val_str(model, (std::string(arch) + ".states_only").c_str(), rows, sizeof(rows)) > 0 && strcmp(rows, "true") == 0) { return; }   // it reads rows: its table has no row for a token
     const llama_vocab * vocab = llama_model_get_vocab(model);
     llama_token tok = llama_vocab_bos(vocab);
     if (tok == LLAMA_TOKEN_NULL) { tok = 0; }
