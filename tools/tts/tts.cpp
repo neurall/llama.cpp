@@ -257,7 +257,9 @@ int llama_speech(int argc, char ** argv) {
     }
 
     // note: some pipelines ignore this token and use the hidden state instead
+    const bool states_only = mtmd_gen_audio_get_info(mctx.get()).states_only;
     auto sample_semantic_code = [&]() -> llama_token {
+        if (states_only) { return LLAMA_TOKEN_NULL; }
         llama_token t = common_sampler_sample(smpl, lctx, -1);
         common_sampler_accept(smpl, t, true);
         return t;

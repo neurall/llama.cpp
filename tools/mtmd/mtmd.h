@@ -633,6 +633,10 @@ enum mtmd_gen_audio_type {
     MTMD_GEN_AUDIO_TYPE_TINY_VOCA,
     MTMD_GEN_AUDIO_TYPE_VOXCPM2,
     MTMD_GEN_AUDIO_TYPE_REVERB,
+    MTMD_GEN_AUDIO_TYPE_BREEZE,
+    MTMD_GEN_AUDIO_TYPE_HIGGS,
+    MTMD_GEN_AUDIO_TYPE_MOSS,
+    MTMD_GEN_AUDIO_TYPE_VOXTRAL,
 };
 
 struct mtmd_gen_audio_info {
@@ -641,6 +645,7 @@ struct mtmd_gen_audio_info {
     int32_t n_channels;  // 1 = mono, 2 = stereo (mtmd_gen_out::audio is interleaved)
     const char * model_variant; // name of the weight variant, can be nullptr if not applicable
     int32_t n_voices; // predefined voices, see mtmd_gen_audio_voice_name()
+    bool states_only; // the backbone gives no logits, the pipeline samples by itself: the caller passes LLAMA_TOKEN_NULL
 };
 
 MTMD_API struct mtmd_gen_audio_info mtmd_gen_audio_get_info(const mtmd_context * ctx);
@@ -710,6 +715,8 @@ struct mtmd_gen_inp {
     // flow matching: steps of the ODE solver, <= 0 = model default (yue2 GEN_CODE: 32, minimax_music3 GEN_WAV: 30, voxcpm2 GEN_CODE: 10)
     int32_t n_steps;
 
+    // breeze GEN_CODE: codes alone are the tokens of a text, their backbone rows come back in feats;
+    //                  with feats (backbone states with, then without the instruction) codes are the first codes spoken so far
     // minimax_music3 GEN_CODE: feats holds the backbone hidden rows, cond then uncond with guidance
     // classifier-free guidance scale, <= 0 = model default (minimax_music3 residual codes: 1.5, voxcpm2 GEN_CODE: 2.0)
     float cfg_scale;

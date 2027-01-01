@@ -2885,6 +2885,12 @@ private:
             llama_moe_request_begin_fork(pt.data(), (int32_t) pt.size(), own);
         }
 
+        bool common_reads_rows_fork(const llama_model * model);   // common.cpp
+        if (task.type != SERVER_TASK_TYPE_TTS && common_reads_rows_fork(llama_get_model(ctx_tgt))) {
+            send_error(task, "This model only speaks: use /v1/audio/speech", ERROR_TYPE_NOT_SUPPORTED);
+            return false;
+        }
+
         auto task_loras = get_task_lora(task);
 
         // the state can come from the prompt cache, so it is compared with its own lora config, not with the one of the last task
@@ -4879,7 +4885,8 @@ private:
     void spec_copy_warm_fork() {
         const char * o = llama_moe_get_opt("spec-warm");
         int common_speculative_lookup_kind_fork(const common_speculative * spec);
-        if ((o && atoi(o) == 0) || slots.empty() || !spec_arbiter_on() || common_speculative_lookup_kind_fork(spec.get()) != 1 || !slots[0].spec_window_on() ||
+        bool common_reads_rows_fork(const llama_model * model);   // common.cpp
+        if ((o && atoi(o) == 0) || slots.empty() || common_reads_rows_fork(llama_get_model(ctx_tgt)) || !spec_arbiter_on() || common_speculative_lookup_kind_fork(spec.get()) != 1 || !slots[0].spec_window_on() ||
             ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_NO || ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL) { return; }
         const llama_tokens toks = common_tokenize(ctx_tgt, "The harbour was quiet when the last ferry came in. Two men carried a wooden crate up the steps, and nobody asked "
             "them what was inside. Later that week the newspaper wrote about a storm which had never reached the coast, and the old captain laughed at every line of it.", true, false);
@@ -5184,6 +5191,16 @@ private:
         });
     }
 
+    // a backbone that gives states alone has nothing to sample from
+    void sample_tts(server_slot & slot) {
+        if (mtmd_gen_audio_get_info(mctx).states_only) {
+            slot.tts.sampled = LLAMA_TOKEN_NULL;
+            return;
+        }
+        slot.tts.sampled = common_sampler_sample(slot.smpl.get(), ctx_tgt, -1);
+        common_sampler_accept(slot.smpl.get(), slot.tts.sampled, true);
+    }
+
     void process_tts_slots() {
         iterate(slots, [&](server_slot & slot) {
             if (!slot.is_processing() || slot.task->type != SERVER_TASK_TYPE_TTS) {
@@ -5199,8 +5216,7 @@ private:
                     slot.release();
                 } else if (ret == 0) {
                     // done prompt, do sample and save h_state_prompt
-                    slot.tts.sampled = common_sampler_sample(slot.smpl.get(), ctx_tgt, -1);
-                    common_sampler_accept(slot.smpl.get(), slot.tts.sampled, true);
+                    sample_tts(slot);
                     const float * h_embd = llama_get_embeddings_ith(ctx_tgt, -1);
                     slot.tts.h_state_prompt.assign(h_embd, h_embd + llama_model_n_embd(model_tgt));
                     slot.tts.h_state = slot.tts.h_state_prompt.data();
@@ -5241,8 +5257,7 @@ private:
             slot.tts.stop = stop;
 
             if (!stop) {
-                slot.tts.sampled = common_sampler_sample(slot.smpl.get(), ctx_tgt, -1);
-                common_sampler_accept(slot.smpl.get(), slot.tts.sampled, true);
+                sample_tts(slot);
             }
 
             if (slot.task->params.stream) {

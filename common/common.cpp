@@ -5466,6 +5466,13 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
     return res;
 }
 
+// the backbone of a model that speaks: it reads rows and gives states, its table may have no row for a token and it has no words to answer with
+bool common_reads_rows_fork(const llama_model * model);
+bool common_reads_rows_fork(const llama_model * model) {
+    char arch[64] = {}, rows[8] = {};
+    llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
+    return llama_model_meta_val_str(model, (std::string(arch) + ".states_only").c_str(), rows, sizeof(rows)) > 0 && strcmp(rows, "true") == 0;
+}
 // fork: the decode graphs of the sizes the first request will meet, built before the server reports ready. Request 1 on a fresh server ran 14 graph shapes it
 // had not seen (1, 3, 4, 5, 6 tokens: fuser analysis, scratch plan, stream plan each) and its decode ramped 24 -> 108 o/s while request 2 ran at 133 from the first token
 // (Inkling 2 Mini + dspark: 1394 vs 1608 i/s prompt, 79 vs 113 o/s decode, same hot map, 100% expert hit). The generic warm-up above does not run with kv-tail (the KV record has
@@ -5475,6 +5482,7 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max, int n_widest) {
     if (o && atoi(o) == 0) { return; }
     const llama_model * model = llama_get_model(lctx);
     if (!llama_model_has_decoder(model) || llama_model_has_encoder(model)) { return; }
+    if (common_reads_rows_fork(model)) { return; }
     const llama_vocab * vocab = llama_model_get_vocab(model);
     llama_token tok = llama_vocab_bos(vocab);
     if (tok == LLAMA_TOKEN_NULL) { tok = 0; }

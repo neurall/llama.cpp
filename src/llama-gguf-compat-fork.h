@@ -8,10 +8,12 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 std::string gguf_compat_qwen2_merges(); // llama-qwen2-merges-fork.cpp
+void gguf_compat_tekken(gguf_context * g, const std::string & data, size_t n_vocab); // llama-tokenizer-json-fork.cpp
 void gguf_compat_tokenizer_json(gguf_context * g, const std::string & json, size_t n_vocab); // llama-tokenizer-json-fork.cpp
 
 // Qwen3-VL as the picture models publish it: weights alone, by the names of Hugging Face, often without the last layers and the output norm (MiniMax H3)
@@ -20,8 +22,18 @@ static constexpr const char * GGUF_COMPAT_QWEN3VL = "Qwen3-VL, weights alone";
 // Gemma 4 as LTX 2.5 publishes it: a safetensors file with its tokenizer.json as a tensor and the matrix that turns its states into rows for the picture network
 static constexpr const char * GGUF_COMPAT_GEMMA4 = "Gemma 4, weights and tokenizer.json";
 
-// a file without settings: which model it is by its tensors, "" when unknown
+// Breeze TTS 2 in one file: its backbone is a Qwen3 that reads rows and hands out states, the other networks of the file are read by tools/mtmd
+static constexpr const char * GGUF_COMPAT_BREEZE = "breeze-tts-2";
+
+// Higgs Audio v3 TTS in one file: a Qwen3 that reads tokens and rows and hands out states, its codes and its codec are read by tools/mtmd
+static constexpr const char * GGUF_COMPAT_HIGGS = "higgs-tts";
+
+// Voxtral TTS in one file: a Ministral reads tokens and rows, its words lie in a tensor
+static constexpr const char * GGUF_COMPAT_VOXTRAL = "voxtral_tts";
+
+// a file without settings: which model it is by its tensors, "" when unknown. Voxtral has settings, but its words are in a tensor too
 static inline std::string gguf_compat_bare_fork(const gguf_context * g) {
+    if (const int64_t i = gguf_find_key(g, "general.architecture"); i >= 0 && gguf_get_val_str(g, i) == std::string(GGUF_COMPAT_VOXTRAL)) { return GGUF_COMPAT_VOXTRAL; }
     if (gguf_find_key(g, "general.architecture") >= 0 || gguf_find_tensor(g, "model.layers.0.self_attn.q_norm.weight") < 0) { return ""; }
     if (gguf_find_tensor(g, "model.layers.0.layer_scalar") >= 0 && gguf_find_tensor(g, "tokenizer_json") >= 0) { return GGUF_COMPAT_GEMMA4; }
     return gguf_find_tensor(g, "visual.pos_embed.weight") >= 0 ? GGUF_COMPAT_QWEN3VL : "";
@@ -74,6 +86,21 @@ template <typename F> static inline void gguf_compat_gemma4_kv_fork(gguf_context
 
 // the settings and the tokenizer of such a file: sizes from its tensors, the rest is the same in all sizes of the model. size_of(name, dim): of a tensor. bytes_of(name): its data
 template <typename F, typename B> static inline void gguf_compat_bare_kv_fork(gguf_context * g, F && size_of, B && bytes_of) {
+    if (gguf_compat_bare_fork(g) == GGUF_COMPAT_VOXTRAL) {
+        gguf_set_val_str(g, "general.architecture", "llama");
+        for (const auto & [from, to] : { std::make_pair("n_layers", "block_count"), { "dim", "embedding_length" }, { "hidden_dim", "feed_forward_length" }, { "n_heads", "attention.head_count" }, { "n_kv_heads", "attention.head_count_kv" },
+                { "head_dim", "attention.key_length" }, { "head_dim", "attention.value_length" }, { "head_dim", "rope.dimension_count" } }) {
+            const int64_t i = gguf_find_key(g, (std::string("voxtral_tts.llm.") + from).c_str());
+            if (i < 0) { throw std::runtime_error(std::string("this file of Voxtral TTS lacks voxtral_tts.llm.") + from); }
+            gguf_set_val_u32(g, (std::string("llama.") + to).c_str(), gguf_get_val_u32(g, i));
+        }
+        gguf_set_val_u32 (g, "llama.context_length", 131072);
+        gguf_set_val_f32 (g, "llama.rope.freq_base", 1000000.0f);
+        gguf_set_val_f32 (g, "llama.attention.layer_norm_rms_epsilon", 1e-5f);
+        gguf_set_val_bool(g, "llama.states_only", true);
+        gguf_compat_tekken(g, bytes_of("tokenizer.tekken.vocab_tensor"), (size_t) size_of("token_embd.weight", 1));
+        return;
+    }
     uint32_t n_layer = 0;
     while (gguf_find_tensor(g, ("model.layers." + std::to_string(n_layer) + ".input_layernorm.weight").c_str()) >= 0) { n_layer++; }
     if (gguf_compat_bare_fork(g) == GGUF_COMPAT_GEMMA4) {
@@ -145,7 +172,7 @@ template <typename F, typename B> static inline void gguf_compat_bare_kv_fork(gg
 
 // our name of a file's architecture, nullptr when the file uses ours
 static inline const char * gguf_compat_arch_fork(const std::string & arch) {
-    return arch == "ernie55" ? "ernie5_5" : nullptr;
+    return arch == "ernie55" ? "ernie5_5" : arch == GGUF_COMPAT_BREEZE || arch == GGUF_COMPAT_HIGGS ? "qwen3" : nullptr;
 }
 
 // our name of one of its tensors
@@ -169,6 +196,9 @@ static inline std::string gguf_compat_tensor_fork(const std::string & arch, cons
             for (const auto & r : of_layer) { if (name.substr(dot + 1) == std::string(r.from) + ".weight") { return "blk." + name.substr(begin.size(), dot - begin.size()) + "." + r.to + ".weight"; } }
         }
         return name;
+    }
+    if (arch == GGUF_COMPAT_BREEZE) { // it has no token embeddings, as no token is ever looked up: the output matrix of the first codes takes their place
+        return name == "backbone.codebook0_head.weight" ? "token_embd.weight" : name.compare(0, 9, "backbone.") == 0 ? name.substr(9) : name;
     }
     if (arch != "ernie55") { return name; }
     static const struct { const char * from, * to; } ren[] = {
@@ -194,6 +224,45 @@ static inline int64_t gguf_compat_int(const gguf_context * g, const std::string 
         case GGUF_TYPE_INT64:  return gguf_get_val_i64(g, i);
         default:               return dflt;
     }
+}
+
+// the file holds the merges and the plain tokens, not the special ones behind them
+static inline void gguf_compat_higgs_kv_fork(gguf_context * g) {
+    static const struct { const char * from, * to; } sizes[] = { { "n_layers", "block_count" }, { "max_pos", "context_length" }, { "d_model", "embedding_length" }, { "ff_dim", "feed_forward_length" },
+        { "n_heads", "attention.head_count" }, { "n_kv_heads", "attention.head_count_kv" }, { "head_dim", "attention.key_length" }, { "head_dim", "attention.value_length" } };
+    for (const auto & r : sizes) { gguf_set_val_u32(g, (std::string("qwen3.") + r.to).c_str(), (uint32_t) gguf_compat_int(g, std::string("higgs.text.") + r.from, 0)); }
+    for (const auto & r : { std::make_pair("rope_theta", "rope.freq_base"), std::make_pair("rms_norm_eps", "attention.layer_norm_rms_epsilon") }) {
+        const int64_t i = gguf_find_key(g, (std::string("higgs.text.") + r.first).c_str());
+        if (i >= 0) { gguf_set_val_f32(g, (std::string("qwen3.") + r.second).c_str(), gguf_get_val_f32(g, i)); }
+    }
+    gguf_set_val_bool(g, "qwen3.states_only", true);
+
+    const int64_t has = gguf_find_key(g, "tokenizer.ggml.tokens");
+    std::vector<std::string> tokens;
+    for (size_t i = 0; has >= 0 && i < gguf_get_arr_n(g, has); i++) { tokens.push_back(gguf_get_arr_str(g, has, i)); }
+    std::vector<int32_t> types(tokens.size(), 1);
+    for (const char * t : { "endoftext", "im_start", "im_end", "object_ref_start", "object_ref_end", "box_start", "box_end", "quad_start", "quad_end", "vision_start", "vision_end", "vision_pad",
+        "image_pad", "video_pad", "tool_call", "/tool_call", "fim_prefix", "fim_middle", "fim_suffix", "fim_pad", "repo_name", "file_sep",
+        "asr", "streaming_asr", "tts", "streaming_tts", "audio_cont_txt", "audio", "audio_end", "text", "text_end", "eoc", "user", "assistant", "system", "await_audio",
+        "ref_audio", "ref_text", "emotion:elation", "emotion:amusement", "emotion:enthusiasm", "emotion:determination", "emotion:pride", "emotion:contentment",
+        "emotion:affection", "emotion:relief", "emotion:contemplation", "emotion:confusion", "emotion:surprise", "emotion:awe", "emotion:longing", "emotion:arousal",
+        "emotion:anger", "emotion:fear", "emotion:disgust", "emotion:bitterness", "emotion:sadness", "emotion:shame", "emotion:helplessness", "env:music", "env:noise",
+        "style:singing", "style:shouting", "style:whispering", "sfx:cough", "sfx:laughter", "sfx:crying", "sfx:screaming", "sfx:burping", "sfx:humming", "sfx:sigh",
+        "sfx:sniff", "sfx:sneeze", "prosody:speed_very_slow", "prosody:speed_slow", "prosody:speed_fast", "prosody:speed_very_fast", "prosody:pitch_low",
+        "prosody:pitch_high", "prosody:pause", "prosody:long_pause", "chatml", "prosody:expressive_high", "prosody:expressive_low" }) {
+        const std::string name = t;
+        tokens.push_back(name.find("tool_call") != std::string::npos ? "<" + name + ">" : "<|" + name + "|>");
+        types.push_back(3);
+    }
+    const size_t n_vocab = std::max<size_t>(tokens.size(), gguf_compat_int(g, "higgs.text.vocab_size", 0));
+    while (tokens.size() < n_vocab) { tokens.push_back("[PAD" + std::to_string(tokens.size()) + "]"); types.push_back(5); } // unused
+    std::vector<const char *> all;
+    for (const auto & t : tokens) { all.push_back(t.c_str()); }
+    gguf_set_arr_str (g, "tokenizer.ggml.tokens", all.data(), all.size());
+    gguf_set_arr_data(g, "tokenizer.ggml.token_type", GGUF_TYPE_INT32, types.data(), types.size());
+    gguf_set_val_str (g, "tokenizer.ggml.model", "gpt2");
+    gguf_set_val_str (g, "tokenizer.ggml.pre", "qwen2");
+    gguf_set_val_bool(g, "tokenizer.ggml.add_bos_token", false);
 }
 
 // every "<from>." key copied to "<to>.", then the keys whose meaning differs set as ours reads them; general.architecture becomes ours
@@ -238,6 +307,22 @@ static inline void gguf_compat_kv_fork(gguf_context * g, const std::string & fro
         }
     }
     gguf_set_val_str(g, "general.architecture", to);
+    if (from == GGUF_COMPAT_HIGGS) { gguf_compat_higgs_kv_fork(g); }
+    if (from == GGUF_COMPAT_BREEZE) {
+        static const struct { const char * from, * to; } sizes[] = { { "n_layers", "block_count" }, { "max_pos", "context_length" }, { "d_model", "embedding_length" }, { "ff_dim", "feed_forward_length" },
+            { "n_heads", "attention.head_count" }, { "n_kv_heads", "attention.head_count_kv" }, { "head_dim", "attention.key_length" }, { "head_dim", "attention.value_length" } };
+        const std::string o = std::string(to) + ".";
+        for (const auto & r : sizes) { gguf_set_val_u32(g, (o + r.to).c_str(), (uint32_t) gguf_compat_int(g, std::string("breeze.bb.") + r.from, 0)); }
+        for (const auto & r : { std::make_pair("rope_theta", "rope.freq_base"), std::make_pair("rms_norm_eps", "attention.layer_norm_rms_epsilon") }) {
+            const int64_t i = gguf_find_key(g, (std::string("breeze.bb.") + r.first).c_str());
+            if (i >= 0) { gguf_set_val_f32(g, (o + r.second).c_str(), gguf_get_val_f32(g, i)); }
+        }
+        gguf_set_val_bool(g, (o + "states_only").c_str(), true);
+        gguf_set_val_bool(g, (o + "classifier_free_guidance").c_str(), true); // an instruction is followed by comparing with the text without it
+        gguf_set_val_str (g, "tokenizer.ggml.model", "gemma4");
+        gguf_set_val_bool(g, "tokenizer.ggml.add_bos_token", false);
+        gguf_set_val_bool(g, "tokenizer.ggml.add_space_prefix", false);
+    }
     if (from == "ernie55") {
         const std::string o = std::string(to) + ".attention.";
         const int64_t kv_lora = gguf_compat_int(g, pf + "attention.mla.kv_lora_rank", 512);
@@ -265,7 +350,9 @@ static inline void gguf_compat_kv_fork(gguf_context * g, const std::string & fro
 
 // tensors of such a file that hold metadata, not weights (read into keys by fork/ernie55_sidecar.py): left out of the model's tensors
 static inline bool gguf_compat_skip_tensor_fork(const std::string & arch, const std::string & name) {
-    return (arch == "ernie55" && name.compare(0, 16, "output.multimax_") == 0) || (arch == GGUF_COMPAT_QWEN3VL && name.compare(0, 7, "visual.") == 0) ||
+    return (arch == GGUF_COMPAT_VOXTRAL && name.compare(0, 4, "blk.") != 0 && name != "token_embd.weight" && name != "output_norm.weight") || (arch == GGUF_COMPAT_HIGGS && (name == "output.weight" || name.compare(0, 6, "fused_") == 0 || name.compare(0, 6, "codec.") == 0)) ||
+        (arch == GGUF_COMPAT_BREEZE && (name.compare(0, 9, "backbone.") != 0 || name == "backbone.audio_embd.weight")) ||
+        (arch == "ernie55" && name.compare(0, 16, "output.multimax_") == 0) || (arch == GGUF_COMPAT_QWEN3VL && name.compare(0, 7, "visual.") == 0) ||
         (arch == GGUF_COMPAT_GEMMA4 && name.compare(0, 6, "model.") != 0); // shortcut: a bare file reads no pictures and no sound
 }
 

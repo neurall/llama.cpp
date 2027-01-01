@@ -110,6 +110,7 @@ struct file_facts {
     bool chats = false, sees = false, hears = false, speaks = false, makes_pictures = false, makes_clips = false, makes_music = false;
     bool own_text = false; // a network with a text encoder that no text model runs
     bool whole = false; // a network that has its text encoder and VAE in the same file
+    bool beside = false; // of MOSS-TTS: codes and codec, a text model beside it is its backbone
     int scale = 0;      // of an upscaler's network or decoder: so many times larger
     long long width = 0; // of a text model's rows, of what a projector gives
     std::string of; // the model a projector says it belongs to
@@ -120,6 +121,14 @@ static file_facts read_facts(const std::string & path) {
     res.kind = mtmd_file_kind_of(path);
     if (res.kind == MTMD_FILE_UPSCALER || res.kind == MTMD_FILE_VAE) { res.scale = mtmd_upscaler_scale(path); }
     if (res.kind == MTMD_FILE_UPSCALER) { res.whole = mtmd_upscaler_alone(path); }
+    if (res.kind == MTMD_FILE_TEXT_TO_ROWS || res.kind == MTMD_FILE_SOUND) { // Breeze TTS 2: text in, codes out, and the codec that is a file of its own
+        gguf_context_ptr gguf(path.size() > 5 && lower(path.substr(path.size() - 5)) == ".gguf" ? gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }) : nullptr);
+        const int64_t arch = gguf ? gguf_find_key(gguf.get(), "general.architecture") : -1;
+        const std::string of = arch >= 0 ? gguf_get_val_str(gguf.get(), arch) : "";
+        res.speaks = of == "breeze-tts-2" || of == "qwen3tts_tokenizer" || of == "higgs-tts" || of == "voxtral_tts";
+        res.whole  = of == "higgs-tts" || of == "voxtral_tts"; // its codec is in the file
+        res.beside = of == "moss_tts_delay";
+    }
     if (res.kind != MTMD_FILE_TEXT && res.kind != MTMD_FILE_PACKED && res.kind != MTMD_FILE_NETWORK) {
         return res;
     }
@@ -247,6 +256,15 @@ static const found_file * eyes_of(const found_file & text, const std::vector<fou
         }
     }
     return best;
+}
+
+// what makes speech of a text model that is the backbone of MOSS-TTS: moss-tts-v1.5-q8_0.extras.gguf beside moss-tts-v1.5-q8_0.gguf or another size of it
+static const found_file * codec_beside(const found_file & text, const std::vector<found_file> & files) {
+    const std::string name = lower(text.name), model = name.substr(0, name.rfind('-'));
+    for (const auto & f : files) {
+        if (f.facts.beside && f.folder == text.folder && lower(f.name).rfind(model, 0) == 0) { return &f; }
+    }
+    return nullptr;
 }
 
 unsigned long long models_file_size(const std::string & path) {
@@ -478,6 +496,18 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
             res.push_back(std::move(m));
         } else if (f.facts.kind == MTMD_FILE_LORA) {
             res.push_back({ TYPES[4], f.name, "", f.path, "", f.size });
+        } else if (f.facts.kind == MTMD_FILE_TEXT_TO_ROWS && f.facts.speaks) {
+            listed_model m { TYPES[2], f.name, "", f.path, f.facts.whole ? "" : "its codec", f.size };
+            for (const auto & x : files) {
+                if (f.facts.whole || x.facts.kind != MTMD_FILE_SOUND || !x.facts.speaks || x.folder != f.folder) { continue; }
+                m.path += "," + x.path;
+                m.size += x.size;
+                m.missing.clear();
+                break;
+            }
+            res.push_back(std::move(m));
+        } else if (const auto * codec = f.facts.kind == MTMD_FILE_TEXT ? codec_beside(f, files) : nullptr) {
+            res.push_back({ TYPES[2], f.name, "", f.path + "," + codec->path, "", f.size + codec->size });
         } else if (f.facts.kind == MTMD_FILE_TEXT && !parts.count(f.path)) {
             const found_file * eyes = eyes_of(f, files);
             listed_model m { eyes ? eyes->facts.speaks && !f.facts.chats ? TYPES[eyes->facts.makes_music ? 6 : 2] : TYPES[1] : TYPES[f.facts.chats ? 0 : 7], f.name, "", f.path, "", f.size };

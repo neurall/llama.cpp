@@ -1168,6 +1168,9 @@ struct mtmd_model_loader {
                         get_f32(KEY_GEN_AUDIO_PENALTY_REPEAT, hparams.gen_penalty_repeat, false);
                         get_i32(KEY_GEN_AUDIO_PENALTY_LAST_N, hparams.gen_penalty_last_n, false);
                     } break;
+                case PROJECTOR_TYPE_BREEZE_GEN: // the codec is the one of Qwen3-TTS
+                    model.max_nodes = 65536;    // a frame is 15 passes of 12 layers in one graph
+                    [[fallthrough]];
                 case PROJECTOR_TYPE_QWEN3TTS_GEN:
                     {
                         // TODO: hardcoded for now, read from code_predictor_config instead
@@ -1204,6 +1207,8 @@ struct mtmd_model_loader {
                         hparams.audio_sample_rate = 48000;
                     } break;
                 case PROJECTOR_TYPE_REVERB_GEN:
+                case PROJECTOR_TYPE_VOXTRAL_GEN:
+                case PROJECTOR_TYPE_MOSS_GEN:
                     {
                         hparams.audio_sample_rate = 24000;
                     } break;
@@ -2064,10 +2069,11 @@ struct mtmd_model_loader {
         auto load_code2wav = [&](bool with_proj) {
             auto & c2w = model.c2w;
 
-            c2w.quant_first_in_w  = get_tensor(mtmd_format(TN_A_GEN_WAV_QUANT_FIRST_IN,  "weight"), with_proj);
+            // only an encoder reads the in_proj, a codec that was cut to its decoder has none
+            c2w.quant_first_in_w  = get_tensor(mtmd_format(TN_A_GEN_WAV_QUANT_FIRST_IN,  "weight"), false);
             c2w.quant_first_out_w = get_tensor(mtmd_format(TN_A_GEN_WAV_QUANT_FIRST_OUT, "weight"), with_proj);
             c2w.quant_first_cb_w  = get_tensor(mtmd_format(TN_A_GEN_WAV_QUANT_FIRST_CB,  "weight"));
-            c2w.quant_rest_in_w   = get_tensor(mtmd_format(TN_A_GEN_WAV_QUANT_REST_IN,   "weight"), with_proj);
+            c2w.quant_rest_in_w   = get_tensor(mtmd_format(TN_A_GEN_WAV_QUANT_REST_IN,   "weight"), false);
             c2w.quant_rest_out_w  = get_tensor(mtmd_format(TN_A_GEN_WAV_QUANT_REST_OUT,  "weight"), with_proj);
             c2w.quant_rest_cb_w   = get_tensor(mtmd_format(TN_A_GEN_WAV_QUANT_REST_CB,   "weight"));
 
@@ -3561,7 +3567,7 @@ struct mtmd_model_loader {
                     r.rvq_b     = get_tensor("a.gen.rvq.bias");
                     load_snake_vae();
                     model.snake_vae.out_pad = true;
-                    if (r.code_embd->ne[1] != g::n_codes || r.code_embd->ne[2] != g::n_codebooks || !ggml_are_same_shape(r.code_embd, r.code_head) ||
+                    if ((r.code_embd->ne[1] != g::n_codes && r.code_embd->ne[1] != g::n_codes_higgs) || r.code_embd->ne[2] != g::n_codebooks || !ggml_are_same_shape(r.code_embd, r.code_head) ||
                             r.rvq_w->ne[1] != (int64_t) g::n_codebooks * g::mask_code || r.rvq_w->ne[0] != model.snake_vae.n_latent() ||
                             model.snake_vae.ratio() != g::hop || model.snake_vae.out_w->ne[2] != 1) {
                         throw std::runtime_error(mtmd_format("%s: reverb: unexpected tensor shapes\n", __func__));
@@ -3594,6 +3600,110 @@ struct mtmd_model_loader {
                     for (const auto & [voice, v] : model.gen_voices) {
                         if (!model.cbx_tensors.count("voice." + voice + ".text") || !model.cbx_tensors.count("voice." + voice + ".speech")) {
                             throw std::runtime_error(mtmd_format("%s: incomplete voice %s\n", __func__, voice.c_str()));
+                        }
+                    }
+                    LOG_INF("%s: %zu predefined voices\n", __func__, model.gen_voices.size());
+                } break;
+            case PROJECTOR_TYPE_MOSS_GEN:
+                {
+                    using g = mtmd_graph_moss_gen;
+                    auto & r = model.reverb;
+                    r.code_embd = get_tensor(mtmd_format(TN_A_GEN_CODE_EMBD, "weight"));
+                    r.code_head = get_tensor(mtmd_format(TN_A_GEN_CODE_HEAD, "weight"));
+                    r.rvq_w     = get_tensor("a.gen.rvq.weight");
+                    r.rvq_b     = get_tensor("a.gen.rvq.bias");
+                    model.moss_books = get_tensor("a.gen.rvq.codebooks");
+                    model.moss_slots = get_tensor("a.gen.text.slots");
+                    bool fits = r.code_embd->ne[1] == g::n_codes && r.code_embd->ne[2] == g::n_codebooks && ggml_are_same_shape(r.code_embd, r.code_head) &&
+                                model.moss_books->ne[1] == (int64_t) g::n_codebooks * g::n_book && model.moss_slots->ne[1] == g::n_slots;
+                    for (int i = 0; i < g::n_stages; i++) {
+                        mtmd_model::moss_stage stage;
+                        const std::string of = "a.gen.dec." + std::to_string(i) + ".";
+                        stage.in_w  = get_tensor(of + "in.weight");
+                        stage.out_w = get_tensor(of + "out.weight", false);
+                        for (int il = 0; ; il++) {
+                            const std::string at = of + "blk." + std::to_string(il) + ".";
+                            mtmd_layer layer;
+                            layer.qkv_w = get_tensor(at + "attn_qkv.weight", false);
+                            if (!layer.qkv_w) { break; }
+                            layer.o_w       = get_tensor(at + "attn_out.weight");
+                            layer.ln_1_w    = get_tensor(at + "ln1.weight");
+                            layer.ln_1_b    = get_tensor(at + "ln1.bias");
+                            layer.ln_2_w    = get_tensor(at + "ln2.weight");
+                            layer.ln_2_b    = get_tensor(at + "ln2.bias");
+                            layer.ls_1_w    = get_tensor(at + "ls1.weight");
+                            layer.ls_2_w    = get_tensor(at + "ls2.weight");
+                            layer.ff_up_w   = get_tensor(at + "ffn_up.weight");
+                            layer.ff_down_w = get_tensor(at + "ffn_down.weight");
+                            fits = fits && layer.qkv_w->ne[1] == 3 * stage.in_w->ne[1];
+                            stage.layers.push_back(layer);
+                        }
+                        fits = fits && !stage.layers.empty() && stage.in_w->ne[1] % g::head_dim == 0;
+                        model.moss_stages.push_back(stage);
+                    }
+                    if (!fits || !model.moss_stages.back().out_w || model.moss_stages.back().out_w->ne[1] != g::patch[g::n_stages - 1]) {
+                        throw std::runtime_error(mtmd_format("%s: moss: unexpected tensor shapes\n", __func__));
+                    }
+                } break;
+            case PROJECTOR_TYPE_VOXTRAL_GEN:
+                {
+                    using g = mtmd_graph_voxtral_gen;
+                    auto & v = model.voxtral;
+                    v.code_embd = get_tensor("audio_embd.weight");
+                    v.first_w   = get_tensor("fm.semantic_output.weight");
+                    v.in_w      = get_tensor("fm.input_proj.weight");
+                    v.time_w    = get_tensor("fm.time_proj.weight");
+                    v.state_w   = get_tensor("fm.llm_proj.weight");
+                    v.norm_w    = get_tensor("fm.norm.weight");
+                    v.out_w     = get_tensor("fm.acoustic_output.weight");
+                    v.book      = get_tensor("codec.semantic_cb.weight");
+                    auto read = [&](const std::string & at, const char * o_name) {
+                        mtmd_layer layer;
+                        layer.q_w       = get_tensor(at + "attn_q.weight");
+                        layer.k_w       = get_tensor(at + "attn_k.weight");
+                        layer.v_w       = get_tensor(at + "attn_v.weight");
+                        layer.o_w       = get_tensor(at + o_name);
+                        layer.ln_1_w    = get_tensor(at + "attn_norm.weight");
+                        layer.ln_2_w    = get_tensor(at + "ffn_norm.weight");
+                        layer.ff_gate_w = get_tensor(at + "ffn_gate.weight");
+                        layer.ff_up_w   = get_tensor(at + "ffn_up.weight");
+                        layer.ff_down_w = get_tensor(at + "ffn_down.weight");
+                        return layer;
+                    };
+                    for (int il = 0; gguf_find_tensor(ctx_gguf.get(), ("fm.blk." + std::to_string(il) + ".attn_q.weight").c_str()) >= 0; il++) {
+                        v.flow.push_back(read("fm.blk." + std::to_string(il) + ".", "attn_output.weight"));
+                    }
+                    bool fits = v.code_embd->ne[1] >= g::n_first + g::n_special + g::n_values * (g::n_levels + g::n_special) && v.in_w->ne[0] == g::n_values && v.out_w->ne[1] == g::n_values &&
+                                v.first_w->ne[1] >= g::n_first + g::n_special && v.book->ne[1] == g::n_first && !v.flow.empty();
+                    for (int s = 0; s < g::n_stages; s++) {
+                        v.convs[s] = get_tensor("codec.dec.conv." + std::to_string(s) + ".weight");
+                        fits = fits && v.convs[s]->ne[0] == (s == 0 ? 3 : 4);
+                        for (int il = 0; il < g::n_layers; il++) {
+                            const std::string at = "codec.dec.tfm." + std::to_string(s) + ".blk." + std::to_string(il) + ".";
+                            auto layer = read(at, "attn_o.weight");
+                            layer.q_norm = get_tensor(at + "q_norm.weight");
+                            layer.k_norm = get_tensor(at + "k_norm.weight");
+                            layer.ls_1_w = get_tensor(at + "attn_scale");
+                            layer.ls_2_w = get_tensor(at + "ffn_scale");
+                            fits = fits && layer.q_w->ne[1] == 8 * g::head_dim; // the slopes are those of 8 heads
+                            v.stages[s].push_back(layer);
+                        }
+                    }
+                    v.convs[g::n_stages] = get_tensor("codec.output.weight");
+                    if (!fits || v.convs[g::n_stages]->ne[2] << (g::n_stages - 1) != g::hop) {
+                        throw std::runtime_error(mtmd_format("%s: voxtral: unexpected tensor shapes\n", __func__));
+                    }
+                    for (ggml_tensor * t = ggml_get_first_tensor(ctx_meta.get()); t; t = ggml_get_next_tensor(ctx_meta.get(), t)) {
+                        const std::string name = t->name;
+                        if (name.rfind("voice.", 0) != 0) { continue; }
+                        if (t->type != GGML_TYPE_F32 || ggml_n_dims(t) > 2 || t->ne[0] != v.code_embd->ne[0]) {
+                            throw std::runtime_error(mtmd_format("%s: invalid voice tensor %s\n", __func__, name.c_str()));
+                        }
+                        auto & rows = model.gen_voices[name.substr(6)].rows;
+                        rows.resize(ggml_nelements(t));
+                        fin.seekg(tensor_offset.at(name), std::ios::beg);
+                        if (!fin.read(reinterpret_cast<char *>(rows.data()), ggml_nbytes(t))) {
+                            throw std::runtime_error(mtmd_format("%s: failed to read %s\n", __func__, name.c_str()));
                         }
                     }
                     LOG_INF("%s: %zu predefined voices\n", __func__, model.gen_voices.size());
@@ -3679,6 +3789,46 @@ struct mtmd_model_loader {
                             model.layers.size() != (size_t) hparams.n_layer || r.pos_conv_w->ne[2] * r.pos_conv_w->ne[0] != hparams.n_embd ||
                             r.fc_w->ne[0] != r.enc_out_w->ne[1] + hparams.n_embd) {
                         throw std::runtime_error(mtmd_format("%s: reverb: unexpected codec encoder layout\n", __func__));
+                    }
+                } break;
+            case PROJECTOR_TYPE_BREEZE_GEN:
+                {
+                    // the layers of the depth decoder are loaded above
+                    using g = mtmd_graph_breeze_gen;
+                    model.gen_code_proj_in_w = get_tensor(mtmd_format(TN_A_GEN_CODE_PROJ_IN, "weight"));
+                    model.gen_code_embd_w    = get_tensor(mtmd_format(TN_A_GEN_CODE_EMBD,    "weight"));
+                    model.gen_code_head_w    = get_tensor(mtmd_format(TN_A_GEN_CODE_HEAD,    "weight"));
+                    model.gen_code_norm_w    = get_tensor(mtmd_format(TN_A_GEN_CODE_NORM,    "weight"));
+                    load_code2wav(true);
+
+                    auto & m = model.breeze;
+                    const char * p = "a.gen.text";
+                    m.out_head_w  = get_tensor("a.gen.code.out_head.weight");
+                    m.text_embd_w = get_tensor("a.gen.text.token_embd.weight");
+                    m.text_norm_w = get_tensor("a.gen.text.output_norm.weight");
+                    m.text_proj_w = get_tensor("a.gen.text.proj.weight");
+                    for (int il = 0; gguf_find_tensor(ctx_gguf.get(), mtmd_format(TN_ATTN_Q, p, il, "weight").c_str()) >= 0; il++) {
+                        mtmd_layer layer;
+                        layer.ln_1_w           = get_tensor(mtmd_format(TN_LN_1,           p, il, "weight"));
+                        layer.q_w              = get_tensor(mtmd_format(TN_ATTN_Q,         p, il, "weight"));
+                        layer.k_w              = get_tensor(mtmd_format(TN_ATTN_K,         p, il, "weight"));
+                        layer.v_w              = get_tensor(mtmd_format(TN_ATTN_V,         p, il, "weight"));
+                        layer.o_w              = get_tensor(mtmd_format(TN_ATTN_OUTPUT,    p, il, "weight"));
+                        layer.q_norm           = get_tensor(mtmd_format(TN_ATTN_Q_NORM,    p, il, "weight"));
+                        layer.k_norm           = get_tensor(mtmd_format(TN_ATTN_K_NORM,    p, il, "weight"));
+                        layer.attn_post_norm_w = get_tensor(mtmd_format(TN_ATTN_POST_NORM, p, il, "weight"));
+                        layer.ln_2_w           = get_tensor(mtmd_format(TN_LN_2,           p, il, "weight"));
+                        layer.ff_up_w          = get_tensor(mtmd_format(TN_FFN_UP,         p, il, "weight"));
+                        layer.ff_gate_w        = get_tensor(mtmd_format(TN_FFN_GATE,       p, il, "weight"));
+                        layer.ff_down_w        = get_tensor(mtmd_format(TN_FFN_DOWN,       p, il, "weight"));
+                        layer.ff_post_norm_w   = get_tensor(mtmd_format(TN_FFN_POST_NORM,  p, il, "weight"));
+                        m.text.push_back(layer);
+                    }
+                    const int64_t n_voc = model.gen_code_head_w->ne[1], n_cb = model.gen_code_head_w->ne[2] + 1;
+                    if (m.text.empty() || n_voc < g::n_codes || model.gen_code_embd_w->ne[1] != n_voc * n_cb || m.out_head_w->ne[1] != n_voc + 1 ||
+                            model.gen_code_embd_w->ne[0] != hparams.projection_dim || m.out_head_w->ne[0] != hparams.projection_dim ||
+                            m.text_proj_w->ne[1] != hparams.projection_dim || model.gen_code_proj_in_w->ne[1] != hparams.n_embd) {
+                        throw std::runtime_error(mtmd_format("%s: breeze: unexpected layout\n", __func__));
                     }
                 } break;
             case PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN:
@@ -5682,9 +5832,12 @@ int mtmd_model::n_output_tokens(const mtmd_image_f32 * img, bool is_video) const
         case PROJECTOR_TYPE_ZONOS3_GEN:
         case PROJECTOR_TYPE_YUE2_GEN:
         case PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN:
+        case PROJECTOR_TYPE_BREEZE_GEN:
         case PROJECTOR_TYPE_FISH_S2_GEN:
         case PROJECTOR_TYPE_VOXCPM2_GEN:
         case PROJECTOR_TYPE_REVERB_GEN:
+        case PROJECTOR_TYPE_VOXTRAL_GEN:
+        case PROJECTOR_TYPE_MOSS_GEN:
             {
                 // one hidden-state vector fed back to the talker per call
                 n_patches = 1;
@@ -5910,7 +6063,12 @@ int mtmd_model::n_mmproj_embd() const {
             return hparams.projection_dim;
         case PROJECTOR_TYPE_REVERB_GEN:
         case PROJECTOR_TYPE_REVERB_SPKENC:
+        case PROJECTOR_TYPE_MOSS_GEN:
             return reverb.code_embd->ne[0];
+        case PROJECTOR_TYPE_VOXTRAL_GEN:
+            return voxtral.code_embd->ne[0];
+        case PROJECTOR_TYPE_BREEZE_GEN:
+            return gen_code_embd_w->ne[0];
         case PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN:
             return gen_code_out_embd_w->ne[0];
         case PROJECTOR_TYPE_POCKETTTS_SPKENC:

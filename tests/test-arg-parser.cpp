@@ -48,6 +48,22 @@ static void test_model_files() {
     for (const auto & list : { net + "," + text + "," + vae, text + "," + packed, net + "," + text, text + "," + speak + "," + hear }) {
         assert(split(list) == list + "|");
     }
+    // speech whose other networks are in the file of the backbone, with a codec beside it or not
+    const std::string breeze = "test-files-breeze.gguf", codec = "test-files-codec.gguf", higgs = "test-files-higgs.gguf";
+    write(breeze.c_str(), "breeze-tts-2", nullptr);
+    write(codec.c_str(), "qwen3tts_tokenizer", nullptr);
+    write(higgs.c_str(), "higgs-tts", nullptr);
+    assert(split(breeze + "," + codec) == breeze + "|" + breeze + "," + codec);
+    assert(split(codec + "," + breeze) == breeze + "|" + codec + "," + breeze);
+    assert(split(higgs) == higgs + "|" + higgs);
+    write(higgs.c_str(), "voxtral_tts", nullptr);
+    assert(split(higgs) == higgs + "|" + higgs);
+    assert(split(higgs + "," + higgs) == higgs + "|" + higgs);
+    const std::string moss = "test-files-moss.gguf"; // its backbone is a text model
+    write(moss.c_str(), "moss_tts_delay", nullptr);
+    assert(split(text + "," + moss) == text + "|" + text + "," + moss);
+    assert(split(moss + "," + text) == text + "|" + moss + "," + text);
+    for (const auto & f : { breeze, codec, higgs, moss }) { std::filesystem::remove(f); }
     assert(split(text + "," + speak, hear) == text + "," + speak + "|" + hear);   // given by hand: as it is
     bool refused = false;
     try { split(text + ",test-files-missing.gguf"); } catch (const std::invalid_argument & e) { refused = std::string(e.what()).find("missing") != std::string::npos; }

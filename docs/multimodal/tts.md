@@ -21,6 +21,7 @@ Supported models:
 - [tiny-voca](#tiny-voca)
 - [VoxCPM2](#voxcpm2)
 - [Reverb-TTS](#reverb-tts)
+- [Breeze TTS 2](#breeze-tts-2)
 
 The sections below list the params supported by each model, with `llama-tts` examples. In `llama-server`, the same options are set with `--tts-lang` and `--tts-voice`, or per request (see the [`/tts` endpoint](../../tools/server/README.md#post-tts-generate-speech-audio-from-text)).
 
@@ -516,6 +517,23 @@ python convert_hf_to_gguf.py path/to/tiny-voca --outfile tiny-voca.gguf
 python convert_hf_to_gguf.py path/to/tiny-voca --mmproj --outfile mmproj-tiny-voca.gguf
 ```
 
+## Breeze TTS 2
+
+[Breeze TTS 2](https://huggingface.co/BreezeBlue/Breeze-TTS-2): a bidirectional text encoder (T5Gemma 2, 26 layers) turns the text into rows, a Qwen3 backbone (28 layers) makes one state per frame, a depth decoder (12 layers) samples its 16 codes, and the codec of Qwen3-TTS decodes them to 24 kHz audio. The single GGUF of [cstr](https://huggingface.co/cstr/breeze-tts-2-GGUF) is the model, the [codec](https://huggingface.co/cstr/qwen3-tts-tokenizer-12hz-GGUF) stands in the place of the mmproj.
+
+Available params:
+- English and Chinese, the language is the one of the text, `--tts-lang` is not used. A voice description in parentheses at the start of the text designs the voice, for example `(A calm old man)Hello!`. It uses classifier-free guidance with scale 4.0, `cfg_scale` changes it in `llama-server`
+- `--temp` (default 0.9). `--top-k` is fixed at 50 and the repetition penalty of the first code at 1.1, like the reference
+- At most 750 frames (60 s). A take that runs past 40 frames + 10 per text token is made again with another seed, at most twice, except when the audio is streamed
+- Not supported yet: voice cloning
+
+```sh
+llama-tts -m breeze-tts-2-q8_0.gguf \
+    -mm qwen3-tts-tokenizer-12hz.gguf \
+    -p "(A calm old man)The quick brown fox jumps over the lazy dog." \
+    --output out.wav
+```
+
 ## VoxCPM2
 
 [VoxCPM2](https://huggingface.co/openbmb/VoxCPM2): a MiniCPM4 backbone (2B) makes one hidden state per frame, without an audio token. The mmproj turns it into a patch of 4 continuous latents: FSQ, an 8-layer residual LM (run with libllama, one context per sequence), then the LocDiT flow matching. The causal AudioVAE decodes the latents to 48 kHz audio.
@@ -603,3 +621,27 @@ python convert_hf_to_gguf.py Reverb-TTS --outfile Reverb-TTS.gguf
 python convert_hf_to_gguf.py Reverb-TTS --mmproj --outfile mmproj-Reverb-TTS.gguf
 ```
 
+
+## Higgs Audio v3 TTS
+
+Speech in 100 languages from one file ([NeemaShioSe/HiggsTTS3.gguf](https://huggingface.co/NeemaShioSe/HiggsTTS3.gguf)), 24 kHz. The model's license allows research and non-commercial use only. Tags in the text change the feeling, the manner and the pauses: `<|emotion:elation|>`, `<|style:whispering|>`, `<|prosody:pause|>`.
+
+```sh
+llama-tts -m higgs-v3-tts-q8_0.gguf -p "<|emotion:elation|>We made it to the top." --output out.wav
+```
+
+## MOSS-TTS v1.5
+
+Speech in 31 languages, 24 kHz, Apache 2.0. Two files of [smcleod/MOSS-TTS-v1.5-GGUF](https://huggingface.co/smcleod/MOSS-TTS-v1.5-GGUF): the backbone, and its codes and codec. `--tts-lang` names the language, without it the model decides by the text. Copying a voice is not supported yet.
+
+```sh
+llama-tts -m moss-tts-v1.5-q8_0.gguf,moss-tts-v1.5-q8_0.extras.gguf -p "Hello, this is MOSS." --output out.wav
+```
+
+## Voxtral TTS
+
+Voxtral 4B TTS in one file ([cstr/voxtral-4b-tts-GGUF](https://huggingface.co/cstr/voxtral-4b-tts-GGUF)), 24 kHz, CC BY-NC 4.0: not for commercial use. English, French, Spanish, German, Italian, Portuguese, Dutch, Arabic and Hindi, with 20 voices of its own: `neutral_female` (default), `neutral_male`, `casual_female`, `casual_male`, `cheerful_female`, and a female and a male voice for each other language (`fr_female`, `hi_male`; Arabic has a male one). It cannot copy a voice.
+
+```sh
+llama-tts -m voxtral-4b-tts-q8_0.gguf -p "Bonjour, comment allez-vous ?" --tts-lang fr --output out.wav
+```

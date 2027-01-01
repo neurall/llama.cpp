@@ -235,6 +235,7 @@ struct mtmd_subctx_encode_params {
     std::vector<int32_t> * out_codes = nullptr; // this frame's 16 sampled codes
     std::vector<float> * out_feats = nullptr; // continuous counterpart of out_codes
     float   temp = 0.0f;                      // sampling temperature, noise scale for flow-matching decoders
+    float   penalty_repeat = 1.0f;            // what the codes in `codes`, spoken before, are weakened by (breeze)
     float   cfg_scale = 1.0f;                 // classifier-free guidance, 1.0 = off
     float   flow_t = 0.0f;                    // FLOW_STEP: flow-matching time, 0 = noise
     int     n_steps   = 0;                    // steps of the flow-matching ODE solver (voxcpm2)

@@ -1147,6 +1147,15 @@ struct mtmd_music3 {
     std::vector<mtmd_layer> dit;
 };
 
+// Breeze TTS 2: its text encoder and the matrix of its first code; the depth decoder is mtmd_model::layers, the codec mtmd_model::c2w
+struct mtmd_breeze {
+    ggml_tensor * text_embd_w = nullptr;
+    ggml_tensor * text_norm_w = nullptr;
+    ggml_tensor * text_proj_w = nullptr;
+    ggml_tensor * out_head_w  = nullptr;
+    std::vector<mtmd_layer> text;
+};
+
 // reverb gen: code tables and heads, the codec decoder is mtmd_model::snake_vae
 // reverb spkenc: DAC encoder, HuBERT (mtmd_model::layers), semantic encoder, RVQ
 struct mtmd_reverb {
@@ -1591,7 +1600,25 @@ struct mtmd_model {
     mtmd_yue2 yue2;
     mtmd_voxcpm2 voxcpm2;
     mtmd_music3 music3;
-    mtmd_reverb reverb;
+    mtmd_breeze breeze;
+    mtmd_reverb reverb; // the tables of MOSS-TTS too: code_embd, code_head, rvq_w, rvq_b
+
+    // MOSS-TTS
+    struct moss_stage {
+        ggml_tensor * in_w  = nullptr;
+        ggml_tensor * out_w = nullptr; // the last stage only
+        std::vector<mtmd_layer> layers;
+    };
+    std::vector<moss_stage> moss_stages;
+    ggml_tensor * moss_books = nullptr; // entries of all codebooks, [8, n_codebooks * 1024]
+    ggml_tensor * moss_slots = nullptr; // text embeddings of the tokens a frame can have
+    struct {
+        ggml_tensor * code_embd = nullptr; // of all codebooks, one after the other
+        ggml_tensor * first_w = nullptr, * in_w = nullptr, * time_w = nullptr, * state_w = nullptr, * norm_w = nullptr, * out_w = nullptr;
+        ggml_tensor * book = nullptr;      // entries of the first codebook
+        ggml_tensor * convs[5] = {};       // before each stage of the codec, and the one that gives the samples
+        std::vector<mtmd_layer> flow, stages[4];
+    } voxtral;
     mtmd_snake_vae snake_vae; // yue2, minimax_music3, reverb
     mtmd_tiny_voca tiny_voca;
 

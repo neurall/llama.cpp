@@ -16,7 +16,7 @@ ggml_cgraph * mtmd_graph_reverb_gen::build() {
         ggml_tensor * ids = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, (int64_t) n_codebooks * n_rows);
         ggml_set_name(ids, "inp_codes");
         ggml_set_input(ids);
-        ggml_tensor * table = ggml_reshape_2d(ctx0, r.code_embd, r.code_embd->ne[0], (int64_t) n_codebooks * n_codes);
+        ggml_tensor * table = ggml_reshape_2d(ctx0, r.code_embd, r.code_embd->ne[0], n_codebooks * r.code_embd->ne[1]);
         ggml_tensor * cur = sum_codebooks(ctx0, ggml_get_rows(ctx0, table, ids), n_codebooks, n_rows);
         ggml_set_name(cur, "out_feats");
         ggml_set_output(cur);
@@ -28,7 +28,7 @@ ggml_cgraph * mtmd_graph_reverb_gen::build() {
         ggml_tensor * cur = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, r.code_head->ne[0], n_rows);
         ggml_set_name(cur, "inp_feats");
         ggml_set_input(cur);
-        cur = build_mm(ggml_reshape_2d(ctx0, r.code_head, r.code_head->ne[0], (int64_t) n_codebooks * n_codes), cur);
+        cur = build_mm(ggml_reshape_2d(ctx0, r.code_head, r.code_head->ne[0], n_codebooks * r.code_embd->ne[1]), cur);
         ggml_set_name(cur, "out_feats");
         ggml_set_output(cur);
         ggml_build_forward_expand(gf, cur);
