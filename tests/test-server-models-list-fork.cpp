@@ -342,7 +342,7 @@ int main() {
         const auto tags = [](const char * licence, const char * name, const char * link) { return licence_of_tags("a/b", licence, name, link); };
         assert(licence_free(tags("apache-2.0", "", "")) && licence_free(tags("mit", "", "")) && tags("cc-by-nc-4.0", "", "").limit == "Not for commercial use" && tags("other", "own-one", "LICENSE").url == hf + "a/b");
         for (const char * licence : { "", "other", "openrail", "gemma", "cc-by-nc-4.0", "cc-by-sa-4.0", "llama3" }) { assert(!licence_free(tags(licence, "", "")) && !licence_free(tags(licence, "MIT", ""))); } // it may call itself anything
-        for (const auto & [name, free] : std::map<std::string, bool> { { "35b", true }, { "zit", true }, { "sd", false }, { "h3", false }, { "h3i", false }, { "trl2", false }, { "brn2", false }, { "ltx25", false } }) { // those of the shipped list
+        for (const auto & [name, free] : std::map<std::string, bool> { { "35b", true }, { "zi", true }, { "sd", false }, { "h3", false }, { "h3i", false }, { "trl2", false }, { "brn2", false }, { "ltx25", false } }) { // those of the shipped list
             const auto urls = models_needed(KNOWN_MODELS_FILE, name);
             if (urls.empty() || free != std::all_of(urls.begin(), urls.end(), [&](const std::string & u) { const auto l = licences_of(table, { u }); return !l.empty() && licence_free(l[0]); })) { printf("licence of %s\n", name.c_str()); assert(false); }
         }
