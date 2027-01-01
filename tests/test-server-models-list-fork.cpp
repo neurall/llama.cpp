@@ -339,8 +339,25 @@ int main() {
             for (const auto & url : e.urls) { if (line(url).empty()) { printf("no licence: %s %s\n", e.acronym.c_str(), url.c_str()); assert(false); } }
         }
         assert(licence_repo(hf + "a/b/resolve/main/c.gguf") == "a/b" && licence_repo("https://h/a/b/resolve/main/c").empty());
-        assert(licence_of_tags("a/b", "apache-2.0", "", "").limit.empty() && !licence_of_tags("a/b", "", "", "").limit.empty() && licence_of_tags("a/b", "cc-by-nc-4.0", "", "").limit == "Not for commercial use");
-        assert(licence_of_tags("a/b", "other", "own-one", "LICENSE").url == hf + "a/b" && !licence_of_tags("a/b", "other", "own-one", "").limit.empty());
+        const auto tags = [](const char * licence, const char * name, const char * link) { return licence_of_tags("a/b", licence, name, link); };
+        assert(licence_free(tags("apache-2.0", "", "")) && licence_free(tags("mit", "", "")) && tags("cc-by-nc-4.0", "", "").limit == "Not for commercial use" && tags("other", "own-one", "LICENSE").url == hf + "a/b");
+        for (const char * licence : { "", "other", "openrail", "gemma", "cc-by-nc-4.0", "cc-by-sa-4.0", "llama3" }) { assert(!licence_free(tags(licence, "", "")) && !licence_free(tags(licence, "MIT", ""))); } // it may call itself anything
+        for (const auto & [name, free] : std::map<std::string, bool> { { "35b", true }, { "zit", true }, { "sd", false }, { "h3", false }, { "h3i", false }, { "trl2", false }, { "brn2", false }, { "ltx25", false } }) { // those of the shipped list
+            const auto urls = models_needed(KNOWN_MODELS_FILE, name);
+            if (urls.empty() || free != std::all_of(urls.begin(), urls.end(), [&](const std::string & u) { const auto l = licences_of(table, { u }); return !l.empty() && licence_free(l[0]); })) { printf("licence of %s\n", name.c_str()); assert(false); }
+        }
+        for (const char * licence : { "bsd-3-clause", "isc", "unlicense", "cc0-1.0", "cc-by-4.0" }) { assert(licence_free(tags(licence, "", "")) && !tags(licence, "", "").url.empty()); }
+        for (const auto & e : models_ini_file(KNOWN_MODELS_FILE)) { // the line of each model says what the table says of its files
+            if (!e.urls.empty() && e.licence != licences_named(licences_of(table, e.urls))) { printf("[%s]\nlicence = %s\n", e.acronym.c_str(), licences_named(licences_of(table, e.urls)).c_str()); assert(false); }
+        }
+        // a copy that calls itself free stays barred by its name or by what it was made of
+        const auto copy = [&](const std::string & file, const std::vector<std::string> & bases) { return licence_of_copy(table, tags("apache-2.0", "", ""), hf + file, bases); };
+        for (const char * file : { "x/Hunyuan3D-2.1-fast/resolve/main/a.gguf", "x/hunyuan_video_15/resolve/main/a.gguf", "x/fast/resolve/main/minimax_h3_q4.gguf" }) { assert(copy(file, {}).limit.find("the EU") != std::string::npos); }
+        assert(copy("x/fast-clips/resolve/main/a.gguf", { "a/b", "MiniMaxAI/MiniMax-H3" }).name == "MiniMax H3 Community" && licence_free(copy("x/fast-clips/resolve/main/a.gguf", { "Qwen/Qwen3-8B" })));
+        const model_licence own { "", "Own", "https://l", "Research only" };
+        const auto text = licence_held_text("x", { { own, "https://h/u/a.bin", "/m/a.bin" }, { { "", "B", "https://b", "" }, "https://h/c", "/m/c" }, { own, "https://h/v/a.bin", "/m/2-a.bin" } });
+        assert(text.find("can't download `x` due to its complicated licence") == 0);
+        assert(text.find("\nLicence: [Own](https://l). Research only\n- [a.bin](https://h/u/a.bin) `/m/a.bin`\n- [a.bin](https://h/v/a.bin) `/m/2-a.bin`\n\nLicence: [B](https://b)\n- [c](https://h/c) `/m/c`\n") != std::string::npos);
     }
     // projectors as they lie on a real disk
     const auto fits = [](const char * text, long long width, const char * folder, const char * name, const char * of, long long w = 0) { return eyes_points({ text, "/m/x", width, "" }, { name, folder, w ? w : width, of }); };

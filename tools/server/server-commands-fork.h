@@ -142,27 +142,6 @@ inline void chat_apply(chat_state & state, std::vector<std::string> words) {
     for (const auto & [k, v] : now.fields.items()) { state.fields[k] = v; }
 }
 
-// --agree behind a name says yes to the licence of what is downloaded. It leaves the messages; true: one had it, and in the last one it counts
-inline bool chat_take_agree(json & body) {
-    static const std::regex word("\\s--agree(?=[\\s.]|$)");
-    if (!body.contains("messages") || !body["messages"].is_array()) { return false; }
-    bool any = false, last = false;
-    const auto take = [&](json & text) {
-        const std::string all = text.get<std::string>(), rest = std::regex_replace(all, word, "");
-        if (rest == all) { return; }
-        text = rest;
-        any = last = true;
-    };
-    for (auto & m : body["messages"]) {
-        if (json_value(m, "role", std::string()) != "user" || !m.contains("content")) { continue; }
-        last = false;
-        if (m["content"].is_string()) { take(m["content"]); }
-        if (m["content"].is_array())  { for (auto & part : m["content"]) { if (part.is_object() && part.contains("text") && part["text"].is_string()) { take(part["text"]); } } }
-    }
-    if (last) { body["agreed"] = json::array({ "*" }); }
-    return any;
-}
-
 inline bool chat_is_url(const std::string & word) { return word.compare(0, 8, "https://") == 0 || word.compare(0, 7, "http://") == 0; }
 
 inline bool chat_is_rules(const std::string & word) { return word == "rules" || word == "teach"; }

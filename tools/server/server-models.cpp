@@ -1273,7 +1273,7 @@ void server_models::load_startup_models() {
 // files a chat named by their address
 struct chat_downloads {
     std::string token; // for huggingface.co
-    struct file { std::string name, url, path; }; // the short name it will have
+    struct file { std::string name, url, path; model_licence licence = {}; }; // the short name it will have
     std::vector<file> files;         // that are not here yet
     std::string folder;
     std::vector<named_model> entries; // for models.ini when all are here
@@ -1547,31 +1547,38 @@ static const std::vector<model_licence> & chat_licences() {
     return res;
 }
 
-// the licences of these addresses that a user must agree to first. agreed: the names of those they said yes to, "*" = to all
-static std::vector<model_licence> chat_limits(const std::vector<std::string> & urls, const std::vector<std::string> & agreed) {
-    std::vector<model_licence> res;
-    if (std::find(agreed.begin(), agreed.end(), "*") != agreed.end()) { return res; }
-    std::set<std::string> asked;
-    for (const auto & url : urls) {
-        auto found = licences_of(chat_licences(), { url });
-        const std::string repo = licence_repo(url);
-        if (found.empty() && !repo.empty() && asked.insert(repo).second) { // an address that a user gave
-            std::string licence, name, link;
-            try {
-                common_remote_params asks;
-                asks.timeout = 15;
-                const auto [status, data] = common_remote_get_content("https://huggingface.co/api/models/" + repo, asks);
-                const json said = json::parse_no_throw(std::string(data.begin(), data.end()));
-                const json card = said.is_object() ? json_value(said, "cardData", json::object()) : json::object();
-                licence = json_value(card, "license", std::string());
-                name    = json_value(card, "license_name", std::string());
-                link    = json_value(card, "license_link", std::string());
-            } catch (const std::exception & e) { SRV_WRN("licence of %s: %s\n", repo.c_str(), e.what()); } // then it counts as one that names none
-            found.push_back(licence_of_tags(repo, licence, name, link));
+// finds the licence of each file. Returned: those that the user loads by hand, because theirs is not free for any use
+static std::vector<held_file> chat_held(std::vector<chat_downloads::file> & files) {
+    std::vector<held_file> res;
+    std::map<std::string, model_licence> asked;
+    for (auto & f : files) {
+        const bool shipped = std::any_of(chat_known_models().begin(), chat_known_models().end(), [&](const named_model & e) { return std::find(e.urls.begin(), e.urls.end(), f.url) != e.urls.end(); });
+        auto found = licences_of(chat_licences(), { f.url });
+        if (!shipped) { // an address that a user gave: its page tells, but not that a barred model is free
+            const std::string repo = licence_repo(f.url);
+            if (repo.empty()) { res.push_back({ { "", "no licence named", f.url, "" }, f.url, f.path }); continue; }
+            if (!asked.count(repo)) {
+                std::string licence, name, link;
+                std::vector<std::string> bases;
+                try {
+                    common_remote_params asks;
+                    asks.timeout = 15;
+                    const auto [status, data] = common_remote_get_content("https://huggingface.co/api/models/" + repo, asks);
+                    const json said = json::parse_no_throw(std::string(data.begin(), data.end()));
+                    const json card = said.is_object() ? json_value(said, "cardData", json::object()) : json::object();
+                    licence = json_value(card, "license", std::string());
+                    name    = json_value(card, "license_name", std::string());
+                    link    = json_value(card, "license_link", std::string());
+                    const json base = json_value(card, "base_model", json());
+                    for (const auto & b : base.is_array() ? base : json::array({ base })) { if (b.is_string()) { bases.push_back(b.get<std::string>()); } }
+                } catch (const std::exception & e) { SRV_WRN("licence of %s: %s\n", repo.c_str(), e.what()); } // then it counts as one that names none
+                asked[repo] = licence_of_copy(chat_licences(), licence_of_tags(repo, licence, name, link), f.url, bases);
+            }
+            found = { licence_of_copy(chat_licences(), asked[repo], f.url, {}) };
         }
-        for (const auto & l : found) {
-            if (!l.limit.empty() && std::find(agreed.begin(), agreed.end(), l.name) == agreed.end() && std::none_of(res.begin(), res.end(), [&](const model_licence & r) { return r.name == l.name; })) { res.push_back(l); }
-        }
+        if (found.empty()) { found = { { "", "no licence named", f.url, "" } }; }
+        f.licence = found[0];
+        if (!licence_free(found[0])) { res.push_back({ found[0], f.url, f.path }); }
     }
     return res;
 }
@@ -1588,7 +1595,9 @@ static std::pair<std::string, std::string> chat_known(const std::string & word, 
 static std::string chat_rules_here(const std::vector<listed_model> & there) {
     std::map<std::string, std::string> names;
     for (const auto & m : there) { if (m.missing.empty() && m.type != "Text, no chat") { std::string & all = names[m.clips ? "Clips" : m.type]; all += (all.empty() ? "" : ", ") + m.acronym; } }
-    for (const auto & e : chat_known_models()) { names.insert({ e.type, e.acronym }); } // nothing of its kind is here: it comes when it is asked for
+    const auto loads = [](const named_model & e) { return std::all_of(e.urls.begin(), e.urls.end(), [](const std::string & u) { const auto l = licences_of(chat_licences(), { u }); return !l.empty() && licence_free(l[0]); }); };
+    for (const auto & e : chat_known_models()) { if (loads(e)) { names.insert({ e.type, e.acronym }); } } // nothing of its kind is here: it comes when it is asked for
+    for (const auto & e : chat_known_models()) { names.insert({ e.type, e.acronym }); } // its user has to load it
     std::string res;
     for (const auto & [type, all] : names) {
         const std::string does = type == "Clips" ? "Make clips, from words alone or from the last picture, cannot answer a question" : type == "Pictures and clips" ? "Draw or change pictures, cannot answer a question" : type == "Text, reads pictures or sound" ? "See pictures and answer questions about them, answer text too" :
@@ -1703,7 +1712,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
     const auto cmd = [&](const std::string & options, const std::string & text = "") { return "`" + options + "." + (text.empty() ? "" : " " + text) + "`"; };
     const std::string help =
         "Begin a message with the short name of a model and a dot, the text comes behind it:\n\n" +
-        cmd("sd", "a red fox") + ", also with settings, " + cmd("sd --seed 7 --steps 20", "a red fox") + ". The next messages go to the same model. A name or a command alone on its line needs no dot. A dot in front always means a command: `.models`, `.sd a red fox`.\n\n" +
+        cmd("fl2", "a red fox") + ", also with settings, " + cmd("fl2 --seed 7", "a red fox") + ". The next messages go to the same model. A name or a command alone on its line needs no dot. A dot in front always means a command: `.models`, `.sd a red fox`.\n\n" +
         cmd("-m /models/qwen.gguf", "Hello") + "\n\n" +
         cmd("-m /models/network.gguf,/models/text-encoder.gguf,/models/vae.safetensors --steps 8", "a red fox") + "\n\n" +
         cmd("--lora /models/pixel-art.safetensors") + " adds a LoRA, an address (https://...) does for both, " + cmd("rld") + " loads the model without LoRAs. " + cmd("--temp 0.2") + ", " + cmd("--seed 7") + ", " + cmd("-n 500") + " set how it answers.\n\n" +
@@ -1978,7 +1987,9 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                         entry.urls.back() = url;
                         const std::string known_as = chat_known("", url).first, own = known_as.empty() ? models_new_name(there, name, lora) : known_as;
                         if (entry.acronym.empty()) { entry.acronym = own; }
-                        one = models_place(wanted.folder, known, url, name);
+                        auto taken = known;
+                        taken.push_back(entry); // two files of one model can have the same name
+                        one = models_place(wanted.folder, taken, url, name);
                         const std::string first = one.substr(0, one.size() - name.size());
                         const auto parts = common_download_get_all_parts(url);
                         std::error_code ec;
@@ -2188,10 +2199,11 @@ static server_http_res_ptr chat_download(const chat_downloads & wanted, const js
     res->s->loud  = json_value(body, "of_model", false) && !json_value(body, "stream", false);
     res->s->often = json_value(body, "return_progress", false);
     res->thread = std::thread([s = res->s, wanted] {
-        for (const auto & [name, url, path] : wanted.files) {
+        for (const auto & [name, url, path, licence] : wanted.files) {
             s->name = name;
             s->path = path;
             s->tell(name + ": downloading " + url + " to " + path);
+            if (!licence.name.empty()) { s->tell(name + ": licence " + licence.name + ", " + licence.url); }
             common_download_opts opts;
             opts.callback = s.get();
             const bool hf = url.rfind("https://huggingface.co/", 0) == 0;
@@ -2216,7 +2228,12 @@ static server_http_res_ptr chat_download(const chat_downloads & wanted, const js
         }
         if (s->error.empty()) {
             try {
-                for (const auto & e : models_entries(wanted.entries, wanted.there)) {
+                for (auto & e : models_entries(wanted.entries, wanted.there)) {
+                    std::vector<model_licence> own;
+                    for (const auto & f : wanted.files) {
+                        if (std::find(e.urls.begin(), e.urls.end(), f.url) != e.urls.end() && std::none_of(own.begin(), own.end(), [&](const model_licence & l) { return l.name == f.licence.name; })) { own.push_back(f.licence); }
+                    }
+                    e.licence = licences_named(own);
                     models_ini_add(wanted.folder, e);
                     s->tell("Next time `" + std::string(e.lora ? "--lora " : "") + e.acronym + ".` loads it.");
                 }
@@ -3993,11 +4010,6 @@ void server_models_routes::init_routes() {
             return proxy_post(req);
         }
         json body = json::parse(req.body);
-        if (!json_value(body, "of_model", false) && chat_take_agree(body)) { // the user's own word alone: a model cannot say it
-            server_http_req one = req;
-            one.body = safe_json_to_str(body);
-            return post_chat_fork(one);
-        }
         if (json_value(body, "teach", false)) { // from the command line
             server_http_req one = req;
             body.erase("teach");
@@ -4049,17 +4061,9 @@ void server_models_routes::init_routes() {
         };
         auto res = chat_commands_run(models, models.bin_path, params, req, body, more, wanted, ask);
         if (!wanted.files.empty()) {
-            std::vector<std::string> urls;
-            for (const auto & f : wanted.files) { urls.push_back(f.url); }
-            if (const auto limits = chat_limits(urls, json_value(body, "agreed", std::vector<std::string>())); !limits.empty()) {
-                std::string why;
-                json asks = json::array();
-                for (const auto & l : limits) {
-                    why += "\n- " + l.name + ": " + l.limit + ". Read it on " + l.url;
-                    asks.push_back({ {"name", l.name}, {"limit", l.limit}, {"url", l.url} });
-                }
+            if (const auto held = chat_held(wanted.files); !held.empty()) {
                 auto no = std::make_unique<server_http_res>();
-                chat_answer(*no, body, shown, std::string(CHAT_OWN) + CHAT_NOT_DONE + "nothing was downloaded, `" + wanted.files[0].name + "` has a strict licence." + why + "\n\nWhen it allows what you do, say yes with --agree behind the name: `" + wanted.files[0].name + " --agree.`", { {"licence", asks} });
+                chat_answer(*no, body, shown, std::string(CHAT_OWN) + CHAT_NOT_DONE + licence_held_text(wanted.files[0].name, held));
                 return no;
             }
             return chat_download(wanted, body, shown, req.should_stop, [this, asked = req] { return post_chat_fork(asked); });

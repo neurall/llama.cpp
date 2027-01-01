@@ -16,7 +16,6 @@ main { flex: 1; overflow-y: auto; padding: 1rem; }
 main > div { max-width: 48rem; margin: 0 auto 1rem; overflow-wrap: anywhere; white-space: pre-wrap; }
 .user { background: var(--box); border-radius: .75rem; padding: .5rem .9rem; }
 .wrong { color: #ff8a80; }
-#licence { background: var(--back); color: var(--text); border: 1px solid var(--line); border-radius: .75rem; margin: auto; padding: 1rem; width: min(28rem, 92vw); }
 #chats { background: var(--back); color: var(--text); border: 1px solid var(--line); border-radius: .75rem; margin: 2rem 1.1rem auto auto; padding: .7rem; width: min(24rem, 92vw); max-height: 80dvh; }
 #past div { display: flex; gap: .3rem; margin-top: .3rem; }
 #past button:first-child { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -210,7 +209,6 @@ form:has(> #meadow) { position: relative; }
 <body>
 <nav><button id="light" title="Dark or light" aria-label="Dark or light">◐</button><button id="list" title="Chats" aria-label="Chats">+</button></nav>
 <dialog id="chats" aria-label="Chats" closedby="any"><button id="fresh">+ New chat</button><div id="past"></div></dialog>
-<dialog id="licence" aria-label="Licence"><form method="dialog"><p>This model has a strict licence. Nothing was downloaded yet.</p><div id="limits"></div><p>Does the licence allow what you do, and do you want to download it?</p><button value="no" autofocus>No</button> <button value="yes">Yes, download</button></form></dialog>
 <button type="button" id="dog" title="Support" aria-label="Support this project">♥</button>
 <main id="chat" aria-live="polite"></main>
 <section id="paint" aria-label="Drawing" hidden><div id="tools"></div><div id="board"><canvas id="sheet" tabindex="0" aria-label="Drawing"></canvas></div></section>
@@ -554,18 +552,25 @@ function steps_of(line) {
 }
 // a row for each download: "NAME ███░░ 40 % of 1.0 GiB, 67 MB/s, 0:08 left". of: the request it belongs to, an AbortController. false: the line tells of none
 function load_row(of, line) {
+    const own = /^\S+: licence (.+), (https:\S+)$/.exec(line); // of the file that comes next
+    if (own) { of.licence = own.slice(1); return true; }
     const m = /^(.*?) *[█░]+ (\d+) % of ([\d.]+ \wiB)(?:, (\d+) MB\/s, (\d+):(\d+) left)?$/u.exec(line);
     if (!m) return false;
     if (!of.row) {
         of.row = add($('loads'), 'div');
-        for (const tag of ['span', 'progress', 'span', 'button']) add(of.row, tag);
+        for (const tag of ['span', 'a', 'progress', 'span', 'button']) add(of.row, tag);
         const x = of.row.lastChild;
         x.textContent = '×';
         x.type = 'button';
         x.title = x.ariaLabel = 'Stop this download. What is there stays, the next one goes on from it';
         x.onclick = () => { of.abort(); load_end(of); };
     }
-    const [name, bar, rest] = of.row.children;
+    const [name, terms, bar, rest] = of.row.children;
+    terms.textContent = of.licence?.[0] || '';
+    terms.href = of.licence?.[1] || '';
+    terms.target = '_blank';
+    terms.rel = 'noopener';
+    terms.title = 'The licence of this file';
     name.textContent = m[1] + ' · ' + m[3];
     bar.value = m[2] / 100;
     rest.textContent = m[5] ? m[4] + ' MB/s · ' + time(m[5] * 60 + +m[6]) + ' left' : m[2] + ' %';
@@ -668,19 +673,6 @@ async function ask_for(words, added, name, fields) {
     running = run(words, added, name, fields);
     if (await running && up.larger && draws_for(name)) running = run(up.larger + (up.times ? ' --scale ' + up.times : '') + '.', [], up.larger);
 }
-const agreed = [], agree = limits => new Promise(done => { // yes or no to the licences the server names, before it downloads
-    const box = $('licence');
-    $('limits').replaceChildren();
-    for (const l of limits) {
-        const p = add($('limits'), 'p', l.limit + ': '), a = add(p, 'a', l.name);
-        if (/^https:/.test(l.url)) a.href = l.url;
-        a.target = '_blank';
-        a.rel = 'noopener';
-    }
-    box.returnValue = '';
-    box.onclose = () => done(box.returnValue === 'yes');
-    box.showModal();
-});
 // "sd krea --seed 7. a fox", "hat svr2 supir": several models that all do the same, options behind the names count for each
 let comparing = null;
 function compared(words, added) {
@@ -721,7 +713,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     down();
     const now_runs = stop = new AbortController();
     send.textContent = 'Stop';
-    let answer = '', thought = '', wrong = '', phase = '', made = '', limits = null;
+    let answer = '', thought = '', wrong = '', phase = '', made = '';
     if (draws_for(name) && !comparing) { drawing = { words, added, name }; text.value ||= words; }
     const seen = live_view(place, () => ask('moe/enough', JSON.stringify({ id: made })), () => retake(true));
     const fix = fixing ? 'Fix ' + fixing.size + ' · ' + [...fixing].at(-1).slice(0, 80) + ' · ' : '', bad = [];
@@ -734,11 +726,10 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
         if (near) down();
     };
     try {
-        const got = await ask('v1/chat/completions', JSON.stringify({ ...settings_of(name), ...fields, stream: true, teach: true, live: true, picked: pick.value, agreed, return_progress: true, messages: [...all.slice(0, since), mine].map(({ role, content }) => ({ role, content })) }), stop.signal);
+        const got = await ask('v1/chat/completions', JSON.stringify({ ...settings_of(name), ...fields, stream: true, teach: true, live: true, picked: pick.value, return_progress: true, messages: [...all.slice(0, since), mine].map(({ role, content }) => ({ role, content })) }), stop.signal);
         for await (const all of events(got)) {
             for (const data of all) {
                 const delta = data.choices?.[0]?.delta;
-                limits = data.licence || limits;
                 if (data.live && id === as) {
                     const near = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
                     made = data.id;
@@ -772,14 +763,6 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     seen.end();
     if (drawing && id === as && !retaken && text.value.trim() === drawing.words && !stop.signal.aborted) { text.value = ''; offer(); }
     drawing = null;
-    if (limits && id === as && await agree(limits)) {
-        agreed.push(...limits.map(l => l.name));
-        all.pop();
-        asks.remove();
-        place.remove();
-        told = ''; // the server took no name yet
-        return run(words, added, name, fields, since);
-    }
     draw(true);
     const larger = type_of(who).startsWith('Larger') && !/--(image|video)/.test(words);
     if (larger) before_after(place, original(all.slice(0, since).concat(mine), since + 1));

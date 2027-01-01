@@ -523,6 +523,7 @@ static std::vector<named_model> read_ini(const fs::path & file) {
         if (key == "; url" || key == "url") { res.back().urls = values; }
         if (key == "type")  { res.back().type = value; }
         if (key == "usual") { res.back().usual = value; }
+        if (key == "licence") { res.back().licence = value; }
         if (key == "also" || key == "needs") { // short names have no spaces: both that and a comma stand between them
             std::string names = value;
             std::replace(names.begin(), names.end(), ',', ' ');
@@ -593,12 +594,48 @@ std::string licence_repo(const std::string & url) {
     return url.rfind(host, 0) == 0 && end != std::string::npos ? url.substr(host.size(), end - host.size()) : "";
 }
 
+// any use in any country; the most they ask is to name the author. By their tag on huggingface.co
+static const std::vector<model_licence> free_licences = {
+    { "mit", "MIT", "https://opensource.org/license/mit", "" },
+    { "apache-2.0", "Apache 2.0", "https://www.apache.org/licenses/LICENSE-2.0", "" },
+    { "bsd", "BSD", "https://opensource.org/license/bsd-3-clause", "" },
+    { "bsd-2-clause", "BSD 2-Clause", "https://opensource.org/license/bsd-2-clause", "" },
+    { "bsd-3-clause", "BSD 3-Clause", "https://opensource.org/license/bsd-3-clause", "" },
+    { "isc", "ISC", "https://opensource.org/license/isc-license-txt", "" },
+    { "unlicense", "Unlicense", "https://unlicense.org", "" },
+    { "cc0-1.0", "CC0 1.0", "https://creativecommons.org/publicdomain/zero/1.0/", "" },
+    { "cc-by-4.0", "CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/", "" },
+};
+
 model_licence licence_of_tags(const std::string & repo, const std::string & licence, const std::string & name, const std::string & link) {
-    static const std::vector<std::string> open = { "apache-2.0", "mit", "bsd", "bsd-2-clause", "bsd-3-clause", "isc", "unlicense", "cc0-1.0", "cc-by-4.0", "cc-by-sa-4.0", "openrail", "openrail++", "creativeml-openrail-m", "bigscience-openrail-m" };
-    model_licence res { repo, name.empty() ? licence : name, link.rfind("https://", 0) == 0 ? link : "https://huggingface.co/" + repo, "" };
-    if (std::find(open.begin(), open.end(), licence) != open.end()) { return res; }
-    res.limit = licence.empty() ? "Names no licence" : licence.find("-nc") != std::string::npos ? "Not for commercial use" : "A licence of its own, it may bar countries or kinds of use";
-    if (res.name.empty()) { res.name = repo; }
+    for (const auto & f : free_licences) { if (!licence.empty() && licence == f.key) { return { repo, f.name, f.url, "" }; } }
+    return { repo, !name.empty() ? name : !licence.empty() ? licence : "no licence named", link.rfind("https://", 0) == 0 ? link : "https://huggingface.co/" + repo,
+             licence.empty() ? "Names no licence" : licence.find("-nc") != std::string::npos ? "Not for commercial use" : "Terms of its own" };
+}
+
+model_licence licence_of_copy(const std::vector<model_licence> & table, const model_licence & told, const std::string & url, const std::vector<std::string> & bases) {
+    std::vector<std::string> names = { url };
+    for (const auto & b : bases) { names.push_back("https://huggingface.co/" + b + "/resolve/main/x"); }
+    for (const auto & l : licences_of(table, names)) { if (!l.limit.empty()) { return l; } }
+    return told;
+}
+
+bool licence_free(const model_licence & l) { return l.limit.empty() && std::any_of(free_licences.begin(), free_licences.end(), [&](const model_licence & f) { return f.name == l.name; }); }
+
+std::string licences_named(const std::vector<model_licence> & licences) {
+    std::string res;
+    for (const auto & l : licences) { res += (res.empty() ? "" : " ; ") + l.name + " | " + l.url; }
+    return res;
+}
+
+std::string licence_held_text(const std::string & name, const std::vector<held_file> & files) {
+    std::string res = "can't download `" + name + "` due to its complicated licence. Load these files yourself, save each under the name behind it, then send the message again.\n";
+    std::set<std::string> told;
+    for (const auto & first : files) {
+        if (!told.insert(first.licence.name).second) { continue; }
+        res += "\nLicence: [" + first.licence.name + "](" + first.licence.url + ")" + (first.licence.limit.empty() ? "" : ". " + first.licence.limit) + "\n";
+        for (const auto & f : files) { if (f.licence.name == first.licence.name) { res += "- [" + f.url.substr(f.url.rfind('/') + 1) + "](" + f.url + ") `" + f.path + "`\n"; } }
+    }
     return res;
 }
 
@@ -638,7 +675,7 @@ void models_ini_add(const std::string & folder, const named_model & entry) {
         std::error_code ec;
         if (!entry.token.empty()) { fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write, ec); } // before the token is in it
         out << "\n[" << entry.acronym << "]\noai = " << entry.oai << "\n" << (entry.token.empty() ? "" : "token = " + entry.token + "\n") << "name = " << entry.model << "\n";
-    } else out << "\n[" << entry.acronym << "]\n" << (entry.lora ? "lora" : "model") << " = " << string_join(entry.files, ",") << "\n; url = " << string_join(entry.urls, ",") << "\n";
+    } else out << "\n[" << entry.acronym << "]\n" << (entry.lora ? "lora" : "model") << " = " << string_join(entry.files, ",") << "\n; url = " << string_join(entry.urls, ",") << "\n" << (entry.licence.empty() ? "" : "; licence = " + entry.licence + "\n");
     out.close();
     if (!out) { throw std::runtime_error("failed to write models.ini in " + folder); }
 }

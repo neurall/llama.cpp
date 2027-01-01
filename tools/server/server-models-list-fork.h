@@ -55,20 +55,28 @@ struct named_model {
     std::string oai, token, model;        // or a model of another server that speaks as OpenAI's: its address up to /v1, what it lets in, its name there
     std::vector<std::string> needs;       // other entries of the list whose files it needs too
     std::string usual;                    // what it does by itself, as GET /moe/defaults answers, for the time before its files are here
+    std::string licence;                  // of its own files, each once: NAME | ADDRESS ; NAME | ADDRESS
     std::string title;                    // for people: the comment above it up to its first comma
 };
 // [licence] in models.ini: minimax-h3 = MiniMax H3 Community | https://... | Not allowed in the EU. The key is a part of the file's address or path
 struct model_licence {
     std::string key, name, url;
-    std::string limit; // what the user must agree to before it is loaded from the web, "" = nothing
+    std::string limit; // what it does not allow, "" = nothing that the list names
 };
 std::vector<model_licence> models_licences(const std::string & file);
 // the licences of these files or addresses, each once; a file that no key fits adds none. The longest key wins
 std::vector<model_licence> licences_of(const std::vector<model_licence> & table, const std::vector<std::string> & files);
 std::string licences_line(const std::vector<model_licence> & licences); // "Research only: SUPIR, Apache 2.0"
 std::string licence_repo(const std::string & url);                       // OWNER/NAME of an address of huggingface.co, "" = another
-// of a model that the table does not know: by its tags on huggingface.co. Any that is not known as free has a limit
+// of a model that the table does not know: by its tags on huggingface.co
 model_licence licence_of_tags(const std::string & repo, const std::string & licence, const std::string & name, const std::string & link);
+// the same, but a copy of a model whose owner bars countries or uses keeps that licence, whatever its page says. bases: the models it names as its origin, OWNER/NAME
+model_licence licence_of_copy(const std::vector<model_licence> & table, const model_licence & told, const std::string & url, const std::vector<std::string> & bases);
+bool licence_free(const model_licence & l); // free for any use in any country: only such files are loaded from the web without the user
+std::string licences_named(const std::vector<model_licence> & licences); // as named_model::licence
+// the answer for files that the user loads by hand: each with its licence, its address and the place it belongs to
+struct held_file { model_licence licence; std::string url, path; };
+std::string licence_held_text(const std::string & name, const std::vector<held_file> & files);
 std::vector<named_model> models_ini_read(const std::string & folder);
 std::vector<named_model> models_ini_file(const std::string & file);
 std::vector<std::string> models_needed(const std::string & file, const std::string & name); // the addresses of this entry and of what it needs, also of one without a type
