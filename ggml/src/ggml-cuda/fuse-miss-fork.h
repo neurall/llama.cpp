@@ -3,7 +3,7 @@
 // its matcher wants: what stands here and was not fused is a matcher that did not recognise its sequence. Pure; tests/test-fuse-miss-fork.cpp. The log line: ggml-cuda.cu
 
 #include "ggml.h"
-#include "ggml-impl.h"
+#include "../ggml-impl.h"
 
 #include <map>
 #include <mutex>

@@ -1842,6 +1842,21 @@ static spec_auto_meta spec_auto_read_meta(const std::string & path) {
     return m;
 }
 
+// whether a start of that model may run this file as its draft, for a list of models: a file is read once
+bool common_draft_for_fork(const std::string & model, const std::string & draft) {
+    static std::mutex mutex;
+    static std::map<std::string, spec_auto_meta> read;
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto meta = [&](const std::string & path) -> const spec_auto_meta & {
+        std::error_code ec;
+        const std::string key = path + "|" + std::to_string(std::filesystem::file_size(path, ec));
+        auto it = read.find(key);
+        if (it == read.end()) { it = read.emplace(key, spec_auto_read_meta(path)).first; it->second.bytes = common_model_file_size(path); }
+        return it->second;
+    };
+    return spec_auto_compatible(meta(model), meta(draft));
+}
+
 void common_spec_auto_pick_fork(common_params & params) {
     // on by default, behind the KV room check (spec_auto_room_ok): the start without a draft runs first and records the KV capacity it measured; a draft
     // runs only when its weights leave that capacity, capped at the model's context, unchanged (bug-log 31: the 8 GB laptop 8 GB Qwen3.8, the 1.8 GiB MTP head left

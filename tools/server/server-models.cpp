@@ -4112,17 +4112,17 @@ void server_models_routes::init_routes() {
         for (const auto & folder : chat_ini_folders(params)) { speeds.merge(models_speeds((std::filesystem::u8path(folder) / "models.ini").u8string(), hardware())); }
         speeds.merge(models_speeds(beside_program("models.ini"), hardware()));
         std::map<std::string, std::string> names_of;
-        const auto put = [&](const std::string & name, const std::string & type, bool there, const std::string & licence, const std::string & all_names, const std::string & own_title) { // all_names: its title and its file
+        const auto put = [&](const std::string & name, const std::string & type, bool there, const std::string & licence, const std::string & all_names, const std::string & own_title, unsigned long long size) { // all_names: its title and its file, size: of all its files
             const auto at = models_shown_at(type, all_names);
-            if (here.insert(name).second) { list.push_back({ {"name", name}, {"type", type}, {"here", there}, {"title", title(name).empty() || (there && type.rfind("Text", 0) == 0) ? own_title : title(name)}, {"licence", licence}, {"speed", speeds[models_alias(name)]}, {"group", at.title}, {"profiles", json::parse_no_throw(models_profiles(all_names))} }); places[name] = at; names_of[name] = all_names; }
+            if (here.insert(name).second) { list.push_back({ {"name", name}, {"type", type}, {"here", there}, {"title", title(name).empty() || (there && type.rfind("Text", 0) == 0) ? own_title : title(name)}, {"licence", licence}, {"size", size}, {"speed", speeds[models_alias(name)]}, {"group", at.title}, {"profiles", json::parse_no_throw(models_profiles(all_names))} }); places[name] = at; names_of[name] = all_names; }
         };
         const auto licence = [](const std::vector<std::string> & files) { return licences_line(licences_of(chat_licences(), files)); };
         if (common_chat_commands_fork()) {
-            for (const auto & m : models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()))) { if (m.missing.empty()) { const std::string type = m.clips ? "Clips" : m.type; put(m.acronym, type, true, licence(string_split<std::string>(m.path, ',')), m.name + " " + file(m.path), models_title_of(m.name, m.path.substr(0, m.path.find(',')))); } }
-            for (const auto & e : chat_remotes(params)) { put("@" + e.acronym, "Text", true, "", e.model, e.model); }
-            for (const auto & e : chat_known_models()) { put(e.acronym, e.type, false, licence(e.urls), e.title + " " + file(e.urls[0]), e.title); }
+            for (const auto & m : models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()))) { if (m.missing.empty()) { const std::string type = m.clips ? "Clips" : m.type; put(m.acronym, type, true, licence(string_split<std::string>(m.path, ',')), m.name + " " + file(m.path), models_title_of(m.name, m.path.substr(0, m.path.find(','))), m.size + m.draft); } }
+            for (const auto & e : chat_remotes(params)) { put("@" + e.acronym, "Text", true, "", e.model, e.model, 0); }
+            for (const auto & e : chat_known_models()) { put(e.acronym, e.type, false, licence(e.urls), e.title + " " + file(e.urls[0]), e.title, e.size); }
             for (const auto & [task, model] : models_aliases()) { // by the name of the task too
-                for (const auto & m : json(list)) { if (m.at("name") == model) { put(task, m.at("type").get<std::string>(), m.at("here").get<bool>(), m.at("licence").get<std::string>(), names_of.at(model), m.at("title").get<std::string>()); } }
+                for (const auto & m : json(list)) { if (m.at("name") == model) { put(task, m.at("type").get<std::string>(), m.at("here").get<bool>(), m.at("licence").get<std::string>(), names_of.at(model), m.at("title").get<std::string>(), m.at("size").get<unsigned long long>()); } }
             }
             const auto place = [&](const json & m) { const auto & at = places.at(m.at("name").get<std::string>()); return std::make_tuple(at.group, !m.at("here").get<bool>(), at.known); };
             std::vector<json> all(list.begin(), list.end());

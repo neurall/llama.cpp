@@ -63,7 +63,7 @@ int main() {
         const std::string t = models_table({ { "3D objects", "Idol", "idol", "/i" }, { "Speech", "Kokoro_82M", "kkr", "/k" }, { "Pictures and clips", "wan", "wan", "/w", "", 1, true }, { "Text", "mine", "mn", "/n", "", 1 }, { "Pictures and clips", "flux", "fl2", "/f" },
             { "Text", "Gemma_4-31B", "g4", "/g", "", 2 }, { "Text, reads pictures or sound", "Qwen4-35B", "q4", "/q", "", 9 }, { "Text, reads pictures or sound", "Qwen3-ASR-0.6B", "q3asr", "/a" } });
         size_t at = 0;
-        for (const char * next : { "Text**", "`q4` | text 🖼", "`g4` | text |", "`mn`", "Pictures**", "`fl2`", "Clips**", "`wan`", "Listening**", "`q3asr`", "Speech**", "`kkr`", "3D objects**", "`idol`" }) {
+        for (const char * next : { "Text**", "| Qwen4 35B | `q4` | text 🖼", "`g4` | text |", "`mn`", "Pictures**", "`fl2`", "Clips**", "`wan`", "Listening**", "`q3asr`", "Speech**", "`kkr`", "3D objects**", "`idol`" }) {
             const size_t found = t.find(next, at);
             if (found == std::string::npos) { printf("%s\nno %s behind %zu\n", t.c_str(), next, at); }
             assert(found != std::string::npos);
@@ -411,6 +411,38 @@ int main() {
         models_known_use({});
         std::filesystem::remove_all(d + "/byhand");
         std::filesystem::remove_all(d + "/3d");
+    }
+    {   // the size of a text model counts the largest draft beside it that fits: same vocabulary and width, small beside it. Those of a list stand in its comments
+        const auto write = [&](const std::string & name, uint32_t width, int words, bool heads, int64_t n) {
+            gguf_context * g = gguf_init_empty();
+            gguf_set_val_str(g, "general.architecture", "qwen3");
+            gguf_set_val_u32(g, "qwen3.embedding_length", width);
+            gguf_set_val_u32(g, "qwen3.block_count", heads ? 1 : 4);
+            if (heads) { gguf_set_val_u32(g, "qwen3.nextn_predict_layers", 1); }
+            gguf_set_val_str(g, "tokenizer.ggml.model", "gpt2");
+            gguf_set_val_str(g, "tokenizer.chat_template", "x");
+            std::vector<const char *> all(words, "w");
+            gguf_set_arr_str(g, "tokenizer.ggml.tokens", all.data(), all.size());
+            ggml_context * ctx = ggml_init({ 1 << 20, nullptr, false });
+            ggml_tensor * x = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
+            ggml_set_name(x, heads ? "blk.0.nextn.eh_proj.weight" : "token_embd.weight");
+            gguf_add_tensor(g, x);
+            assert(gguf_write_to_file(g, (d + "/drafts/" + name).c_str(), false));
+            gguf_free(g);
+            ggml_free(ctx);
+        };
+        std::filesystem::create_directories(d + "/drafts");
+        write("big.gguf", 64, 8, false, 100000);
+        const auto draft = [&] { for (const auto & m : models_find({ d + "/drafts" })) { if (m.name == "big") { return m.draft; } } return 1ull; };
+        assert(draft() == 0);
+        write("mtp-other.gguf", 32, 8, true, 20000); // the width of another model
+        assert(draft() == 0);
+        write("mtp-big.gguf", 64, 8, true, 10000);
+        assert(draft() == std::filesystem::file_size(d + "/drafts/mtp-big.gguf"));
+        std::filesystem::remove_all(d + "/drafts");
+        size_t sized = 0;
+        for (const auto & e : models_ini_file(KNOWN_MODELS_FILE)) { sized += e.size > 100000000; if (e.acronym == "qi21") { assert(e.urls.size() == 4 && e.size == 13300000000ull); } }
+        assert(sized > 70);
     }
     {   // music: its network with its sound decoder and its own text model, not the larger language model beside them
         const auto write = [&](const std::string & name, const char * arch, uint32_t width, const char * tensor) {

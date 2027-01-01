@@ -13,6 +13,7 @@ struct listed_model {
     std::string missing; // a picture model whose other files do not lie beside it, "" = complete
     unsigned long long size = 0; // of all its files
     bool clips = false;          // a picture model that makes clips
+    unsigned long long draft = 0; // of the largest draft beside a text model that fits it: one at a time is loaded
 };
 
 // folders with commas between them, also a folder that has one in its name
@@ -67,6 +68,7 @@ struct named_model {
     std::string usual;                    // what it does by itself, as GET /moe/defaults answers, for the time before its files are here
     std::string licence;                  // of its own files, each once: NAME | ADDRESS ; NAME | ADDRESS
     std::string title;                    // for people: the comment above it up to its first comma
+    unsigned long long size = 0;          // of its files, as that comment says
 };
 // [licence] in models.ini: minimax-h3 = MiniMax H3 Community | https://... | Not allowed in the EU. The key is a part of the file's address or path
 struct model_licence {

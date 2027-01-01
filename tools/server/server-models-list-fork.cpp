@@ -305,10 +305,13 @@ std::string models_text_here(const std::vector<listed_model> & there, const std:
     return "";
 }
 
+bool common_draft_for_fork(const std::string & model, const std::string & draft); // common.cpp
+
 std::vector<listed_model> models_find(const std::vector<std::string> & folders) {
     static const std::regex shard("(.*)-([0-9]{5})-of-[0-9]{5}");
     std::vector<found_file> files;
     std::map<std::string, unsigned long long> shards;
+    std::vector<found_file> drafts;
     std::set<std::string> seen;
     for (const auto & folder : folders) {
         std::error_code ec;
@@ -332,7 +335,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
                 f.name = m[1];
             }
             const std::string name = lower(f.name);
-            if (holds(name, "imatrix") || holds(name, "draft") || holds(name, "dflash") || holds(name, "dspark") || holds(name, "eagle") || name.rfind("mtp", 0) == 0) { continue; }
+            if (holds(name, "imatrix") || holds(name, "draft") || holds(name, "dflash") || holds(name, "dspark") || holds(name, "eagle") || name.rfind("mtp", 0) == 0) { if (end == ".gguf" && !holds(name, "imatrix")) { drafts.push_back(std::move(f)); } continue; }
             f.facts  = facts_of(p, f.size, it->last_write_time(e));
             files.push_back(std::move(f));
         }
@@ -530,6 +533,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
                 m.path += "," + eyes->path;
                 m.size += eyes->size;
             }
+            for (const auto & d : drafts) { if (d.folder == f.folder && d.size > m.draft && common_draft_for_fork(f.path, d.path)) { m.draft = d.size; } }
             res.push_back(std::move(m));
         }
     }
@@ -579,15 +583,21 @@ static std::vector<named_model> read_ini(const fs::path & file) {
     std::vector<named_model> res;
     std::ifstream in(file);
     std::string above;
+    unsigned long long bytes = 0;
     bool speeds = false; // [speed HARDWARE] is no model
     for (std::string line; std::getline(in, line);) {
         line = trimmed(line);
-        if (line.empty()) { above.clear(); }
-        if (line[0] == ';' && line.find('=') == std::string::npos) { above = trimmed(line.substr(1, line.find(',') - 1)); }
+        if (line.empty()) { above.clear(); bytes = 0; }
+        if (line[0] == ';' && line.find('=') == std::string::npos) {
+            above = trimmed(line.substr(1, line.find(',') - 1));
+            std::smatch m;
+            bytes = std::regex_search(line, m, std::regex("[ ,]([0-9.]+) (G|M)B\\b")) ? (unsigned long long) (std::stod(m[1]) * (m[2] == "G" ? 1e9 : 1e6)) : 0;
+        }
         if (line.size() > 2 && line[0] == '[' && line.back() == ']') {
             if ((speeds = line.rfind("[speed ", 0) == 0)) { continue; }
             res.push_back({ line.substr(1, line.size() - 2) });
             res.back().title = above;
+            res.back().size  = bytes;
             continue;
         }
         const size_t is = line.find('=');
@@ -1182,14 +1192,14 @@ std::string models_table(std::vector<listed_model> models) {
         const std::string of = at(m).title;
         const bool text = m.type == TYPES[0] || m.type == TYPES[1];
         if (of != type) {
-            res += (type.empty() ? "**" : "\n**") + of + "**\n\n" + (text ? "| size | name | reads | path |\n|---:|---|---|---|\n" : "| size | name | path |\n|---:|---|---|\n");
+            res += (type.empty() ? "**" : "\n**") + of + "**\n\n" + (text ? "| size | model | short name | reads | path |\n|---:|---|---|---|---|\n" : "| size | model | short name | path |\n|---:|---|---|---|\n");
             type = of;
         }
-        const double gib = (double) m.size / (1024.0 * 1024.0 * 1024.0);
+        const double gib = (double) (m.size + m.draft) / (1024.0 * 1024.0 * 1024.0);
         std::string path = m.path.substr(0, m.path.find(','));
         string_replace_all(path, "|", "\\|");
         if (const auto more = std::count(m.path.begin(), m.path.end(), ','); more > 0) { path += " and " + std::to_string(more) + " more"; }
-        res += "| " + (gib < 1.0 ? string_format("%.0f\u00a0MiB", gib * 1024.0) : string_format("%.1f\u00a0GiB", gib)) + " | `" + m.acronym + "` | " + (!text ? "" : m.type == TYPES[1] ? "text 🖼 | " : "text | ") +
+        res += "| " + (gib < 1.0 ? string_format("%.0f\u00a0MiB", gib * 1024.0) : string_format("%.1f\u00a0GiB", gib)) + " | " + models_title_of(m.name, m.path) + " | `" + m.acronym + "` | " + (!text ? "" : m.type == TYPES[1] ? "text 🖼 | " : "text | ") +
             path + (m.missing.empty() ? "" : " (not found beside it: " + m.missing + ")") + " |\n";
     }
     return res;

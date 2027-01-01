@@ -764,6 +764,9 @@ function live_view(to, enough, other, large) { // large: the size on the page of
 // A text model begins again in the same way, but only while it answers: what is written after an answer is the next question
 let drawing = null, running = null, retaken = false, rest = 0; // drawing: { words, added, name, seed, chat, since, first, hint, picked }, since and first: where it begins in the chat and on the page
 const full_name = name => models.find(m => m.name === name)?.title || name;
+// Qwen Image 2.1 q6 · qi21 · 19G · 20s: its name, its short name, all its files, how fast it was the last time (seconds for one output, tokens a second read and written for a text model)
+const size_of = bytes => !bytes ? '' : bytes < 2 ** 30 ? Math.max(1, Math.round(bytes / 2 ** 20)) + 'M' : (bytes / 2 ** 30).toFixed(bytes < 9.95 * 2 ** 30 ? 1 : 0).replace('.0', '') + 'G';
+const line_of = (m, short = true) => [letters(m.title || '') !== letters(m.name) && m.title, short && m.name, size_of(m.size), m.speed].filter(Boolean).join(' · ');
 const draws_for = name => /^(Pictures and|Clips)/.test(type_of(name));
 async function retake(other) { // other: with another seed
     clearTimeout(rest);
@@ -851,7 +854,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     const seen = live_view(place, () => ask('moe/enough', JSON.stringify({ id: made })), () => retake(true), large?.width && large);
     const fix = fixing ? 'Fix ' + fixing.size + ' · ' + [...fixing].at(-1).slice(0, 80) + ' · ' : '', bad = [];
     doing = null;
-    tell({ what: fix + 'waiting for ' + (full_name(name) || 'the model') });
+    tell({ what: fix + 'waiting for ' + (line_of(models.find(m => m.name === name) || { name }) || 'the model') });
     let spot = null;
     const draw = ended => {
         const near = !spot && near_end();
@@ -1084,9 +1087,9 @@ function offer(fresh = true) {
         const row = add(list, 'div');
         row.role = 'option';
         row.ariaSelected = i === chosen_offer;
-        if (o.name) add(row, 'b', o.name);
-        const fast = !o.past && models.find(m => m.name === o.name)?.speed;
-        add(row, 'span', (fast ? fast + ' · ' : '') + o.what);
+        const m = !o.past && models.find(m => m.name === o.name), long = m && full_name(m.name);
+        if (o.name) add(row, 'b', long || o.name);
+        add(row, 'span', (m ? line_of({ ...m, title: '' }, long !== m.name) + ' · ' : '').replace(/^ · /, '') + o.what);
         row.onpointerdown = e => e.preventDefault(); // the input keeps the keys
         row.onclick = () => take(o); // not at the touch: that may be the begin of scrolling
     });
@@ -1815,8 +1818,7 @@ for (let i = 0; i < 18; i++) {
 }
 $('dog').onclick = () => { goal_shown = -1; tell_goal(gifts.about); $('gifts').showModal(); $('gifts').scrollTop = 0; };
 
-// its name in the list, and how fast it was the last time: seconds for one output, tokens a second read and written for a text model
-const option_of = m => m.group.split(' ')[0] + ' ' + m.name + (m.title && letters(m.title) !== letters(m.name) ? ' · ' + m.title : '') + (m.here ? '' : ' ↓') + (m.speed ? '  ' + m.speed : '');
+const option_of = m => m.group.split(' ')[0] + ' ' + line_of(m) + (m.here ? '' : ' ↓');
 function was_fast(name, t) {
     const words = /^Text/.test(type_of(name)), seconds = t.seconds || ((t.prompt_ms || 0) + (t.predicted_ms || 0)) / 1000;
     const told = words ? { read: t.prompt_n >= 128 ? t.prompt_per_second : 0, written: t.predicted_n >= 16 ? t.predicted_per_second : 0 } : { seconds }; // a few tokens tell nothing
