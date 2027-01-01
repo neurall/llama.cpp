@@ -2027,11 +2027,19 @@ static mtmd_parts open_higgs(const network & net) {
     gguf_set_val_bool(g, "clip.has_gen_audio_encoder", true);
     gguf_set_val_str (g, "clip.gen.audio.projector_type", "reverb_gen");
     gguf_set_val_f32 (g, "clip.gen.audio.attention.layer_norm_epsilon", 1e-5f);
+    gguf_set_val_bool(g, "clip.has_audio_encoder", true); // it reads the voice that is copied
+    gguf_set_val_str (g, "clip.audio.projector_type", "reverb_spkenc");
+    gguf_set_val_f32 (g, "clip.audio.attention.layer_norm_epsilon", 1e-5f);
+    const int64_t n_sem = net.size_of("codec.sem.encoder.ln.weight", 0);
+    for (const auto & [key, value] : { std::make_pair("projection_dim", n_embd), { "num_mel_bins", (int64_t) 1 }, { "block_count", (int64_t) net.blocks("codec.sem.enc.") }, { "embedding_length", n_sem },
+            { "feed_forward_length", net.size_of("codec.sem.enc.0.ffn1.weight", 1) }, { "attention.head_count", n_sem / 64 } }) {
+        gguf_set_val_u32(g, (std::string("clip.audio.") + key).c_str(), (uint32_t) value);
+    }
     for (const auto & [key, value] : { std::make_pair("projection_dim", n_embd), { "embedding_length", n_embd }, { "feed_forward_length", n_embd }, { "block_count", (int64_t) 0 }, { "attention.head_count", (int64_t) 1 } }) {
         gguf_set_val_u32(g, (std::string("clip.gen.audio.") + key).c_str(), (uint32_t) value);
     }
 
-    res.meta.reset(ggml_init({ ggml_tensor_overhead() * (net.tensors.size() * 2), nullptr, true }));
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * (net.tensors.size() * 2), nullptr, true })); // a snake is two
     res.files = { { net.path, 0, file_size(net.path) } };
     res.size  = GGML_PAD(res.files[0].size, GRID);
     auto add = [&](const std::string & name, ggml_type type, const std::vector<int64_t> & ne, size_t offset) {
@@ -2094,6 +2102,14 @@ static mtmd_parts open_higgs(const network & net) {
         const auto rows = product(fc2, wide, n_wide);
         table.insert(table.end(), rows.begin(), rows.end());
         for (int64_t i = 0; i < n_wide; i++) { offset[i] += bias[i]; }
+        // for the encoder: the entry, and what it takes off the rest
+        const std::string vq = "a.rvq." + std::to_string(c);
+        auto takes = wide;
+        for (size_t i = 0; i < takes.size(); i++) { takes[i] += bias[i % n_wide]; }
+        computed(vq + ".codebook", { net.size_of(q + "codebook.embed", 0), net.size_of(q + "codebook.embed", 1) }, book);
+        computed(vq + ".out",      { n_wide, net.size_of(q + "codebook.embed", 1) }, takes);
+        keep(vq + ".in.weight", q + "project_in.weight");
+        keep(vq + ".in.bias",   q + "project_in.bias");
     }
     auto base = product(fc2, offset, n_wide);
     const auto fc2_b = read("codec.fc2.bias");
@@ -2132,6 +2148,85 @@ static mtmd_parts open_higgs(const network & net) {
     }
     snake("a.gen.vae.post_snake", "codec.ac_dec.snake1");
     conv ("a.gen.vae.conv_out",   "codec.ac_dec.conv2");
+
+    // the encoder runs a convolution as one product for each place of its kernel: that is its slowest dimension
+    auto taps = [&](const std::string & name, const std::string & key) {
+        const ggml_tensor * t = (net.size_of(key + ".weight", 0), net.tensors.at(key + ".weight"));
+        const int64_t K = t->ne[0], n_in = t->ne[1], n_out = t->ne[2];
+        const auto w = read(key + ".weight");
+        std::vector<float> turned(w.size());
+        for (int64_t o = 0; o < n_out; o++) { for (int64_t i = 0; i < n_in; i++) { for (int64_t k = 0; k < K; k++) { turned[(k * n_out + o) * n_in + i] = w[(o * n_in + i) * K + k]; } } }
+        computed(name + ".weight", { n_in, n_out, K }, turned);
+        if (net.tensors.count(key + ".bias") > 0) { keep(name + ".bias", key + ".bias"); }
+    };
+    auto both = [&](const std::string & name, const std::string & key) {
+        keep(name + ".weight", key + ".weight");
+        keep(name + ".bias",   key + ".bias");
+    };
+    taps("a.vae.enc.conv_in", "codec.ac_enc.conv1");
+    for (int b = 0; b < net.blocks("codec.ac_enc.block."); b++) {
+        const std::string from = "codec.ac_enc.block." + std::to_string(b), to = "a.vae.enc.blk." + std::to_string(b);
+        for (int r = 0; r < 3; r++) {
+            const std::string f = from + ".res_unit" + std::to_string(r + 1), t = to + ".res." + std::to_string(r);
+            snake(t + ".snake1", f + ".snake1");
+            taps (t + ".conv1",  f + ".conv1");
+            snake(t + ".snake2", f + ".snake2");
+            taps (t + ".conv2",  f + ".conv2");
+        }
+        snake(to + ".snake", from + ".snake1");
+        taps (to + ".down",  from + ".conv1");
+    }
+    snake("a.vae.enc.post_snake", "codec.ac_enc.snake1");
+    taps ("a.vae.enc.conv_out",   "codec.ac_enc.conv2");
+
+    for (int i = 0; i < net.blocks("codec.sem.fe.cv."); i++) { taps("a.hub.fe." + std::to_string(i), "codec.sem.fe.cv." + std::to_string(i) + ".conv"); }
+    both("a.hub.fe.0.norm", "codec.sem.fe.cv.0.ln");
+    both("a.hub.fp.norm",   "codec.sem.fp.ln");
+    both("a.hub.fp.proj",   "codec.sem.fp.projection");
+    both("a.hub.norm",      "codec.sem.encoder.ln");
+    {
+        // a convolution in groups, stored as a length for each place of its kernel and a direction
+        const std::string key = "codec.sem.encoder.pce.conv.";
+        const auto length = read(key + "pm.weight.orig0"), way = read(key + "pm.weight.orig1");
+        const int64_t K = net.size_of(key + "pm.weight.orig1", 0), n_in = net.size_of(key + "pm.weight.orig1", 1), n_out = net.size_of(key + "pm.weight.orig1", 2);
+        if ((int64_t) length.size() != K || n_out % n_in != 0) { throw std::runtime_error(net.path + ": unexpected layout of " + key); }
+        std::vector<double> norm(K, 0.0);
+        for (size_t i = 0; i < way.size(); i++) { norm[i % K] += (double) way[i] * way[i]; }
+        std::vector<float> w(way.size());
+        for (int64_t o = 0; o < n_out; o++) { for (int64_t i = 0; i < n_in; i++) { for (int64_t k = 0; k < K; k++) {
+            w[(k * n_out + o) * n_in + i] = (float) (way[(o * n_in + i) * K + k] * length[k] / std::sqrt(norm[k]));
+        } } }
+        computed("a.hub.pos_conv.weight", { n_in, n_in, n_out / n_in, K }, w);
+        keep("a.hub.pos_conv.bias", key + "bias");
+    }
+    for (int i = 0; i < net.blocks("codec.sem.enc."); i++) {
+        const std::string from = "codec.sem.enc." + std::to_string(i), to = "a.blk." + std::to_string(i);
+        for (const auto & [t, f] : { std::make_pair(".attn_q", ".attn_q"), { ".attn_k", ".attn_k" }, { ".attn_v", ".attn_v" }, { ".attn_out", ".attn_out" }, { ".ln1", ".ln" },
+                { ".ffn_up", ".ffn1" }, { ".ffn_down", ".ffn2" }, { ".ln2", ".fin_ln" } }) { both(to + t, from + f); }
+    }
+    taps("a.sem.conv_in", "codec.enc_sem.conv");
+    for (int b = 0; b < net.blocks("codec.enc_sem.blk."); b++) {
+        const std::string from = "codec.enc_sem.blk." + std::to_string(b), to = "a.sem.blk." + std::to_string(b);
+        for (int r = 0; r < net.blocks(from + ".ru."); r++) {
+            for (const char * c : { ".conv1", ".conv2" }) { taps(to + ".res." + std::to_string(r) + c, from + ".ru." + std::to_string(r) + c); }
+        }
+        taps(to + ".conv", from + ".conv");
+    }
+    both("a.fc", "codec.fc");
+    {
+        // 24 kHz -> 16 kHz: 2 values for 3, a sinc under a Hann window over 6 zero crossings, as torchaudio does it
+        constexpr double pi = 3.14159265358979323846;
+        const double base = 2 * 0.99;
+        const int width = (int) std::ceil(6 * 3 / base), K = 2 * width + 3;
+        std::vector<float> w;
+        for (int k = 0; k < K; k++) {
+            for (int o = 0; o < 2; o++) {
+                const double t = std::clamp((-o / 2.0 + (k - width) / 3.0) * base, -6.0, 6.0), c = std::cos(t * pi / 12);
+                w.push_back((float) ((t == 0.0 ? 1.0 : std::sin(t * pi) / (t * pi)) * c * c * base / 3));
+            }
+        }
+        computed("a.hub.resample.weight", { 1, 2, K }, w);
+    }
     return res;
 }
 
