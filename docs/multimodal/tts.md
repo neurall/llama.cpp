@@ -21,6 +21,7 @@ Supported models:
 - [tiny-voca](#tiny-voca)
 - [VoxCPM2](#voxcpm2)
 - [Reverb-TTS](#reverb-tts)
+- [Breeze TTS 2](#breeze-tts-2)
 
 The sections below list the params supported by each model, with `llama-tts` examples. In `llama-server`, the same options are set with `--tts-lang` and `--tts-voice`, or per request (see the [`/tts` endpoint](../../tools/server/README.md#post-tts-generate-speech-audio-from-text)).
 
@@ -514,6 +515,23 @@ pip install git+https://github.com/n4ze3m/dizione
 ```sh
 python convert_hf_to_gguf.py path/to/tiny-voca --outfile tiny-voca.gguf
 python convert_hf_to_gguf.py path/to/tiny-voca --mmproj --outfile mmproj-tiny-voca.gguf
+```
+
+## Breeze TTS 2
+
+[Breeze TTS 2](https://huggingface.co/BreezeBlue/Breeze-TTS-2): a bidirectional text encoder (T5Gemma 2, 26 layers) turns the text into rows, a Qwen3 backbone (28 layers) makes one state per frame, a depth decoder (12 layers) samples its 16 codes, and the codec of Qwen3-TTS decodes them to 24 kHz audio. The single GGUF of [cstr](https://huggingface.co/cstr/breeze-tts-2-GGUF) is the model, the [codec](https://huggingface.co/cstr/qwen3-tts-tokenizer-12hz-GGUF) stands in the place of the mmproj.
+
+Available params:
+- English and Chinese, the language is the one of the text, `--tts-lang` is not used. A voice description in parentheses at the start of the text designs the voice, for example `(A calm old man)Hello!`. It uses classifier-free guidance with scale 4.0, `cfg_scale` changes it in `llama-server`
+- `--temp` (default 0.9). `--top-k` is fixed at 50 and the repetition penalty of the first code at 1.1, like the reference
+- At most 750 frames (60 s). A take that runs past 40 frames + 10 per text token is made again with another seed, at most twice, except when the audio is streamed
+- Not supported yet: voice cloning
+
+```sh
+llama-tts -m breeze-tts-2-q8_0.gguf \
+    -mm qwen3-tts-tokenizer-12hz.gguf \
+    -p "(A calm old man)The quick brown fox jumps over the lazy dog." \
+    --output out.wav
 ```
 
 ## VoxCPM2

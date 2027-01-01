@@ -99,6 +99,12 @@ static file_facts read_facts(const std::string & path) {
     res.kind = mtmd_file_kind_of(path);
     if (res.kind == MTMD_FILE_UPSCALER || res.kind == MTMD_FILE_VAE) { res.scale = mtmd_upscaler_scale(path); }
     if (res.kind == MTMD_FILE_UPSCALER) { res.whole = mtmd_upscaler_alone(path); }
+    if (res.kind == MTMD_FILE_TEXT_TO_ROWS || res.kind == MTMD_FILE_SOUND) { // Breeze TTS 2: text in, codes out, and the codec that is a file of its own
+        gguf_context_ptr gguf(path.size() > 5 && lower(path.substr(path.size() - 5)) == ".gguf" ? gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }) : nullptr);
+        const int64_t arch = gguf ? gguf_find_key(gguf.get(), "general.architecture") : -1;
+        const std::string of = arch >= 0 ? gguf_get_val_str(gguf.get(), arch) : "";
+        res.speaks = of == "breeze-tts-2" || of == "qwen3tts_tokenizer";
+    }
     if (res.kind != MTMD_FILE_TEXT && res.kind != MTMD_FILE_PACKED && res.kind != MTMD_FILE_NETWORK) {
         return res;
     }
@@ -457,6 +463,16 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
             res.push_back(std::move(m));
         } else if (f.facts.kind == MTMD_FILE_LORA) {
             res.push_back({ TYPES[4], f.name, "", f.path, "", f.size });
+        } else if (f.facts.kind == MTMD_FILE_TEXT_TO_ROWS && f.facts.speaks) {
+            listed_model m { TYPES[2], f.name, "", f.path, "its codec", f.size };
+            for (const auto & x : files) {
+                if (x.facts.kind != MTMD_FILE_SOUND || !x.facts.speaks || x.folder != f.folder) { continue; }
+                m.path += "," + x.path;
+                m.size += x.size;
+                m.missing.clear();
+                break;
+            }
+            res.push_back(std::move(m));
         } else if (f.facts.kind == MTMD_FILE_TEXT && !parts.count(f.path)) {
             const found_file * eyes = eyes_of(f, files);
             listed_model m { eyes ? eyes->facts.speaks && !f.facts.chats ? TYPES[eyes->facts.makes_music ? 6 : 2] : TYPES[1] : TYPES[f.facts.chats ? 0 : 7], f.name, "", f.path, "", f.size };
