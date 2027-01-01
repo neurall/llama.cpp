@@ -36,6 +36,15 @@ Same machine for both, stock with its default settings. Speeds in tokens per sec
 
 ## Start
 
+```sh
+sparky -m model.gguf -p "write a story"   # one answer
+sparky -m model.gguf                      # chat in the terminal
+sparky -m model.gguf --port 8080          # server for one model
+sparky                                    # server with all your models and a chat page
+```
+
+The switches are the same as in `llama-cli` and `llama-server`, just in one program: with `--port` or without any switch it is the server.
+
 1. Download `sparky-b….zip` from the [latest release](https://github.com/neurall/Sparky/releases/latest) and unpack it. The same zip serves Linux and Windows. NVIDIA cards need only their driver, the CUDA files are inside.
 2. Run `sparky` (`sparky.exe` on Windows). **No switches needed, everything is set automatically.**
 3. **Ctrl+click the link** it prints: `Chat page: http://localhost:9931/`. The chat page opens in your browser. The log is hidden, `-lv 3` shows it. Pick a model beside Enter and write; the page remembers your pick.
@@ -81,12 +90,6 @@ More that works in a chat ([all commands](fork/docs/features.md#commands-in-a-ch
 <!-- /chat -->
 <details>
 <summary><b>From the command line and from programs</b></summary>
-
-```sh
-sparky -m MODEL.gguf                 # chat in the terminal
-sparky -m MODEL.gguf -p "hello"      # one answer
-sparky -m MODEL.gguf --port 9931     # server for one model
-```
 
 Pictures, clips and speech: `-m` takes all files of the model, in any order.
 
