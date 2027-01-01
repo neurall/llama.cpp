@@ -1457,9 +1457,9 @@ bool ggml_cuda_check_fusion_memory_ranges(const ggml_cgraph * cgraph,
     return is_ok;
 }
 
-// The long form spans 2*k + 1 nodes. ggml_can_fuse_subgraph() accepts at most
-// 31 nodes, so k <= 15; larger values use the per-operation path.
-static constexpr int MOE_WEIGHTED_REDUCTION_MAX_EXPERTS = 15;
+// The long form spans 2*k + 1 nodes. fork: asked through ggml_can_fuse_subgraph_ext, which has no node limit (ggml_can_fuse_subgraph takes 31: Hunyuan 4 routes each
+// token to 16 experts and ran its sum node by node); the kernel loops over any number
+static constexpr int MOE_WEIGHTED_REDUCTION_MAX_EXPERTS = 64;
 
 struct ggml_cuda_moe_weighted_reduction_match {
     const ggml_tensor * experts      = nullptr;
@@ -1534,7 +1534,7 @@ static bool ggml_cuda_match_moe_weighted_reduction(
 
     const int     n_expert_used = (int) weighted->ne[1];
     const int64_t n_tokens      = weighted->ne[2] * weighted->ne[3];
-    if (n_expert_used < 2 || n_expert_used > MOE_WEIGHTED_REDUCTION_MAX_EXPERTS) {
+    if (n_expert_used < 2 || n_expert_used > MOE_WEIGHTED_REDUCTION_MAX_EXPERTS || (n_expert_used > 15 && !ggml_cuda_fuse_on_fork("sum-many"))) {
         return false;
     }
 
@@ -1591,7 +1591,9 @@ static bool ggml_cuda_match_moe_weighted_reduction(
     }
 
     const int output_idx = node_idx + node_count - 1;
-    if (!ggml_can_fuse_subgraph(cgraph, node_idx, node_count, ops.data(), &output_idx, 1)) {
+    std::vector<int> idxs(node_count);
+    for (int k = 0; k < node_count; ++k) { idxs[k] = node_idx + k; }
+    if (!ggml_can_fuse_subgraph_ext(cgraph, idxs.data(), node_count, ops.data(), &output_idx, 1)) {
         return false;
     }
 
