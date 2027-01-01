@@ -351,12 +351,12 @@ bool mtmd_gen_image_runner::make_painted(const object_square & picture, uint64_t
     for (int i = 0; i < 3; i++) { pos[i] = hy_colours::voxels_of(places, i); }
 
     if (!said("looking at the picture")) { return false; }
-    const auto small = object_resize(picture.rgb, picture.side, picture.side, 3, hy_colours::n_eye_whole, hy_colours::n_eye_whole);
+    const auto lesser = object_resize(picture.rgb, picture.side, picture.side, 3, hy_colours::n_eye_whole, hy_colours::n_eye_whole);
     object_square middle; // its border is cut off
     middle.side = hy_colours::n_eye_side;
     for (int i = 0; i < middle.side * middle.side; i++) {
         static constexpr int off = (hy_colours::n_eye_whole - hy_colours::n_eye_side) / 2;
-        for (int c = 0; c < 3; c++) { middle.rgb.push_back(small[3 * ((size_t) (i / middle.side + off) * hy_colours::n_eye_whole + i % middle.side + off) + c]); }
+        for (int c = 0; c < 3; c++) { middle.rgb.push_back(lesser[3 * ((size_t) (i / middle.side + off) * hy_colours::n_eye_whole + i % middle.side + off) + c]); }
     }
     auto made_by = [&](const std::function<ggml_cgraph * (hy_colours &)> & build) {
         return [this, build]() { auto g = std::make_unique<hy_colours>(weights); set_lanes(*g); ggml_cgraph * gf = build(*g); graph = std::move(g); return gf; };

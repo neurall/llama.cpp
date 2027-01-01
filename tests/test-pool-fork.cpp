@@ -1364,8 +1364,8 @@ static void test_regress_capacity_is_gap() {
 static void test_regress_least_over_cards() {
     printf("Testing [bug 10] capacity is the least over every card:\n");
     // two cards, records on both: the admitted cells are the smaller capacity, never the first card's
-    tpool big = shaped({ { 100, 40 } }, 10), small = shaped({ { 100, 8 } }, 10);
-    const size_t cb = kvz_gap_fit(big, 100, 0, 10), cs = kvz_gap_fit(small, 100, 0, 10);
+    tpool big = shaped({ { 100, 40 } }, 10), little = shaped({ { 100, 8 } }, 10);
+    const size_t cb = kvz_gap_fit(big, 100, 0, 10), cs = kvz_gap_fit(little, 100, 0, 10);
     std::vector<size_t> caps = { cb, cs };
     report("the pool of card 1 holds more than card 2: the request is limited by card 2", cb > cs && *std::min_element(caps.begin(), caps.end()) == cs, fmt("%zu vs %zu cells", cb, cs));
 }

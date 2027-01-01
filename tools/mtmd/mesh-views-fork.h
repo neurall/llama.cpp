@@ -240,14 +240,14 @@ inline size_t mesh_paint(const voxel_mesh & mesh, const std::vector<mesh_view> &
     std::array<double, n_values> mean = {};
     for (size_t i = 0; i < n; i++) { if (known[i]) { way[i] = 0.0f; next.push({ 0.0f, (uint32_t) i }); for (int q = 0; q < n_values; q++) { mean[q] += made[i][q] / n_known; } } }
     while (!next.empty()) {
-        const auto [far, v] = next.top();
+        const auto [way_to, v] = next.top();
         next.pop();
-        if (far > way[v]) { continue; }
+        if (way_to > way[v]) { continue; }
         for (uint32_t e = first[v]; e < first[v + 1]; e++) {
             const uint32_t w = beside[e];
             float d[3];
             for (int c = 0; c < 3; c++) { d[c] = mesh.vertices[v][c] - mesh.vertices[w][c]; }
-            const float there = far + std::sqrt(mesh_dot(d, d));
+            const float there = way_to + std::sqrt(mesh_dot(d, d));
             if (there < way[w]) { way[w] = there; made[w] = made[v]; next.push({ there, w }); }
         }
     }
