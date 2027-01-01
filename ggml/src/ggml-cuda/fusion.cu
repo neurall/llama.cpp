@@ -1603,6 +1603,63 @@ static bool ggml_cuda_match_moe_weighted_reduction(
 }
 
 
+const char * ggml_cuda_fuse_no_kernel_fork(const ggml_tensor * a, const ggml_tensor * b, const ggml_tensor * out) {
+    if (out->op == GGML_OP_SET_ROWS) {
+        return a->ne[2] >= 128 ? "a pass of 128 or more tokens keeps its order, which was measured to be faster" : nullptr;
+    }
+    if (a->op != GGML_OP_MUL_MAT && a->op != GGML_OP_MUL_MAT_ID) {
+        return nullptr;
+    }
+    const int           device = ggml_cuda_get_device();
+    const int           cc     = ggml_cuda_info().devices[device].cc;
+    const bool          is_id  = a->op == GGML_OP_MUL_MAT_ID;
+    const ggml_tensor * w      = a->src[0];
+    const int64_t       ncols  = is_id ? a->src[1]->ne[2] : a->src[1]->ne[1];
+    const bool          bias   = b == nullptr || out->src[0] != a;
+    if (!ggml_is_quantized(w->type)) {
+        return ncols > 1 ? "weights that are not quantized: for one row only" : nullptr;
+    }
+    if (bias) {
+        return ncols > 1 ? "with a bias: for one row only" : nullptr;
+    }
+    if (!ggml_cuda_should_fuse_mul_mat(b, a, out)) {
+        return nullptr;
+    }
+    extern int ggml_cuda_mmvq_gate_max_cols_fork();   // mmvq.cu
+    if (is_id ? ncols <= get_mmvq_mmid_max_batch(w->type, cc) : ggml_cuda_should_use_mmvq(w->type, cc, ncols)) {
+        return !is_id && ncols > ggml_cuda_mmvq_gate_max_cols_fork() ? "more rows than the fused vector kernel takes, fewer than the matrix kernel needs" : nullptr;
+    }
+    if (!is_id && ggml_cuda_should_use_mmq_few(w, b->src[1], nullptr, b, cc)) {
+        return "the kernel for few rows is faster";
+    }
+    if (ggml_cuda_mmq_needs_fallback(w->ne[1])) {
+        return "the rows of the weight do not fill whole tiles";
+    }
+    const int64_t nch = is_id ? (b->src[GGML_FORK_MMID_SRC_AUX] ? b->src[GGML_FORK_MMID_SRC_AUX]->ne[1] : w->ne[2]) : b->src[1]->ne[2]*b->src[1]->ne[3];
+    return !ggml_cuda_mmq_fusion_is_efficient(w->type, ggml_prec_get_src(b, 1), w->ne[1], ncols, nch, device) ? "the tiles of this pass would stay half empty" : nullptr;
+}
+
+// fork: first, a RESHAPE of it, then: an activation and the product it gates, or a short convolution and its silu, with another shape in between. The elements keep their order
+static bool ggml_cuda_act_reshape_fork(const ggml_cgraph * cgraph, int i, ggml_op first, ggml_op then) {
+    if (i + 2 >= cgraph->n_nodes || cgraph->nodes[i]->op != first || cgraph->nodes[i + 1]->op != GGML_OP_RESHAPE || cgraph->nodes[i + 2]->op != then) {
+        return false;
+    }
+    const ggml_op ops[] = { first, GGML_OP_RESHAPE, then };
+    const int out = i + 2;
+    const ggml_tensor * a = cgraph->nodes[i], * r = cgraph->nodes[i + 1], * b = cgraph->nodes[i + 2];
+    if (!ggml_can_fuse_subgraph(cgraph, i, 3, ops, &out, 1) || r->src[0] != a || !ggml_is_contiguous(a) || !ggml_is_contiguous(b) || a->type != b->type ||
+            (a->type != GGML_TYPE_F32 && a->type != GGML_TYPE_BF16) || !ggml_cuda_check_fusion_memory_ranges(cgraph, i, 3, &out, 1)) {
+        return false;
+    }
+    if (first == GGML_OP_SSM_CONV) {
+        return b->src[0] == r && ggml_get_unary_op(b) == GGML_UNARY_OP_SILU;
+    }
+    const ggml_unary_op op = ggml_get_unary_op(a);
+    const ggml_tensor * other = b->src[0] == r ? b->src[1] : b->src[0];
+    return (op == GGML_UNARY_OP_SILU || op == GGML_UNARY_OP_SIGMOID || op == GGML_UNARY_OP_SOFTPLUS) && other != r && a->src[0]->type == a->type && ggml_is_contiguous(a->src[0]) &&
+        other->type == a->type && ggml_is_contiguous_1(other) && ggml_are_same_shape(other, r) && ggml_are_same_shape(r, b);
+}
+
 static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
                                int                                       node_idx,
                                std::initializer_list<enum ggml_op>       ops,
@@ -3791,6 +3848,24 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
         }
         ggml_cuda_op_unary_mul(*cuda_ctx, node, cgraph->nodes[i + 1]);
         return 1;
+    }
+
+    if (ggml_cuda_act_reshape_fork(cgraph, i, GGML_OP_UNARY, GGML_OP_MUL)) {   // fork: the kernel reads the gate in the shape of the product
+        ggml_tensor view = *cgraph->nodes[i + 1], act = *node;
+        ggml_tensor * mul = cgraph->nodes[i + 2];
+        view.data = node->src[0]->data; view.type = node->src[0]->type;
+        act.src[0] = &view;
+        ggml_tensor prod = *mul;
+        prod.src[mul->src[0] == cgraph->nodes[i + 1] ? 0 : 1] = &act;
+        ggml_cuda_op_unary_mul(*cuda_ctx, &act, &prod);
+        return 2;
+    }
+
+    if (ggml_cuda_act_reshape_fork(cgraph, i, GGML_OP_SSM_CONV, GGML_OP_UNARY)) {   // fork: the kernel writes the silu in the convolution's shape
+        ggml_tensor out = *node;
+        out.data = cgraph->nodes[i + 2]->data;
+        ggml_cuda_op_ssm_conv(*cuda_ctx, node, /*bias_add_node=*/ nullptr, &out);
+        return 2;
     }
 
     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_UNARY, GGML_OP_SQR }, { GGML_UNARY_OP_RELU })) {

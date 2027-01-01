@@ -6403,6 +6403,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
             const bool fuse_why_on = ggml_cuda_fuse_why_fork::wanted(cuda_ctx->device, cgraph);   // fork, dev (fuse-why-fork.h): a new graph size only
             ggml_cuda_fuse_why_fork fuse_why;
             std::unique_ptr<ggml_cuda_fuse_miss_fork> fuse_miss(!ggml_cuda_fusion_disabled() && fuse_off.empty() && ggml_cuda_fuse_miss_fork::claim(cuda_ctx->device, cgraph) ? new ggml_cuda_fuse_miss_fork(cgraph) : nullptr);
+            if (fuse_miss) { fuse_miss->no_kernel = ggml_cuda_fuse_no_kernel_fork; }
             for (int i = 0; i < cgraph->n_nodes; i++) {
                 ggml_tensor * node = cgraph->nodes[i];
                 g_cuda_oom_node = node;
@@ -6570,6 +6571,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
             if (fuse_miss) {   // fork: kernels that were not used say so; in a run of ours (LLAMA_STRICT_FORK=1) the program ends here
                 const std::vector<std::string> lines = fuse_miss->lines(cuda_ctx->device);
                 for (const std::string & l : lines) { GGML_LOG_ERROR("%s\n", l.c_str()); }
+                for (const std::string & l : fuse_miss->lines_sized(cuda_ctx->device)) { GGML_LOG_INFO("%s\n", l.c_str()); }
                 static const bool strict = getenv("LLAMA_STRICT_FORK") && atoi(getenv("LLAMA_STRICT_FORK")) != 0;
                 if (strict && !lines.empty()) { GGML_ABORT("%s", lines[0].c_str()); }
             }
@@ -7322,8 +7324,12 @@ static void ggml_cuda_hoist_leaf_views_fork(ggml_cgraph * cgraph) {
         return;
     }
     int k = 0;
-    for (ggml_tensor * t : front) { cgraph->nodes[k++] = t; }
-    for (ggml_tensor * t : rest)  { cgraph->nodes[k++] = t; }
+    // a norm or the experts' products at the front keep what belongs to them (weight, bias, sum): with the views between, the first layer's norm was never fused
+    const size_t lead = ggml_cuda_lead_fork(front[0], rest, hoisted, in_graph);
+    cgraph->nodes[k++] = front[0];
+    for (size_t i = 0; i < lead; ++i)             { cgraph->nodes[k++] = rest[i]; }
+    for (size_t i = 1; i < front.size(); ++i)     { cgraph->nodes[k++] = front[i]; }
+    for (size_t i = lead; i < rest.size(); ++i)   { cgraph->nodes[k++] = rest[i]; }
 }
 
 // GGML_CUDA_GRAPH_OPT=1 turns on the concurrent stream interleave of graph_optimize

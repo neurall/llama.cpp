@@ -45,7 +45,7 @@ int main() {
         ggml_tensor * n = ggml_rms_norm(c, vec(c), 1e-6f);
         return ggml_sub(c, ggml_mul(c, n, ggml_new_tensor_1d(c, F, 64)), n);
     });
-    check("matmul and its bias", "matmul and its bias", "", [&](ggml_context * c) { return ggml_add(c, ggml_mul_mat(c, ggml_new_tensor_2d(c, GGML_TYPE_Q4_0, 64, 64), vec(c)), ggml_new_tensor_1d(c, F, 64)); });
+    check("matmul and its bias", "matmul and its bias", "", [&](ggml_context * c) { return ggml_add(c, ggml_mul_mat(c, ggml_new_tensor_2d(c, GGML_TYPE_Q4_0, 64, 64), vec(c, 64, 1)), ggml_new_tensor_1d(c, F, 64)); });
     check("a residual is no bias", "", "", [&](ggml_context * c) { ggml_tensor * x = vec(c); return ggml_add(c, ggml_mul_mat(c, ggml_new_tensor_2d(c, GGML_TYPE_Q4_0, 64, 64), x), x); });
     check("rope and its write", "rope and its write to the KV", "", [&](ggml_context * c) {
         ggml_tensor * pos = ggml_new_tensor_1d(c, GGML_TYPE_I32, 4), * x = ggml_reshape_3d(c, vec(c, 64, 4), 16, 4, 4);
@@ -60,6 +60,41 @@ int main() {
         ggml_tensor * e = ggml_new_tensor_3d(c, F, 64, 2, 4), * p = ggml_mul(c, e, ggml_new_tensor_3d(c, F, 1, 2, 4));
         return ggml_add(c, ggml_view_2d(c, p, 64, 4, p->nb[2], 0), ggml_view_2d(c, p, 64, 4, p->nb[2], p->nb[1]));
     });
+    check("the first layer's residual is no bias", "", "", [&](ggml_context * c) {   // another split made it: a copy without a source
+        return ggml_add(c, ggml_mul_mat(c, ggml_new_tensor_2d(c, GGML_TYPE_Q4_0, 64, 64), vec(c)), named(ggml_new_tensor_2d(c, F, 64, 4), "CUDA0#embd#0"));
+    });
+    check("one bias for many rows has no kernel", "", "", [&](ggml_context * c) { return ggml_add(c, ggml_mul_mat(c, ggml_new_tensor_2d(c, GGML_TYPE_Q4_0, 64, 64), vec(c)), ggml_new_tensor_1d(c, F, 64)); });
+    check("a gate of one number a row has no kernel", "", "", [&](ggml_context * c) { return ggml_mul(c, vec(c), ggml_sigmoid(c, vec(c, 1))); });
+    check("the gate in another shape", "gate function and product", "", [&](ggml_context * c) { return ggml_mul(c, ggml_reshape_3d(c, ggml_sigmoid(c, vec(c)), 16, 4, 4), ggml_reshape_3d(c, vec(c), 16, 4, 4)); });
+    check("a turned rope and its copy are no pattern", "", "", [&](ggml_context * c) {
+        ggml_tensor * r = ggml_rope(c, ggml_reshape_3d(c, vec(c, 64, 4), 16, 4, 4), ggml_new_tensor_1d(c, GGML_TYPE_I32, 4), 16, 0);
+        return ggml_cpy(c, ggml_permute(c, r, 0, 2, 1, 3), ggml_new_tensor_3d(c, F, 16, 4, 4));
+    });
+    {   // a size that no kernel is made for is told apart from a matcher that fails
+        ggml_context * c = ggml_init({ 1 << 20, nullptr, true });
+        ggml_cgraph * g = ggml_new_graph(c);
+        ggml_build_forward_expand(g, glu(c, false));
+        ggml_cuda_fuse_miss_fork m(g);
+        m.no_kernel = [](const ggml_tensor *, const ggml_tensor * b, const ggml_tensor *) { return b ? "five rows" : nullptr; };
+        for (int i = 0; i < ggml_graph_n_nodes(g); i++) { m.ran_alone(i); }
+        const bool ok = m.found.empty() && m.sized.size() == 1 && m.sized.begin()->first == "gate, up and GLU: five rows";
+        printf("  %-62s %s\n", "a size without a kernel is no miss", ok ? "OK" : "FAILED");
+        bad += !ok;
+        ggml_free(c);
+    }
+    {   // the views of leaves move to the front: the norm keeps its weight, the experts' products their sum, and what reads a moved view goes behind it
+        ggml_context * c = ggml_init({ 1 << 20, nullptr, true });
+        ggml_tensor * x = vec(c), * n = ggml_rms_norm(c, x, 1e-6f), * m = ggml_mul(c, n, ggml_new_tensor_1d(c, F, 64)), * q = ggml_mul_mat(c, ggml_new_tensor_2d(c, GGML_TYPE_Q8_0, 64, 64), m);
+        ggml_tensor * kv = ggml_view_1d(c, ggml_new_tensor_1d(c, F, 64), 64, 0), * r = ggml_add(c, m, kv);
+        const size_t norm = ggml_cuda_lead_fork(n, { m, q }, { kv }, { n, m, q, kv }), reads = ggml_cuda_lead_fork(n, { m, r, q }, { kv }, { n, m, r, q, kv });
+        ggml_tensor * e = ggml_mul(c, ggml_new_tensor_3d(c, F, 64, 2, 4), ggml_new_tensor_3d(c, F, 1, 2, 4)), * a = ggml_view_2d(c, e, 64, 4, e->nb[2], 0), * b = ggml_view_2d(c, e, 64, 4, e->nb[2], e->nb[1]);
+        ggml_tensor * sum = ggml_add(c, a, b), * o = ggml_sqr(c, sum);
+        const size_t moe = ggml_cuda_lead_fork(e, { a, b, sum, o }, { kv }, { e, a, b, sum, o, kv }), none = ggml_cuda_lead_fork(q, { r }, { kv }, { q, r, kv });
+        const bool ok = norm == 1 && reads == 1 && moe == 3 && none == 0;
+        printf("  %-62s %s\n", "the first pattern of a graph stays whole", ok ? "OK" : "FAILED");
+        bad += !ok;
+        ggml_free(c);
+    }
     printf("%s\n", bad ? "missed fusions: FAILED" : "missed fusions: all passed");
     return bad != 0;
 }

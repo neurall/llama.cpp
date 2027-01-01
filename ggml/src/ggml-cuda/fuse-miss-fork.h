@@ -5,11 +5,14 @@
 #include "ggml.h"
 #include "../ggml-impl.h"
 
+#include <functional>
 #include <map>
+#include <cstring>
 #include <mutex>
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct ggml_cuda_fuse_miss_fork {
@@ -18,6 +21,9 @@ struct ggml_cuda_fuse_miss_fork {
     std::vector<bool> alone;
     struct miss { int n = 0; std::string first; };
     std::map<std::string, miss> found; // pattern and why -> how often
+    std::map<std::string, miss> sized; // the same for what no kernel is made for: a number of rows or a format, no fault of a matcher
+    // why there is no kernel for these nodes (first part, second part or nullptr, result), nullptr: there is one. Set by the CUDA side
+    std::function<const char *(const ggml_tensor *, const ggml_tensor *, const ggml_tensor *)> no_kernel;
 
     explicit ggml_cuda_fuse_miss_fork(const ggml_cgraph * g) : g(g), alone(g->n_nodes, false) {
         for (int i = 0; i < g->n_nodes; i++) { at[g->nodes[i]] = i; }
@@ -27,7 +33,8 @@ struct ggml_cuda_fuse_miss_fork {
         while (t && (t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE)) { t = t->src[0]; }
         return t;
     }
-    static bool weight(const ggml_tensor * t) { t = through(t); return t && t->op == GGML_OP_NONE && !(t->flags & GGML_TENSOR_FLAG_INPUT); }
+    // a leaf of a split graph with '#' in its name is the scheduler's copy of a result of the split before, as the first layer's residual
+    static bool weight(const ggml_tensor * t) { t = through(t); return t && t->op == GGML_OP_NONE && !(t->flags & GGML_TENSOR_FLAG_INPUT) && !strchr(t->name, '#'); }
 
     // src of a node that ran alone, and nobody else reads it: a kernel of both could have kept it to itself
     const ggml_tensor * own(const ggml_tensor * src) const {
@@ -60,7 +67,8 @@ struct ggml_cuda_fuse_miss_fork {
             if (p->op == GGML_OP_MUL_MAT || p->op == GGML_OP_MUL_MAT_ID) { first += std::string(" weight ") + p->src[0]->name + " " + ggml_type_name(type) + ","; }
         }
         if (why.empty()) { why = "its shape, its strides or where it lies"; }
-        miss & m = found[std::string(what) + ": " + why];
+        const char * none = no_kernel && !parts.empty() ? no_kernel(parts[0], parts.size() > 1 ? parts[1] : nullptr, t) : nullptr;
+        miss & m = none ? sized[std::string(what) + ": " + none] : found[std::string(what) + ": " + why];
         if (m.n++ == 0) {
             first += std::string(" ") + t->name + " [" + std::to_string(t->ne[0]) + "," + std::to_string(t->ne[1]) + "," + std::to_string(t->ne[2]) + "," + std::to_string(t->ne[3]) + "], nodes";
             for (int i = lo; i <= at[t] && i < lo + 12; i++) { first += std::string(" ") + ggml_op_desc(g->nodes[i]); }
@@ -80,15 +88,15 @@ struct ggml_cuda_fuse_miss_fork {
             } break;
             case GGML_OP_MUL:
                 if (side([&](const ggml_tensor * s) { const ggml_tensor * x = own(s, GGML_OP_RMS_NORM); return x ? x : own(s, GGML_OP_NORM); }) && weight(b)) { say("norm and its weight", t, { a }); }
-                else if (side([&](const ggml_tensor * s) { const ggml_tensor * x = own(s, GGML_UNARY_OP_SILU); if (!x) { x = own(s, GGML_UNARY_OP_SIGMOID); } return x ? x : own(s, GGML_UNARY_OP_SOFTPLUS); })) { say("gate function and product", t, { a }); }
+                else if (side([&](const ggml_tensor * s) { const ggml_tensor * x = own(s, GGML_UNARY_OP_SILU); if (!x) { x = own(s, GGML_UNARY_OP_SIGMOID); } return x ? x : own(s, GGML_UNARY_OP_SOFTPLUS); }) && ggml_are_same_shape(b, t) && ggml_nelements(a) == ggml_nelements(t)) { say("gate function and product", t, { a }); }
                 break;
             case GGML_OP_ADD: case GGML_OP_ADD_ID:
-                if ((a = own_mm(t->src[0])) && weight(t->src[1])) { say("matmul and its bias", t, { a }); }
+                if ((a = own_mm(t->src[0])) && weight(t->src[1]) && (t->op == GGML_OP_ADD_ID || ggml_are_same_shape(t, t->src[1]))) { say("matmul and its bias", t, { a }); }
                 else if ((a = own(t->src[1], GGML_OP_MUL)) && ((b = own(a->src[0], GGML_OP_SQR)) || (b = own(a->src[1], GGML_OP_SQR))) && own(b->src[0], GGML_OP_SIN)) { say("snake", t, { a, b }); }
                 else if (t->op == GGML_OP_ADD && t->src[0]->op == GGML_OP_VIEW && t->src[1]->op == GGML_OP_VIEW && (a = through(t->src[0])) == through(t->src[1]) && a->op == GGML_OP_MUL && at.count(a) && alone[at[a]] && a->ne[1] > 1 && a->ne[2] == t->ne[1]) { say("the experts' weighted sum", t, { a }); }
                 break;
             case GGML_OP_SET_ROWS: case GGML_OP_CPY:
-                if ((a = own(t->src[0], GGML_OP_ROPE))) { say("rope and its write to the KV", t, { a }); }
+                if ((a = own(t->src[0], GGML_OP_ROPE)) && (t->op == GGML_OP_SET_ROWS || t->src[0] == a)) { say("rope and its write to the KV", t, { a }); }
                 else if ((a = through(t->src[0])) && (a->op == GGML_OP_GATED_DELTA_NET || a->op == GGML_OP_SSM_SCAN) && at.count(a) && alone[at[a]]) { say("recurrent layer and its state", t, { a }); }
                 break;
             case GGML_OP_SCALE:
@@ -105,7 +113,7 @@ struct ggml_cuda_fuse_miss_fork {
                 }
                 break;
             case GGML_OP_ARGSORT:
-                if ((a = through(t->src[0])) && (a->op == GGML_OP_SOFT_MAX || (a->op == GGML_OP_UNARY && ggml_get_unary_op(a) == GGML_UNARY_OP_SIGMOID)) && at.count(a) && alone[at[a]]) { say("router: weights and picks", t, { a }); }
+                if ((a = through(t->src[0])) && (a->op == GGML_OP_SOFT_MAX || (a->op == GGML_OP_UNARY && ggml_get_unary_op(a) == GGML_UNARY_OP_SIGMOID && at.count(a) && ggml_node_get_use_count(g, at[a]) > 1)) && at.count(a) && alone[at[a]]) { say("router: weights and picks", t, { a }); }
                 break;
             default: break;
         }
@@ -131,4 +139,33 @@ struct ggml_cuda_fuse_miss_fork {
         }
         return res;
     }
+    // what ran apart because no kernel is made for it, each pattern and reason once
+    std::vector<std::string> lines_sized(int device) const {
+        static std::mutex mutex;
+        static std::set<std::string> said;
+        std::lock_guard<std::mutex> lock(mutex);
+        std::vector<std::string> res;
+        for (const auto & [what, m] : sized) {
+            if (said.insert(std::to_string(device) + what).second) { res.push_back("no fused kernel: CUDA" + std::to_string(device) + ": " + std::to_string(m.n) + " x " + what + ". First:" + m.first); }
+        }
+        return res;
+    }
 };
+
+// fork: how many of the nodes behind the first one stay with it when the views of leaves move to the front: a norm's weight and bias, the experts' products and their sum
+static inline size_t ggml_cuda_lead_fork(const ggml_tensor * first, const std::vector<ggml_tensor *> & rest, const std::unordered_set<const ggml_tensor *> & hoisted,
+        const std::unordered_set<const ggml_tensor *> & in_graph) {
+    if (first->op != GGML_OP_RMS_NORM && first->op != GGML_OP_NORM && first->op != GGML_OP_MUL) { return 0; }
+    std::unordered_set<const ggml_tensor *> lead = { first };
+    for (size_t i = 0; i < rest.size(); i++) {
+        const ggml_tensor * t = rest[i];
+        bool ok = t->op == GGML_OP_MUL || t->op == GGML_OP_ADD || t->op == GGML_OP_VIEW, reads = false;
+        for (const ggml_tensor * s : t->src) {
+            ok    = ok && (!s || lead.count(s) || (!in_graph.count(s) && !hoisted.count(s)));
+            reads = reads || lead.count(s);
+        }
+        if (!ok || !reads) { return i; }
+        lead.insert(t);
+    }
+    return rest.size();
+}
