@@ -1045,7 +1045,6 @@ struct mtmd_graph_moss_gen : mtmd_graph {
     mtmd_graph_moss_gen(mtmd_subcontext * ctx, const mtmd_image_f32 & img, mtmd_subctx_gen_process gen_process, int n_rows)
         : mtmd_graph(ctx, img), gen_process(gen_process), n_rows(n_rows) {}
     ggml_cgraph * build() override;
-    ggml_tensor * build_mm(ggml_tensor * w, ggml_tensor * x) const override;
     int rows_of(int stage) const;
 
     static constexpr int n_codebooks = 32;
@@ -1072,7 +1071,6 @@ struct mtmd_graph_voxtral_gen : mtmd_graph {
     mtmd_graph_voxtral_gen(mtmd_subcontext * ctx, const mtmd_image_f32 & img, mtmd_subctx_gen_process gen_process, int n_rows)
         : mtmd_graph(ctx, img), gen_process(gen_process), n_rows(n_rows) {}
     ggml_cgraph * build() override;
-    ggml_tensor * build_mm(ggml_tensor * w, ggml_tensor * x) const override;
     ggml_tensor * flow(ggml_tensor * x) const;
     ggml_tensor * conv(ggml_tensor * w, ggml_tensor * x) const;
 

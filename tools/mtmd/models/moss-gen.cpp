@@ -3,13 +3,6 @@
 // MOSS-TTS with the delay pattern, and the decoder of MOSS-Audio-Tokenizer v1: four stages of causal layers, each at twice the rate of the one before
 // see OpenMOSS: modeling_moss_tts.py and modeling_moss_audio_tokenizer.py
 
-// the reference runs in F32
-ggml_tensor * mtmd_graph_moss_gen::build_mm(ggml_tensor * w, ggml_tensor * x) const {
-    ggml_tensor * y = ggml_mul_mat(ctx0, w, x);
-    ggml_prec_set_src(y, GGML_PREC_F32, 1);
-    return y;
-}
-
 int mtmd_graph_moss_gen::rows_of(int stage) const {
     int n = n_rows;
     for (int s = 0; s < stage; s++) { n *= patch[s]; }

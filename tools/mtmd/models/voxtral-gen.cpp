@@ -3,13 +3,6 @@
 // Voxtral TTS: a flow of three layers that makes the 36 values of a frame from a state of the backbone, and the decoder of its codec
 // see voxtral_tts.cpp of CrispASR and voxtral-tts.c of mudler
 
-// the reference runs in F32
-ggml_tensor * mtmd_graph_voxtral_gen::build_mm(ggml_tensor * w, ggml_tensor * x) const {
-    ggml_tensor * y = ggml_mul_mat(ctx0, w, x);
-    ggml_prec_set_src(y, GGML_PREC_F32, 1);
-    return y;
-}
-
 // x: [n_embd, token, sequence], each token sees all of its sequence, without positions
 ggml_tensor * mtmd_graph_voxtral_gen::flow(ggml_tensor * x) const {
     const int64_t n_tok = x->ne[1], n_seq = x->ne[2];
