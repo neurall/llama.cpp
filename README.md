@@ -29,6 +29,7 @@ Same machine for both, stock with its default settings. Speeds in tokens per sec
 | Inkling 2 Mini IQ4_XS | RTX 4060 laptop, 8 GB | 196.7 → 556.2 (2.8x) | 3.78 → 36.59 (**9.7x**) | 1.5851 / 1.5863 | b18096, b18077 | b12833 | [ours](fork/outputs/44066.txt), [ours 2](fork/outputs/43879.txt), [stock](fork/outputs/37377s.txt) |
 | Qwen3-Next 80B IQ4_XS | one RTX 3090 | 617.3 → 5207.9 (**8.4x**) | 83.58 → 146.69 (1.8x) | – / 1.709 | b19611 | b13515 | [ours](fork/outputs/54683.txt), [stock](fork/outputs/54679s.txt) |
 | Hy 4.1 Flash Q3_K_M | 2x RTX 3090 | 251.7 → 1727.5 (**6.9x**) | 30.90 → 51.27 (1.7x) | – | b20462 | b13729 | [ours](fork/outputs/59256.txt), [stock](fork/outputs/59167s.txt) |
+| Agnes 3.1 Flash Q4_K_M, each with its own draft | one RTX 3090 | 719.8 → 3550.6 (**4.9x**) | 104.10 → 138.31 (1.3x) | – | b20876 | b13729 | [ours](fork/outputs/60221.txt), [stock](fork/outputs/60195s.txt) |
 | NemoChonk Nano 95B IQ2_M | RTX 4060 laptop, 8 GB | 122.2 → 534.8 (**4.4x**) | 17.63 → 25.00 (1.4x) | – / 1.677 | b20397 | b13515 | [ours](fork/outputs/58902.txt), [stock](fork/outputs/54750s.txt) |
 | Qwen3.6 35B-A3B 2-bit | RTX 4060 laptop, 8 GB | 874.6 → 2336.2 (**2.7x**) | 42.84 → 62.26 (1.5x) | 1.7843 / 1.7843 | b17210 | b12833 | [ours](fork/outputs/37331.txt), [stock](fork/outputs/37351s.txt) |
 

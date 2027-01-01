@@ -1,0 +1,129 @@
+run 60221 | ling_3_3_and_loaded_layers_counted | pf12k | Agnes-3.1-Flash-Q4_K_M.gguf | decode 138.31 o/s | prompt 3550.6 i/s | 4096 tokens | args: -np 1 -dev CUDA0 --moe spec-auto=1 | power 280+280 W | 2027-01-01 11:57:35
+
+<think></think>I need to carefully analyze this source file for bugs. Let me go through it systematically.
+
+The file is `common/json-schema-to-grammar.cpp`. Let me identify bugs:
+
+1. **`build_repetition` function**: When `separator_rule` is not empty and `min_items == 0`, the recursive call passes `min_items == 0 ? 0 : min_items - 1` which is correct (0 for min=0). But when `max_items` is `std::numeric_limits<int>::max()` and we pass `has_max ? max_items - 1 : max_items`, if `has_max` is false, we pass `max_items` which is `std::numeric_limits<int>::max()` - that's fine. But if `has_max` is true and `max_items` is 0... wait, we already handle `max_items == 0` at the top. Actually, the issue is: when `separator_rule` is not empty and `min_items == 0`, the result gets wrapped in `(...)?` but the recursive call already handles min_items=0 correctly. Let me re-examine...
+
+Actually, looking more carefully at `build_repetition`: when `separator_rule` is not empty, the recursive call uses `min_items == 0 ? 0 : min_items - 1` for the min. But if `min_items` is 0, the recursive call gets min=0, and then the result is wrapped in `(...)?`. This seems correct.
+
+Wait, there's a subtle bug: when `separator_rule` is not empty and `min_items == 0`, the recursive call gets `min_items=0`, which means the inner repetition can match 0 times. Then wrapping in `(...)?` is redundant but not wrong. Actually no - the inner call with min=0 and separator will produce something like `(sep item)*` which already allows 0 matches, so wrapping in `(...)?` is redundant. But it's not a bug per se.
+
+Let me look for actual bugs more carefully.
+
+2. **`build_min_max_int`**: The `more_digits` lambda has a potential issue. When `min_digits == max_digits && min_digits == 1`, it returns early after outputting `[0-9]`. But when `min_digits == 0` and `max_digits == 0`, it outputs `[0-9]{0}` which is wrong - it should probably output nothing or handle this case. Actually, looking at the usage, `more_digits(0, ...)` is called in several places. The regex `[0-9]{0}` would match empty string which might be intentional in some contexts. Let me check...
+
+Actually, the `more_digits` function outputs `[0-9]` first, then `{min,max}`. So `more_digits(0, 5)` outputs `[0-9]{0,5}` which means 0 to 5 digits. That's correct. But `more_digits(0, 0)` outputs `[0-9]{0}` which matches empty string - that's also correct.
+
+Wait, there's a bug in `more_digits`: when `min_digits == max_digits && min_digits == 1`, it returns after `[0-9]` without the `{1}`. That's fine since `[0-9]` already means exactly 1 digit. But when `min_digits == max_digits` and `min_digits != 1`, it outputs `[0-9]{N}` which is correct.
+
+3. **`uniform_range` lambda**: There's a potential issue with the `to_reached` logic. When `from_sub == sub_zeros`, it outputs `digit_range(from[i], to[i] - 1)` followed by `more_digits(sub_len, sub_len)`. But if `from[i] == to[i] - 1`, then `digit_range(from[i], to[i] - 1)` outputs `[x-x]` which is fine. But if `from[i] > to[i] - 1` (i.e., `from[i] == to[i]`), then `digit_range(from[i], to[i] - 1)` would output `[x-(x-1)]` which is an invalid range. This could happen when `from[i] == to[i]` and `from_sub == sub_zeros`.
+
+Actually wait, if `from[i] == to[i]`, then the common prefix would have included this character (since `from[i] == to[i]`), so `i` would have advanced past it. So this case shouldn't happen. Let me re-check... The while loop advances `i` while `from[i] == to[i]`. So after the loop, `from[i] != to[i]` (or one string ended). So `from[i] < to[i]` is guaranteed when we reach the `if (i < from.length() && i < to.length())` block. So `from[i] <= to[i] - 1` is guaranteed. Good.
+
+4. **`_not_strings` function**: There's a bug in the `rejects` string construction. The `rejects` string is built by appending characters, but the `first` flag logic is wrong. When `first` is true, it sets `first = false` but doesn't add `" | "` before the first item. When `first` is false (for subsequent items), it adds `" | "` before the item. But the `rejects` string is used in `[^\"" << rejects << "]` which is a character class - it shouldn't have `" | "` separators. The `rejects` string should just be the concatenation of all characters without separators.
+
+Looking at the code:
+```cpp
+rejects += c;
+if (first) {
+    first = false;
+} else {
+    out << " | ";
+}
+out << "[" << c << "]";
+```
+
+The `rejects` string accumulates all `c` values correctly (just concatenation). The `first` flag controls whether `" | "` is added to `out` before each `[c]`. This seems correct actually. The `rejects` is used in `[^\"" << rejects << "]` which creates a negated character class containing all the rejected characters. That's correct.
+
+5. **`_build_object_rule`**: The `get_recursive_refs` lambda has a potential issue. When `ks.size() > 1`, it creates a recursive rule with `get_recursive_refs(std::vector<std::string>(ks.begin() + 1, ks.end()), true)`. But the rule name uses `k` which is `ks[0]`, and this could conflict if there are multiple recursive calls with the same `k`. Actually, since `k` is the first element and we're recursing with the rest, the rule name includes `k` so it should be unique for each call path. But wait, the same `k` could appear in different call paths... Actually, looking more carefully, the rule name is `name + "-" + k + "-rest"` which could indeed conflict if the same `k` appears in different contexts. But since we're iterating over `optional_props` and each iteration starts from a different position, the same `k` could appear multiple times. This could be a bug but it's more of a design issue.
+
+6. **`_visit_all_of`**: The `enum_values` map uses `_generate_constant_rule(v)` as keys and counts occurrences. The check `p.second == schema.children.size()` is used to determine if an enum value appears in all children. But this doesn't account for the fact that `add_component` is called recursively for refs, and the `is_required` flag is propagated. The enum values from different children are counted together, so if a child has multiple enum values, each gets counted. The check `p.second == schema.children.size()` assumes each child contributes exactly one enum value, which might not be true. This could be a bug.
+
+Actually, looking more carefully, the `add_component` function is called for each child, and for `KIND_ENUM`, it iterates over all values in the enum and adds each to `enum_values`. So if a child has an enum with 3 values, each value gets +1. The check `p.second == schema.children.size()` would only be true if the value appears in every child exactly once. This seems intentional for intersection of enums.
+
+7. **`visit` function for `KIND_ARRAY`**: The `build_repetition` call uses `arr.min_items` and `max_items` directly. But `arr.min_items` could be negative (if not specified), and `max_items` is computed as `arr.max_items < 0 ? std::numeric_limits<int>::max() : arr.max_items`. The `build_repetition` function expects `min_items >= 0`, so if `arr.min_items` is negative, this could be a bug. But looking at the schema, `min_items` is likely always >= 0.
+
+8. **`visit` function for `KIND_STRING`**: The condition `str.min_length > 0 || str.max_length >= 0` - if `min_length` is 0 and `max_length` is -1 (unlimited), this condition is false, which is correct (no length constraints). But if `min_length` is 0 and `max_length` is 0, this condition is true, and `build_repetition(char_rule, 0, 0)` would return `""` (empty string), which means the string must be empty. That seems correct.
+
+9. **`_pattern_to_rule`**: There's a potential issue with the `transform` lambda. When processing `{` (curly brackets), it modifies `seq.back()` in place. But `seq.back()` might be a literal, and the code checks `sub_is_literal` to decide whether to add a rule. The issue is that `sub_rule_ids` is keyed by `sub` (the rule string), but if `sub_is_literal` is true, it doesn't use `sub_rule_ids`. This seems correct.
+
+10. **`_pattern_to_rule`**: In the literal processing section, there's a condition:
+```cpp
+} else if (!is_non_literal(sub_pattern[i]) &&
+        (i == length - 1 || literal.empty() || sub_pattern[i + 1] == '.' || !is_non_literal(sub_pattern[i + 1]))) {
+```
+This checks if the current character is not a non-literal AND (it's the last char OR the literal is empty OR the next char is '.' OR the next char is not a non-literal). This seems to be trying to merge consecutive literal characters, but the logic might be off. If `literal` is not empty and the current char is a non-literal, it breaks. If `literal` is empty and the current char is a non-literal, it breaks. This seems correct for merging literals.
+
+11. **`_pattern_to_rule`**: The `get_dot` lambda returns a rule string, but it's used as `seq.emplace_back(get_dot(), false)`. The `get_dot` function adds a rule with name "dot", which could conflict if called multiple times. But `_add_rule` handles duplicates by returning the same name if the rule is the same, so this should be fine.
+
+12. **`_pattern_to_rule`**: When processing `(`, the code does:
+```cpp
+seq.emplace_back("(" + to_rule(transform()) + ")", false);
+```
+But `transform()` is called recursively, and it might modify `i` and `paren_depth`. The `paren_depth` is incremented before the recursive call, which is correct. But the `seq` is local to each `transform()` call, so the recursive call's `seq` is separate. This seems correct.
+
+13. **`_pattern_to_rule`**: When processing `)`, the code does:
+```cpp
+paren_depth--;
+return join_seq();
+```
+But this returns from the current `transform()` call, which is correct for closing a group. However, the `(` case doesn't handle the closing `)` properly - it just increments `paren_depth` and then the recursive `transform()` call will handle the `)` and return. But the `(` case then does `seq.emplace_back("(" + to_rule(transform()) + ")", false)` which adds the group to the current `seq`. This seems correct.
+
+14. **`_pattern_to_rule`**: The `join_seq` lambda has a potential issue. It merges consecutive literals, but the `flush_literal` function returns a bool that's never used. This is not a bug, just unused return value.
+
+15. **`_pattern_to_rule`**: When processing `*`, `+`, `?`, the code does:
+```cpp
+seq.back() = std::make_pair(to_rule(seq.back()) + c, false);
+```
+But `to_rule(seq.back())` might not be the right thing to do if `seq.back()` is already a rule. The `to_rule` function checks `is_literal` and wraps in quotes if true. If `seq.back()` is a rule (not literal), it returns the rule string as-is. Then appending `c` gives e.g. `rule*` which is correct. If `seq.back()` is a literal, it wraps in quotes and appends `c`, giving e.g. `"a"*` which is correct. This seems fine.
+
+16. **`_pattern_to_rule`**: When processing `{`, the code does:
+```cpp
+auto &last = seq.back();
+auto &sub = last.first;
+auto sub_is_literal = last.second;
+
+if (!sub_is_literal) {
+    std::string & sub_id = sub_rule_ids[sub];
+    if (sub_id.empty()) {
+        sub_id = _add_rule(name + "-" + std::to_string(sub_rule_ids.size()), sub);
+    }
+    sub = sub_id;
+}
+seq.back().first = build_repetition(
+    sub_is_literal ? "\"" + sub + "\"" : sub,
+    min_times,
+    max_times,
+    ""
+);
+seq.back().second = false;
+```
+There's a potential issue here: `sub_rule_ids[sub]` uses `sub` as a key, but `sub` is a reference to `last.first`. If `sub_id` is empty, it adds a rule and assigns to `sub_id`, which modifies `last.first` (since `sub_id` is a reference). Then `sub = sub_id` is redundant. But more importantly, if `sub_id` is not empty (rule already exists), it doesn't update `sub`, so `sub` still points to the original rule string. Then `build_repetition` is called with `sub` (the original rule string) instead of `sub_id`. This is a bug!
+
+Wait, let me re-read. `std::string & sub_id = sub_rule_ids[sub];` - this creates a reference to the value in the map keyed by `sub`. If the key doesn't exist, it creates a new entry with empty string. Then if `sub_id.empty()`, it calls `_add_rule` and assigns the result to `sub_id`, which modifies the map entry. But `sub` is a reference to `last.first`, not to `sub_id`. So `sub` still points to the original string. Then `sub = sub_id` assigns the rule ID to `sub`, which modifies `last.first`. So after this, `sub` (and `last.first`) is the rule ID. Then `build_repetition` is called with `sub` (which is now the rule ID) if `!sub_is_literal`. This seems correct actually.
+
+But wait, there's a subtle issue: `sub_rule_ids[sub]` uses `sub` as the key, but if `sub` is modified later (by `sub = sub_id`), the key in the map is still the original string (since `std::unordered_map` doesn't update keys when values are modified). So subsequent lookups with the same original string will find the existing entry. This is correct.
+
+Actually, I think the code is correct. Let me look for other bugs.
+
+17. **`_pattern_to_rule`**: In the literal processing section, there's a condition that accesses `sub_pattern[i + 1]` without checking if `i + 1 < length`. The condition is:
+```cpp
+(i == length - 1 || literal.empty() || sub_pattern[i + 1] == '.' || !is_non_literal(sub_pattern[i + 1]))
+```
+Due to short-circuit evaluation, if `i == length - 1` is true, the rest is not evaluated. If `literal.empty()` is true, the rest is not evaluated. So `sub_pattern[i + 1]` is only accessed if `i < length - 1`, which is safe. Good.
+
+18. **`_pattern_to_rule`**: The `transform` lambda is recursive, and it uses `i` and `paren_depth` from the enclosing scope. This is correct for parsing nested patterns.
+
+19. **`_pattern_to_rule`**: When processing `^` or `$` inside the pattern, it throws `unsupported_pattern`. But the outer pattern is already stripped of `^` and `$`, so this is correct.
+
+20. **`_pattern_to_rule`**: The `to_rule` lambda is defined inside `_pattern_to_rule` and captures `is_literal` from the pair. This is correct.
+
+21. **`_not_strings`**: The `visit` lambda uses `trie.nodes[child].children.empty()` to check if a node is a leaf. But the `rejects` string is built by appending `c` for each child, and then used in `[^\"" << rejects << "]`. If `rejects` contains special characters like `]` or `\`, this could break the character class. The `c` is a UTF-8 character, which could contain bytes that are special in regex. This could be a bug.
+
+22. **`_not_strings`**: The `out << " | [^\"" << rejects << "] "` line adds a negated character class. But if `rejects` is empty (no children), this line is not added (due to `if (!node.children.empty())`). This is correct.
+
+23. **`_not_strings`**: The `out << " " << char_rule << "+";` line is added for leaf nodes. But if a node has children and is also a pattern (terminal), the code doesn't handle this case. The `trie.nodes[child].children.empty()` check only looks at children, not at whether the node itself is a pattern. This could be a bug if a node is both a pattern and has children.
+
+24. **`_resolve_ref`**: The `ref_name` is constructed from `schema.ref` by replacing non-alphanumeric characters with `-`. But if `schema.ref` is empty, `ref_name` would be `"ref-"` (since `ref_fragment` would be empty). This might not be a bug, just
