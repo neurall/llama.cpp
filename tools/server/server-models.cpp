@@ -1317,33 +1317,41 @@ static bool same_bus(const std::string & a, const std::string & b) {
 static chat_memory chat_memory_now(const std::vector<server_model_meta> & all, const std::string & program) {
     constexpr double GIB = 1024.0 * 1024 * 1024;
     chat_memory res;
-    std::string said;
-    run_ffmpeg({ program, "--list-devices" }, said); // the router itself touches no card
-    res.cards = cards_of(said);
+    std::string said, free_now;
+    run_ffmpeg({ "nvidia-smi", "--query-gpu=pci.bus_id,memory.free,pcie.link.gen.max,pcie.link.width.max", "--format=csv,noheader,nounits" }, free_now);
+    // true: nvidia-smi tells of every card
+    const auto tell_free = [&](std::vector<card_memory> & cards) {
+        size_t n = 0;
+        for (const auto & line : string_split<std::string>(free_now, '\n')) {
+            char bus[32] = {};
+            double free = 0;
+            int gen = 0, width = 0;
+            if (sscanf(line.c_str(), "%31[^,], %lf, %d, %d", bus, &free, &gen, &width) != 4 || strlen(bus) < 12) { continue; }
+            for (auto & c : cards) {
+                if (!same_bus(c.bus, bus)) { continue; }
+                n++;
+                c.free = free / 1024;
+                if (c.slot.empty()) { c.slot = string_format("x%dg%d", width, gen); } // Windows does not tell it
+            }
+        }
+        return n > 0 && n == cards.size();
+    };
     // a full card has no room for the program that lists it: what the cards are is known from the first time, before a model ran
     static std::mutex known_mutex;
     static std::vector<card_memory> known;
     {
         std::lock_guard<std::mutex> lock(known_mutex);
-        if (known.empty() && std::all_of(res.cards.begin(), res.cards.end(), [](const card_memory & c) { return c.all > 0; })) { known = res.cards; }
-        for (auto k : known) {
-            const auto it = std::find_if(res.cards.begin(), res.cards.end(), [&](const card_memory & c) { return c.device == k.device; });
-            k.free = it != res.cards.end() && it->all > 0 ? it->free : 0;
-            if (it == res.cards.end()) { res.cards.push_back(k); } else { *it = k; }
-        }
-    }
-    said.clear();
-    if (run_ffmpeg({ "nvidia-smi", "--query-gpu=pci.bus_id,memory.free,pcie.link.gen.max,pcie.link.width.max", "--format=csv,noheader,nounits" }, said)) {
-        for (const auto & line : string_split<std::string>(said, '\n')) {
-            char bus[32] = {};
-            double free = 0;
-            int gen = 0, width = 0;
-            if (sscanf(line.c_str(), "%31[^,], %lf, %d, %d", bus, &free, &gen, &width) != 4 || strlen(bus) < 12) { continue; }
-            for (auto & c : res.cards) {
-                if (!same_bus(c.bus, bus)) { continue; }
-                c.free = free / 1024;
-                if (c.slot.empty()) { c.slot = string_format("x%dg%d", width, gen); } // Windows does not tell it
+        res.cards = known;
+        if (!tell_free(res.cards)) {
+            run_ffmpeg({ program, "--list-devices" }, said); // the router itself touches no card. It takes seconds
+            res.cards = cards_of(said);
+            if (known.empty() && std::all_of(res.cards.begin(), res.cards.end(), [](const card_memory & c) { return c.all > 0; })) { known = res.cards; }
+            for (auto k : known) {
+                const auto it = std::find_if(res.cards.begin(), res.cards.end(), [&](const card_memory & c) { return c.device == k.device; });
+                k.free = it != res.cards.end() && it->all > 0 ? it->free : 0;
+                if (it == res.cards.end()) { res.cards.push_back(k); } else { *it = k; }
             }
+            tell_free(res.cards);
         }
     }
     const auto [ram_free, ram_all] = common_ram_fork();

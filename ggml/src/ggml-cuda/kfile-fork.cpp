@@ -354,6 +354,17 @@ struct kfiles {
         return ggml_kf_common_source(srcs, absent);
     }
 
+    // in one piece: every start of the program reads all files of a card's folder, some hundred MB
+    static std::vector<char> whole(std::ifstream & f) {
+        f.seekg(0, std::ios::end);
+        const std::streamoff n = f.tellg();
+        std::vector<char> b(n > 0 ? (size_t) n : 0);
+        f.seekg(0);
+        f.read(b.data(), (std::streamsize) b.size());
+        b.resize((size_t) f.gcount());
+        return b;
+    }
+
 #ifdef GGML_USE_HIP
     // every chosen target's code object of this source in one clang offload bundle (the runtime takes each card's own); empty, with the reason in why,
     // when any is missing or not an ELF code object
@@ -366,7 +377,7 @@ struct kfiles {
                 why = p.string() + " missing";
                 return {};
             }
-            std::vector<char> b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            std::vector<char> b = whole(f);
             if (b.size() < 64 || memcmp(b.data(), "\x7f" "ELF", 4) != 0) {
                 why = p.string() + " damaged (" + std::to_string(b.size()) + " bytes)";
                 return {};
@@ -387,7 +398,7 @@ struct kfiles {
                 why = p.string() + " missing";
                 return {};
             }
-            std::vector<char> b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            std::vector<char> b = whole(f);
             uint32_t magic = 0;
             uint16_t hs    = 0;
             uint64_t sz    = 0;
