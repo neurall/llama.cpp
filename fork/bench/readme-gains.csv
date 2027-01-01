@@ -51,6 +51,8 @@ answer,Hy 4.1 Flash Q3_K_M,TR,4k edit/1k,o/s,33.53,59.6,1.78,b20456,b13729
 prompt,Qwen3.8 Flash Next IQ3_S,R7,3k/1k,i/s,387.2,1777.2,4.59,b14939,b11829
 answer,Qwen3.8 Flash Next IQ3_S,R7,3k/1k,o/s,44.59,56.18,1.26,b14939,b11829
 answer,Hy 4.1 Flash Q3_K_M,TR,program/1k,o/s,33.27,148.24,4.46,b20456,b13729
+prompt,"Agnes 3.1 Flash Q4_K_M, 1 card at 280 W, own draft",TR,12k/4k,i/s,719.8,3550.6,4.93,b20876,b13729
+answer,"Agnes 3.1 Flash Q4_K_M, 1 card at 280 W, own draft",TR,12k/4k,o/s,104.10,138.31,1.33,b20876,b13729
 prompt,NemoChonk Nano 95B IQ2_M,4060L,12k/1k,i/s,122.2,534.8,4.38,b20397,b13515
 answer,NemoChonk Nano 95B IQ2_M,4060L,12k/1k,o/s,17.63,25.0,1.42,b20397,b13515
 prompt,"NemoChonk Nano 95B IQ2_M, 1 card at 370 W",TR,12k/1k,i/s,631.6,2425.0,3.84,b19611,b13515

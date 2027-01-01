@@ -4,11 +4,11 @@
 
 # Sparky
 
-**Run large AI models on the hardware you already have.** Sparky keeps the busy parts of a model on your graphics cards, computes the rest on the processor at the same time, and decides by itself what goes where. Text, pictures, video clips and speech, in one program.
+**Run large AI models on the hardware you already have.** Sparky keeps the busy parts of a model on your graphics cards, computes the rest on the processor at the same time, and decides by itself what goes where. Text, pictures, video clips, speech and 3D objects, in one program.
 
 [Download](https://github.com/neurall/Sparky/releases/latest) · [Start](#start) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
 
-![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp](fork/docs/img/sparky-times-faster-input-output.svg)
+![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp, and how long text, pictures, video, music, speech, 3D objects, upscaling, background removal and skeletons take](fork/docs/img/sparky-times-faster-input-output.svg)
 
 ## Text models against stock llama.cpp
 
@@ -29,12 +29,22 @@ Same machine for both, stock with its default settings. Speeds in tokens per sec
 | Inkling 2 Mini IQ4_XS | RTX 4060 laptop, 8 GB | 196.7 → 556.2 (2.8x) | 3.78 → 36.59 (**9.7x**) | 1.5851 / 1.5863 | b18096, b18077 | b12833 | [ours](fork/outputs/44066.txt), [ours 2](fork/outputs/43879.txt), [stock](fork/outputs/37377s.txt) |
 | Qwen3-Next 80B IQ4_XS | one RTX 3090 | 617.3 → 5207.9 (**8.4x**) | 83.58 → 146.69 (1.8x) | – / 1.709 | b19611 | b13515 | [ours](fork/outputs/54683.txt), [stock](fork/outputs/54679s.txt) |
 | Hy 4.1 Flash Q3_K_M | 2x RTX 3090 | 251.7 → 1727.5 (**6.9x**) | 30.90 → 51.27 (1.7x) | – | b20462 | b13729 | [ours](fork/outputs/59256.txt), [stock](fork/outputs/59167s.txt) |
+| Agnes 3.1 Flash Q4_K_M, each with its own draft | one RTX 3090 | 719.8 → 3550.6 (**4.9x**) | 104.10 → 138.31 (1.3x) | – | b20876 | b13729 | [ours](fork/outputs/60221.txt), [stock](fork/outputs/60195s.txt) |
 | NemoChonk Nano 95B IQ2_M | RTX 4060 laptop, 8 GB | 122.2 → 534.8 (**4.4x**) | 17.63 → 25.00 (1.4x) | – / 1.677 | b20397 | b13515 | [ours](fork/outputs/58902.txt), [stock](fork/outputs/54750s.txt) |
 | Qwen3.6 35B-A3B 2-bit | RTX 4060 laptop, 8 GB | 874.6 → 2336.2 (**2.7x**) | 42.84 → 62.26 (1.5x) | 1.7843 / 1.7843 | b17210 | b12833 | [ours](fork/outputs/37331.txt), [stock](fork/outputs/37351s.txt) |
 
 <sub>† stock read a shorter or longer prompt: 1,200 tokens (Kimi), 8,192 (GLM 5.4, ours 11,461), 16,000 (NemoChonk Flash). ‡ the two speeds come from two runs. § stock with an open pull request, because it cannot load ERNIE yet. In the newest rows Sparky ran without drafts and copying. Perplexity: lower is better, equal means equal quality; – is not measured, and some values come from [other builds than the speeds](fork/docs/perplexity.md#values-in-the-readme). Every machine, test and build: [full tables](fork/docs/perf-history.md#full-tables).</sub>
 
 ## Start
+
+```sh
+sparky -m model.gguf -p "write a story"   # one answer
+sparky -m model.gguf                      # chat in the terminal
+sparky -m model.gguf --port 8080          # server for one model
+sparky                                    # server with all your models and a chat page
+```
+
+The switches are the same as in `llama-cli` and `llama-server`, just in one program: with `--port` or without any switch it is the server.
 
 1. Download `sparky-b….zip` from the [latest release](https://github.com/neurall/Sparky/releases/latest) and unpack it. The same zip serves Linux and Windows. NVIDIA cards need only their driver, the CUDA files are inside.
 2. Run `sparky` (`sparky.exe` on Windows). **No switches needed, everything is set automatically.**
@@ -81,12 +91,6 @@ More that works in a chat ([all commands](fork/docs/features.md#commands-in-a-ch
 <!-- /chat -->
 <details>
 <summary><b>From the command line and from programs</b></summary>
-
-```sh
-sparky -m MODEL.gguf                 # chat in the terminal
-sparky -m MODEL.gguf -p "hello"      # one answer
-sparky -m MODEL.gguf --port 9931     # server for one model
-```
 
 Pictures, clips and speech: `-m` takes all files of the model, in any order.
 
