@@ -4780,7 +4780,9 @@ server_http_proxy::server_http_proxy(
     cli->set_write_timeout(timeout_read, 0); // reversed for cli (client) vs srv (server)
     cli->set_read_timeout(timeout_write, 0);
     this->status = 500; // to be overwritten upon response
-    this->cleanup_pipes = [pipe, cli]() {
+    auto cancelled = std::make_shared<std::atomic<bool>>(false); // the reader left: the broken connection is ours, no error
+    this->cleanup_pipes = [pipe, cli, cancelled]() {
+        cancelled->store(true);
         pipe->close_read();
         pipe->close_write();
         cli->stop();
@@ -4895,11 +4897,15 @@ server_http_proxy::server_http_proxy(
 
     // start the proxy thread
     SRV_DBG("start proxy thread %s %s\n", req.method.c_str(), req.path.c_str());
-    this->thread = std::thread([cli, pipe, req, headers_sent, make_header_msg]() {
+    this->thread = std::thread([cli, pipe, req, headers_sent, make_header_msg, cancelled]() {
         auto result = cli->send(std::move(req));
         if (result.error() != httplib::Error::Success) {
             auto err_str = httplib::to_string(result.error());
-            SRV_ERR("http client error: %s\n", err_str.c_str());
+            if (cancelled->load()) {
+                SRV_DBG("request cancelled: %s\n", err_str.c_str());
+            } else {
+                SRV_ERR("http client error: %s\n", err_str.c_str());
+            }
             pipe->write({{}, 500, "", ""}); // header
             pipe->write({{}, 0, "proxy error: " + err_str, ""}); // body
         } else if (!headers_sent->load()) {
