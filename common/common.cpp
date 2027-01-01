@@ -3804,12 +3804,14 @@ static void common_moe_cache_auto_impl(common_params & params) {
                 // --moe expert-dense-entries=0: they stay in RAM; --moe expert-dense-layers=N: that many layers
                 const char * ee = llama_moe_get_opt("expert-dense-entries");
                 const double room_move = expert_entries_room((double) vram_free, fixed_least, non_layer, ring_least);
-                const int k_move = expert_entries_auto(ee && atoi(ee) == 0, k, moe_spill_from(dl, room_move));
+                std::vector<double> parts = dl;   // the output matrix, when it waits in RAM too, comes behind the last layer
+                if (spill_out) { parts.push_back((double) common_model_tensor_bytes(params.model.path, [](const char * name) { return strcmp(name, "output.weight") == 0; })); }
+                const int k_move = expert_entries_auto(ee && atoi(ee) == 0, k, moe_spill_from(parts, room_move));
                 if (k_move > 0 && !llama_moe_get_opt("expert-dense-layers")) {
                     llama_moe_set_opt("expert-dense-layers", std::to_string(k_move).c_str());
                     decide_fork("placement", "dense weights move", string_format("the dense weights of layers %d-%d (%.1f GiB) come to the card for an answer and leave "
                             "for a prompt: they fit beside %.1f GiB of KV and buffers and a stream ring's least (%.1f GiB); --moe expert-dense-entries=0: they stay in RAM",
-                            k, k_move - 1, [&] { double t = 0; for (int i = k; i < k_move; ++i) { t += dl[i]; } return t / 1073741824.0; }(), fixed_least / 1073741824.0,
+                            k, k_move - 1, [&] { double t = 0; for (int i = k; i < k_move; ++i) { t += parts[i]; } return t / 1073741824.0; }(), fixed_least / 1073741824.0,
                             ring_least / 1073741824.0));
                 }
             }

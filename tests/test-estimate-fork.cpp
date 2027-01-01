@@ -1011,6 +1011,10 @@ int main() {
                 const std::vector<double> small(16, 0.2 * GiB / 16);
                 const double least = 0.625 * GiB, guess = 1.75 * GiB;   // what an answer needs of KV and buffers, and the guess for the largest prompt pass
                 check("expert model on 2 GB: every layer's dense weights come for the answer", moe_spill_from(small, expert_entries_room(1.74 * GiB, least, 0.01 * GiB, 0.23 * GiB)) == 16);
+                std::vector<double> with_out = small;   // 16 layers and the output matrix behind them
+                with_out.push_back(0.1 * GiB);
+                check("expert model on 2 GB: the output matrix comes along behind the last layer", moe_spill_from(with_out, expert_entries_room(1.74 * GiB, least, 0.01 * GiB, 0.23 * GiB)) == 17);
+                check("expert model: no room for the output matrix: the layers alone", moe_spill_from(with_out, expert_entries_room(1.1 * GiB, least, 0.01 * GiB, 0.23 * GiB)) == 16);
                 check("expert model on 2 GB: with the prompt's guess none came", moe_spill_from(small, expert_entries_room(1.74 * GiB, guess, 0.01 * GiB, 0.23 * GiB)) == 0);
                 check("expert model: no room in an answer either: none moves", expert_entries_auto(false, 0, moe_spill_from(small, expert_entries_room(0.8 * GiB, least, 0.01 * GiB, 0.23 * GiB))) == 0);
             }

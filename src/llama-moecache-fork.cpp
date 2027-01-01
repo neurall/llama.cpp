@@ -16292,14 +16292,14 @@ static void expert_tensors_start(moe_cache * mc, const llama_layer_list_fork & l
     std::vector<size_t> tw_b;
     std::vector<dense_tens> all;
     std::vector<poolx_dense_cand> cand;
-    for (int il = 0; il < ll.n_layer; ++il) {   // not the MTP layer: the draft's
+    for (int il = 0; il <= ll.n_layer; ++il) {   // not the MTP layer: the draft's. Behind the last layer: the output matrix, when it waits in RAM
         for (const auto & e : ll.tensors) {
             ggml_tensor * t = e.t;
-            if (e.il != il || !t->buffer || !t->data || t->view_src || t->extra || !ggml_backend_buffer_is_host(t->buffer)) { continue; }
+            if ((il < ll.n_layer ? e.il != il : strcmp(t->name, "output.weight") != 0) || !t->buffer || !t->data || t->view_src || t->extra || !ggml_backend_buffer_is_host(t->buffer)) { continue; }
             if (strstr(t->name, "_exps") || mc->by_src.count(t)) { continue; }   // an expert tensor is the cache's own
             const bool file = llama_loader_noaccess_fork(t->data);   // it lies only in its file: tier_up reads it from there
             if (file && (t->ne[2] > 1 || e.fd < 0)) { continue; }
-            all.push_back({ t, il });
+            all.push_back({ t, std::min(il, ll.n_layer - 1) });
             cand.push_back({ il, ggml_backend_buft_get_alloc_size(buft, t), file });
         }
     }
