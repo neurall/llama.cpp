@@ -1812,6 +1812,16 @@ uint32_t llm_arch_caps_fork(llm_arch arch) {
             return 0;
     }
 }
+// the model's ranges continue from tokens a draft's rollback kept pending (the replay layout), so a prompt is split with a draft loaded too
+bool llm_arch_ranges_replay_fork(llm_arch arch) {
+    switch (arch) {
+        case LLM_ARCH_QWEN4EXP: case LLM_ARCH_QWEN3NEXT: case LLM_ARCH_QWEN35MOE: case LLM_ARCH_QWEN35: case LLM_ARCH_NEMOCHONK: case LLM_ARCH_GLM5_NEXT:
+        case LLM_ARCH_KIMI_K31: case LLM_ARCH_BAILINGMOE3:
+            return true;
+        default:
+            return false;
+    }
+}
 bool llama_arch_layer_major_fork(const char * arch_name) {
     return arch_name != nullptr && (llm_arch_caps_fork(llm_arch_from_string(arch_name)) & FORK_CAP_LAYERS) != 0;
 }
