@@ -477,6 +477,7 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
     { LLM_KV_DFLY_ROPE_LAYOUT,                         "%s.rope_layout"                        },
     { LLM_KV_DFLY_SOURCE_MROPE_SECTIONS,               "%s.source_mrope_sections"              },
     { LLM_KV_DFLY_HAS_CONFIDENCE_HEAD,                 "%s.has_confidence_head"                },
+    { LLM_KV_DFLASH_BACKBONE,                          "%s.backbone"                          },
     { LLM_KV_DFLASH_BLOCK_SIZE,                        "%s.block_size"                        },
     { LLM_KV_DFLASH_CONV_KERNEL_SIZE,                  "%s.conv_kernel_size"                  },
     { LLM_KV_DFLASH_CONV_GROUP_SIZE,                   "%s.conv_group_size"                   },

@@ -317,13 +317,13 @@ struct mtmd_hparams {
         set_default_max_tokens(default_max_patches / (merge * merge));
     }
 
-    // cap the max image tokens to n_tokens, unless the user sets a custom max
+    // cap the max image tokens to n_tokens if enabled and the user has no custom max
     // warmup reserves the final max, so no image needs a bigger compute buffer than the warmup
-    void set_default_max_tokens(int n_tokens) {
+    void set_default_max_tokens(int n_tokens, bool cap = true) {
         GGML_ASSERT(n_tokens > 0);
         const int merge      = std::max(1, n_merge);
         const int patch_area = patch_size * patch_size * merge * merge;
-        if (custom_image_max_tokens <= 0 && (image_max_pixels <= 0 || image_max_pixels > n_tokens * patch_area)) {
+        if (custom_image_max_tokens <= 0 && (image_max_pixels <= 0 || (cap && image_max_pixels > n_tokens * patch_area))) {
             if (image_max_pixels > 0) {
                 model_image_max_tokens = image_max_pixels / patch_area;
             }

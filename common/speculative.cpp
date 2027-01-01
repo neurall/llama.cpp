@@ -1859,6 +1859,8 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
     // the Markov head reads the context state of the last committed token (Inkling2 f_rnn)
     // it comes back from the injection as h_nextn, kept for the last ctx_rows positions of each sequence
     bool has_markov_context = false;
+    // the block attends to itself in both directions, so a shorter one guesses differently: Ling's draft always runs the length it was trained on
+    bool whole_block = false;
     size_t ctx_rows = 0;
     std::vector<float>     ctx_embd;
     std::vector<llama_pos> ctx_pos;
@@ -1882,6 +1884,7 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
             if (llama_model_meta_val_str(model_dft, "dflash.has_markov_context", buf, sizeof(buf)) >= 0) {
                 has_markov_context = std::strcmp(buf, "true") == 0;
             }
+            whole_block = llama_model_meta_val_str(model_dft, "dflash.backbone", buf, sizeof(buf)) >= 0 && std::strcmp(buf, "ling3_mla") == 0;
         }
 
         if (has_markov_context) {
@@ -2107,7 +2110,7 @@ public:
             const int32_t n = (int32_t) dp.pos0;
 
             const int32_t n_draft = params.n_max;
-            const int32_t n_block_tokens = n_draft + (sample_from_anchor ? 0 : 1);
+            const int32_t n_block_tokens = whole_block ? block_size : n_draft + (sample_from_anchor ? 0 : 1);
 
             // all blocks share one decode: a block that does not fit in the draft context fails every sequence's draft
             if ((uint64_t) dp.pos0 + n_block_tokens > llama_n_ctx_seq(ctx_dft)) {
@@ -2156,7 +2159,7 @@ public:
             auto & dp = dparams[seq_id];
 
             const int32_t beg            = i_block_beg[seq_id];
-            const int32_t n_block_tokens = n_block[seq_id];
+            const int32_t n_block_tokens = std::min(n_block[seq_id], params.n_max + (sample_from_anchor ? 0 : 1));
 
             auto * smpl = smpls[seq_id].get();
 

@@ -85,7 +85,14 @@ void llama_model_dflash::load_arch_hparams(llama_model_loader & ml) {
     LLAMA_LOG_INFO("%s: DFlash extract_layers = [%s]\n", __func__, layers.c_str());
 
     ml.get_key(LLM_KV_HYPER_CONNECTION_COUNT, hparams.dsv4_hc_mult, false);
-    if (hparams.dsv4_hc_mult > 0) {
+    std::string backbone_name;
+    if (ml.get_key(LLM_KV_DFLASH_BACKBONE, backbone_name, false)) {
+        if (backbone_name != "ling3_mla" || variant != VARIANT_DSPARK || hparams.dsv4_hc_mult > 0) {
+            throw std::runtime_error("unsupported DFlash backbone: " + backbone_name);
+        }
+        backbone = BACKBONE_LING3_MLA;
+        load_hparams_ling3_mla(ml);
+    } else if (hparams.dsv4_hc_mult > 0) {
         std::string stage;
         ml.get_key(LLM_KV_DFLASH_STAGE_VARIANT, stage, false);
         stage_ernie = stage == "ernie5_5";
@@ -160,6 +167,7 @@ void llama_model_dflash::load_arch_tensors(llama_model_loader &) {
         case BACKBONE_DSV4:
         case BACKBONE_DSV41:          load_tensors_layers_dsv4();           break;
         case BACKBONE_MISTRAL_LARGE4: load_tensors_layers_mistral_large4(); break;
+        case BACKBONE_LING3_MLA:      load_tensors_layers_ling3_mla();      break;
     }
 }
 
@@ -768,6 +776,7 @@ std::unique_ptr<llm_graph_context> llama_model_dflash::build_arch_graph(const ll
                     if (stage_ernie) { return std::make_unique<graph_ernie>(params); }
                     return std::make_unique<graph_dsv41>(params);
                 case BACKBONE_MISTRAL_LARGE4: return std::make_unique<graph_mistral_large4>(params);
+                case BACKBONE_LING3_MLA:      return std::make_unique<graph_ling3_mla>(params);
             }
             switch (variant) {
                 case VARIANT_DFLASH:   return std::make_unique<graph_dflash>(params);

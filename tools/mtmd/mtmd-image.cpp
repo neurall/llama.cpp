@@ -890,6 +890,18 @@ mtmd_image_preproc_out mtmd_image_preprocessor_dyn_size::preprocess(const mtmd_i
     return output;
 }
 
+mtmd_image_size mtmd_image_preprocessor_ling3vl::target_size(const mtmd_image_size & original_size) const {
+    if (std::max(original_size.width, original_size.height) > 200LL * std::min(original_size.width, original_size.height)) {
+        throw std::runtime_error("Ling VL requires an image aspect ratio of at most 200");
+    }
+    return mtmd_image_preprocessor_qwen3vl::smart_resize(original_size.width, original_size.height,
+            hparams.patch_size * hparams.n_merge, hparams.image_min_pixels, hparams.image_max_pixels);
+}
+
+mtmd_image_preproc_out mtmd_image_preprocessor_ling3vl::preprocess_video_frame(const mtmd_image_u8 & img) const {
+    return mtmd_image_preprocessor_dyn_size(hparams).preprocess(img);
+}
+
 //
 // mtmd_image_preprocessor_kimik25
 //

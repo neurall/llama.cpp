@@ -155,6 +155,10 @@ class extra_buffer_type : ggml::cpu::extra_buffer_type {
         if (!ggml_is_contiguous(src0) || !ggml_is_contiguous(src1)) {
             return false;
         }
+        // 3D weights (e.g. the per-head K and V projections of MLA) are multiplied with permuted inputs
+        if (ggml_n_dims(src0) != 2) {
+            return false;
+        }
         if (!src0->buffer || src0->buffer->buft != ggml_backend_amx_buffer_type()) {
             return false;
         }

@@ -77,7 +77,7 @@ ggml_cgraph * mtmd_graph_ling3vl::build() {
         model.mm_0_w, model.mm_0_b,
         nullptr, nullptr,
         model.mm_1_w, model.mm_1_b,
-        ffn_op_type::FFN_GELU, -1);
+        ffn_op_type::FFN_GELU_ERF, -1);
 
     // build the graph
     ggml_build_forward_expand(gf, embeddings);

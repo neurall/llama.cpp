@@ -1,4 +1,5 @@
 #include "models.h"
+#include "bailingmoe3-mrope.h"
 #include "models-fork.h"
 #include "llama-multimax-fork.h"
 
@@ -86,6 +87,66 @@ void llama_model_dflash::load_hparams_mistral_large4(llama_model_loader & ml) {
     }
     hparams.rope_freq_base_train_swa  = hparams.rope_freq_base_train;
     hparams.rope_freq_scale_train_swa = hparams.rope_freq_scale_train;
+}
+
+void llama_model_dflash::load_hparams_ling3_mla(llama_model_loader & ml) {
+    ml.get_key(LLM_KV_ATTENTION_Q_LORA_RANK,          hparams.n_lora_q);
+    ml.get_key(LLM_KV_ATTENTION_KV_LORA_RANK,         hparams.n_lora_kv);
+    ml.get_key(LLM_KV_ATTENTION_KEY_LENGTH_MLA,       hparams.n_embd_head_k_mla_impl);
+    ml.get_key(LLM_KV_ATTENTION_VALUE_LENGTH_MLA,     hparams.n_embd_head_v_mla_impl);
+    ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW,       hparams.n_swa);
+    ml.get_key(LLM_KV_EXPERT_SHARED_COUNT,            hparams.n_expert_shared);
+    ml.get_key(LLM_KV_EXPERT_SHARED_FEED_FORWARD_LENGTH, hparams.n_ff_shexp);
+    ml.get_key(LLM_KV_EXPERT_WEIGHTS_SCALE,           hparams.expert_weights_scale);
+    ml.get_key(LLM_KV_EXPERT_WEIGHTS_NORM,            hparams.expert_weights_norm);
+    ml.get_key(LLM_KV_EXPERT_GATING_FUNC,             hparams.expert_gating_func);
+    ml.get_key_or_arr(LLM_KV_EXPERT_FEED_FORWARD_LENGTH, hparams.n_ff_exp_arr,    hparams.n_layer_all);
+    ml.get_key_or_arr(LLM_KV_SWIGLU_CLAMP_EXP,           hparams.swiglu_clamp_exp,   hparams.n_layer_all, false);
+    ml.get_key_or_arr(LLM_KV_SWIGLU_CLAMP_SHEXP,         hparams.swiglu_clamp_shexp, hparams.n_layer_all, false);
+
+    const auto & sections = hparams.rope_sections;
+    if (sections[0] <= 0 || sections[1] <= 0 || sections[1] != sections[2] || sections[3] != 0 ||
+            2LL*(sections[0] + (int64_t) sections[1] + sections[2]) != hparams.n_rot_full ||
+            hparams.n_rot_swa != hparams.n_rot_full || hparams.rope_section_order != LLAMA_ROPE_SECTION_ORDER_TYXZ) {
+        throw std::runtime_error("Ling DSpark requires Bailing M-RoPE with [t, h, w, 0] sections");
+    }
+    if (hparams.n_lora_q == 0 || hparams.n_lora_kv == 0 ||
+            hparams.n_embd_head_k_swa != hparams.n_lora_kv + hparams.n_rot_full ||
+            hparams.n_embd_head_k_mla_impl <= hparams.n_rot_full || hparams.n_embd_head_v_mla_impl == 0) {
+        throw std::runtime_error("unsupported Ling DSpark MLA dimensions");
+    }
+    if (hparams.causal_attn || hparams.n_swa == 0 || hparams.dflash_block_size < 2 ||
+            (uint64_t) hparams.n_swa + hparams.dflash_block_size >= INT32_MAX ||
+            hparams.n_layer_nextn != 0 || hparams.dspark_f_rnn) {
+        throw std::runtime_error("Ling DSpark requires non-causal SWA and an anchor-first vanilla Markov head");
+    }
+    const auto it = gguf_kv.find("dflash.sample_from_anchor");
+    if (it != gguf_kv.end() && it->second != "true") {
+        throw std::runtime_error("Ling DSpark requires sample_from_anchor");
+    }
+
+    if (hparams.llm_ffn_op != LLM_FFN_SILU || hparams.expert_gating_func != LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID ||
+            !hparams.expert_weights_norm || !(hparams.expert_weights_scale > 0.0f) ||
+            hparams.n_expert_shared != 1 || hparams.n_ff_shexp == 0 ||
+            hparams.n_expert_groups < 2 || hparams.n_group_used == 0) {
+        throw std::runtime_error("Ling DSpark requires grouped sigmoid routing and one SwiGLU shared expert");
+    }
+    for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
+        if (hparams.n_head(il) != hparams.n_head() || hparams.n_head_kv(il) != 1 ||
+                hparams.n_expert_used(il) != hparams.n_expert_used() || hparams.n_ff_exp(il) == 0 ||
+                hparams.n_expert_used(il) > hparams.n_group_used * (hparams.n_expert / hparams.n_expert_groups)) {
+            throw std::runtime_error("unsupported Ling DSpark per-layer head or expert counts");
+        }
+    }
+
+    // The anchor uses its own mask row, with n_swa - 1 entries of history.
+    hparams.n_swa += 1;
+    hparams.swa_type = LLAMA_SWA_TYPE_STANDARD;
+    hparams.swa_by_rows = true;
+    hparams.set_swa_pattern(0);
+    hparams.rope_freq_base_train_swa  = hparams.rope_freq_base_train;
+    hparams.rope_freq_scale_train_swa = hparams.rope_freq_scale_train;
+    hparams.expert_weights_norm_eps = 1e-20f;
 }
 
 // DSpark = DFlash + a semi-autoregressive Markov head and Confidence head
@@ -213,6 +274,46 @@ void llama_model_dflash::load_tensors_layers_mistral_large4() {
     }
 }
 
+void llama_model_dflash::load_tensors_layers_ling3_mla() {
+    LLAMA_LOAD_LOCALS;
+
+    if (d2t || dspark_joint_proj || dspark_markov_w2_b || llama_vocab_mask(&vocab) == LLAMA_TOKEN_NULL) {
+        throw std::runtime_error("Ling DSpark requires a full vocabulary, a mask token and a vanilla Markov head");
+    }
+
+    const int64_t q_rank = hparams.n_lora_q;
+    const int64_t kv_rank = hparams.n_lora_kv;
+    const int64_t n_qk = hparams.n_embd_head_k_mla();
+    const int64_t n_v  = hparams.n_embd_head_v_mla();
+
+    const int64_t n_ff_shared = hparams.n_ff_shexp;
+    for (int il = 0; il < n_layer; ++il) {
+        auto & layer = layers[il];
+        const int64_t n_ff_exp = hparams.n_ff_exp(il);
+
+        layer.attn_norm      = create_tensor(tn(LLM_TENSOR_ATTN_NORM,      "weight", il), { n_embd }, 0);
+        layer.wq_a           = create_tensor(tn(LLM_TENSOR_ATTN_Q_A,       "weight", il), { n_embd, q_rank }, 0);
+        layer.attn_q_a_norm  = create_tensor(tn(LLM_TENSOR_ATTN_Q_A_NORM,  "weight", il), { q_rank }, 0);
+        layer.wq_b           = create_tensor(tn(LLM_TENSOR_ATTN_Q_B,       "weight", il), { q_rank, n_head * n_qk }, 0);
+        layer.wkv_a_mqa      = create_tensor(tn(LLM_TENSOR_ATTN_KV_A_MQA,  "weight", il), { n_embd, kv_rank + n_rot }, 0);
+        layer.attn_kv_a_norm = create_tensor(tn(LLM_TENSOR_ATTN_KV_A_NORM, "weight", il), { kv_rank }, 0);
+        layer.wk_b           = create_tensor(tn(LLM_TENSOR_ATTN_K_B,       "weight", il), { n_qk - n_rot, kv_rank, n_head }, 0);
+        layer.wv_b           = create_tensor(tn(LLM_TENSOR_ATTN_V_B,       "weight", il), { kv_rank, n_v, n_head }, 0);
+        layer.wqkv_gate      = create_tensor(tn(LLM_TENSOR_ATTN_GATE,      "weight", il), { n_embd, n_head }, 0);
+        layer.wo             = create_tensor(tn(LLM_TENSOR_ATTN_OUT,       "weight", il), { n_head * n_v, n_embd }, 0);
+
+        layer.ffn_norm        = create_tensor(tn(LLM_TENSOR_FFN_NORM,        "weight", il), { n_embd }, 0);
+        layer.ffn_gate_inp    = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP,    "weight", il), { n_embd, n_expert }, 0);
+        layer.ffn_exp_probs_b = create_tensor(tn(LLM_TENSOR_FFN_EXP_PROBS_B, "bias",   il), { n_expert }, 0);
+        layer.ffn_gate_exps   = create_tensor(tn(LLM_TENSOR_FFN_GATE_EXPS,   "weight", il), { n_embd, n_ff_exp, n_expert }, 0);
+        layer.ffn_up_exps     = create_tensor(tn(LLM_TENSOR_FFN_UP_EXPS,     "weight", il), { n_embd, n_ff_exp, n_expert }, 0);
+        layer.ffn_down_exps   = create_tensor(tn(LLM_TENSOR_FFN_DOWN_EXPS,   "weight", il), { n_ff_exp, n_embd, n_expert }, 0);
+        layer.ffn_gate_shexp  = create_tensor(tn(LLM_TENSOR_FFN_GATE_SHEXP,  "weight", il), { n_embd, n_ff_shared }, 0);
+        layer.ffn_up_shexp    = create_tensor(tn(LLM_TENSOR_FFN_UP_SHEXP,    "weight", il), { n_embd, n_ff_shared }, 0);
+        layer.ffn_down_shexp  = create_tensor(tn(LLM_TENSOR_FFN_DOWN_SHEXP,  "weight", il), { n_ff_shared, n_embd }, 0);
+    }
+}
+
 // DSpark block [anchor, mask_1, ..., mask_k] per sequence: slot k > 0 uses mask row k - 1, the anchor uses its (normed) token embedding
 ggml_tensor * llama_model_dflash::build_dspark_inp_block(const llm_graph_context & g, const llama_model & model, ggml_tensor * inp_tokens) {
     ggml_context * ctx0 = g.ctx0;
@@ -225,7 +326,7 @@ ggml_tensor * llama_model_dflash::build_dspark_inp_block(const llm_graph_context
     const int64_t n_blocks     = g.ubatch.n_seqs_unq;
     const int64_t block_drafts = n_blocks > 0 ? n_tokens / n_blocks : 0;
 
-    if (block_drafts == 0 || n_tokens % n_blocks != 0 || block_drafts > (int64_t) g.hparams.dflash_block_size) {
+    if (!model.dspark_mask_embd || block_drafts == 0 || n_tokens % n_blocks != 0 || block_drafts > (int64_t) g.hparams.dflash_block_size) {
         // not a draft block (e.g. graph reserve)
         return ggml_get_rows(ctx0, tok_embd, inp_tokens);
     }
@@ -1316,5 +1417,78 @@ llama_model_dflash::graph_mistral_large4::graph_mistral_large4(const llm_graph_p
 
     if (model.dspark_markov_w1) {
         build_dspark_markov_head(*this, model, inp_tokens, cur);
+    }
+}
+
+llama_model_dflash::graph_ling3_mla::graph_ling3_mla(const llm_graph_params & params) : llm_graph_context(params) {
+    using ling = llama_model_bailingmoe3;
+
+    ASSERT_EMBD_OR_TOKEN(ubatch);
+    ggml_tensor * inp_pos = build_inp_pos();
+    ggml_tensor * factors = bailingmoe3_build_mrope_factors(ctx0, res, hparams, cparams);
+    auto * inp_attn = build_attn_inp_k_iswa();
+    auto rp = model.get_rope_params(cparams, 0);
+    rp.freq_base = cparams.rope_freq_base;
+    rp.freq_scale = cparams.rope_freq_scale;
+    const auto rope = [&](ggml_tensor * x) {
+        return bailingmoe3_build_mrope(ctx0, x, inp_pos, factors, hparams, rp);
+    };
+
+    if (ubatch.has_embd() || ubatch.embd_row) {
+        ggml_tensor * context = build_inject_inp(*this, model);
+        for (int il = 0; il < n_layer; ++il) {
+            ggml_tensor * k = ling::build_mla_kv(*this, context, model.layers[il], rope, il).first;
+            if (inp_attn->self_k_rot_swa[il]) {
+                k = llama_mul_mat_hadamard(ctx0, k, inp_attn->self_k_rot_swa[il]);
+            }
+            ggml_build_forward_expand(gf, inp_attn->mctx->get_swa()->cpy_k(ctx0, k, inp_attn->get_k_idxs_swa(), il));
+        }
+
+        res->t_embd = context;
+        ggml_build_forward_expand(gf, context);
+        return;
+    }
+
+    auto inp = std::make_unique<llm_graph_input_embd>(n_embd);
+    inp->tokens = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_tokens);
+    ggml_set_input(inp->tokens);
+    ggml_tensor * tokens = inp->tokens;
+    res->add_input(std::move(inp));
+
+    ggml_tensor * cur = build_dspark_inp_block(*this, model, tokens);
+    inp_attn->self_attn_mask_swa.block_uniform = true;
+
+    const float kq_scale = 1.0f / sqrtf(float(hparams.n_embd_head_k_mla()));
+    for (int il = 0; il < n_layer; ++il) {
+        const auto & layer = model.layers[il];
+        ggml_tensor * attn_in = build_norm(cur, layer.attn_norm, nullptr, LLM_NORM_RMS, il);
+        ggml_tensor * q = ling::build_mla_q(*this, attn_in, layer, rope, il);
+        auto [k, v] = ling::build_mla_kv(*this, attn_in, layer, rope, il);
+        ggml_tensor * attn = build_attn(inp_attn, nullptr, nullptr, q, k, v, nullptr, nullptr, layer.wv_b, kq_scale, il);
+
+        ggml_tensor * ffn_in = ggml_add(ctx0, cur, ling::build_mla_out(*this, layer, attn_in, attn, il));
+        cur = build_norm(ffn_in, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
+        cur = ggml_add(ctx0, ffn_in, ling::build_moe(*this, layer, cur, il));
+    }
+
+    res->t_embd = build_norm(cur, model.output_norm, nullptr, LLM_NORM_RMS, -1);
+    ggml_tensor * logits = build_lora_mm(get_lm_head(*this, model), res->t_embd);
+    if (hparams.f_logit_scale != 0.0f && hparams.f_logit_scale != 1.0f) {
+        logits = ggml_scale(ctx0, logits, hparams.f_logit_scale);
+    }
+    cb(logits, "dspark_logits_base", -1);
+    res->t_logits = logits;
+
+    build_dspark_markov_head(*this, model, tokens);
+
+    if (n_outputs != n_tokens) {
+        ggml_tensor * out_ids = build_inp_out_ids();
+        res->t_logits = ggml_get_rows(ctx0, res->t_logits, out_ids);
+        res->t_embd   = ggml_get_rows(ctx0, res->t_embd, out_ids);
+        ggml_build_forward_expand(gf, res->t_embd);
+        if (res->t_h_nextn && cparams.embeddings_nextn_masked) {
+            res->t_h_nextn = ggml_get_rows(ctx0, res->t_h_nextn, out_ids);
+            ggml_build_forward_expand(gf, res->t_h_nextn);
+        }
     }
 }

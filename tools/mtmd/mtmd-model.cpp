@@ -739,7 +739,9 @@ struct mtmd_model_loader {
                         if (hparams.custom_image_max_tokens <= 0) {
                             get_u32(KEY_IMAGE_MAX_PIXELS, hparams.image_max_pixels, false);
                         }
-                        hparams.set_default_max_tokens(46*46);
+                        const bool has_ling_max_pixels = model.proj_type == PROJECTOR_TYPE_LING3VL &&
+                            gguf_find_key(ctx_gguf.get(), KEY_IMAGE_MAX_PIXELS) >= 0;
+                        hparams.set_default_max_tokens(46*46, !has_ling_max_pixels);
                         const int warn_min_pixels = 1024 * hparams.n_merge * hparams.n_merge * hparams.patch_size * hparams.patch_size;
                         if (hparams.image_min_pixels < warn_min_pixels) {
                             LOG_WRN("%s: Qwen-VL models require at minimum 1024 image tokens to function correctly on grounding tasks\n", __func__);

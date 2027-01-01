@@ -30,3 +30,6 @@ mtmd_video_config mtmd_video_config_init(mtmd_video_template tmpl, const mtmd_im
 // MiniCPM-V 4.7 canvas chunk with no pixels, for decoder-position tests.
 // n_col * n_row == 0 means overview only.
 mtmd_input_chunk * mtmd_test_create_canvas_chunk(int ov_nx, int ov_ny, int n_col, int n_row, int nx, int ny);
+
+// an image chunk of nx * ny tokens with the positions of Ling 3 VL, free it with mtmd_input_chunk_free()
+mtmd_input_chunk * mtmd_test_create_ling3vl_image(uint32_t nx, uint32_t ny);
