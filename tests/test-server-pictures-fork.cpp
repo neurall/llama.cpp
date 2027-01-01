@@ -68,6 +68,10 @@ int main() {
     assert(!strcmp(media_kind("picture-red-fox-512x512-20261231-145300-0a1b2c3d.png"), "image") && !strcmp(media_kind("clip-tv-show-20261231-145300-0a1b2c3d-2.mp4"), "video"));
     for (const char * bad : { "picture-my-holiday.png", "picture-red-fox-512x512.png", "picture-red/fox-20261231-145300-0a1b2c3d.png", "picture-..-20261231-145300-0a1b2c3d.png" }) { assert(!media_kind(bad)); }
     assert(!strcmp(media_kind("object-1-a.glb"), "object") && !strcmp(media_kind("object-1-a.ply"), "object") && !strcmp(media_kind("object-1-a.spz"), "object"));
+    // made of a file that came from outside: no words in the name, yet what was done to it
+    for (const auto & [name, kind] : std::vector<std::pair<std::string, std::string>>{ { "picture-20270102-003350-4a17ee8e_nobg.png", "image" }, { "picture-20270102-003404-b0bf6546_x2_up2.png", "image" }, { "clip-20270102-003404-b0bf6546_x2_up2.mp4", "video" }, { "object-20270102-003404-b0bf6546_t3d.glb", "object" } }) {
+        assert(media_kind(name) && media_kind(name) == kind && !media_answer("/media/", name).empty());
+    }
     {   // each step of a chain keeps the name of the file it began with and adds what it did; the same step again counts up
         std::set<std::string> files;
         const auto there = [&](const std::string & n) { return files.count(n) > 0; };

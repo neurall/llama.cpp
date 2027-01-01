@@ -164,7 +164,7 @@ static constexpr const char * MEDIA_PAGE = "/media?file=";
 // "image", "audio", "video" or "object" for a name that was made here, nullptr for every other: no folder, no other file. The random end keeps the names from being
 // guessed, the page asks for no key: words of the prompt are allowed in front of a time and such an end alone
 inline const char * media_kind(const std::string & name) {
-    static const std::regex middle("[0-9a-f-]+|[0-9a-z-]{1,80}-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}(-[0-9]{1,4}|_[0-9a-z]{1,16}){0,24}");   // behind the random end: what was done to it, _x2_up2_nobg_t3d
+    static const std::regex middle("[0-9a-f-]+|(?:[0-9a-z-]{1,80}-)?[0-9]{8}-[0-9]{6}-[0-9a-f]{8}(-[0-9]{1,4}|_[0-9a-z]{1,16}){0,24}");   // behind the random end: what was done to it, _x2_up2_nobg_t3d
     static const std::vector<std::array<const char *, 3>> known = { { "picture-", ".png", "image" }, { "picture-", ".jpg", "image" }, { "clip-", ".mp4", "video" }, { "clip-", ".gif", "preview" }, { "sound-", ".wav", "audio" }, { "mask-", ".png", "mask" }, { "object-", ".glb", "object" }, { "object-", ".ply", "object" }, { "object-", ".spz", "object" },
         { "picture-", ".glb", "object" }, { "picture-", ".ply", "object" }, { "picture-", ".spz", "object" } };   // made from that picture
     for (const auto & [start, end, kind] : known) {
