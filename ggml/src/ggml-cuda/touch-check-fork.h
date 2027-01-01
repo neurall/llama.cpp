@@ -5,6 +5,7 @@
 // changed must lie in what it says it writes. Then everything it does not name is set to zero and it runs again from the same start: it must write the same bytes.
 // The memory of the whole graph goes to the host and back for every launch: for small test models
 #include "ggml-streams-fork.h"
+#include <algorithm>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -70,6 +71,22 @@ struct ggml_cuda_touch_check_fork {
         }
         return n ? s : "no node's";
     }
+    // the picks of a TOP_K have no order (top_k_cub: unsorted, determinism not guaranteed): compared as sets
+    void order_picks(std::vector<char> & of, const std::vector<int> & members) const {
+        for (int m : members) {
+            const ggml_tensor * t = g->nodes[m];
+            if (t->op != GGML_OP_TOP_K || !t->data) { continue; }
+            size_t n = 0;
+            for (const auto & a : areas) {
+                const char * p = (const char *) t->data;
+                if (p >= a.first && p + ggml_nbytes(t) <= a.first + a.second) {
+                    int32_t * d = (int32_t *) (of.data() + n + (p - a.first));
+                    for (int64_t r = 0; r < ggml_nrows(t); r++) { std::sort(d + r * t->ne[0], d + (r + 1) * t->ne[0]); }
+                }
+                n += a.second;
+            }
+        }
+    }
     // the launch has run once, `before` was saved in front of it
     void check(const ggml_stream_unit & u, const std::vector<int> & members, const std::function<void()> & run) {
         std::string who;
@@ -79,7 +96,9 @@ struct ggml_cuda_touch_check_fork {
         for (size_t i = 0; i < before.size(); i++) {
             if (before[i] != after[i] && !w[i]) { GGML_LOG_ERROR("launch memory: %s writes memory of %s and does not say so\n", who.c_str(), owners(address(i)).c_str()); break; }
         }
-        const auto same = [&] { save(again); for (size_t i = 0; i < before.size(); i++) { if (before[i] != after[i] && again[i] != after[i]) { return false; } } return true; };
+        std::vector<char> ran = after;
+        order_picks(ran, members);
+        const auto same = [&] { save(again); order_picks(again, members); for (size_t i = 0; i < before.size(); i++) { if (before[i] != after[i] && again[i] != ran[i]) { return false; } } return true; };
         const auto try_blank = [&](const std::function<bool(size_t)> & keep) {
             blank = before;
             for (size_t i = 0; i < blank.size(); i++) { if (!keep(i)) { blank[i] = 0; } }
