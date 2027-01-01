@@ -170,6 +170,7 @@ fork/bench/gpulog/
 fork/models.local.ini
 fork/prompts.local.ini
 # settings of one computer: never in the repository
+fork/cfg/
 settings.ini
 config.ini
 fork/local.toml
