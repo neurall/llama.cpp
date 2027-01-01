@@ -3638,7 +3638,7 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
     }
     if (!ok) {
         if (!mc->profile.empty() && moe_state_enabled()) {
-            LLAMA_LOG_INFO("moe-cache: no usage profile for [%s] (or another cache layout)\n", from);
+            LLAMA_LOG_INFO("moe-cache: no hot map for [%s] (or another cache layout)\n", from);
         }
         counts.clear();
     }
@@ -3687,7 +3687,7 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
     }
     // fit all that fit: without a profile the cache still fills (every expert at count 0, in id order), never left empty for the prompts to miss into
     if (ok) {
-        LLAMA_LOG_WARN("moe-cache: usage profile from %s\n", from);   // a warning: the server's log keeps no library INFO lines, and whether the cache starts filled is worth seeing
+        LLAMA_LOG_WARN("moe-cache: hot map from %s\n", from);   // a warning: the server's log keeps no library INFO lines, and whether the cache starts filled is worth seeing
     }
     size_t queued = 0;
     std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
@@ -11932,7 +11932,7 @@ static unsigned long long swap_out_pages() {   // /proc/vmstat pswpout: pages th
 // experts). It waits during prompt calls, stops when decode starts, when the budget is spent, or at the first sign of swapping (a swap-out, or free memory under what it
 // would be after the whole budget). Off by default; --moe preheat=1 switches it on. No hot map (empty state) means nothing to read.
 static void preheat_run(moe_cache * mc) {
-    // the hot counts come from the usage profile (profile_preload), which runs after the cache is set up: wait for it, give up when a request has started or the engine stops
+    // the hot counts come from the hot map (profile_preload), which runs after the cache is set up: wait for it, give up when a request has started or the engine stops
     while (!mc->profile_ready.load(std::memory_order_acquire)) {
         if (mc->stats_stop.load() || mc->n_steps > 0) { return; }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -18093,7 +18093,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             g_cache = nullptr;
         }
         if (const size_t n = profile_preload(mc, model)) {
-            LLAMA_LOG_WARN("moe-cache: preloading %zu experts (%s)\n", n, mc->profile_ready.load() ? "usage profile, then the unseen ones" : "no usage profile: every expert that fits, in id order");
+            LLAMA_LOG_WARN("moe-cache: preloading %zu experts (%s)\n", n, mc->profile_ready.load() ? "hot map, then the unseen ones" : "no hot map: every expert that fits, in id order");
         } else {
             LLAMA_LOG_WARN("moe-cache: nothing preloaded: the cache has no blocks to fill\n");
         }
@@ -22567,7 +22567,7 @@ bool llama_moe_layer_heat_fork(const llama_model & model, std::vector<ggml_backe
         if (c == '[' || c == ']' || c == '\n' || c == '\r') { c = '_'; }
     }
     if (!moe_state_section_kv(moe_state_section(model), kv, true)) {   // the section common set (file name + size), else the model's own name; the hot.* keys are written there
-        LLAMA_LOG_WARN("moe-cache: layer-heat: no saved usage profile for %s, layers stay where the split put them\n", name.c_str());
+        LLAMA_LOG_WARN("moe-cache: layer-heat: no saved hot map for %s, layers stay where the split put them\n", name.c_str());
         return false;
     }
     // the layers: coverage curve and heat
