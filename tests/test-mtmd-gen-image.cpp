@@ -1418,6 +1418,7 @@ static void test_direct3d(testing & t) {
     t.assert_true("waves of its time", d.size() == 1536 && std::fabs(d[0] - std::sin(500.0f)) < 1e-6f && std::fabs(d[768] - std::cos(500.0f)) < 1e-6f);
     { // Kandinsky3D: the places of its coarse rows, and what a corner knows of the way to a voxel
         using kan = mtmd_graph_kandinsky3d;
+        static_assert(kan::rows_seen(64) == 2048 && kan::rows_seen(128) == 8192, "half a window of the decoder that the publisher trained, 4096 and 16384");
         const auto at = kan::lattice();
         t.assert_true("a lattice with two voxels a cell", at.size() == 7471 && at[0] == voxel{ -14, -14, -14 } && at[1] == voxel{ -14, -14, -12 } && at[3375] == voxel{ -15, -15, -15 } && at.back() == voxel{ 15, 15, 15 });
         const auto ways = kan::offset_table();

@@ -277,7 +277,7 @@ ggml_cgraph * mtmd_graph_kandinsky3d::build_voxels(const std::string & top, int 
             back.push_back(input(GGML_TYPE_I32, ("inp_back_" + std::to_string(i)).c_str(), n));
         }
         // each row reads this many before and behind it on a curve through the voxels. A piece of rows shares what it reads, so most see up to a piece more: without a mask that is faster
-        const int64_t far_off = n_side * 64, n_piece = far_off / 4;
+        const int64_t far_off = rows_seen(n_side), n_piece = far_off / 4;
         for (int il = 0; has(net + "sparse_blocks." + std::to_string(il) + ".attn.to_out.weight"); il++) {
             if (il % 4 == 0) { x = reads(net + "sparse_decoders." + std::to_string(il / 4) + ".", x, rows); }
             const std::string name = net + "sparse_blocks." + std::to_string(il) + ".", self = name + "attn.";

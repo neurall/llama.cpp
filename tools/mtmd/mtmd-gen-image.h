@@ -1072,6 +1072,7 @@ struct mtmd_graph_kandinsky3d : mtmd_graph_trellis {
     static constexpr int n_seen_width = 1280, n_values_low = 32, n_values_fine = 128, n_rows_fine = 32768; // of a row of the picture, of the latents, and places of the finer one
     static constexpr int n_place_values = 57, n_corner_values = 69, n_offset_values = 39, n_near = 32; // of a place, of a corner, of the way from it to a voxel, and voxels that a corner reads
     static constexpr int n_levels = 4, n_orders = 4; // of the voxels, and curves through them
+    static constexpr int64_t rows_seen(int n_side) { return (int64_t) n_side * n_side / 2; } // a voxel reads as many others before it on the curve and behind it: 2048 in the coarse round, 8192 in the fine one
     static constexpr int n_blocks(int level) { return level == 0 ? 0 : level == 3 ? 2 : 4; }
 
     using mtmd_graph_trellis::mtmd_graph_trellis;
