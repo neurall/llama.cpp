@@ -148,7 +148,7 @@ static file_facts read_facts(const std::string & path) {
         gguf_context_ptr gguf(path.size() > 5 && lower(path.substr(path.size() - 5)) == ".gguf" ? gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }) : nullptr);
         const int64_t arch = gguf ? gguf_find_key(gguf.get(), "general.architecture") : -1;
         const std::string of = arch >= 0 ? gguf_get_val_str(gguf.get(), arch) : "";
-        res.speaks = of == "breeze-tts-2" || of == "qwen3tts_tokenizer" || of == "higgs-tts" || of == "voxtral_tts";
+        res.speaks = of == "breeze-tts-2" || of == "qwen3tts_tokenizer" || of == "higgs-tts" || of == "voxtral_tts" || of == "omnivoice-lm" || of == "omnivoice-tokenizer";
         res.whole  = of == "higgs-tts" || of == "voxtral_tts"; // its codec is in the file
         res.beside = of == "moss_tts_delay";
     }
@@ -982,7 +982,7 @@ std::string models_place(const std::string & folder, const std::vector<named_mod
 // the family that a word of a name begins with, as it is written: qwen3.8 is Qwen. Empty for none
 static std::string family_of(const std::string & word) {
     static const char * const families[] = { "Agnes", "Bonsai", "Breeze", "DeepSeek", "ERNIE", "FLUX", "Gemma", "GLM", "Glimmer", "Higgs", "Hunyuan", "Hy", "Inkling", "Kimi", "Kokoro", "Ling",
-        "LFM", "Llama", "MiMo", "MiniMax", "Mistral", "MOSS", "NemoChonk", "Nemotron", "OLMoE", "oss", "Qwen", "Voxtral", "VoxCPM", "Wan" };
+        "LFM", "Llama", "MiMo", "MiniMax", "Mistral", "MOSS", "NemoChonk", "Nemotron", "OLMoE", "OmniVoice", "oss", "Qwen", "Voxtral", "VoxCPM", "Wan" };
     const std::string low = brief(word);
     for (const std::string f : families) {
         const std::string start = brief(f);

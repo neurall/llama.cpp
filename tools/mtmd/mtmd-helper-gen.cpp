@@ -5753,7 +5753,7 @@ public:
             n_speech = std::isfinite(speech) ? (int) speech : 0;
         } else {
             if (!inp->speaker_ref_text || !inp->speaker_ref_text[0]) {
-                LOG_ERR("mtmd_helper_gen_audio: reverb needs the transcript of the speaker clip (--tts-speaker-text)\n");
+                LOG_ERR("mtmd_helper_gen_audio: this model needs the transcript of the speaker clip (--tts-speaker-text)\n");
                 return 1;
             }
             ref_ids = tokenize(clean_text(inp->speaker_ref_text));
@@ -5912,7 +5912,7 @@ public:
         return decode_audio() ? 0 : 1;
     }
 
-private:
+protected:
     struct piece {
         std::vector<llama_token> ids; // prompt text, the reference frames follow
         int n_frames = 0;
@@ -5933,7 +5933,7 @@ private:
     static constexpr float frame_rate = 25.0f;
     static constexpr int   longest_frames = 750; // longer text is split into pieces of ~piece_frames
     static constexpr int   piece_frames   = 375;
-    static constexpr float end_cut        = 0.2f; // seconds, the codec can leave a noise burst at the end
+    float end_cut = 0.2f; // seconds, the codec can leave a noise burst at the end
     static constexpr float silence_db     = -50.0f;
     static constexpr int   wav_core       = 64;  // frames per GEN_WAV tile, plus wav_ctx on each side
     static constexpr int   wav_ctx        = 16;
@@ -6356,6 +6356,169 @@ private:
     bool stream  = false;
     bool decoded = false;
     bool sent    = false;
+};
+
+// OmniVoice: every step reads the text with the whole sound, and the sound alone, and fills in the codes it is most sure of; all eight codebooks at once.
+// The sound may be of a voice that it chooses itself. ref: omnivoice/models/omnivoice.py
+class omni_gen_audio_pipeline : public reverb_gen_audio_pipeline {
+public:
+    omni_gen_audio_pipeline(llama_context * lctx, mtmd_context * mctx) : reverb_gen_audio_pipeline(lctx, mctx) { end_cut = 0.0f; }
+
+    int32_t set_input(const mtmd_helper_gen_audio_inp * inp) override {
+        reset();
+        const std::string text = inp->prompt ? clean_text(std::string(inp->prompt, inp->prompt_len)) : "";
+        if (text.empty()) {
+            LOG_ERR("mtmd_helper_gen_audio: no text to speak\n");
+            return 1;
+        }
+        seq_id   = inp->seq_id;
+        out_type = inp->out_type;
+        stream   = inp->stream;
+        speed    = inp->speed;
+        n_steps  = inp->flow_steps > 0 ? inp->flow_steps : 32;
+        rng.seed(inp->seed == UINT32_MAX ? std::random_device{}() : inp->seed);
+        lang = inp->lang && inp->lang[0] ? inp->lang : "None";
+        for (const auto & [code, name] : tts_lang_codes) { if (lang == name) { lang = code; } }
+
+        ref_text  = "Nice to meet you."; // how fast it speaks without a voice to follow: this in a second
+        ref_pace  = 25;
+        if (inp->speaker_ref) {
+            if (!inp->speaker_ref_text || !inp->speaker_ref_text[0]) {
+                LOG_ERR("mtmd_helper_gen_audio: a voice needs the words that it says (--tts-speaker-text)\n");
+                return 1;
+            }
+            if (!encode_speaker(inp->speaker_ref, ref_rows) || ref_rows.empty()) { return 1; }
+            n_ref    = ref_pace = (int) (ref_rows.size() / n_embd);
+            ref_text = clean_text(inp->speaker_ref_text);
+        }
+        n_max = (int) std::min(llama_n_ubatch(lctx), llama_n_ctx_seq(lctx));
+        for (const std::string & part : split_text(text, ref_text, ref_pace, std::min(longest_frames, n_max / 2), std::min(piece_frames, n_max / 3))) { words.push_back(part); }
+        pieces.resize(words.size());
+        return init_gen_state(0) ? 0 : 1;
+    }
+
+    void reset() override {
+        reverb_gen_audio_pipeline::reset();
+        words.clear();
+    }
+
+    // one call = one step of a piece
+    int32_t step_prompt(int32_t) override {
+        if (pieces.empty()) { return -1; }
+        if (i_piece == pieces.size()) { return 0; }
+        piece & p = pieces[i_piece];
+        if (i_pass == 0) {
+            p.ids = tokenize((n_ref > 0 ? "<|denoise|>" : "") + ("<|lang_start|>" + lang) + "<|lang_end|><|instruct_start|>None<|instruct_end|><|text_start|>", true);
+            const auto said = tokenize((n_ref > 0 ? ref_text + " " : "") + words[i_piece]);
+            p.ids.insert(p.ids.end(), said.begin(), said.end());
+            p.ids.push_back(find_special_token(vocab, "<|text_end|>"));
+            p.n_frames = std::max(1, (int) std::nearbyint(estimate_frames(words[i_piece], ref_text, ref_pace) / speed));
+            if (const int room = n_max - n_ref - (int) p.ids.size(); p.n_frames > room) {
+                LOG_ERR("mtmd_helper_gen_audio: a sentence needs %d frames, there is room for %d (-ub)\n", p.n_frames, room);
+                return -1;
+            }
+            tokens.assign((size_t) p.n_frames * n_cb, mask_code);
+        }
+        if (!fill(p, i_pass)) { return -1; }
+        if (++i_pass == n_steps) {
+            p.codes = tokens;
+            i_pass  = 0;
+            if (i_piece++ == 0 && n_ref == 0 && pieces.size() > 1) { // the other pieces speak with the voice of the first
+                n_ref = ref_pace = p.n_frames;
+                ref_text = words[0];
+                if (!rows_of(ref_rows)) { return -1; }
+            }
+        }
+        return (int32_t) ((pieces.size() - i_piece) * n_steps - i_pass);
+    }
+
+private:
+    static constexpr float guidance = 2.0f;
+
+    bool rows_of(std::vector<float> & rows) { // of the codes so far
+        mtmd_gen_inp inp = mtmd_gen_inp_default(mctx);
+        inp.type    = MTMD_GEN_PROCESS_TYPE_GEN_CODE;
+        inp.codes   = tokens.data();
+        inp.n_codes = tokens.size();
+        mtmd_gen_out out{};
+        if (mtmd_gen_audio_process(mctx, gen_state.get(), &inp, &out) != 0 || out.n_feats != tokens.size() / n_cb * n_embd) {
+            LOG_ERR("mtmd_helper_gen_audio: the rows of the codes failed\n");
+            return false;
+        }
+        rows.assign(out.feats, out.feats + out.n_feats);
+        return true;
+    }
+
+    // what the model makes of the sound, with the text and the voice before it or alone
+    bool read(const piece & p, const std::vector<float> & rows, bool with_text, std::vector<float> & scores) {
+        if (!llama_memory_seq_rm(llama_get_memory(lctx), seq_id, 0, -1)) { return false; }
+        llama_batch_ext_ptr batch(llama_batch_ext_init(lctx));
+        llama_pos pos = 0;
+        auto place = [&](int32_t i) {
+            if (i >= 0) { llama_batch_ext_set_pos(batch.get(), i, &pos); }
+            pos++;
+            return i >= 0;
+        };
+        if (with_text) {
+            for (const llama_token id : p.ids) { if (!place(llama_batch_ext_add_token(batch.get(), seq_id, id))) { return false; } }
+            for (int i = 0; i < n_ref; i++) { if (!place(llama_batch_ext_add_embd(batch.get(), seq_id, { ref_rows.data() + (size_t) i * n_embd, 1, (size_t) n_embd }))) { return false; } }
+        }
+        for (int i = 0; i < p.n_frames; i++) {
+            const int32_t at = llama_batch_ext_add_embd(batch.get(), seq_id, { rows.data() + (size_t) i * n_embd, 1, (size_t) n_embd });
+            if (!place(at)) { return false; }
+            llama_batch_ext_set_output_embd(batch.get(), at, true);
+        }
+        if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) { return false; }
+        std::vector<float> states((size_t) p.n_frames * n_embd);
+        for (int i = 0; i < p.n_frames; i++) {
+            const float * h = llama_get_embeddings_ith(lctx, i - p.n_frames);
+            if (!h) { return false; }
+            std::copy(h, h + n_embd, states.begin() + (size_t) i * n_embd);
+        }
+        mtmd_gen_inp inp = mtmd_gen_inp_default(mctx);
+        inp.type    = MTMD_GEN_PROCESS_TYPE_GEN_CODE;
+        inp.feats   = states.data();
+        inp.n_feats = states.size();
+        mtmd_gen_out out{};
+        if (mtmd_gen_audio_process(mctx, gen_state.get(), &inp, &out) != 0 || out.n_feats != tokens.size() * (n_code + 1)) { return false; }
+        scores.assign(out.feats, out.feats + out.n_feats);
+        return true;
+    }
+
+    bool fill(const piece & p, int step) {
+        auto t_at = [&](int i) { const double u = (double) i / n_steps; return t_shift * u / (1.0 - (1.0 - t_shift) * u); };
+        std::vector<int> open; // codebook by codebook
+        for (int c = 0; c < n_cb; c++) { for (int f = 0; f < p.n_frames; f++) { if (tokens[(size_t) f * n_cb + c] == mask_code) { open.push_back(f * n_cb + c); } } }
+        const size_t n = step == n_steps - 1 ? open.size() : std::min(open.size(), (size_t) std::ceil((double) tokens.size() * (t_at(step + 1) - t_at(step))));
+        if (n == 0) { return true; }
+        std::vector<float> rows, with, alone;
+        if (!rows_of(rows) || !read(p, rows, true, with) || !read(p, rows, false, alone)) {
+            LOG_ERR("mtmd_helper_gen_audio: step %d of the speech failed\n", step);
+            return false;
+        }
+        struct guess { int at; int32_t code; float score; };
+        std::vector<guess> guesses;
+        std::uniform_real_distribution<float> uni(0.0f, 1.0f);
+        std::vector<float> x(n_code + 1);
+        for (const int at : open) {
+            const float * a = &with[(size_t) at * (n_code + 1)], * b = &alone[(size_t) at * (n_code + 1)];
+            for (int k = 0; k <= n_code; k++) { x[k] = a[k] + guidance * (a[k] - b[k]); }
+            const float top = *std::max_element(x.begin(), x.end());
+            float sum = 0.0f;
+            for (const float v : x) { sum += std::exp(v - top); }
+            const int32_t code = argmax(x.data(), n_code); // the mask is no answer
+            const float noise = -std::log(-std::log(uni(rng) + 1e-10f) + 1e-10f);
+            guesses.push_back({ at, code, (x[code] - top - std::log(sum) - codebook_penalty * (at % n_cb)) / position_temperature + noise });
+        }
+        std::partial_sort(guesses.begin(), guesses.begin() + n, guesses.end(), [](const guess & a, const guess & b) { return a.score > b.score; });
+        for (size_t i = 0; i < n; i++) { tokens[guesses[i].at] = guesses[i].code; }
+        return true;
+    }
+
+    std::vector<std::string> words; // of each piece
+    std::string lang, ref_text;
+    int   ref_pace = 25, n_max = 0;
+    float speed    = 1.0f;
 };
 
 // a model whose backbone reads rows and hands out states: no token is sampled outside, the pipeline makes the frames by itself
@@ -7268,6 +7431,7 @@ static std::unique_ptr<mtmd_gen_audio_pipeline> make_pipeline(llama_context * lc
         case MTMD_GEN_AUDIO_TYPE_BREEZE:
             return std::unique_ptr<mtmd_gen_audio_pipeline>(new breeze_gen_audio_pipeline(lctx, mctx));
         case MTMD_GEN_AUDIO_TYPE_REVERB:
+            if (char v[16]; llama_model_meta_val_str(llama_get_model(lctx), "omnivoice.audio_mask_id", v, sizeof(v)) > 0) { return std::unique_ptr<mtmd_gen_audio_pipeline>(new omni_gen_audio_pipeline(lctx, mctx)); } // the same codes and codec
             return std::unique_ptr<mtmd_gen_audio_pipeline>(new reverb_gen_audio_pipeline(lctx, mctx));
         default:
             return nullptr;

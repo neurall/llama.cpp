@@ -526,7 +526,7 @@ void common_models_split_fork(common_params & params) {
         for (std::string path; !one && std::getline(in, path, ',');) { if (std::find(paths.begin(), paths.end(), path) == paths.end()) { paths.push_back(path); } }
         if (one) { paths = { list }; }
         for (const auto & path : paths) {
-            if (const std::string arch = arch_of(path); arch == "breeze-tts-2" || arch == "higgs-tts" || arch == "voxtral_tts") {
+            if (const std::string arch = arch_of(path); arch == "breeze-tts-2" || arch == "higgs-tts" || arch == "voxtral_tts" || arch == "omnivoice-lm") {
                 params.model.path = path;
                 for (const auto & p : paths) { params.mmproj.path += (params.mmproj.path.empty() ? "" : ",") + p; }
                 return;

@@ -28,6 +28,9 @@ static constexpr const char * GGUF_COMPAT_BREEZE = "breeze-tts-2";
 // Higgs Audio v3 TTS in one file: a Qwen3 that reads tokens and rows and hands out states, its codes and its codec are read by tools/mtmd
 static constexpr const char * GGUF_COMPAT_HIGGS = "higgs-tts";
 
+// OmniVoice: a Qwen3 that sees the whole text and the whole sound at once and fills in the codes of the sound; its tables of codes are read by tools/mtmd
+static constexpr const char * GGUF_COMPAT_OMNIVOICE = "omnivoice-lm";
+
 // Voxtral TTS in one file: a Ministral reads tokens and rows, its words lie in a tensor
 static constexpr const char * GGUF_COMPAT_VOXTRAL = "voxtral_tts";
 
@@ -172,11 +175,12 @@ template <typename F, typename B> static inline void gguf_compat_bare_kv_fork(gg
 
 // our name of a file's architecture, nullptr when the file uses ours
 static inline const char * gguf_compat_arch_fork(const std::string & arch) {
-    return arch == "ernie55" ? "ernie5_5" : arch == GGUF_COMPAT_BREEZE || arch == GGUF_COMPAT_HIGGS ? "qwen3" : nullptr;
+    return arch == "ernie55" ? "ernie5_5" : arch == GGUF_COMPAT_BREEZE || arch == GGUF_COMPAT_HIGGS || arch == GGUF_COMPAT_OMNIVOICE ? "qwen3" : nullptr;
 }
 
 // our name of one of its tensors
 static inline std::string gguf_compat_tensor_fork(const std::string & arch, const std::string & name) {
+    if (arch == GGUF_COMPAT_OMNIVOICE) { return name.compare(0, 4, "llm.") == 0 ? gguf_compat_tensor_fork(GGUF_COMPAT_QWEN3VL, "model." + name.substr(4)) : name; }
     if (arch == GGUF_COMPAT_QWEN3VL || arch == GGUF_COMPAT_GEMMA4) {
         static const struct { const char * from, * to; } whole[] = { { "model.embed_tokens.weight", "token_embd.weight" }, { "model.norm.weight", "output_norm.weight" }, { "lm_head.weight", "output.weight" } };
         for (const auto & r : whole) { if (name == r.from) { return r.to; } }
@@ -308,6 +312,18 @@ static inline void gguf_compat_kv_fork(gguf_context * g, const std::string & fro
     }
     gguf_set_val_str(g, "general.architecture", to);
     if (from == GGUF_COMPAT_HIGGS) { gguf_compat_higgs_kv_fork(g); }
+    if (from == GGUF_COMPAT_OMNIVOICE) { // the file has the words, not which of them are special
+        gguf_set_val_bool(g, "qwen3.attention.causal", false);
+        const int64_t has = gguf_find_key(g, "tokenizer.ggml.tokens");
+        std::vector<int32_t> types;
+        for (size_t i = 0; has >= 0 && i < gguf_get_arr_n(g, has); i++) {
+            const std::string t = gguf_get_arr_str(g, has, i);
+            types.push_back(t.size() > 4 && t.compare(0, 2, "<|") == 0 && t.compare(t.size() - 2, 2, "|>") == 0 ? 3 : 1);
+        }
+        gguf_set_arr_data(g, "tokenizer.ggml.token_type", GGUF_TYPE_INT32, types.data(), types.size());
+        gguf_set_val_str (g, "tokenizer.ggml.pre", "qwen2");
+        gguf_set_val_bool(g, "tokenizer.ggml.add_bos_token", false);
+    }
     if (from == GGUF_COMPAT_BREEZE) {
         static const struct { const char * from, * to; } sizes[] = { { "n_layers", "block_count" }, { "max_pos", "context_length" }, { "d_model", "embedding_length" }, { "ff_dim", "feed_forward_length" },
             { "n_heads", "attention.head_count" }, { "n_kv_heads", "attention.head_count_kv" }, { "head_dim", "attention.key_length" }, { "head_dim", "attention.value_length" } };
@@ -351,6 +367,7 @@ static inline void gguf_compat_kv_fork(gguf_context * g, const std::string & fro
 // tensors of such a file that hold metadata, not weights (read into keys by fork/ernie55_sidecar.py): left out of the model's tensors
 static inline bool gguf_compat_skip_tensor_fork(const std::string & arch, const std::string & name) {
     return (arch == GGUF_COMPAT_VOXTRAL && name.compare(0, 4, "blk.") != 0 && name != "token_embd.weight" && name != "output_norm.weight") || (arch == GGUF_COMPAT_HIGGS && (name == "output.weight" || name.compare(0, 6, "fused_") == 0 || name.compare(0, 6, "codec.") == 0)) ||
+        (arch == GGUF_COMPAT_OMNIVOICE && name.compare(0, 6, "audio_") == 0) ||
         (arch == GGUF_COMPAT_BREEZE && (name.compare(0, 9, "backbone.") != 0 || name == "backbone.audio_embd.weight")) ||
         (arch == "ernie55" && name.compare(0, 16, "output.multimax_") == 0) || (arch == GGUF_COMPAT_QWEN3VL && name.compare(0, 7, "visual.") == 0) ||
         (arch == GGUF_COMPAT_GEMMA4 && name.compare(0, 6, "model.") != 0); // shortcut: a bare file reads no pictures and no sound

@@ -406,6 +406,7 @@ static constexpr const char * ACE_FIRST = "decoder.proj_in.1.weight", * ACE_SOUN
 static constexpr const char * MING_TEXT_FIRST = "proj_directvlm.1.weight";
 static constexpr const char * BREEZE_ARCH = "breeze-tts-2", * BREEZE_CODEC_ARCH = "qwen3tts_tokenizer"; // what its two files call themselves
 static constexpr const char * HIGGS_ARCH = "higgs-tts"; // backbone, codes and codec in one file
+static constexpr const char * OMNI_ARCH = "omnivoice-lm", * OMNI_CODEC_ARCH = "omnivoice-tokenizer"; // backbone with its codes, and the codec of Higgs
 static constexpr const char * VOXTRAL_ARCH = "voxtral_tts"; // backbone, codes, codec and voices in one file
 static constexpr const char * MOSS_ARCH = "moss_tts_delay"; // codes and codec; its backbone is a file of its own, a plain Qwen3
 static constexpr const char * SA_FIRST = "dit.memory_tokens", * SA_TEXT_FIRST = "te.embed.weight", * SA_SOUND_FIRST = "ae.running_std", * SA_REST_FIRST = "te.padding_embedding", * SA_WORDS = "sa3-tokenizer"; // of Stable Audio 3
@@ -533,7 +534,7 @@ static part_kind kind_of(const std::string & entry) {
         }
     }
     const std::string arch = arch_of(gguf.get());
-    return arch == "clip" ? PART_PACKED : arch == SA_WORDS ? PART_TO_ROWS : arch == BREEZE_ARCH || arch == HIGGS_ARCH || arch == VOXTRAL_ARCH ? PART_TEXT_TO_ROWS : arch == BREEZE_CODEC_ARCH || arch == MOSS_ARCH ? PART_SOUND : PART_TEXT;
+    return arch == "clip" ? PART_PACKED : arch == SA_WORDS ? PART_TO_ROWS : arch == BREEZE_ARCH || arch == HIGGS_ARCH || arch == VOXTRAL_ARCH || arch == OMNI_ARCH ? PART_TEXT_TO_ROWS : arch == BREEZE_CODEC_ARCH || arch == OMNI_CODEC_ARCH || arch == MOSS_ARCH ? PART_SOUND : PART_TEXT;
 }
 
 mtmd_file_kind mtmd_file_kind_of(const std::string & path) {
@@ -607,7 +608,7 @@ mtmd_makes mtmd_models_make(const std::string & list) {
             const part_kind kind = kind_of(path);
             gguf_context_ptr gguf(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
             const std::string arch = gguf ? arch_of(gguf.get()) : "";
-            if (arch == BREEZE_ARCH || arch == BREEZE_CODEC_ARCH || arch == HIGGS_ARCH || arch == VOXTRAL_ARCH) {
+            if (arch == BREEZE_ARCH || arch == BREEZE_CODEC_ARCH || arch == HIGGS_ARCH || arch == VOXTRAL_ARCH || arch == OMNI_ARCH || arch == OMNI_CODEC_ARCH) {
                 speaks = true;
                 continue;
             }
@@ -2015,36 +2016,66 @@ static mtmd_parts open_breeze(const network & net, const network & codec) {
     return res;
 }
 
+// the codec of OmniVoice by the names that the file of Higgs has for the same tensors
+static network omni_codec(network net) {
+    static const std::pair<const char *, const char *> names[] = {
+        { "acoustic_decoder.", "ac_dec." }, { "acoustic_encoder.", "ac_enc." }, { "quantizer.quantizers.", "quant." }, { "encoder_semantic.", "enc_sem." }, { "semantic_model.encoder.layers.", "sem.enc." },
+        { "semantic_model.feature_extractor.conv_layers.", "sem.fe.cv." }, { "semantic_model.feature_projection.", "sem.fp." }, { "semantic_model.encoder.pos_conv_embed.", "sem.encoder.pce." },
+        { "semantic_model.encoder.", "sem.encoder." }, { ".conv_blocks.", ".blk." }, { ".res_units.", ".ru." }, { ".attention.q_proj.", ".attn_q." }, { ".attention.k_proj.", ".attn_k." }, { ".attention.v_proj.", ".attn_v." },
+        { ".attention.out_proj.", ".attn_out." }, { ".feed_forward.intermediate_dense.", ".ffn1." }, { ".feed_forward.output_dense.", ".ffn2." }, { ".final_layer_norm.", ".fin_ln." }, { ".layer_norm.", ".ln." },
+    };
+    auto tensors = std::move(net.tensors);
+    auto offsets = std::move(net.offsets);
+    net.tensors.clear();
+    net.offsets.clear();
+    for (const auto & [key, t] : tensors) {
+        std::string name = key;
+        for (const auto & [from, to] : names) { if (const size_t at = name.find(from); at != std::string::npos && (from[0] == '.' || at == 0)) { name.replace(at, std::strlen(from), to); } }
+        net.tensors["codec." + name] = t;
+        net.offsets["codec." + name] = offsets.at(key);
+    }
+    return net;
+}
+
 // Higgs Audio v3 TTS: the tables of its codes, and the codec, which is the one of Reverb; the backbone of the same file goes to libllama
-static mtmd_parts open_higgs(const network & net) {
+// OmniVoice: the same with the codec in a file of its own, its names already turned into those of Higgs (omni_codec)
+static mtmd_parts open_higgs(const network & net, const network & sound) {
+    const bool omni = net.tensors.count("fused_embed.weight") == 0;
+    const char * const embed = omni ? "audio_embeddings.weight" : "fused_embed.weight", * const head = omni ? "audio_heads.weight" : "fused_head.weight";
+    auto file_of = [&](const std::string & key) -> const network & { return key.rfind("codec.", 0) == 0 ? sound : net; };
     mtmd_parts res;
     res.gguf.reset(gguf_init_empty());
     gguf_context * g = res.gguf.get();
-    const int64_t n_embd = net.size_of("fused_embed.weight", 0), n_cb = mtmd_graph_reverb_gen::n_codebooks, n_codes = mtmd_graph_reverb_gen::n_codes_higgs;
-    if (net.size_of("fused_embed.weight", 1) != n_cb * n_codes || net.size_of("fused_head.weight", 1) != n_cb * n_codes) {
+    const int64_t n_embd = net.size_of(embed, 0), n_cb = mtmd_graph_reverb_gen::n_codebooks, n_codes = omni ? mtmd_graph_reverb_gen::n_codes : mtmd_graph_reverb_gen::n_codes_higgs;
+    if (net.size_of(embed, 1) != n_cb * n_codes || net.size_of(head, 1) != n_cb * n_codes) {
         throw std::runtime_error(net.path + ": unexpected number of codes");
     }
     gguf_set_val_str (g, "general.architecture", "clip");
     gguf_set_val_str (g, "general.type", "mmproj");
-    gguf_set_val_str (g, "general.name", "Higgs Audio v3 TTS");
+    gguf_set_val_str (g, "general.name", omni ? "OmniVoice" : "Higgs Audio v3 TTS");
     gguf_set_val_bool(g, "clip.has_gen_audio_encoder", true);
     gguf_set_val_str (g, "clip.gen.audio.projector_type", "reverb_gen");
     gguf_set_val_f32 (g, "clip.gen.audio.attention.layer_norm_epsilon", 1e-5f);
     gguf_set_val_bool(g, "clip.has_audio_encoder", true); // it reads the voice that is copied
     gguf_set_val_str (g, "clip.audio.projector_type", "reverb_spkenc");
     gguf_set_val_f32 (g, "clip.audio.attention.layer_norm_epsilon", 1e-5f);
-    const int64_t n_sem = net.size_of("codec.sem.encoder.ln.weight", 0);
-    for (const auto & [key, value] : { std::make_pair("projection_dim", n_embd), { "num_mel_bins", (int64_t) 1 }, { "block_count", (int64_t) net.blocks("codec.sem.enc.") }, { "embedding_length", n_sem },
-            { "feed_forward_length", net.size_of("codec.sem.enc.0.ffn1.weight", 1) }, { "attention.head_count", n_sem / 64 } }) {
+    const int64_t n_sem = sound.size_of("codec.sem.encoder.ln.weight", 0);
+    for (const auto & [key, value] : { std::make_pair("projection_dim", n_embd), { "num_mel_bins", (int64_t) 1 }, { "block_count", (int64_t) sound.blocks("codec.sem.enc.") }, { "embedding_length", n_sem },
+            { "feed_forward_length", sound.size_of("codec.sem.enc.0.ffn1.weight", 1) }, { "attention.head_count", n_sem / 64 } }) {
         gguf_set_val_u32(g, (std::string("clip.audio.") + key).c_str(), (uint32_t) value);
     }
     for (const auto & [key, value] : { std::make_pair("projection_dim", n_embd), { "embedding_length", n_embd }, { "feed_forward_length", n_embd }, { "block_count", (int64_t) 0 }, { "attention.head_count", (int64_t) 1 } }) {
         gguf_set_val_u32(g, (std::string("clip.gen.audio.") + key).c_str(), (uint32_t) value);
     }
 
-    res.meta.reset(ggml_init({ ggml_tensor_overhead() * (net.tensors.size() * 2), nullptr, true })); // a snake is two
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * ((net.tensors.size() + sound.tensors.size()) * 2), nullptr, true })); // a snake is two
     res.files = { { net.path, 0, file_size(net.path) } };
     res.size  = GGML_PAD(res.files[0].size, GRID);
+    const size_t second = omni ? res.size : 0;
+    if (omni) {
+        res.files.push_back({ sound.path, second, file_size(sound.path) });
+        res.size = GGML_PAD(second + res.files[1].size, GRID);
+    }
     auto add = [&](const std::string & name, ggml_type type, const std::vector<int64_t> & ne, size_t offset) {
         ggml_tensor * t = ggml_new_tensor(res.meta.get(), type, (int) ne.size(), ne.data());
         ggml_set_name(t, name.c_str());
@@ -2053,9 +2084,10 @@ static mtmd_parts open_higgs(const network & net) {
         return ggml_nbytes(t);
     };
     auto keep = [&](const std::string & name, const std::string & key, std::vector<int64_t> ne = {}) {
-        net.size_of(key, 0); // says what is missing
-        const ggml_tensor * t = net.tensors.at(key);
-        add(name, t->type, ne.empty() ? std::vector<int64_t>(t->ne, t->ne + ggml_n_dims(t)) : ne, net.offsets.at(key));
+        const network & in = file_of(key);
+        in.size_of(key, 0); // says what is missing
+        const ggml_tensor * t = in.tensors.at(key);
+        add(name, t->type, ne.empty() ? std::vector<int64_t>(t->ne, t->ne + ggml_n_dims(t)) : ne, in.offsets.at(key) + (&in == &net ? 0 : second));
     };
     auto computed = [&](const std::string & name, const std::vector<int64_t> & ne, std::vector<float> values) {
         mtmd_parts::made m;
@@ -2066,19 +2098,20 @@ static mtmd_parts open_higgs(const network & net) {
         res.converted[res.size] = std::move(m);
         res.size = GGML_PAD(res.size + n, 64);
     };
-    std::ifstream f(std::filesystem::u8path(net.path), std::ios::binary);
     auto read = [&](const std::string & key) {
-        net.size_of(key, 0);
-        const ggml_tensor * t = net.tensors.at(key);
+        const network & in = file_of(key);
+        in.size_of(key, 0);
+        const ggml_tensor * t = in.tensors.at(key);
+        std::ifstream f(std::filesystem::u8path(in.path), std::ios::binary);
         std::vector<uint8_t> raw(ggml_nbytes(t));
-        if (!f.seekg(net.offsets.at(key)) || !f.read((char *) raw.data(), raw.size())) { throw std::runtime_error("failed to read " + net.path); }
+        if (!f.seekg(in.offsets.at(key)) || !f.read((char *) raw.data(), raw.size())) { throw std::runtime_error("failed to read " + in.path); }
         std::vector<float> res(ggml_nelements(t));
         if (t->type == GGML_TYPE_F32) {
             std::memcpy(res.data(), raw.data(), raw.size());
         } else if (const auto to_float = ggml_get_type_traits(t->type)->to_float) {
             to_float(raw.data(), res.data(), (int64_t) res.size());
         } else {
-            throw std::runtime_error(net.path + ": " + key + " is of a type that cannot be read");
+            throw std::runtime_error(in.path + ": " + key + " is of a type that cannot be read");
         }
         return res;
     };
@@ -2091,17 +2124,17 @@ static mtmd_parts open_higgs(const network & net) {
         return y;
     };
 
-    keep("a.gen.code.embd.weight", "fused_embed.weight", { n_embd, n_codes, n_cb });
-    keep("a.gen.code.head.weight", "fused_head.weight",  { n_embd, n_codes, n_cb });
+    keep("a.gen.code.embd.weight", embed, { n_embd, n_codes, n_cb });
+    keep("a.gen.code.head.weight", head,  { n_embd, n_codes, n_cb });
 
     // code -> its entry -> project_out -> fc2, folded into one table and one bias
     const auto fc2 = read("codec.fc2.weight");
-    const int64_t n_wide = net.size_of("codec.fc2.weight", 0), n_latent = net.size_of("codec.fc2.weight", 1);
+    const int64_t n_wide = sound.size_of("codec.fc2.weight", 0), n_latent = sound.size_of("codec.fc2.weight", 1);
     std::vector<float> table, offset(n_wide, 0.0f);
     for (int64_t c = 0; c < n_cb; c++) {
         const std::string q = "codec.quant." + std::to_string(c) + ".";
         const auto book = read(q + "codebook.embed"), out = read(q + "project_out.weight"), bias = read(q + "project_out.bias");
-        const auto wide = product(out, book, net.size_of(q + "codebook.embed", 0));
+        const auto wide = product(out, book, sound.size_of(q + "codebook.embed", 0));
         const auto rows = product(fc2, wide, n_wide);
         table.insert(table.end(), rows.begin(), rows.end());
         for (int64_t i = 0; i < n_wide; i++) { offset[i] += bias[i]; }
@@ -2109,8 +2142,8 @@ static mtmd_parts open_higgs(const network & net) {
         const std::string vq = "a.rvq." + std::to_string(c);
         auto takes = wide;
         for (size_t i = 0; i < takes.size(); i++) { takes[i] += bias[i % n_wide]; }
-        computed(vq + ".codebook", { net.size_of(q + "codebook.embed", 0), net.size_of(q + "codebook.embed", 1) }, book);
-        computed(vq + ".out",      { n_wide, net.size_of(q + "codebook.embed", 1) }, takes);
+        computed(vq + ".codebook", { sound.size_of(q + "codebook.embed", 0), sound.size_of(q + "codebook.embed", 1) }, book);
+        computed(vq + ".out",      { n_wide, sound.size_of(q + "codebook.embed", 1) }, takes);
         keep(vq + ".in.weight", q + "project_in.weight");
         keep(vq + ".in.bias",   q + "project_in.bias");
     }
@@ -2127,19 +2160,23 @@ static mtmd_parts open_higgs(const network & net) {
         computed(name + ".beta", { (int64_t) a.size() }, a);
     };
     auto conv = [&](const std::string & name, const std::string & key) {
-        const ggml_tensor * t = (net.size_of(key + ".weight", 0), net.tensors.at(key + ".weight"));
+        const ggml_tensor * t = (sound.size_of(key + ".weight", 0), sound.tensors.at(key + ".weight"));
         keep(name + ".weight", key + ".weight", { t->ne[0], t->ne[1], t->ne[2] });
         keep(name + ".bias",   key + ".bias");
     };
     conv("a.gen.vae.conv_in", "codec.ac_dec.conv1");
-    for (int b = 0; b < net.blocks("codec.ac_dec.block."); b++) {
+    for (int b = 0; b < sound.blocks("codec.ac_dec.block."); b++) {
         const std::string from = "codec.ac_dec.block." + std::to_string(b), to = "a.gen.vae.blk." + std::to_string(b);
         snake(to + ".snake", from + ".snake1");
-        const int64_t n_in = net.size_of(from + ".conv_t1.weight", 0), n_rest = net.size_of(from + ".conv_t1.weight", 1), n_out = net.size_of(from + ".conv_t1.bias", 0);
+        if (omni) { // kernel, outputs, inputs, as we want it
+            keep(to + ".up.weight", from + ".conv_t1.weight");
+        } else {
+        const int64_t n_in = sound.size_of(from + ".conv_t1.weight", 0), n_rest = sound.size_of(from + ".conv_t1.weight", 1), n_out = sound.size_of(from + ".conv_t1.bias", 0);
         const auto w = read(from + ".conv_t1.weight"); // inputs first there, last here
         std::vector<float> turned(w.size());
         for (int64_t r = 0; r < n_rest; r++) { for (int64_t i = 0; i < n_in; i++) { turned[i * n_rest + r] = w[r * n_in + i]; } }
         computed(to + ".up.weight", { n_rest / n_out, n_out, n_in }, turned);
+        }
         keep(to + ".up.bias", from + ".conv_t1.bias");
         for (int r = 0; r < 3; r++) {
             const std::string f = from + ".res_unit" + std::to_string(r + 1), t = to + ".res." + std::to_string(r);
@@ -2154,20 +2191,20 @@ static mtmd_parts open_higgs(const network & net) {
 
     // the encoder runs a convolution as one product for each place of its kernel: that is its slowest dimension
     auto taps = [&](const std::string & name, const std::string & key) {
-        const ggml_tensor * t = (net.size_of(key + ".weight", 0), net.tensors.at(key + ".weight"));
+        const ggml_tensor * t = (sound.size_of(key + ".weight", 0), sound.tensors.at(key + ".weight"));
         const int64_t K = t->ne[0], n_in = t->ne[1], n_out = t->ne[2];
         const auto w = read(key + ".weight");
         std::vector<float> turned(w.size());
         for (int64_t o = 0; o < n_out; o++) { for (int64_t i = 0; i < n_in; i++) { for (int64_t k = 0; k < K; k++) { turned[(k * n_out + o) * n_in + i] = w[(o * n_in + i) * K + k]; } } }
         computed(name + ".weight", { n_in, n_out, K }, turned);
-        if (net.tensors.count(key + ".bias") > 0) { keep(name + ".bias", key + ".bias"); }
+        if (sound.tensors.count(key + ".bias") > 0) { keep(name + ".bias", key + ".bias"); }
     };
     auto both = [&](const std::string & name, const std::string & key) {
         keep(name + ".weight", key + ".weight");
         keep(name + ".bias",   key + ".bias");
     };
     taps("a.vae.enc.conv_in", "codec.ac_enc.conv1");
-    for (int b = 0; b < net.blocks("codec.ac_enc.block."); b++) {
+    for (int b = 0; b < sound.blocks("codec.ac_enc.block."); b++) {
         const std::string from = "codec.ac_enc.block." + std::to_string(b), to = "a.vae.enc.blk." + std::to_string(b);
         for (int r = 0; r < 3; r++) {
             const std::string f = from + ".res_unit" + std::to_string(r + 1), t = to + ".res." + std::to_string(r);
@@ -2182,17 +2219,26 @@ static mtmd_parts open_higgs(const network & net) {
     snake("a.vae.enc.post_snake", "codec.ac_enc.snake1");
     taps ("a.vae.enc.conv_out",   "codec.ac_enc.conv2");
 
-    for (int i = 0; i < net.blocks("codec.sem.fe.cv."); i++) { taps("a.hub.fe." + std::to_string(i), "codec.sem.fe.cv." + std::to_string(i) + ".conv"); }
+    for (int i = 0; i < sound.blocks("codec.sem.fe.cv."); i++) { taps("a.hub.fe." + std::to_string(i), "codec.sem.fe.cv." + std::to_string(i) + ".conv"); }
     both("a.hub.fe.0.norm", "codec.sem.fe.cv.0.ln");
     both("a.hub.fp.norm",   "codec.sem.fp.ln");
     both("a.hub.fp.proj",   "codec.sem.fp.projection");
     both("a.hub.norm",      "codec.sem.encoder.ln");
-    {
+    if (omni) {
+        const std::string key = "codec.sem.encoder.pce.conv.weight"; // a convolution in groups: places, inputs of a group, outputs
+        const int64_t K = sound.size_of(key, 0), n_in = sound.size_of(key, 1), n_out = sound.size_of(key, 2);
+        if (n_out % n_in != 0) { throw std::runtime_error(sound.path + ": unexpected layout of " + key); }
+        const auto w = read(key);
+        std::vector<float> turned(w.size());
+        for (int64_t o = 0; o < n_out; o++) { for (int64_t i = 0; i < n_in; i++) { for (int64_t k = 0; k < K; k++) { turned[(k * n_out + o) * n_in + i] = w[(o * n_in + i) * K + k]; } } }
+        computed("a.hub.pos_conv.weight", { n_in, n_in, n_out / n_in, K }, turned);
+        keep("a.hub.pos_conv.bias", "codec.sem.encoder.pce.conv.bias");
+    } else {
         // a convolution in groups, stored as a length for each place of its kernel and a direction
         const std::string key = "codec.sem.encoder.pce.conv.";
         const auto length = read(key + "pm.weight.orig0"), way = read(key + "pm.weight.orig1");
-        const int64_t K = net.size_of(key + "pm.weight.orig1", 0), n_in = net.size_of(key + "pm.weight.orig1", 1), n_out = net.size_of(key + "pm.weight.orig1", 2);
-        if ((int64_t) length.size() != K || n_out % n_in != 0) { throw std::runtime_error(net.path + ": unexpected layout of " + key); }
+        const int64_t K = sound.size_of(key + "pm.weight.orig1", 0), n_in = sound.size_of(key + "pm.weight.orig1", 1), n_out = sound.size_of(key + "pm.weight.orig1", 2);
+        if ((int64_t) length.size() != K || n_out % n_in != 0) { throw std::runtime_error(sound.path + ": unexpected layout of " + key); }
         std::vector<double> norm(K, 0.0);
         for (size_t i = 0; i < way.size(); i++) { norm[i % K] += (double) way[i] * way[i]; }
         std::vector<float> w(way.size());
@@ -2202,15 +2248,15 @@ static mtmd_parts open_higgs(const network & net) {
         computed("a.hub.pos_conv.weight", { n_in, n_in, n_out / n_in, K }, w);
         keep("a.hub.pos_conv.bias", key + "bias");
     }
-    for (int i = 0; i < net.blocks("codec.sem.enc."); i++) {
+    for (int i = 0; i < sound.blocks("codec.sem.enc."); i++) {
         const std::string from = "codec.sem.enc." + std::to_string(i), to = "a.blk." + std::to_string(i);
         for (const auto & [t, f] : { std::make_pair(".attn_q", ".attn_q"), { ".attn_k", ".attn_k" }, { ".attn_v", ".attn_v" }, { ".attn_out", ".attn_out" }, { ".ln1", ".ln" },
                 { ".ffn_up", ".ffn1" }, { ".ffn_down", ".ffn2" }, { ".ln2", ".fin_ln" } }) { both(to + t, from + f); }
     }
     taps("a.sem.conv_in", "codec.enc_sem.conv");
-    for (int b = 0; b < net.blocks("codec.enc_sem.blk."); b++) {
+    for (int b = 0; b < sound.blocks("codec.enc_sem.blk."); b++) {
         const std::string from = "codec.enc_sem.blk." + std::to_string(b), to = "a.sem.blk." + std::to_string(b);
-        for (int r = 0; r < net.blocks(from + ".ru."); r++) {
+        for (int r = 0; r < sound.blocks(from + ".ru."); r++) {
             for (const char * c : { ".conv1", ".conv2" }) { taps(to + ".res." + std::to_string(r) + c, from + ".ru." + std::to_string(r) + c); }
         }
         taps(to + ".conv", from + ".conv");
@@ -2975,7 +3021,12 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         if (kind_of(paths[i]) != PART_TEXT_TO_ROWS || !is_gguf(paths[i])) { continue; }
         if (network net(paths[i]); arch_of(net.gguf.get()) == HIGGS_ARCH) {
             if (paths.size() != 1) { throw std::runtime_error("Higgs Audio v3 TTS is one file: " + list); }
-            return open_higgs(net);
+            return open_higgs(net, net);
+        } else if (arch_of(net.gguf.get()) == OMNI_ARCH) {
+            network codec;
+            if (paths.size() == 2 && is_gguf(paths[1 - i])) { codec = network(paths[1 - i]); }
+            if (!codec.gguf || arch_of(codec.gguf.get()) != OMNI_CODEC_ARCH) { throw std::runtime_error("OmniVoice is its model and its codec: -m omnivoice-base.gguf,omnivoice-tokenizer.gguf"); }
+            return open_higgs(net, omni_codec(std::move(codec)));
         } else if (arch_of(net.gguf.get()) == VOXTRAL_ARCH) {
             if (paths.size() != 1) { throw std::runtime_error("Voxtral TTS is one file: " + list); }
             return open_voxtral(net);
