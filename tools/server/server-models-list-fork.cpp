@@ -908,11 +908,37 @@ std::string models_place(const std::string & folder, const std::vector<named_mod
     return res;
 }
 
+// the name for people and for the voice: family, its number and the quantization, "Qwen4 q4". Of a family that is not here the first word and the first number
 std::string models_title(std::string file) {
-    static const std::regex how("[-_.](UD[-_])?(I?Q[0-9]|BF16|F16|F32|FP8|FP16|NVFP4|GGUF).*$", std::regex::icase);
-    file = std::regex_replace(file, how, "");
-    std::replace_if(file.begin(), file.end(), [](char c) { return c == '-' || c == '_'; }, ' ');
-    return file;
+    static const char * const families[] = { "Agnes", "Bonsai", "Breeze", "DeepSeek", "FLUX", "Gemma", "GLM", "Glimmer", "Higgs", "Hunyuan", "Hy", "Inkling", "Kimi", "Kokoro", "Ling",
+        "LFM", "Llama", "MiMo", "MiniMax", "Mistral", "MOSS", "NemoChonk", "Nemotron", "OLMoE", "oss", "Qwen", "Voxtral", "VoxCPM", "Wan" };
+    static const std::regex quant("(?:^|[-_.])(?:UD-)?[PB]?I?Q([0-9])", std::regex::icase), how("[-_.](UD[-_])?(I?Q[0-9]|BF16|F16|F32|FP8|FP16|NVFP4|GGUF).*$", std::regex::icase),
+        number("[A-Za-z]?[0-9]{1,2}(\\.[0-9]+)?");
+    if (file.find(' ') != std::string::npos) { return file; } // a title already
+    std::smatch q;
+    const std::string bits = std::regex_search(file, q, quant) ? " q" + q[1].str() : "";
+    std::vector<std::string> words = string_split<std::string>(std::regex_replace(std::regex_replace(file, how, ""), std::regex("_"), "-"), '-');
+    if (words.empty()) { return file; }
+    size_t at = 0;
+    std::string family;
+    for (size_t i = 0; family.empty() && i < words.size(); i++) {
+        const std::string low = brief(words[i]);
+        for (const std::string f : families) {
+            const std::string start = brief(f);
+            if (low.rfind(start, 0) == 0 && (low.size() == start.size() || !std::isalpha((unsigned char) low[start.size()]))) {
+                at = i;
+                family = f + words[i].substr(f.size()); // Qwen3.8, FLUX.2
+                break;
+            }
+        }
+    }
+    if (family.empty()) { family = words[0]; }
+    if (std::none_of(family.begin(), family.end(), [](unsigned char c) { return std::isdigit(c); })) {
+        for (size_t i = at + 1; i < words.size() && i < at + 3; i++) {
+            if (std::regex_match(words[i], number)) { family += " " + words[i]; break; }
+        }
+    }
+    return family + bits;
 }
 
 void models_name(std::vector<listed_model> & models) {
