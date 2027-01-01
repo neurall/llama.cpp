@@ -6,6 +6,7 @@
 #include "own-folder-fork.h"
 #include "server-read-fork.h"
 #include "server-settings-fork.h"
+#include "server-hardware-fork.h"
 #include "server-models-list-fork.h"
 #include "server-place-fork.h"
 #include "server-pictures-fork.h"
@@ -4028,6 +4029,45 @@ void server_models_routes::init_routes() {
         return res;
     };
 
+    // the computer as [speed ...] of models.ini names it; asked once, by the first page
+    static const auto hardware = []() -> const std::string & {
+        static const std::string res = [] {
+            std::string said;
+            run_ffmpeg({ get_server_exec_path().u8string(), "--list-devices" }, said);
+            const auto cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+            return models_hardware(cards_of(said), cpu ? ggml_backend_dev_description(cpu) : "", cpu_dies_now(), memory_line_now(), common_ram_fork().second / 1073741824.0);
+        }();
+        return res;
+    };
+
+    this->speed_fork = [this](const server_http_req & req) {
+        if (!chat_from_own_page(req.headers)) { throw std::invalid_argument("speeds are taken from the page of this server only"); }
+        const json sent = json::parse(req.body);
+        const std::string name = models_alias(json_value(sent, "name", std::string()));
+        const auto number = [&](const char * key) { const double v = json_value(sent, key, 0.0); return v > 0 && v < 1e7 ? v : 0.0; };
+        const auto folders = chat_ini_folders(params);
+        if (name.empty() || name.size() > 40 || folders.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != std::string::npos) { throw std::invalid_argument("no model of this name"); }
+        std::map<std::string, double> gbs; // what a model that runs measured at its start
+        for (const auto & meta : models.get_all_meta()) {
+            if (!meta.is_running()) { continue; }
+            httplib::Client cli(CHILD_ADDR, meta.port);
+            cli.set_connection_timeout(2);
+            cli.set_read_timeout(2);
+            const auto r = cli.Get("/moe/stats");
+            const json now = r && r->status == 200 ? json::parse_no_throw(r->body) : json();
+            if (!now.is_object() || !now.contains("machine")) { continue; }
+            const auto & m = now["machine"];
+            gbs["ram"] = std::max(gbs["ram"], json_value(m, "ram_gbs", 0.0));
+            gbs["ssd"] = std::max(gbs["ssd"], json_value(m, "ssd_gbs", 0.0));
+            int n = 0;
+            for (const auto & l : m["links_gbs"]) { auto & to = gbs["pcie" + std::to_string(++n)]; to = std::max(to, l.get<double>()); }
+        }
+        models_speed_set(folders[0], hardware(), name, number("seconds"), number("read"), number("written"), gbs);
+        auto res = std::make_unique<server_http_res>();
+        res->data = safe_json_to_str(json { {"speed", models_speeds((std::filesystem::u8path(folders[0]) / "models.ini").u8string(), hardware())[name]} });
+        return res;
+    };
+
     this->settings_fork = [](const server_http_req & req) {
         auto res = std::make_unique<server_http_res>();
         const json sent = req.body.empty() ? json() : json::parse(req.body);
@@ -4047,10 +4087,13 @@ void server_models_routes::init_routes() {
         const auto title = [](const std::string & name) { for (const auto & e : chat_known_models()) { if (e.acronym == models_alias(name)) { return e.title; } } return std::string(); }; // for a page that speaks and listens
         const auto file = [](const std::string & path) { return path.substr(path.find_last_of("/\\") + 1); };
         std::map<std::string, shown_at> places;
+        std::map<std::string, std::string> speeds;
+        for (const auto & folder : chat_ini_folders(params)) { speeds.merge(models_speeds((std::filesystem::u8path(folder) / "models.ini").u8string(), hardware())); }
+        speeds.merge(models_speeds(beside_program("models.ini"), hardware()));
         std::map<std::string, std::string> names_of;
         const auto put = [&](const std::string & name, const std::string & type, bool there, const std::string & licence, const std::string & all_names, const std::string & own_title) { // all_names: its title and its file
             const auto at = models_shown_at(type, all_names);
-            if (here.insert(name).second) { list.push_back({ {"name", name}, {"type", type}, {"here", there}, {"title", title(name).empty() ? own_title : title(name)}, {"licence", licence}, {"group", at.title}, {"profiles", json::parse_no_throw(models_profiles(all_names))} }); places[name] = at; names_of[name] = all_names; }
+            if (here.insert(name).second) { list.push_back({ {"name", name}, {"type", type}, {"here", there}, {"title", title(name).empty() ? own_title : title(name)}, {"licence", licence}, {"speed", speeds[models_alias(name)]}, {"group", at.title}, {"profiles", json::parse_no_throw(models_profiles(all_names))} }); places[name] = at; names_of[name] = all_names; }
         };
         const auto licence = [](const std::vector<std::string> & files) { return licences_line(licences_of(chat_licences(), files)); };
         if (common_chat_commands_fork()) {

@@ -91,6 +91,14 @@ std::string models_alias(const std::string & word); // rmb -> brn2, any other wo
 std::string models_known_name(const std::string & word);          // fl3 -> flux3, any other word stays
 void models_ini_add(const std::string & folder, const named_model & entry);
 bool models_ini_drop(const std::string & folder, const std::string & acronym); // the entry of a remote model, false: there is none
+// [speed HARDWARE] in models.ini: how fast a model was the last time on such a computer, and the rates of its memory and links, ram = 144 GB/s. sd = 2s for one output, q36 = 3100 i/s 80 o/s for a text model.
+// People share these files, so each computer has a table of its own and reads no other
+// "2x RTX 3090 24 GB 4x16, Ryzen Threadripper PRO 3975WX 4 CCD, 256 GB 8ch DDR4 3200, Linux". 4x16: PCIe 4.0 with 16 lanes. memory: memory_line() of server-hardware-fork.h, "" = from ram, the GiB that the system sees, a little less than is installed
+std::string models_hardware(const std::vector<struct card_memory> & cards, std::string cpu, int dies, const std::string & memory, double ram);
+std::map<std::string, std::string> models_speeds(const std::string & file, const std::string & hardware);
+// numbers that are 0 were not measured: the older ones stay. "" = nothing was measured
+std::string models_speed_text(const std::string & before, double seconds, double read, double written);
+void models_speed_set(const std::string & folder, const std::string & hardware, const std::string & name, double seconds, double read, double written, const std::map<std::string, double> & gbs = {}); // gbs: ssd, ram, pcie1
 
 // a name for a file that comes, beside those that are there
 std::string models_new_name(std::vector<listed_model> there, const std::string & file, bool lora);

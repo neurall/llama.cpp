@@ -1,6 +1,7 @@
 // the list of models of a chat (tools/server/server-models-list-fork.h): short names and what a word means, no model needed
 #include "ca-certs-fork.h"
 #include "server-models-list-fork.h"
+#include "server-hardware-fork.h"
 #include "server-settings-fork.h"
 #include "own-folder-fork.h"
 #include "hf-cache.h"
@@ -116,6 +117,59 @@ int main() {
     models_ini_add(d, far_one);
     assert(models_ini_read(d).back().token == "sk-a=b,c" && models_ini_read(d).back().oai == "https://h/v1" && models_ini_read(d).back().model == "big");
     assert(!models_ini_drop(d, "muse") && models_ini_drop(d, "gpt") && !models_ini_drop(d, "gpt")); // only a remote one
+    {   // how fast a model was stands in a table of the same file, all the rest of it stays
+#ifdef _WIN32
+        const std::string os = ", Windows";
+#else
+        const std::string os = ", Linux";
+#endif
+        std::string dmi;
+        for (int i = 0; i < 8; i++) { const std::string n = "E:MEMORY_DEVICE_" + std::to_string(i); dmi += n + "_SIZE=34359738368\n" + n + "_LOCATOR=DIMM" + std::to_string(i) + "\n" + n + "_TYPE=DDR4\n" + n + "_SPEED_MTS=3600\n" + n + "_CONFIGURED_SPEED_MTS=3200\n"; }
+        assert(memory_line(sticks_of_udev(dmi + "E:MEMORY_DEVICE_8_LOCATOR=DIMM8\n")) == "256 GB 8ch DDR4 3200" && memory_line({}).empty()); // the last place is empty
+        assert(memory_line({ { 16, "DDR5", 6000, "DIMM_A1 BANK 0" }, { 16, "DDR5", 6000, "DIMM_A2 BANK 1" }, { 16, "DDR5", 6000, "DIMM_B1 BANK 2" }, { 16, "DDR5", 6000, "DIMM_B2 BANK 3" } }) == "64 GB 2ch DDR5 6000");
+        std::vector<unsigned char> table = { 1, 4, 0, 0, 0, 0 }; // a structure without strings, then two sticks
+        for (const char c : { 'A', 'B' }) {
+            std::vector<unsigned char> one(0x22, 0);
+            one[0] = 17; one[1] = 0x22; one[0x0d] = 0x20; one[0x10] = 1; one[0x11] = 2; one[0x12] = 0x23; one[0x20] = 0x00; one[0x21] = 0x19; // 8192 MiB, LPDDR5, 6400
+            for (const char * t : { "DIMM 0", "P0 CHANNEL " }) { one.insert(one.end(), t, t + strlen(t)); if (t[0] == 'P') { one.push_back(c); } one.push_back(0); }
+            one.push_back(0);
+            table.insert(table.end(), one.begin(), one.end());
+        }
+        assert(memory_line(sticks_of_smbios(table)) == "16 GB 2ch LPDDR5 6400");
+        for (size_t n = 0; n < table.size(); n++) { sticks_of_smbios({ table.begin(), table.begin() + n }); } // cut anywhere
+        assert(cpu_dies(23, 8) == 4 && cpu_dies(25, 8) == 8 && cpu_dies(25, 1) == 0 && cpu_dies(6, 2) == 0);
+        printf("this computer: %s, %d dies\n", memory_line_now().c_str(), cpu_dies_now());
+        const std::string hw = models_hardware({ { "NVIDIA GeForce RTX 3090", 1, 23.55, "CUDA0", "", "x16g4" }, { "NVIDIA GeForce RTX 3090", 20, 24.0, "CUDA1", "", "x16g4" } }, "AMD Ryzen Threadripper PRO 3975WX 32-Cores", 4, "256 GB 8ch DDR4 3200", 251.5);
+        const std::string bare = models_hardware({}, "", 0, "", 15.3), intel = models_hardware({ { "AMD Radeon RX 7900 XTX", 1, 23.98 } }, "Intel(R) Core(TM) i9-14900K CPU @ 3.2GHz", 0, "", 503.4), laptop = models_hardware({}, "AMD Ryzen 9 8945HS w/ Radeon 780M Graphics", 0, "", 31.2);
+        printf("%s\n%s\n%s\n%s\n", hw.c_str(), bare.c_str(), intel.c_str(), laptop.c_str());
+        assert(hw == "2x RTX 3090 24 GB 4x16, Ryzen Threadripper PRO 3975WX 4 CCD, 256 GB 8ch DDR4 3200" + os);
+        assert(bare == "16 GB RAM" + os && intel == "RX 7900 XTX 24 GB, Core i9-14900K, 512 GB RAM" + os && laptop == "Ryzen 9 8945HS, 32 GB RAM" + os);
+        const std::string ini = d + "/models.ini";
+        const auto text = [&] { std::ifstream in(ini); return std::string(std::istreambuf_iterator<char>(in), {}); };
+        const std::string before = text();
+        const size_t n = models_ini_read(d).size();
+        models_speed_set(d, hw, "sd", 2.3, 0, 0);
+        models_speed_set(d, hw, "q36", 0, 3104.4, 80.2);
+        assert(text().compare(0, before.size(), before) == 0 && models_ini_read(d).size() == n && models_ini_read(d)[0].files.size() == 2);
+        named_model late;
+        late.acronym = "late"; late.files = { d + "/late.gguf" }; late.urls = { "" };
+        models_ini_add(d, late); // behind the table
+        models_speed_set(d, hw, "sd", 0.42, 0, 0);
+        models_speed_set(d, hw, "q36", 0, 0, 91); // a short prompt: what was measured before stays
+        auto s = models_speeds(ini, hw);
+        assert(s.size() == 2 && s["sd"] == "0.4s" && s["q36"] == "3104 i/s 91 o/s" && models_ini_read(d).back().acronym == "late" && models_ini_read(d).back().files.size() == 1);
+        const std::string now = text();
+        assert(now.find("[speed " + hw + "]") == now.rfind("[speed " + hw + "]") && now.find("how fast") == now.rfind("how fast"));
+        models_speed_set(d, hw, "q36", 0, 0, 0);
+        assert(text() == now && models_speed_text("", 0, 0, 0).empty() && models_speed_text("", 0, 0, 7.6) == "8 o/s");
+        models_speed_set(d, hw, "sd", 0.42, 0, 0, { { "ssd", 6.04 }, { "ram", 144.3 }, { "pcie1", 26.1 }, { "pcie2", 0 } });
+        s = models_speeds(ini, hw);
+        assert(s["ssd"] == "6.0 GB/s" && s["ram"] == "144 GB/s" && s["pcie1"] == "26 GB/s" && !s.count("pcie2") && s["sd"] == "0.4s");
+        models_speed_set(d, "other, 8 GB RAM", "sd", 31, 0, 0); // a shared file: each computer reads its own
+        models_speed_set(d, hw, "sd", 2, 0, 0);
+        assert(models_speeds(ini, hw)["sd"] == "2s" && models_speeds(ini, "other, 8 GB RAM")["sd"] == "31s" && models_speeds(ini, "other, 8 GB RAM").size() == 1 && models_speeds(ini, "a third").empty());
+        printf("%s", text().c_str());
+    }
     {   // names for models that are not here: the shipped list, and what is not whole in one
         std::ofstream(d + "/own.ini") << "[alias]\nrmb = brn1\nx = y\ny = x\nmine = b\n";
         models_alias_use({ d + "/none.ini", d + "/own.ini", KNOWN_MODELS_FILE });
@@ -394,7 +448,7 @@ int main() {
         std::filesystem::remove_all(d + "/voice");
     }
     const auto k = models_ini_read(d);
-    assert(k.size() == 2 && k[0].acronym == "muse" && !k[0].lora && k[0].files.size() == 2 && k[0].urls[1] == "https://h/1/v.safetensors" && k[1].lora && k[1].files[0] == d + "/p.safetensors");
+    assert(k.size() == 3 && k[0].acronym == "muse" && !k[0].lora && k[0].files.size() == 2 && k[0].urls[1] == "https://h/1/v.safetensors" && k[1].lora && k[1].files[0] == d + "/p.safetensors");
     assert(models_place(d, k, "https://h/1/a.gguf", "a.gguf") == d + "/a.gguf" && models_place(d, k, "https://h/2/a.gguf", "a.gguf") == d + "/2-a.gguf" && models_place(d, k, "https://h/b.gguf", "b.gguf") == d + "/b.gguf");
     { // licences: the longest key counts, a strict one asks
         const auto table = models_licences(KNOWN_MODELS_FILE);
