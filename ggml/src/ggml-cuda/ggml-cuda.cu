@@ -30,6 +30,7 @@
 #include "ggml-streams-fork.h"
 #include "ggml-op-slots-fork.h"
 #include "ggml-cuda/q8reuse-fork.h"
+#include "ggml-cuda/fuse-miss-fork.h"
 #include "ggml-cuda/fuse-why-fork.h"
 extern "C" { GGML_API void ggml_gallocr_set_spread_fork(int n_nodes, size_t max_node_bytes, bool host_too); }   // ggml-alloc.c (fork, declared here: no header edit)
 #include "ggml-cuda/mm-fork.cuh"   // the q8 reuse slots, the matmul scratch helpers in mm.cu
@@ -6401,6 +6402,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
             }
             const bool fuse_why_on = ggml_cuda_fuse_why_fork::wanted(cuda_ctx->device, cgraph);   // fork, dev (fuse-why-fork.h): a new graph size only
             ggml_cuda_fuse_why_fork fuse_why;
+            std::unique_ptr<ggml_cuda_fuse_miss_fork> fuse_miss(!ggml_cuda_fusion_disabled() && fuse_off.empty() && ggml_cuda_fuse_miss_fork::claim(cuda_ctx->device, cgraph) ? new ggml_cuda_fuse_miss_fork(cgraph) : nullptr);
             for (int i = 0; i < cgraph->n_nodes; i++) {
                 ggml_tensor * node = cgraph->nodes[i];
                 g_cuda_oom_node = node;
@@ -6550,6 +6552,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 static const bool nvtx_nodes = getenv("GGML_NVTX") && atoi(getenv("GGML_NVTX")) == 2;
                 if (nvtx_nodes) { char nb[128]; snprintf(nb, sizeof nb, "NODE %s %s", ggml_op_desc(node), node->name); nvtxRangePushA(nb); }
                 if (fuse_why_on) { fuse_why.lone(cgraph, i); }
+                if (fuse_miss) { fuse_miss->ran_alone(i); }
                 bool ok = ggml_cuda_compute_forward(*cuda_ctx, node);
                 if (nvtx_nodes) { nvtxRangePop(); }
                 if (check_node) { ggml_cuda_scratch_check_end_fork(cuda_ctx->device, cgraph, (int) i, 1, check_saved); }
@@ -6564,6 +6567,12 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                }
             }
             sp_join();
+            if (fuse_miss) {   // fork: kernels that were not used say so; in a run of ours (LLAMA_STRICT_FORK=1) the program ends here
+                const std::vector<std::string> lines = fuse_miss->lines(cuda_ctx->device);
+                for (const std::string & l : lines) { GGML_LOG_ERROR("%s\n", l.c_str()); }
+                static const bool strict = getenv("LLAMA_STRICT_FORK") && atoi(getenv("LLAMA_STRICT_FORK")) != 0;
+                if (strict && !lines.empty()) { GGML_ABORT("%s", lines[0].c_str()); }
+            }
             if (fuse_why_on) {   // once per graph size on a device (a graph of the same size is the same graph: the first 24 sizes)
                 if (ggml_cuda_fuse_why_fork::claim(cuda_ctx->device, cgraph)) {
                     GGML_LOG_WARN("fuse why: device %d graph of %d nodes\n", cuda_ctx->device, cgraph->n_nodes);

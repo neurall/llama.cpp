@@ -81,6 +81,10 @@ private:
 ggml_cgraph * mtmd_pool_alloc(ggml_backend_sched_t sched, const std::function<ggml_cgraph * ()> & build, mtmd_pool_lease & lease, bool * pooled);
 // plans a worst-case graph: measured only when the card has a pool, nothing is allocated then
 void mtmd_sched_plan(ggml_backend_sched_t sched, ggml_cgraph * gf);
+// an operation whose place matters: not a view, a small copy or a look-up of rows
+bool mtmd_heavy_op(const ggml_tensor * t);
+// computes the graph. Operations of it that the CPU got although a card is there are named in the log as an error, once for each kind
+ggml_status mtmd_compute(ggml_backend_sched_t sched, ggml_cgraph * gf);
 
 // shared by the subcontexts, not thread-safe
 struct mtmd_backends {

@@ -734,7 +734,7 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
             GGML_ASSERT(t != nullptr && ggml_nbytes(t) == data.second);
             ggml_backend_tensor_set(t, data.first, 0, data.second);
         }
-        const auto status = ggml_backend_sched_graph_compute(lanes->get_sched(), gf);
+        const auto status = mtmd_compute(lanes->get_sched(), gf);
         no_room = status == GGML_STATUS_ALLOC_FAILED;
         if (status == GGML_STATUS_SUCCESS) {
             ggml_tensor * t = ggml_graph_get_tensor(gf, "out");
@@ -787,7 +787,7 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
         ggml_backend_tensor_set(t, data.first, 0, data.second);
     }
     mtmd_backend_cpu_set_n_threads(backends.backend_cpu, n_threads);
-    const auto status = ggml_backend_sched_graph_compute(sched, gf);
+    const auto status = mtmd_compute(sched, gf);
     if (status == GGML_STATUS_ALLOC_FAILED && card.layered() && !card.on_cpu) {
         LOG_WRN("%s: an operation found no scratch memory on the card, a smaller way is tried\n", __func__);
         no_room = true;
@@ -2970,7 +2970,7 @@ std::vector<double> mtmd_gen_image_runner::time_units(const std::vector<size_t> 
                 ggml_backend_tensor_set(t, values.data(), 0, ggml_nbytes(t));
             }
             const int64_t t0 = ggml_time_us();
-            if (ggml_backend_sched_graph_compute(sched, gf) != GGML_STATUS_SUCCESS) { break; }
+            if (mtmd_compute(sched, gf) != GGML_STATUS_SUCCESS) { break; }
             if (i > 0) { best = std::min(best, (ggml_time_us() - t0) / 1e6); }
         }
         ggml_backend_sched_reset(sched);
@@ -3165,7 +3165,7 @@ bool mtmd_gen_image_runner::enter_choice() {
         if (c.cpu) {
             drop_home();
             card.lift();
-            LOG_WRN("%s: SLOW: the card has no room for the work memory of the %s, it runs on the CPU\n", __func__, part.name);
+            LOG_ERR("CPU FALLBACK: the card has no room for the work memory of the %s: slow\n", part.name);
         }
 
         mtmd_stage s;
@@ -4226,7 +4226,7 @@ bool mtmd_gen_image_runner::compute_unit(magi_unit & u, int n_clip, int layer, c
         GGML_ASSERT(t != nullptr && ggml_nbytes(t) == data.second);
         ggml_backend_tensor_set(t, data.first, 0, data.second);
     }
-    const bool ok = ggml_backend_sched_graph_compute(sched, gf) == GGML_STATUS_SUCCESS;
+    const bool ok = mtmd_compute(sched, gf) == GGML_STATUS_SUCCESS;
     if (ok) {
         ggml_tensor * t = ggml_graph_get_tensor(gf, "out");
         GGML_ASSERT(ggml_nbytes(t) == ggml_backend_buffer_get_size(units->rows.get()) || ggml_nbytes(t) < ggml_backend_buffer_get_size(units->rows.get()));

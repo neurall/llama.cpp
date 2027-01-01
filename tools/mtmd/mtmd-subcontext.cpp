@@ -10,6 +10,7 @@
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 
+#include <set>
 #include <mutex>
 #include <algorithm>
 #include <cfloat>
@@ -308,6 +309,49 @@ void mtmd_sched_plan(ggml_backend_sched_t sched, ggml_cgraph * gf) {
     ggml_backend_sched_reserve_size(sched, gf, sizes.data());
 }
 
+bool mtmd_heavy_op(const ggml_tensor * t) {
+    switch (t->op) {
+        case GGML_OP_NONE: case GGML_OP_VIEW: case GGML_OP_RESHAPE: case GGML_OP_PERMUTE: case GGML_OP_TRANSPOSE: case GGML_OP_GET_ROWS: return false;
+        case GGML_OP_MUL_MAT: case GGML_OP_FLASH_ATTN_EXT: return true;
+        default: return ggml_nbytes(t) > 64 * 1024; // the CPU is done with less before a card has started
+    }
+}
+
+ggml_status mtmd_compute(ggml_backend_sched_t sched, ggml_cgraph * gf) {
+    ggml_backend_t card = ggml_backend_sched_get_backend(sched, 0), cpu = ggml_backend_sched_get_backend(sched, ggml_backend_sched_get_n_backends(sched) - 1);
+    if (card != cpu) {
+        std::map<std::string, std::pair<int, const ggml_tensor *>> bad;
+        for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
+            ggml_tensor * t = ggml_graph_node(gf, i);
+            if (!mtmd_heavy_op(t) || ggml_backend_sched_get_tensor_backend(sched, t) != cpu) {
+                continue;
+            }
+            auto & b = bad[std::string(ggml_op_desc(t)) + " " + ggml_type_name(t->src[0] ? t->src[0]->type : t->type) + (ggml_backend_supports_op(card, t) ? ": the card could compute it" : ": the card REFUSES it")];
+            if (b.first++ == 0) {
+                b.second = t;
+            }
+        }
+        static std::mutex mutex;
+        static std::set<std::string> said;
+        std::lock_guard<std::mutex> lock(mutex);
+        bool told = false;
+        for (const auto & [what, b] : bad) {
+            if (said.insert(what).second) {
+                told = true;
+                const ggml_tensor * t = b.second, * w = t->src[0];
+                const bool f32 = t->op == GGML_OP_MUL_MAT && ggml_prec_get_src(t, 1) == GGML_PREC_F32;
+                LOG_ERR("CPU FALLBACK: %d of %d operations of a sound or picture network run on the CPU: slow. %s%s. First: %s with %s, %lld x %lld\n", b.first, ggml_graph_n_nodes(gf), what.c_str(),
+                        f32 ? " (F32 input was asked for)" : "", t->name, w ? w->name : "-", (long long) (w ? w->ne[0] : 0), (long long) (w ? w->ne[1] : 0));
+            }
+        }
+        static const bool strict = getenv("LLAMA_STRICT_FORK") && atoi(getenv("LLAMA_STRICT_FORK")) != 0; // a run of ours ends here
+        if (strict && told) {
+            GGML_ABORT("CPU FALLBACK, see the line above (LLAMA_STRICT_FORK)");
+        }
+    }
+    return ggml_backend_sched_graph_compute(sched, gf);
+}
+
 ggml_cgraph * mtmd_pool_alloc(ggml_backend_sched_t sched, const std::function<ggml_cgraph * ()> & build, mtmd_pool_lease & lease, bool * pooled) {
     ggml_backend_t     backend = ggml_backend_sched_get_backend(sched, 0);
     ggml_backend_dev_t dev     = ggml_backend_get_device(backend);
@@ -328,7 +372,7 @@ ggml_cgraph * mtmd_pool_alloc(ggml_backend_sched_t sched, const std::function<gg
             lease.was = SIZE_MAX;
         }
     } else if (sizes[0] > 0) {   // 0: no node of it runs on the card anyway (a speech model's small graph in front of its encoder)
-        LOG_WRN("%s: SLOW: the pool on %s has no room for the encode's %.1f MiB, it runs on the CPU\n", __func__, ggml_backend_dev_name(dev), sizes[0] / 1048576.0);
+        LOG_ERR("CPU FALLBACK: the pool on %s has no room for the encode's %.1f MiB: slow\n", ggml_backend_dev_name(dev), sizes[0] / 1048576.0);
     }
     // the reserve splits the graph in place, so it is built again after it
     auto place = [&]() {
@@ -1069,7 +1113,7 @@ bool mtmd_audio_log_mel(const mtmd_audio_mel_config & config, const float * samp
         ggml_backend_tensor_set(g.inp_dft,     dft.data(),     0, ggml_nbytes(g.inp_dft));
         ggml_backend_tensor_set(g.inp_filters, filters.data(), 0, ggml_nbytes(g.inp_filters));
 
-        auto status = ggml_backend_sched_graph_compute(sched, g.gf);
+        auto status = ggml_backend_sched_graph_compute(sched, g.gf); // the spectrum is made in F32, on the CPU when the card has no such kernel: small
         if (status != GGML_STATUS_SUCCESS) {
             LOG_ERR("%s: ggml_backend_sched_graph_compute failed with error %d\n", __func__, status);
             return false;
@@ -3666,7 +3710,7 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
 
     mtmd_backend_cpu_set_n_threads(backends.backend_cpu, params->n_threads);
 
-    auto status = ggml_backend_sched_graph_compute(backends.sched.get(), gf);
+    auto status = mtmd_compute(backends.sched.get(), gf);
     if (status != GGML_STATUS_SUCCESS) {
         LOG_ERR("%s: ggml_backend_sched_graph_compute failed with error %d\n", __func__, status);
         return false;

@@ -2070,7 +2070,7 @@ private:
                     size_t free = 0, total = 0;
                     ggml_backend_dev_memory(dev, &free, &total);
                     if (free < size) {
-                        SRV_WRN("SLOW: no pool on %s and %.0f MiB free of the %.0f MiB the mmproj needs: it runs on the CPU\n", ggml_backend_dev_name(dev), free / 1048576.0, size / 1048576.0);
+                        SRV_ERR("CPU FALLBACK: no pool on %s and %.0f MiB free of the %.0f MiB the mmproj needs: slow\n", ggml_backend_dev_name(dev), free / 1048576.0, size / 1048576.0);
                         mparams.use_gpu = false;
                     }
                 }

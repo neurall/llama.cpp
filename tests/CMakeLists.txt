@@ -334,6 +334,8 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-sched-offload-fork.cpp)    # one token's query norm of a layer in RAM stays on the CPU, a prompt pass goes to the card
     llama_build_and_test(test-sched-views-fork.cpp)      # what every layer reads crosses to a card once, though each layer cuts its own view of it, no GPU
     llama_build_and_test(test-bw-probe-fork.cpp LINK llama)   # the bandwidth probes (PCIe upload, VRAM, RAM read) against the machine's maximum on the same path
+    llama_build_and_test(test-fuse-miss-fork.cpp)        # kernels for several nodes that were not used are found (ggml/src/ggml-cuda/fuse-miss-fork.h), no GPU
+    llama_build_and_test(test-card-refuses-fork.cpp)     # every quantization and every weight operation: does the card compute it (needs a GPU, else it passes)
     llama_build_and_test(test-slowkernel-fork.cpp)       # when a prompt pass on a slow kernel is worth a line in the log (ggml/src/ggml-cuda/slow-kernel-fork.h), no GPU
     llama_build_and_test(test-graphcheck-fork.cpp)       # graph tensors that live too long: unread at the end (ggml-alloc.c), probe far above the first reserve
     llama_build_and_test(test-galloc-spread-fork.cpp)   # frees held back in graphs a backend runs on several streams (ggml-alloc.c)

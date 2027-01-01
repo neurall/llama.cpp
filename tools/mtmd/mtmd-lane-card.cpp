@@ -334,7 +334,7 @@ std::vector<double> mtmd_lane_cards::time(ggml_cgraph * gf) const {
     ggml_backend_sched_card_stats(nullptr, 0, &before);
     ggml_backend_sched_card_stats_all(true);
     const int64_t t0 = ggml_time_us();
-    const bool ok = ggml_backend_sched_graph_compute(sched.get(), gf) == GGML_STATUS_SUCCESS;
+    const bool ok = mtmd_compute(sched.get(), gf) == GGML_STATUS_SUCCESS;
     const double all = (ggml_time_us() - t0) / 1e6;
     ggml_backend_sched_card_stats_all(false);
     if (!ok) {

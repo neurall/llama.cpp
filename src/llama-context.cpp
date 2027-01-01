@@ -3165,6 +3165,25 @@ static void warn_cpu_fallback_fork(const llama_model & model, ggml_backend_sched
         auto & b = bad[ggml_type_name(w->type)];
         if (b.first++ == 0) { b.second = t; }
     }
+    // an operation the card REFUSES (a quantization, a format, a precision it has no kernel for), wherever its weight lies
+    ggml_backend_dev_t gpu = nullptr;
+    for (const auto & d : model.devices) { if (ggml_backend_dev_is_gpu(d.dev)) { gpu = d.dev; break; } }
+    std::map<std::string, std::pair<int, const ggml_tensor *>> no;
+    for (int k = 0; gpu && k < ggml_graph_n_nodes(gf); ++k) {
+        ggml_tensor * t = ggml_graph_node(gf, k);
+        if (t->op == GGML_OP_NONE || t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE || !(t->flags & GGML_TENSOR_FLAG_COMPUTE)) { continue; }
+        if (ggml_backend_sched_get_tensor_backend(sched, t) != cpu || ggml_backend_dev_supports_op(gpu, t)) { continue; }
+        auto & b = no[std::string(ggml_op_desc(t)) + " " + ggml_type_name(t->src[0] ? t->src[0]->type : t->type) + (t->src[1] ? std::string(" with ") + ggml_type_name(t->src[1]->type) : "") + " to " + ggml_type_name(t->type)];
+        if (b.first++ == 0) { b.second = t; }
+    }
+    bool told = false;
+    for (const auto & kv : no) {
+        if (!said.insert("refused " + kv.first).second) { continue; }
+        const ggml_tensor * t = kv.second.second;
+        LLAMA_LOG_ERROR("CPU FALLBACK: %s REFUSES %d x %s in a %u-token graph: the CPU runs them, slow. First: %s of %s, %lld x %lld x %lld\n", ggml_backend_dev_name(gpu), kv.second.first, kv.first.c_str(), n_tokens, t->name,
+                t->src[0] ? t->src[0]->name : "-", (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2]);
+        told = true;
+    }
     for (const auto & kv : bad) {
         const ggml_tensor * t = kv.second.second, * w = t->src[0], * x = t->src[1];
         if (!said.insert(kv.first + (n_tokens > 1 ? "/prompt" : "/answer")).second) { continue; }
@@ -3172,7 +3191,10 @@ static void warn_cpu_fallback_fork(const llama_model & model, ggml_backend_sched
         LLAMA_LOG_ERROR("CPU FALLBACK: %d %s matmuls of the card's layers run on the CPU in a %u-token graph: slow. First: %s, %lld x %lld times %s %lld x %lld x %lld, weight in %s (usage %d), %s can run it: %s\n",
                 kv.second.first, kv.first.c_str(), n_tokens, w->name, (long long) w->ne[0], (long long) w->ne[1], ggml_type_name(x->type), (long long) x->ne[0], (long long) x->ne[1], (long long) x->ne[2],
                 ggml_backend_buffer_name(w->buffer), (int) ggml_backend_buffer_get_usage(w->buffer), ggml_backend_dev_name(dev), ggml_backend_dev_supports_op(dev, t) ? "yes" : "NO");
+        told = true;
     }
+    static const bool strict = getenv("LLAMA_STRICT_FORK") && atoi(getenv("LLAMA_STRICT_FORK")) != 0;   // a run of ours ends here: a slow way nobody saw stays for weeks
+    if (strict && told) { GGML_ABORT("CPU FALLBACK, see the line above (LLAMA_STRICT_FORK)"); }
 }
 
 // fork: will the expert pool lend the graphs their memory once it exists (the rule of the cache's start in decode)? --moe alias=0, pool=0 and the
