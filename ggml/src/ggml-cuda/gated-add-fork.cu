@@ -52,11 +52,15 @@ void ggml_cuda_gated_add_defer_wr_fork(const float * ex, const float * exs, cons
 }
 
 // the deferred weighted sum when base is it: the launch that takes it computes it (the reduction never ran) and reads what the reduction's nodes name
+static thread_local std::pair<ga_wr_fork, std::vector<int>> g_ga_taken;   // test: the sum taken last, for a launch that runs a second time (touch-check-fork.h)
+void ggml_cuda_gated_add_again_fork() { g_ga_wr = g_ga_taken.first; g_ga_wr_nodes = g_ga_taken.second; }
+
 static ga_wr_fork ga_take_wr(const ggml_tensor * base) {
     ga_wr_fork wr;
     if (g_ga_wr.dst && base && base->data == g_ga_wr.dst) {
         std::swap(wr, g_ga_wr);
         g_stream_also_fork = std::move(g_ga_wr_nodes);
+        g_ga_taken = { wr, g_stream_also_fork };
     }
     return wr;
 }

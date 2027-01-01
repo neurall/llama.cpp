@@ -42,14 +42,14 @@ struct ggml_cuda_touch_check_fork {
         size_t n = 0;
         for (const auto & a : areas) { n += a.second; }
         to.resize(n);
-        CUDA_CHECK(cudaStreamSynchronize(stream));
         char * p = to.data();
-        for (const auto & a : areas) { CUDA_CHECK(cudaMemcpy(p, a.first, a.second, cudaMemcpyDeviceToHost)); p += a.second; }
-    }
-    void load(const std::vector<char> & from) const {
+        for (const auto & a : areas) { CUDA_CHECK(cudaMemcpyAsync(p, a.first, a.second, cudaMemcpyDeviceToHost, stream)); p += a.second; }
         CUDA_CHECK(cudaStreamSynchronize(stream));
+    }
+    void load(const std::vector<char> & from) const {   // in the launches' own stream: a plain copy of up to 64 KiB returns before it has landed
         const char * p = from.data();
-        for (const auto & a : areas) { CUDA_CHECK(cudaMemcpy(a.first, p, a.second, cudaMemcpyHostToDevice)); p += a.second; }
+        for (const auto & a : areas) { CUDA_CHECK(cudaMemcpyAsync(a.first, p, a.second, cudaMemcpyHostToDevice, stream)); p += a.second; }
+        CUDA_CHECK(cudaStreamSynchronize(stream));
     }
     char * address(size_t at) const { for (const auto & a : areas) { if (at < a.second) { return a.first + at; } at -= a.second; } return nullptr; }
     std::vector<char> inside(const std::vector<ggml_stream_range> & of) const {   // per byte of the saved memory

@@ -5462,6 +5462,7 @@ static ggml_stream_unit ggml_cuda_stream_unit_fork(const ggml_cgraph * cgraph, i
     return u;
 }
 
+void ggml_cuda_gated_add_again_fork();   // gated-add-fork.cu
 #include "touch-check-fork.h"   // test: measures whether a launch touches only what the unit above names
 
 #ifdef USE_CUDA_GRAPH
@@ -6530,6 +6531,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                     touch->check(ggml_cuda_stream_unit_fork(cgraph, i, m, also), m, [&] {
                         std::vector<bool> f = fused_was;
                         g_mm_multi_far.clear();
+                        if (!also.empty()) { ggml_cuda_gated_add_again_fork(); }   // it computes a sum that an earlier launch left to it
                         if ((fuse_no ? 0 : ggml_cuda_try_fuse_fork(cuda_ctx, cgraph, i, f)) == 0 && !f[i]) { ggml_cuda_compute_forward(*cuda_ctx, cgraph->nodes[i]); }
                     });
                     g_mm_multi_far = grouped;
