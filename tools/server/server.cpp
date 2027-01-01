@@ -682,6 +682,7 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
         ctx.get ("/moe/names",            ex_wrapper(models_routes->get_names_fork));
         ctx.get ("/moe/settings",         ex_wrapper(models_routes->settings_fork));
         ctx.post("/moe/settings",         ex_wrapper(models_routes->settings_fork));
+        ctx.post("/moe/given",            ex_wrapper(models_routes->post_given_fork));
         ctx.post("/moe/enough",           ex_wrapper(models_routes->post_enough_fork));
         ctx.get ("/media",                ex_wrapper([&params](const server_http_req & req) { return media_page_fork(params, req); }));
         ctx.del ("/models",               ex_wrapper(models_routes->del_router_models));

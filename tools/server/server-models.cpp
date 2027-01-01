@@ -4,6 +4,7 @@
 #include "server-commands-fork.h"
 #include "splat-file-fork.h"
 #include "own-folder-fork.h"
+#include "server-read-fork.h"
 #include "server-settings-fork.h"
 #include "server-models-list-fork.h"
 #include "server-place-fork.h"
@@ -1740,7 +1741,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
         cmd("--mask 40%,5%,75%,40%", "a green hat") + " draws only this box of the last picture anew (left, top, right, bottom; pixels too), " + cmd("--mask name.png") + " the white parts of a picture. " + cmd("--mask auto", "remove the ball") + " lets an editing model change what it wants and puts everything else back exactly.\n\n" +
         cmd("getmask NAME") + " makes a mask of what you name in the last picture, " + cmd("setmask NAME") + " cuts it out: the rest gets transparent. " + cmd("to spz") + " makes the last .ply of Gaussians a small .spz.\n\n" +
         cmd("sau") + " puts the last sound of the chat on its last clip, " + cmd("aau") + " mixes it with the clip's own. Both make a new clip.\n\n" +
-        cmd("mls") + " shows the models, " + cmd("lrs") + " the LoRAs, " + cmd("mls /models,/more") + " those of other folders. " + cmd("sts") + " tells the free memory and what is loaded, " + cmd("unl NAME") + " unloads it. `@NAME Hello` talks to another model, `ask @NAME how much is 1+1` lets the model of this chat ask it. " + cmd("rma https://api.example.com/v1 TOKEN NAME") + " adds a model of another server under a name. " + cmd("rls NAME", "make a picture book of three pages") + " tells a text model how it uses the others; the commands it writes run in their order, with names of models and settings only. The names there do for `-m` and `--lora`, several with spaces or commas between them: " + cmd("olmoe --temp 0.2", "Hello") + ".\n\n"
+        cmd("mls") + " shows the models, " + cmd("lrs") + " the LoRAs, " + cmd("mls /models,/more") + " those of other folders. `.read /books/*.txt` reads text files for the next question, `.read -r /books *victor*.txt|md` those of the folders below too. " + cmd("sts") + " tells the free memory and what is loaded, " + cmd("unl NAME") + " unloads it. `@NAME Hello` talks to another model, `ask @NAME how much is 1+1` lets the model of this chat ask it. " + cmd("rma https://api.example.com/v1 TOKEN NAME") + " adds a model of another server under a name. " + cmd("rls NAME", "make a picture book of three pages") + " tells a text model how it uses the others; the commands it writes run in their order, with names of models and settings only. The names there do for `-m` and `--lora`, several with spaces or commas between them: " + cmd("olmoe --temp 0.2", "Hello") + ".\n\n"
         "What a chat has set stays for that chat. A path with spaces stands in quotes.";
     chat_commands c;
     std::vector<listed_model> found;
@@ -1789,6 +1790,11 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
     };
     try {
         const bool open = chat_reached_from_elsewhere(params.hostnames);
+        if (chat_from_own_page(req.headers) && !json_value(body, "of_model", false)) { // what a model writes reads no files
+            std::vector<std::string> readable = model_folders(params.models_dir);
+            readable.push_back(params.media_path);
+            if (const std::string told = read_into(body, [&](const std::string & file) { return chat_media_allowed(file, !open, readable); }); !told.empty()) { return say(told); }
+        }
         // folders that the chat named before hold for the names of its later messages
         const auto remotes = chat_remotes(params);
         const auto words = [&](const std::string & word) { const int n = chat_named(word, look(), remotes); return n != 3 && models.get_meta(word).has_value() ? 1 : n; };
@@ -2146,7 +2152,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                 return made_here ? media_read(params.media_path + file) : chat_media_allowed(file, local, readable) ? media_read(file) : "";
             };
             media_feed(body, json_value(meta->architecture, "input_modalities", std::vector<std::string>()), read, frames);
-            const std::string voice = json_value(body, "voice_file", std::string());
+            const std::string dropped = given_voice(body), voice = dropped.empty() ? json_value(body, "voice_file", std::string()) : dropped;
             body.erase("voice_file");
             if (!voice.empty() && json_value(meta->architecture, "output_modalities", std::vector<std::string>()) == std::vector<std::string> { "audio" }) {
                 const std::string data = read(voice, media_kind(voice) != nullptr);
@@ -4014,6 +4020,14 @@ void server_models_routes::init_routes() {
         return res;
     };
 
+    this->post_given_fork = [this](const server_http_req & req) {
+        if (!chat_from_own_page(req.headers)) { throw std::invalid_argument("files are taken from the page of this server only"); }
+        auto res = std::make_unique<server_http_res>();
+        const std::string title = req.get_param("title");
+        res->data = safe_json_to_str(title.empty() ? media_take_link(params, json::parse(req.body).at("url").get<std::string>(), req.should_stop) : media_take(params, req.body, title, req.get_param("kind")));
+        return res;
+    };
+
     this->settings_fork = [](const server_http_req & req) {
         auto res = std::make_unique<server_http_res>();
         const json sent = req.body.empty() ? json() : json::parse(req.body);
@@ -4034,17 +4048,17 @@ void server_models_routes::init_routes() {
         const auto file = [](const std::string & path) { return path.substr(path.find_last_of("/\\") + 1); };
         std::map<std::string, shown_at> places;
         std::map<std::string, std::string> names_of;
-        const auto put = [&](const std::string & name, const std::string & type, bool there, const std::string & licence, const std::string & all_names) { // all_names: its title and its file
+        const auto put = [&](const std::string & name, const std::string & type, bool there, const std::string & licence, const std::string & all_names, const std::string & own_title) { // all_names: its title and its file
             const auto at = models_shown_at(type, all_names);
-            if (here.insert(name).second) { list.push_back({ {"name", name}, {"type", type}, {"here", there}, {"title", title(name)}, {"licence", licence}, {"group", at.title}, {"profiles", json::parse_no_throw(models_profiles(all_names))} }); places[name] = at; names_of[name] = all_names; }
+            if (here.insert(name).second) { list.push_back({ {"name", name}, {"type", type}, {"here", there}, {"title", title(name).empty() ? own_title : title(name)}, {"licence", licence}, {"group", at.title}, {"profiles", json::parse_no_throw(models_profiles(all_names))} }); places[name] = at; names_of[name] = all_names; }
         };
         const auto licence = [](const std::vector<std::string> & files) { return licences_line(licences_of(chat_licences(), files)); };
         if (common_chat_commands_fork()) {
-            for (const auto & m : models_find(model_folders_looked(params.models_dir, chat_download_folders()))) { if (m.missing.empty()) { const std::string type = m.clips ? "Clips" : m.type; put(m.acronym, type, true, licence(string_split<std::string>(m.path, ',')), m.name + " " + file(m.path)); } }
-            for (const auto & e : chat_remotes(params)) { put("@" + e.acronym, "Text", true, "", e.model); }
-            for (const auto & e : chat_known_models()) { put(e.acronym, e.type, false, licence(e.urls), e.title + " " + file(e.urls[0])); }
+            for (const auto & m : models_find(model_folders_looked(params.models_dir, chat_download_folders()))) { if (m.missing.empty()) { const std::string type = m.clips ? "Clips" : m.type; put(m.acronym, type, true, licence(string_split<std::string>(m.path, ',')), m.name + " " + file(m.path), models_title(m.name)); } }
+            for (const auto & e : chat_remotes(params)) { put("@" + e.acronym, "Text", true, "", e.model, e.model); }
+            for (const auto & e : chat_known_models()) { put(e.acronym, e.type, false, licence(e.urls), e.title + " " + file(e.urls[0]), e.title); }
             for (const auto & [task, model] : models_aliases()) { // by the name of the task too
-                for (const auto & m : json(list)) { if (m.at("name") == model) { put(task, m.at("type").get<std::string>(), m.at("here").get<bool>(), m.at("licence").get<std::string>(), names_of.at(model)); } }
+                for (const auto & m : json(list)) { if (m.at("name") == model) { put(task, m.at("type").get<std::string>(), m.at("here").get<bool>(), m.at("licence").get<std::string>(), names_of.at(model), m.at("title").get<std::string>()); } }
             }
             const auto place = [&](const json & m) { const auto & at = places.at(m.at("name").get<std::string>()); return std::make_tuple(at.group, !m.at("here").get<bool>(), at.known); };
             std::vector<json> all(list.begin(), list.end());

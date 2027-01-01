@@ -1437,7 +1437,7 @@ struct mtmd_gen_image_runner {
 
     // rgba: n_frames pictures of width * height * 4 bytes, both sides a multiple of n_downscale; latent: [n_channels, cells of all latent frames]
     // n_grey: of the frames, the last ones, which are not in rgba
-    bool encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent, int n_grey = 0);
+    bool encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent, int n_grey = 0, bool ends = false); // ends: the last one given is the last frame
     // MiniMax H3: what a step of a clip knows beside its rows. Its x is the sound, one row of a token for each step of a channel, then the clip
     struct h3_clip { int n_text = 0, n_sound_steps = 0, n_latent = 0, rows = 0, cols = 0; float next = 0.0f; int n_frames = 0; }; // LTX reads rows and cols too. next: the noise at the end of the step
     h3_clip h3;

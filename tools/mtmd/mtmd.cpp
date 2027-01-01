@@ -3202,6 +3202,10 @@ bool mtmd_support_gen_video(const mtmd_context * ctx) {
     return ctx->gen_image && ctx->gen_image->is_video() && !ctx->gen_image->is_h3_image();
 }
 
+bool mtmd_gen_video_takes_end(mtmd_context * ctx) {
+    return mtmd_support_gen_video(ctx) && ctx->gen_image->n_seen > 0;
+}
+
 bool mtmd_support_gen_music(const mtmd_context * ctx) {
     return ctx->gen_image && ctx->gen_image->is_music();
 }
@@ -3568,6 +3572,10 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         LOG_ERR("%s: this model makes a clip from text alone, it takes no first frame\n", __func__);
         return 1;
     }
+    if (input->end_image && (!mtmd_gen_video_takes_end(ctx) || (int) mtmd_bitmap_get_nx(input->end_image) != w || (int) mtmd_bitmap_get_ny(input->end_image) != h)) {
+        LOG_ERR("%s: the last frame has another size than the clip, or this model takes none\n", __func__);
+        return 1;
+    }
     if (input->init_image && ((int) mtmd_bitmap_get_nx(input->init_image) != w || (int) mtmd_bitmap_get_ny(input->init_image) != h)) {
         LOG_ERR("%s: the picture to start from must have the size of the result\n", __func__);
         return 1;
@@ -3626,14 +3634,14 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     const gen_image_end end { runner };
     runner.sounds.clear();
 
-    auto encode = [&](const mtmd_bitmap * bmp, std::vector<float> & latent, int n_grey = 0) {
+    auto encode = [&](const mtmd_bitmap * bmp, std::vector<float> & latent, int n_grey = 0, const mtmd_bitmap * end = nullptr) {
         const size_t n = (size_t) mtmd_bitmap_get_nx(bmp) * mtmd_bitmap_get_ny(bmp);
-        std::vector<uint8_t> pixels(n * 4, 255); // shortcut: a bitmap has no alpha channel, input pictures are opaque
-        for (size_t j = 0; j < n; j++) {
-            std::memcpy(&pixels[j * 4], mtmd_bitmap_get_data(bmp) + j * 3, 3);
+        std::vector<uint8_t> pixels(n * 4 * (end ? 2 : 1), 255); // shortcut: a bitmap has no alpha channel, input pictures are opaque
+        for (size_t j = 0; j < pixels.size() / 4; j++) {
+            std::memcpy(&pixels[j * 4], mtmd_bitmap_get_data(j < n ? bmp : end) + j % n * 3, 3);
         }
         std::vector<float> part;
-        if (!runner.encode(pixels.data(), mtmd_bitmap_get_nx(bmp), mtmd_bitmap_get_ny(bmp), 1 + n_grey, part, n_grey)) {
+        if (!runner.encode(pixels.data(), mtmd_bitmap_get_nx(bmp), mtmd_bitmap_get_ny(bmp), 1 + n_grey, part, n_grey - (end ? 1 : 0), end != nullptr)) {
             return false;
         }
         latent.insert(latent.end(), part.begin(), part.end());
@@ -3670,7 +3678,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         }
     }
     std::vector<float> init; // latent of the picture to start from
-    if (input->init_image && !encode(input->init_image, init, runner.n_seen > 0 ? params->n_frames - 1 : 0)) {
+    if (input->init_image && !encode(input->init_image, init, runner.n_seen > 0 ? params->n_frames - 1 : 0, params->n_frames > 1 ? input->end_image : nullptr)) {
         return 2;
     }
     std::vector<float> seen; // what the network reads beside each noisy token: which frames are known, and the latent of a clip with only those
@@ -3678,6 +3686,9 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         const int n_mask = runner.n_seen - n_channels;
         std::vector<float> mask((size_t) lw * lh * lt * n_mask, 0.0f);
         std::fill_n(mask.begin(), (size_t) lw * lh * n_mask, 1.0f);
+        if (input->end_image && lt > 1) { // a latent frame holds 4 frames, a value of the mask for each: only the last one is known
+            for (size_t i = mask.size() - (size_t) lw * lh * n_mask; i < mask.size(); i += n_mask) { mask[i + n_mask - 1] = 1.0f; }
+        }
         seen = mtmd_gen_image_patchify(mtmd_gen_image_join(mask, n_mask, init, n_channels), runner.n_seen, lw, lh, runner.n_patch);
         init.clear();
     } else if (runner.n_patch > 1) {

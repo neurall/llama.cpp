@@ -313,6 +313,7 @@ struct mtmd_helper_gen_image_input {
     void (*encoded)(void * user_data);
     void * encoded_user_data;
     const unsigned char * mask; // of mtmd_gen_image_input, NULL for none
+    const mtmd_bitmap * end_image;      // the last frame of a clip, of any size, NULL for none
 };
 
 // mtmd_gen_image_settle() for a text model that serves nothing but the pictures: it does its one-time work too

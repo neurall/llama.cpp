@@ -560,6 +560,39 @@ static void test_reuse_and_free() {
     GGML_ASSERT(backend.context->allocated_total() <= 40 + 32 + 32);
 }
 
+// More gaps than any fixed list would hold: every second tensor dies, its neighbours live to the end
+static void test_many_free_blocks() {
+    const int n = 700; // pairs
+    dummy_backend backend = dummy_backend_init(SIZE_MAX);
+    ggml_init_params params { (size_t) 8 * n * ggml_tensor_overhead() + ggml_graph_overhead_custom(8 * n, false), nullptr, true };
+    ggml_context_ptr ctx_ptr { ggml_init(params) };
+    ggml_context * ctx   = ctx_ptr.get();
+    ggml_cgraph  * graph = ggml_new_graph_custom(ctx, 8 * n, false);
+
+    ggml_tensor * x = make_input_with_size(ctx, 16);
+    std::vector<ggml_tensor *> dies, lives;
+    for (int i = 0; i < n; i++) {
+        dies.push_back(ggml_scale(ctx, x, 1.0f + i));
+        lives.push_back(ggml_scale(ctx, x, 2.0f + i));
+        ggml_build_forward_expand(graph, dies.back());
+        ggml_build_forward_expand(graph, lives.back());
+    }
+    for (auto * t : dies) { // read once more, into a tensor too large for the gap
+        ggml_build_forward_expand(graph, ggml_pad(ctx, t, 32, 0, 0, 0));
+    }
+    ggml_tensor * sum = lives[0];
+    for (int i = 1; i < n; i++) {
+        sum = ggml_add(ctx, sum, lives[i]);
+    }
+    ggml_build_forward_expand(graph, sum);
+    assign_names(ctx);
+
+    ggml_gallocr_ptr galloc(ggml_gallocr_new(&backend.buffer_type));
+    GGML_ASSERT(ggml_gallocr_alloc_graph(galloc.get(), graph));
+    check_all_allocated(graph);
+    check_no_overlap(graph);
+}
+
 static void test_merge_free_block(size_t max_buffer_size) {
     dummy_backend backend      = dummy_backend_init(max_buffer_size);
     auto [ctx, graph, ctx_ptr] = make_context();
@@ -1529,6 +1562,7 @@ int main() {
     run("test_view_inplace", test_view_inplace);
     run("test_glu_inplace", test_glu_inplace);
     run("test_reuse_and_free", test_reuse_and_free);
+    run("test_many_free_blocks", test_many_free_blocks);
     run("test_merge_free_block(32)", []() { test_merge_free_block(32); });
     run("test_merge_free_block(SIZE_MAX)", []() { test_merge_free_block(SIZE_MAX); });
     run("test_free_zero_size", test_free_zero_size);

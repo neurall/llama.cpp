@@ -190,6 +190,32 @@ inline std::string media_words(const std::string & prompt, const std::string & s
     return res + (res.empty() || size.empty() ? "" : "-") + size;
 }
 
+// What a file or a link that was dropped on the page is, by how it begins: "image", "audio", "video", "text", "" for everything else. said: what the browser or the web server calls it
+inline std::string given_kind(const std::string & data, const std::string & said = "") {
+    const auto at = [&](size_t i, const char * what) { return data.compare(i, std::strlen(what), what) == 0; };
+    const auto byte = [&](size_t i) { return i < data.size() ? (unsigned char) data[i] : 0; };
+    if (at(0, "\x89PNG") || at(0, "\xff\xd8\xff") || at(0, "GIF8") || (at(0, "RIFF") && data.size() > 12 && at(8, "WEBP"))) { return "image"; }
+    if (data.size() > 12 && at(4, "ftyp")) { return at(8, "avif") || at(8, "heic") || at(8, "mif1") ? "image" : at(8, "M4A") || said.rfind("audio/", 0) == 0 ? "audio" : "video"; }
+    if (at(0, "\x1a\x45\xdf\xa3")) { return said.rfind("audio/", 0) == 0 ? "audio" : "video"; }
+    if (at(0, "RIFF") && data.size() > 12) { return at(8, "WAVE") ? "audio" : at(8, "AVI ") ? "video" : ""; }
+    if (at(0, "ID3") || at(0, "fLaC") || at(0, "OggS") || (byte(0) == 0xff && (byte(1) & 0xe0) == 0xe0 && (byte(1) & 0x06) != 0)) { return said.rfind("video/", 0) == 0 ? "video" : "audio"; }
+    const std::string start = data.substr(0, 512);
+    const bool page = start.find("<html") != std::string::npos || start.find("<!doctype html") != std::string::npos || start.find("<!DOCTYPE html") != std::string::npos;
+    return data.empty() || page || data.find('\0') != std::string::npos || !is_valid_utf8(data) ? "" : "text";
+}
+
+// an address of YouTube, and nothing that a program could take for an option or a second argument
+inline bool given_youtube(const std::string & url) {
+    static const std::regex known("https?://((www|m|music)\\.)?(youtube\\.com|youtube-nocookie\\.com|youtu\\.be)/[A-Za-z0-9_?=&%./~+#:,@-]+", std::regex::icase);
+    return url.size() < 2000 && std::regex_match(url, known);
+}
+
+// clips and sounds that came with a message: sound-given-WORDS-TIME-END.wav
+static constexpr const char * MEDIA_GIVEN = "given";
+inline bool media_given(const std::string & name) {
+    return name.find(std::string("-") + MEDIA_GIVEN + "-") != std::string::npos && media_kind(name);
+}
+
 // what is shown, and the name below it. A chat page draws no video in a text: a clip moves as a .gif, its name leads to the clip
 inline std::string media_answer(const std::string & url, const std::string & name, bool preview = false) {
     const std::string kind = media_kind(name), link = "[" + name + "](" + url + name + ")";
@@ -240,6 +266,17 @@ inline std::vector<std::string> media_names(const std::string & text) {
         const std::string kind = media_kind(word) ? media_kind(word) : "";
         if (kind == "image" || kind == "video" || kind == "audio") { res.push_back(word); } // what a model can be given
         at = end;
+    }
+    return res;
+}
+
+// the sound that the last message itself gives by its name: the voice a speaking model copies, "" = none
+inline std::string given_voice(const json & body) {
+    std::string res;
+    const json messages = json_value(body, "messages", json::array());
+    const json content = messages.empty() ? json() : json_value(messages.back(), "content", json());
+    for (const auto & part : content.is_array() ? content : json::array()) {
+        for (const auto & name : media_names(json_value(part, "text", std::string()))) { if (media_given(name) && !std::strcmp(media_kind(name), "audio")) { res = name; } }
     }
     return res;
 }
@@ -432,12 +469,13 @@ inline void media_feed(json & body, const std::vector<std::string> & takes, cons
         clip_to = now.size();
         waiting = std::move(now);
     };
-    auto add = [&](const std::string & file, const std::string & kind, bool made_here, bool must) {
+    auto add = [&](const std::string & file, const std::string & kind, bool made_here, bool must, bool given = false) { // given: it came with the last message
         if (std::find(seen.begin(), seen.end(), file) != seen.end()) { return; }
         if (kind == "video") { clip = file; clip_here = made_here; clip_from = clip_to = waiting.size(); }
         const bool can = std::find(takes.begin(), takes.end(), kind) != takes.end();
         if (kind == "video" && made_here) { // a clip of this chat: all its frames, unless the message says extract
-            extract("100%", false);
+            // shortcut: 64 frames of a clip from elsewhere, which may be an hour long; `extract 25%.` asks for others
+            extract(media_given(file) ? "64" : "100%", false);
             if (clip_to > clip_from) {
                 seen.push_back(file);
                 return;
@@ -451,8 +489,8 @@ inline void media_feed(json & body, const std::vector<std::string> & takes, cons
         if (kind == "video") { clip_to = clip_from + 1; }
         if (data.empty()) { return; }
         const std::string uri = "data:" + kind + "/any;base64," + base64::encode(data);
-        if (kind == "image")      { waiting.push_back({ {"type", "image_url"},   {"image_url",   { {"url",  uri} }}, {"of_chat", !must} }); }
-        else if (kind == "audio") { waiting.push_back({ {"type", "input_audio"}, {"input_audio", { {"data", uri} }}, {"of_chat", !must} }); }
+        if (kind == "image")      { waiting.push_back({ {"type", "image_url"},   {"image_url",   { {"url",  uri} }}, {"of_chat", !must && !given} }); }
+        else if (kind == "audio") { waiting.push_back({ {"type", "input_audio"}, {"input_audio", { {"data", uri} }}, {"of_chat", !must && !given} }); }
         else                      { waiting.push_back({ {"type", "input_video"}, {"input_video", { {"data", uri} }} }); }
         waiting.push_back({ {"type", "text"}, {"text", "\n"}, {"of_chat", true} });
         if (kind == "video") { clip_to = waiting.size(); }
@@ -481,7 +519,7 @@ inline void media_feed(json & body, const std::vector<std::string> & takes, cons
         if (!m.contains("content")) { continue; }
         auto text_of = [&](json & text) {
             text = media_unlink(text.get<std::string>());
-            for (const auto & name : media_names(text.get<std::string>())) { add(name, media_kind(name), true, false); }
+            for (const auto & name : media_names(text.get<std::string>())) { add(name, media_kind(name), true, false, last && media_given(name)); }
         };
         if (m["content"].is_string()) {
             text_of(m["content"]);

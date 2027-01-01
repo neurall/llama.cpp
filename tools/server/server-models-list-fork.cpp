@@ -768,6 +768,13 @@ std::string models_place(const std::string & folder, const std::vector<named_mod
     return res;
 }
 
+std::string models_title(std::string file) {
+    static const std::regex how("[-_.](UD[-_])?(I?Q[0-9]|BF16|F16|F32|FP8|FP16|NVFP4|GGUF).*$", std::regex::icase);
+    file = std::regex_replace(file, how, "");
+    std::replace_if(file.begin(), file.end(), [](char c) { return c == '-' || c == '_'; }, ' ');
+    return file;
+}
+
 void models_name(std::vector<listed_model> & models) {
     // At most 5 characters and no word of a language, because a message that begins with it is a command: the first consonant and the generation (Qwen3.6: q36), then what
     // tells it from the others here: more consonants, the quantization (q36q4), its size (g431). Two that differ in none of these: q4i1 and q4i1m
