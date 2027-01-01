@@ -615,6 +615,11 @@ function enter(which) {
     $('chats').close();
     if (!PHONE.matches) text.focus();
 }
+function forget(as) {
+    keep('sparky-chats', past().filter(o => o.id !== as));
+    localStorage.removeItem('sparky-chat-' + as);
+    wrote = null;
+}
 function list() {
     $('past').replaceChildren();
     for (const c of past()) {
@@ -625,9 +630,7 @@ function list() {
         x.title = x.ariaLabel = 'Delete this chat';
         x.onclick = () => {
             if (!confirm('Delete this chat? ' + c.title)) return;
-            keep('sparky-chats', past().filter(o => o.id !== c.id));
-            localStorage.removeItem('sparky-chat-' + c.id);
-            wrote = null;
+            forget(c.id);
             if (c.id === id) { said.gone = true; enter(); } else list();
         };
     }
@@ -962,7 +965,13 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     busy(false);
     if (!answer || answer.startsWith('\u2063Not done')) told = ''; // the server did not take the name either
     save();
-    if (ear) { say(ending(answer, wrong, now_runs.signal.aborted)); ear.free?.(); }
+    const sound = answer && !wrong && !comparing && [...place.querySelectorAll('audio')].at(-1), said_so = ear && say(ending(answer, wrong, now_runs.signal.aborted));
+    if (sound) { // it is heard at once, behind the voice that says it is done. The microphone does not listen to it
+        sound.onplay = () => { saying++; };
+        sound.onpause = () => { saying--; };
+        Promise.resolve(said_so).then(() => sound.isConnected && sound.play()).catch(() => {});
+    }
+    if (ear) ear.free?.();
     return drew;
 }
 
@@ -1037,7 +1046,7 @@ async function attach(files, first = false) {
 }
 // Files and links that are dropped: on the chat they are the input of the next message, on what is given already or on the last result one more beside it
 const last_seen = () => [...chat.querySelectorAll('.assistant')].filter(e => !e.hidden).map(e => e.querySelector('img[src*="media?file="], video[src*="media?file="]')).findLast(Boolean); // an answer in words may follow it
-// × on the last result: the next message does without it, + takes it back. What is left out is kept with the chat and no model is told of it
+// × on the last result takes it out of the chat, with the message that asked for it. × beside the files of the next message only leaves it out there, + takes it back; what is left out is kept with the chat and no model is told of it
 const said_of = e => { const file = new URL(e.src, location.href).searchParams.get('file').replace(/\.gif$/, ''); return said.findLast(m => m.role === 'assistant' && m.content.includes(file)); };
 const without = m => m.out ? { ...m, content: m.content.replace(/!?\[[^\]]*\]\([^()\s]*media\?file=[^()\s]*\)/g, '').trim() || '…' } : m;
 const leave = document.createElement('button');
@@ -1055,7 +1064,7 @@ function leave_shown() {
     leave.seen = e;
     e.classList.toggle('out', !!m.out);
     leave.textContent = m.out ? '+' : '×';
-    leave.title = leave.ariaLabel = m.out ? 'Go on with this one again' : 'The next message does without this one';
+    leave.title = leave.ariaLabel = m.out ? 'Go on with this one again' : 'Remove this result from the chat';
     e.closest('.assistant').append(leave);
     leave_sized.observe(e);
     leave_sized.observe(chat); // a scrollbar that comes moves it
@@ -1069,7 +1078,26 @@ function leave_out(out) {
     save();
     leave_shown();
 }
-leave.onclick = e => { e.stopPropagation(); leave_out(!said_of(leave.seen).out); };
+function leave_gone() {
+    const seen = leave.seen, m = said_of(seen), at = said.indexOf(m), place = seen.closest('.assistant'), file = new URL(seen.src, location.href).searchParams.get('file').replace(/\.gif$/, '');
+    if (drawing && text.value.trim() === drawing.words) { text.value = ''; offer(); }
+    kept_drawing();
+    if (last_given) { given = given.filter(g => g !== last_given); last_given = null; preview(); }
+    if (m.cells?.length > 1) { // one of several models: the others stay
+        m.cells = m.cells.filter(c => !c.content.includes(file));
+        m.content = (m.content[0] === '\u2063' ? '\u2063' : '') + m.cells.map(c => c.name + ':\n\n' + c.content.replace(/^\u2063/, '')).join('\n\n');
+        [...place.children].find(e => e.contains(seen)).remove();
+    } else {
+        const asked = said[at - 1]?.role === 'user', before = [];
+        for (let e = place.previousElementSibling; asked && e; e = e.previousElementSibling) { before.push(e); if (e.classList.contains('user')) break; }
+        said.splice(at - asked, 1 + asked);
+        [place, ...before].forEach(e => e.remove());
+        told = ''; // the message that named the model may be gone
+    }
+    if (said.length) save(); else forget(id);
+    leave_shown();
+}
+leave.onclick = e => { e.stopPropagation(); if (said_of(leave.seen).out) leave_out(false); else leave_gone(); };
 // files that come beside the last result: both are for the next message
 async function attach_beside(files) {
     const e = !given.length && last_seen(), with_last = e && !said_of(e)?.out;
