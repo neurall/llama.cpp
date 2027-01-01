@@ -21,8 +21,10 @@ std::vector<std::string> model_folders(const std::string & list);
 std::string folders_joined(const std::string & a, const std::string & b);
 // those that are folders, as full paths with commas between them
 std::string folders_there(const std::vector<std::string> & named);
-// where the names of a chat are looked up: those folders, without any the start folder and the one that a chat downloads into
-std::vector<std::string> model_folders_looked(const std::string & list, const std::vector<std::string> & downloads);
+// where the names of a chat are looked up: those folders, without any the start folder, every "models" folder from there up to the root and the one that a chat downloads into
+// every folder "models" in the folder "from" and above it, the nearest first
+std::vector<std::string> models_up(const std::string & from);
+std::vector<std::string> model_folders_looked(const std::string & list, const std::vector<std::string> & downloads, const std::string & from = ".");
 
 // bytes of a file with all its shards
 unsigned long long models_file_size(const std::string & path);

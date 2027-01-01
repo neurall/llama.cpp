@@ -92,7 +92,15 @@ int main() {
     assert(t.find("**💬 Text**") == 0 && t.find("| 1.0\u00a0GiB | `olq4` | text | /m/OLMoE") != std::string::npos && t.find("| 1\u00a0MiB | `px` |") != std::string::npos);
     assert(model_folders("").empty() && model_folders("/a,/b").size() == 2);
     // a plain start names no folder: what a chat downloaded is found by its name the next time
-    assert((model_folders_looked("", { "/dl", "/old" }) == std::vector<std::string> { ".", "/dl", "/old" }) && (model_folders_looked("/a", { "/dl" }) == std::vector<std::string> { "/a" }));
+        { // every "models" on the way up, the nearest first
+            const auto root = std::filesystem::temp_directory_path() / "test-models-up";
+            std::filesystem::remove_all(root);
+            for (const char * d : { "a/models", "a/b/c", "a/b/models" }) { std::filesystem::create_directories(root / d); }
+            const auto up = models_up((root / "a/b/c").u8string());
+            assert(up.size() >= 2 && up[0] == (root / "a/b/models").u8string() && up[1] == (root / "a/models").u8string());
+            std::filesystem::remove_all(root);
+        }
+    assert((model_folders_looked("", { "/dl", "/old" }, "/no/such/folder") == std::vector<std::string> { ".", "/dl", "/old" }) && (model_folders_looked("/a", { "/dl" }) == std::vector<std::string> { "/a" }));
     {   // downloads and settings lie beside the program: its drive was chosen by the user, the system's own one may be full. What earlier versions loaded is still found
         const auto own = fs_get_program_path().parent_path();
         common_set_env("LLAMA_CACHE", "");

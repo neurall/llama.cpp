@@ -1797,7 +1797,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
         if (some.empty()) { return "No " + std::string(loras ? "LoRA" : "model") + " lies in " + (where.empty() ? "the folder where sparky was started" : where) + ". " + cmd("mls /models") + " looks in another folder.\n\n"; }
         std::string away;
         for (const auto & e : loras ? std::vector<named_model>() : chat_remotes(params)) { away += "| `@" + e.acronym + "` | " + e.model + " | " + e.oai + " |\n"; }
-        const std::string ask = loras || !folders.empty() ? "" : where_models + "\n\n";
+        const std::string ask = loras || !folders.empty() || !models_up(".").empty() ? "" : where_models + "\n\n";
         return ask + models_table(some) + (away.empty() ? "" : "\n**Remote**\n\n| name | model | address |\n|---|---|---|\n" + away) + "\n";
     };
     try {

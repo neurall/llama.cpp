@@ -96,9 +96,24 @@ std::string folders_there(const std::vector<std::string> & named) {
     return res;
 }
 
-std::vector<std::string> model_folders_looked(const std::string & list, const std::vector<std::string> & downloads) {
+std::vector<std::string> models_up(const std::string & from) {
+    std::vector<std::string> res;
+    std::error_code ec;
+    for (auto at = fs::absolute(fs::u8path(from), ec).lexically_normal(); !ec && !at.empty(); at = at.parent_path()) {
+        std::error_code not_there;
+        if (fs::is_directory(at / "models", not_there)) { res.push_back((at / "models").u8string()); }
+        if (at == at.parent_path()) { break; }
+    }
+    return res;
+}
+
+std::vector<std::string> model_folders_looked(const std::string & list, const std::vector<std::string> & downloads, const std::string & from) {
     auto res = model_folders(list);
-    if (res.empty()) { res = downloads; res.insert(res.begin(), "."); }
+    if (res.empty()) {
+        res = models_up(from);
+        res.insert(res.begin(), ".");
+        res.insert(res.end(), downloads.begin(), downloads.end());
+    }
     return res;
 }
 
