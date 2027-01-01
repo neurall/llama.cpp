@@ -8785,7 +8785,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         std::vector<llama_seq_id> sid(n);
         std::vector<llama_seq_id *> sidp(n);
         std::vector<int32_t> nsi(n, 1);
-        bool plain = true;   // tokens of one sequence each; pictures and shared tokens: their passes ask for themselves
+        // a call that runs as one pass has nothing to read ahead for: its pass asks for the same rows in one sorted read, which is faster than the call's pieces (Agnes on one card, table on
+        // the drive: 3546 tokens/s against 3202)
+        const bool passes = cparams.pipeline_parallel || n > cparams.n_ubatch || n > llama_moe_cache_pass_fit_fork(kv_cells_held_fork(memory.get(), cparams) + (uint32_t) n, cparams.n_ubatch);
+        bool plain = passes;   // tokens of one sequence each; pictures and shared tokens: their passes ask for themselves
         for (size_t i = 0; i < n && plain; ++i) {
             const auto & t = batch_inp.tokens[i];
             plain = t.id >= 0 && !t.has_embd && t.seq_ids.size() == 1;
