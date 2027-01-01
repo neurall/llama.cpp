@@ -621,3 +621,27 @@ python convert_hf_to_gguf.py Reverb-TTS --outfile Reverb-TTS.gguf
 python convert_hf_to_gguf.py Reverb-TTS --mmproj --outfile mmproj-Reverb-TTS.gguf
 ```
 
+
+## Higgs Audio v3 TTS
+
+Speech in 100 languages from one file ([NeemaShioSe/HiggsTTS3.gguf](https://huggingface.co/NeemaShioSe/HiggsTTS3.gguf)), 24 kHz. The model's license allows research and non-commercial use only. Tags in the text change the feeling, the manner and the pauses: `<|emotion:elation|>`, `<|style:whispering|>`, `<|prosody:pause|>`.
+
+```sh
+llama-tts -m higgs-v3-tts-q8_0.gguf -p "<|emotion:elation|>We made it to the top." --output out.wav
+```
+
+## MOSS-TTS v1.5
+
+Speech in 31 languages, 24 kHz, Apache 2.0. Two files of [smcleod/MOSS-TTS-v1.5-GGUF](https://huggingface.co/smcleod/MOSS-TTS-v1.5-GGUF): the backbone, and its codes and codec. `--tts-lang` names the language, without it the model decides by the text. Copying a voice is not supported yet.
+
+```sh
+llama-tts -m moss-tts-v1.5-q8_0.gguf,moss-tts-v1.5-q8_0.extras.gguf -p "Hello, this is MOSS." --output out.wav
+```
+
+## Voxtral TTS
+
+Voxtral 4B TTS in one file ([cstr/voxtral-4b-tts-GGUF](https://huggingface.co/cstr/voxtral-4b-tts-GGUF)), 24 kHz, CC BY-NC 4.0: not for commercial use. English, French, Spanish, German, Italian, Portuguese, Dutch, Arabic and Hindi, with 20 voices of its own: `neutral_female` (default), `neutral_male`, `casual_female`, `casual_male`, `cheerful_female`, and a female and a male voice for each other language (`fr_female`, `hi_male`; Arabic has a male one). It cannot copy a voice.
+
+```sh
+llama-tts -m voxtral-4b-tts-q8_0.gguf -p "Bonjour, comment allez-vous ?" --tts-lang fr --output out.wav
+```
