@@ -25,8 +25,10 @@ struct mtmd_parts {
         ggml_type   type   = GGML_TYPE_F32;     // there
         layout      how    = FLAT;
         std::vector<int64_t> shape;             // there, the slowest dimension first
-        size_t      scales = 0;                 // I8: where the scales of its rows begin (F32). NORMED: where the lengths of its slowest dimension begin, in the type of the tensor. NVFP4: where its tiled scales begin; the shape is experts, outputs, inputs
+        size_t      scales = 0;                 // I8, F8_E4M3: where the scales of its rows begin (one_scale: of all rows), 0: none. NORMED: where the lengths of its slowest dimension begin, in the type of the tensor. NVFP4: where its tiled scales begin; the shape is experts, outputs, inputs
         int64_t     turned = 0;                 // I8: the values of a row were turned in groups of so many (convrot-fork.h), 0: were not
+        ggml_type   scales_type = GGML_TYPE_F32; // I8, F8_E4M3
+        bool        one_scale = false;
         int64_t     frame  = 0;                 // FRAME: the part of a kernel over time that reads this frame
         std::vector<float> values;              // or no file: the values themselves
         std::vector<made> more;                 // tensors of the same shape that lie behind it in the result

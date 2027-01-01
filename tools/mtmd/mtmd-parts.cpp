@@ -77,11 +77,12 @@ static const std::vector<float> WAN_21_STD = {
 // names
 //
 
+static const std::regex NOISE("(high|low)(?=[ _.-]?noise)|14b[ _.-](high|low)(?=[ _.-]|$)", std::regex::icase); // high_noise, A14B-HIGH
+
 int mtmd_noise_level(const std::string & path) {
-    static const std::regex word("(high|low)[ _.-]?noise", std::regex::icase);
     int res = 0;
-    for (std::sregex_iterator it(path.begin(), path.end(), word), end; it != end; ++it) {
-        res = std::tolower((unsigned char) (*it)[1].str()[0]) == 'h' ? 1 : -1; // the last one: a file name counts more than its folder
+    for (std::sregex_iterator it(path.begin(), path.end(), NOISE), end; it != end; ++it) {
+        res = std::tolower((unsigned char) (*it)[(*it)[1].matched ? 1 : 2].str()[0]) == 'h' ? 1 : -1; // the last one: a file name counts more than its folder
     }
     return res;
 }
@@ -119,20 +120,22 @@ static void set_few_steps(gguf_context * g, const std::string & path) {
 }
 
 std::string mtmd_noise_other(const std::string & path) {
-    static const std::regex word("(high|low)(?=[ _.-]?noise)", std::regex::icase);
     std::string res;
     size_t at = 0;
-    for (std::sregex_iterator it(path.begin(), path.end(), word), end; it != end; ++it) {
-        const std::string was = it->str();
+    for (std::sregex_iterator it(path.begin(), path.end(), NOISE), end; it != end; ++it) {
+        const int group = (*it)[1].matched ? 1 : 2;
+        const std::string was = (*it)[group].str();
         std::string now = std::tolower((unsigned char) was[0]) == 'h' ? "low" : "high";
         for (size_t i = 0; i < now.size(); i++) { // high, High or HIGH
             now[i] = std::isupper((unsigned char) was[std::min(i, was.size() - 1)]) ? (char) std::toupper((unsigned char) now[i]) : now[i];
         }
-        res += path.substr(at, it->position() - at) + now;
-        at = it->position() + it->length();
+        res += path.substr(at, it->position(group) - at) + now;
+        at = it->position(group) + it->length(group);
     }
     return res + path.substr(at);
 }
+
+static const char * const WAN_FIRST = "patch_embedding.weight";
 
 static std::string no_prefix(const std::string & name) {
     static const std::string prefix = "model.diffusion_model.";
@@ -321,6 +324,37 @@ struct safetensors {
         m.turned = how.value("convrot", false) ? how.value("convrot_groupsize", 256) : 0;
         return m;
     }
+    // a matrix in 8 bits, <module>.weight, and .scale_weight (one for all) or .weight_scale (one for a row, or one)
+    mtmd_parts::made scaled_matrix(const std::string & key, ggml_type type) const {
+        const std::string module = key.substr(0, key.rfind('.'));
+        if (type == GGML_TYPE_I8 && tensors.contains(module + ".comfy_quant")) {
+            return int8_rows(key);
+        }
+        mtmd_parts::made m;
+        m.path  = path;
+        m.type  = type;
+        m.shape = tensors.at(key).at("shape").get<std::vector<int64_t>>();
+        m.from  = data + tensors.at(key).at("data_offsets")[0].get<size_t>();
+        if (m.shape.size() != 2) {
+            throw std::runtime_error(path + ": " + key + " is in 8 bits and no matrix");
+        }
+        for (const char * name : { ".scale_weight", ".weight_scale" }) {
+            if (!tensors.contains(module + name)) { continue; }
+            const auto & info = tensors.at(module + name);
+            const std::string dtype = info.at("dtype");
+            const size_t from = info.at("data_offsets")[0].get<size_t>(), to = info.at("data_offsets")[1].get<size_t>();
+            m.scales      = data + from;
+            m.scales_type = dtype == "F16" ? GGML_TYPE_F16 : dtype == "BF16" ? GGML_TYPE_BF16 : GGML_TYPE_F32;
+            m.one_scale   = to - from == ggml_type_size(m.scales_type);
+            if ((m.scales_type == GGML_TYPE_F32 && dtype != "F32") || to < from || to > size - data || (!m.one_scale && to - from != m.shape[0] * ggml_type_size(m.scales_type))) {
+                throw std::runtime_error(path + ": " + module + name + " does not fit its matrix");
+            }
+        }
+        if (type == GGML_TYPE_I8 && m.scales == 0) {
+            throw std::runtime_error(path + ": " + key + " is int8 without its scales");
+        }
+        return m;
+    }
     mtmd_parts::made at(const std::string & key) const {
         const auto & info = tensors.at(key);
         const std::string dtype = info.at("dtype");
@@ -501,7 +535,7 @@ static part_kind kind_of(const std::string & entry) {
         if (const std::string part = object_part(file); !part.empty() && part != "hy_vae") { // that one is the decoder of Stable Diffusion too
             return PART_OBJECT;
         }
-        if (file.tensors.contains(MAGI_FIRST) || file.tensors.contains(std::string("model.diffusion_model.") + SD_FIRST)) {
+        if (file.tensors.contains(MAGI_FIRST) || file.tensors.contains(WAN_FIRST) || file.tensors.contains(std::string("model.diffusion_model.") + WAN_FIRST) || file.tensors.contains(std::string("model.diffusion_model.") + SD_FIRST)) {
             return PART_NETWORK;
         }
         if (file.tensors.contains(MAGI_SOUND_FIRST) || (file.tensors.size() == 2 && file.tensors.contains("mean") && file.tensors.contains("std"))) {
@@ -691,15 +725,33 @@ std::vector<uint8_t> mtmd_parts::made::bytes() const {
             n /= n_t;
         }
         data.resize(n);
-        switch (type) {
-            case GGML_TYPE_I8: {
-                std::vector<float> scale(shape[0]);
-                if (!f.seekg(scales) || !f.read((char *) scale.data(), scale.size() * sizeof(float))) {
+        std::vector<float> scale;
+        if (type == GGML_TYPE_I8 || type == GGML_TYPE_F8_E4M3) {
+            scale.assign(shape[0], 1.0f);
+            if (scales > 0) {
+                const int64_t n_scales = one_scale ? 1 : shape[0];
+                std::vector<uint8_t> of(ggml_row_size(scales_type, n_scales));
+                if (!f.seekg(scales) || !f.read((char *) of.data(), of.size())) {
                     throw std::runtime_error("failed to read " + path);
                 }
+                if (scales_type == GGML_TYPE_F32) { std::memcpy(scale.data(), of.data(), of.size()); } else { ggml_get_type_traits(scales_type)->to_float(of.data(), scale.data(), n_scales); }
+                if (one_scale) { scale.assign(shape[0], scale[0]); }
+            }
+        }
+        switch (type) {
+            case GGML_TYPE_I8: {
                 for (int64_t i = 0; i < shape[0]; i++) {
                     convrot_row((const int8_t *) raw.data() + i * shape[1], scale[i], shape[1], turned, data.data() + i * shape[1]);
                 }
+                break;
+            }
+            case GGML_TYPE_F8_E4M3: {
+                float value[256];
+                uint8_t all[256];
+                for (int i = 0; i < 256; i++) { all[i] = (uint8_t) i; }
+                ggml_get_type_traits(type)->to_float(all, value, 256);
+                const int64_t n_row = n / shape[0];
+                for (int64_t i = 0; i < n; i++) { data[i] = value[raw[i]] * scale[i / n_row]; }
                 break;
             }
             case GGML_TYPE_F32:  std::memcpy(data.data(), raw.data(), n * sizeof(float)); break;
@@ -1001,6 +1053,7 @@ struct network {
     ggml_context_ptr meta;
     std::map<std::string, const ggml_tensor *> tensors;
     std::map<std::string, size_t> offsets; // in the file
+    std::map<std::string, mtmd_parts::made> scaled; // the matrices in 8 bits with scales beside them
 
     explicit network(const std::string & path) : path(path) {
         if (!is_gguf(path)) {
@@ -1015,18 +1068,25 @@ struct network {
             offsets[name] = gguf_get_data_offset(gguf.get()) + gguf_get_tensor_offset(gguf.get(), i);
         }
     }
-    // Stable Diffusion 1.5 as its authors and most of its children publish it: the same names as in a GGUF, beside what only training needs
+    // Stable Diffusion 1.5 as its authors and most of its children publish it: the same names as in a GGUF, beside what only training needs. Wan: with or without the prefix
     void open_safetensors() {
         const safetensors file(path);
         meta.reset(ggml_init({ ggml_tensor_overhead() * (file.tensors.size() + 1), nullptr, true }));
+        const bool bare = file.tensors.contains(WAN_FIRST), wan = bare || file.tensors.contains(std::string("model.diffusion_model.") + WAN_FIRST);
+        const auto ends = [](const std::string & s, const std::string & end) { return s.size() >= end.size() && s.compare(s.size() - end.size(), end.size(), end) == 0; };
         for (const auto & [key, info] : file.tensors.items()) {
-            const bool own = key.rfind("model.diffusion_model.", 0) == 0 || key.rfind("first_stage_model.", 0) == 0 || key.rfind("cond_stage_model.transformer.", 0) == 0;
+            if (wan && (ends(key, "scaled_fp8") || ends(key, ".scale_weight") || ends(key, ".scale_input") || ends(key, ".weight_scale") || ends(key, ".comfy_quant"))) {
+                continue; // read with their matrix; scale_input is for a product in 8 bits
+            }
+            const bool own = bare || key.rfind("model.diffusion_model.", 0) == 0 || key.rfind("first_stage_model.", 0) == 0 || key.rfind("cond_stage_model.transformer.", 0) == 0;
             if (!own || key.find("position_ids") != std::string::npos) {
                 continue;
             }
             const std::string dtype = info.at("dtype");
-            const ggml_type type = dtype == "F32" ? GGML_TYPE_F32 : dtype == "F16" ? GGML_TYPE_F16 : dtype == "BF16" ? GGML_TYPE_BF16 : GGML_TYPE_COUNT;
+            const ggml_type type = dtype == "F32" ? GGML_TYPE_F32 : dtype == "F16" ? GGML_TYPE_F16 : dtype == "BF16" ? GGML_TYPE_BF16 :
+                wan && dtype == "F8_E4M3" ? GGML_TYPE_F8_E4M3 : wan && dtype == "I8" ? GGML_TYPE_I8 : GGML_TYPE_COUNT;
             auto ne = info.at("shape").get<std::vector<int64_t>>();
+            if (wan && ne.size() == 5 && ne[2] == 1) { ne.erase(ne.begin() + 2); } // the patches are one frame long
             std::reverse(ne.begin(), ne.end());
             if (type == GGML_TYPE_COUNT || ne.empty() || ne.size() > 4) {
                 throw std::runtime_error(path + ": " + key + " is " + dtype + " with " + std::to_string(ne.size()) + " sizes, which cannot be read");
@@ -1038,6 +1098,7 @@ struct network {
             }
             tensors[no_prefix(key)] = t;
             offsets[no_prefix(key)] = file.data + from;
+            if (type == GGML_TYPE_F8_E4M3 || type == GGML_TYPE_I8) { scaled[no_prefix(key)] = file.scaled_matrix(key, type); }
         }
     }
     int64_t size_of(const std::string & name, int dim) const {
@@ -3098,7 +3159,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     if (!packed.empty() || vaes.size() != 1) {
         throw std::runtime_error("a picture or video model is its network and its VAE (safetensors), or one file with both: " + list);
     }
-    const bool is_magi = networks.size() == 1 && !is_gguf(networks[0]);
+    const bool is_magi = networks.size() == 1 && !is_gguf(networks[0]) && safetensors(networks[0]).tensors.contains(MAGI_FIRST);
     const auto nets = is_magi ? std::vector<network>() : open_networks(networks);
     const network none;
     const network & net = is_magi ? none : nets[0];
@@ -3352,7 +3413,11 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
             m.path  = nets[i].path;
             m.from  = from;
             m.type  = t->type;
-            if (is_wan && name == "patch_embedding.weight") {
+            if (const auto it = nets[i].scaled.find(key); it != nets[i].scaled.end()) {
+                m = it->second;
+                m.to = name.rfind("blocks.", 0) == 0 && ne[0] % ggml_blck_size(GGML_TYPE_Q8_0) == 0 ? GGML_TYPE_Q8_0 : GGML_TYPE_F16; // what embeds the time and the text is small
+                convert(prefix + name, ne, std::move(m));
+            } else if (is_wan && name == WAN_FIRST) {
                 m.how   = mtmd_parts::made::PATCHES;
                 m.shape = { t->ne[3], t->ne[2], t->ne[1], t->ne[0] };
                 convert(prefix + name, { t->ne[0] * t->ne[1] * t->ne[2], t->ne[3] }, std::move(m));

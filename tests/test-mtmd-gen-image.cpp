@@ -1856,6 +1856,9 @@ static void test_separate_files(testing & t) {
     t.assert_equal("high", 1, mtmd_noise_level("LowNoise/w_high_noise.gguf"));
     t.assert_equal("low", -1, mtmd_noise_level("w-low-noise.gguf"));
     t.assert_equal("nothing said", 0, mtmd_noise_level("flower.gguf"));
+    t.assert_equal("without the word noise", 1, mtmd_noise_level("Wan2_2-I2V-A14B-HIGH_fp8_e4m3fn_scaled_KJ.safetensors"));
+    t.assert_equal("its other file", std::string("Wan2_2-I2V-A14B-LOW_fp8_e4m3fn_scaled_KJ.safetensors"), mtmd_noise_other("Wan2_2-I2V-A14B-HIGH_fp8_e4m3fn_scaled_KJ.safetensors"));
+    t.assert_equal("low vram is no noise", 0, mtmd_noise_level("model-14b-lowvram.gguf"));
     for (const auto & [name, n] : std::map<std::string, int>{ { "sdxl_lightning_4step.q8_0.gguf", 4 }, { "sdxl_lightning_8step_lora.safetensors", 8 }, { "sd_turbo-f16-q8_0.gguf", 4 }, { "DreamShaper8_LCM.safetensors", 4 },
             { "wan2.2_t2v_A14b_high_noise_lora_rank64_lightx2v_4step_1217.safetensors", 4 }, { "WAN-4STEP-GGUF/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf", 0 }, { "my-style-2000-steps.safetensors", 0 },
             { "stable-diffusion-xl-base-1.0-Q8_0.gguf", 0 }, { "falcmine.gguf", 0 }, { "8stepsister.gguf", 0 } }) {
@@ -1903,6 +1906,53 @@ static void test_separate_files(testing & t) {
     const auto last = values_of(parts, "v.gen.vae.decoder.conv_in.weight.2");
     t.assert_true("the kernel of the last frame", last.size() == 2 && last[0] == 258.0f && last[1] == 261.0f);
     t.assert_equal("statistics of 16 channels", (size_t) 16, values_of(parts, "v.gen.vae.latent_mean").size());
+
+    {   // the same pair as safetensors, as it is published in 8 bits: one scale for a matrix (fp8), one for each row (the second), names with and without the prefix
+        const std::string low8 = dir + "wan_low_noise_fp8_scaled.safetensors", high8 = dir + "wan_high_noise_fp8_scaled.safetensors";
+        const auto write = [&](const std::string & path, const std::string & prefix, bool rows, const std::string & type) {
+            std::string header = "{\"scaled_fp8\":{\"dtype\":\"F8_E4M3\",\"shape\":[0],\"data_offsets\":[0,0]}", data;
+            const auto add = [&](const std::string & name, const std::string & dtype, const std::string & shape, const std::string & bytes) {
+                header += ",\"" + prefix + name + "\":{\"dtype\":\"" + dtype + "\",\"shape\":" + shape + ",\"data_offsets\":[" + std::to_string(data.size()) + "," + std::to_string(data.size() + bytes.size()) + "]}";
+                data += bytes;
+            };
+            const auto floats = [](const std::vector<float> & v) { return std::string((const char *) v.data(), 4 * v.size()); };
+            std::vector<float> patch(128 * 20 * 4), row(256);
+            for (size_t i = 0; i < patch.size(); i++) { patch[i] = (float) i; }
+            for (size_t i = 0; i < row.size(); i++) { row[i] = (float) (1 + i); }
+            add("patch_embedding.weight", "F32", "[128,20,1,2,2]", floats(patch));
+            add("patch_embedding.bias", "F32", "[128]", floats(std::vector<float>(128, 0.5f)));
+            const std::string one(1, type == "I8" ? 1 : 0x38), two(1, type == "I8" ? 2 : 0x40); // 1.0 and 2.0
+            for (const std::string name : { "text_embedding.0", "blocks.0.ffn.0", "blocks.1.ffn.0" }) {
+                const size_t n_out = name[0] == 't' ? 128 : 256, n_in = name[0] == 't' ? 8 : 128;
+                std::string values;
+                for (size_t i = 0; i < n_out * n_in; i++) { values += i % 2 ? two : one; }
+                add(name + ".weight", type, "[" + std::to_string(n_out) + "," + std::to_string(n_in) + "]", values);
+                if (rows) { add(name + ".weight_scale", "F32", "[" + std::to_string(n_out) + ",1]", floats(std::vector<float>(row.begin(), row.begin() + n_out))); }
+                else      { add(name + ".scale_weight", "F32", "[]", floats({ 3.0f })); add(name + ".scale_input", "F32", "[]", floats({ 9.0f })); }
+            }
+            header += "}";
+            const uint64_t n = header.size();
+            std::ofstream f(path, std::ios::binary);
+            f.write((const char *) &n, 8);
+            f << header << data;
+            return f.good();
+        };
+        t.assert_true("safetensors networks written", write(low8, "", false, "F8_E4M3") && write(high8, "model.diffusion_model.", true, "F8_E4M3"));
+        t.assert_true("a network", mtmd_file_kind_of(low8) == MTMD_FILE_NETWORK && mtmd_file_kind_of(high8) == MTMD_FILE_NETWORK);
+        const auto st = mtmd_parts_open(high8 + "," + vae);
+        t.assert_equal("the other safetensors came by its name", low8, st.files.at(0).path);
+        t.assert_equal("the boundary of two networks", 0.9f, gguf_get_val_f32(st.gguf.get(), gguf_find_key(st.gguf.get(), "clip.gen.image.sampling.boundary")));
+        t.assert_true("patches of one frame", values_of(st, "v.gen.dit.patch_embedding.weight") == patch);
+        const auto near = [](const std::vector<float> & v, size_t i, float want) { return i < v.size() && std::fabs(v[i] - want) < 0.01f * want; };
+        const auto l = values_of(st, "v.gen.dit.blocks.1.ffn.0.weight"), h = values_of(st, "v.gen.dit_high.blocks.1.ffn.0.weight"), e = values_of(st, "v.gen.dit.text_embedding.0.weight");
+        t.assert_true("one scale", near(l, 0, 3.0f) && near(l, 1, 6.0f) && near(l, 128 * 255 + 1, 6.0f));
+        t.assert_true("a scale for each row", near(h, 0, 1.0f) && near(h, 128 * 255 + 1, 512.0f));
+        t.assert_true("what embeds the text", near(e, 8 * 127, 3.0f));
+        t.assert_true("no scale is a tensor of the model", !ggml_get_tensor(st.meta.get(), "v.gen.dit.blocks.0.ffn.0.scale_weight") && !ggml_get_tensor(st.meta.get(), "v.gen.dit.scaled_fp8"));
+        t.assert_true("int8 with a scale for each row", write(high8, "", true, "I8") && near(values_of(mtmd_parts_open(high8 + "," + vae), "v.gen.dit_high.blocks.0.ffn.0.weight"), 128 * 9 + 1, 20.0f));
+        t.assert_true("a network of its own, without the other", std::remove(low8.c_str()) == 0 && parts_refused(high8 + "," + vae));
+        std::remove(high8.c_str());
+    }
 
     t.assert_true("no VAE", parts_refused(low + "," + high));
     std::remove(high.c_str());

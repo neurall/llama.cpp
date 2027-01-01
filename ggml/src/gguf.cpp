@@ -511,7 +511,7 @@ static struct gguf_context * gguf_init_from_safetensors(FILE * file, uint64_t n_
     }
     static const struct { const char * name; enum ggml_type type; } types[] = {
         { "F32", GGML_TYPE_F32 }, { "F16", GGML_TYPE_F16 }, { "BF16", GGML_TYPE_BF16 }, { "F64", GGML_TYPE_F64 }, { "I64", GGML_TYPE_I64 }, { "I32", GGML_TYPE_I32 }, { "I16", GGML_TYPE_I16 },
-        { "I8", GGML_TYPE_I8 }, { "U8", GGML_TYPE_I8 }, { "BOOL", GGML_TYPE_I8 },
+        { "I8", GGML_TYPE_I8 }, { "U8", GGML_TYPE_I8 }, { "BOOL", GGML_TYPE_I8 }, { "F8_E4M3", GGML_TYPE_F8_E4M3 },
     };
     struct gguf_context * ctx = new gguf_context;
     ctx->offset = 8 + n_header;
@@ -536,6 +536,7 @@ static struct gguf_context * gguf_init_from_safetensors(FILE * file, uint64_t n_
         if (about || !h.ok) {
             continue;
         }
+        for (size_t i = 0; shape.size() > GGML_MAX_DIMS && i < shape.size();) { if (shape[i] == 1) { shape.erase(shape.begin() + i); } else { i++; } } // a kernel over time of one frame
         gguf_tensor_info info = {};
         info.t.type = GGML_TYPE_COUNT;
         for (const auto & t : types) { if (type == t.name) { info.t.type = t.type; } }
