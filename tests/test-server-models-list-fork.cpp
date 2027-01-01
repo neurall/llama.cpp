@@ -399,6 +399,14 @@ int main() {
         const auto there = models_find({ d + "/music" });
         assert(models_text_here(there, "text.gguf") == d + "/music/text.gguf" && models_text_here(there, "a-language-model.gguf") == d + "/music/a-language-model.gguf");
         assert(models_text_here(there, "net.gguf").empty() && models_text_here(there, "ext.gguf").empty());
+        // MOSS-TTS: its backbone is a text model like any other, the file of its codec beside it makes speech of it
+        std::filesystem::remove_all(d + "/music");
+        std::filesystem::create_directories(d + "/music");
+        write("moss-tts-v1.5-q8_0.extras.gguf", "moss_tts_delay", 0, "moss.audio_embed.0.weight");
+        write("moss-tts-v1.5-q4_k_m.gguf", "qwen3", 4096, "token_embd.weight"); write("another-model-q8_0.gguf", "qwen3", 4096, "token_embd.weight");
+        const auto speech = models_find({ d + "/music" });
+        assert(speech.size() == 2 && speech[0].type != speech[1].type);
+        for (const auto & m : speech) { assert((m.type == "Speech") == (m.path == d + "/music/moss-tts-v1.5-q4_k_m.gguf," + d + "/music/moss-tts-v1.5-q8_0.extras.gguf")); }
         std::filesystem::remove_all(d + "/music");
     }
     {   // MiniMax H3 makes clips, its picture model has the same layers but a table of times and no sound

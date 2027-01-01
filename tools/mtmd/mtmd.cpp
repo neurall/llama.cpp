@@ -4204,6 +4204,11 @@ mtmd_gen_audio_info mtmd_gen_audio_get_info(const mtmd_context * ctx) {
             info.type = info.states_only ? MTMD_GEN_AUDIO_TYPE_HIGGS : MTMD_GEN_AUDIO_TYPE_REVERB;
             info.sample_rate = 24000;
             break;
+        case PROJECTOR_TYPE_MOSS_GEN:
+            info.type = MTMD_GEN_AUDIO_TYPE_MOSS;
+            info.sample_rate = 24000;
+            info.states_only = true; // its text tokens say only where the sound ends
+            break;
         case PROJECTOR_TYPE_VOXCPM2_GEN:
             info.type = MTMD_GEN_AUDIO_TYPE_VOXCPM2;
             info.sample_rate = 48000;
@@ -4708,6 +4713,11 @@ mtmd_gen_inp mtmd_gen_inp_default(const mtmd_context * ctx) {
             break;
         case PROJECTOR_TYPE_REVERB_GEN:
             inp.temp = 0.9f; // of Higgs: Reverb has none
+            break;
+        case PROJECTOR_TYPE_MOSS_GEN:
+            inp.top_k = 25;
+            inp.top_p = 0.8f;
+            inp.temp  = 1.7f;
             break;
         case PROJECTOR_TYPE_BREEZE_GEN:
             inp.top_k          = mtmd_graph_breeze_gen::top_k; // fixed in the graph
@@ -5424,18 +5434,21 @@ static int32_t mtmd_gen_wav_yue2(mtmd_context * ctx, mtmd_gen_state * state, con
 // the rows are independent, so they go in pieces of n_rows_max; GEN_WAV is one tile
 static int32_t mtmd_gen_reverb(mtmd_context * ctx, mtmd_gen_state * state, const mtmd_gen_inp * inp, mtmd_gen_out * out) {
     using g = mtmd_graph_reverb_gen;
+    const bool   moss      = ctx->ctx_gen_a->model.proj_type == PROJECTOR_TYPE_MOSS_GEN; // a row has a text slot in front of its codes
+    const bool   is_wav    = inp->type == MTMD_GEN_PROCESS_TYPE_GEN_WAV;
+    const size_t n_cb      = moss ? mtmd_graph_moss_gen::n_codebooks + !is_wav : g::n_codebooks;
+    const size_t n_wav_max = moss ? mtmd_graph_moss_gen::n_wav_frames_max : g::n_wav_frames_max;
     const size_t n_embd    = (size_t) ctx->ctx_gen_a->model.n_mmproj_embd();
     const bool   has_codes = inp->codes && inp->n_codes > 0;
     const bool   has_feats = inp->feats && inp->n_feats > 0;
-    if (has_codes == has_feats || (has_codes && inp->n_codes % g::n_codebooks != 0) || (has_feats && inp->n_feats % n_embd != 0)) {
+    if (has_codes == has_feats || (has_codes && inp->n_codes % n_cb != 0) || (has_feats && inp->n_feats % n_embd != 0)) {
         LOG_ERR("%s: reverb needs whole frames of codes, or whole hidden states\n", __func__);
         return 1;
     }
-    const bool   is_wav = inp->type == MTMD_GEN_PROCESS_TYPE_GEN_WAV;
-    const size_t n_in   = has_codes ? (size_t) g::n_codebooks : n_embd;
+    const size_t n_in   = has_codes ? n_cb : n_embd;
     const size_t n_rows = (has_codes ? inp->n_codes : inp->n_feats) / n_in;
-    if (is_wav && (!has_codes || n_rows > (size_t) g::n_wav_frames_max)) {
-        LOG_ERR("%s: reverb gen_wav takes at most %d frames of codes per call\n", __func__, g::n_wav_frames_max);
+    if (is_wav && (!has_codes || n_rows > n_wav_max)) {
+        LOG_ERR("%s: reverb gen_wav takes at most %zu frames of codes per call\n", __func__, n_wav_max);
         return 1;
     }
 
@@ -5449,7 +5462,7 @@ static int32_t mtmd_gen_reverb(mtmd_context * ctx, mtmd_gen_state * state, const
 
     std::vector<float> & dst = is_wav ? state->out_audio : state->out_feats;
     dst.clear();
-    const size_t n_piece = is_wav ? n_rows : (size_t) g::n_rows_max;
+    const size_t n_piece = is_wav ? n_rows : moss ? 1 : (size_t) g::n_rows_max;
     for (size_t i0 = 0; i0 < n_rows; i0 += n_piece) {
         const size_t n = std::min(n_piece, n_rows - i0);
         std::vector<int32_t> codes;
@@ -5884,7 +5897,7 @@ static int32_t mtmd_gen_audio_process_impl(mtmd_context * ctx, mtmd_gen_state * 
         return mtmd_gen_wav_tiny_voca(ctx, state, inp, out);
     }
 
-    if (sctx->model.proj_type == PROJECTOR_TYPE_REVERB_GEN) {
+    if (sctx->model.proj_type == PROJECTOR_TYPE_REVERB_GEN || sctx->model.proj_type == PROJECTOR_TYPE_MOSS_GEN) {
         return mtmd_gen_reverb(ctx, state, inp, out);
     }
 

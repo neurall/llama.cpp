@@ -1601,7 +1601,17 @@ struct mtmd_model {
     mtmd_voxcpm2 voxcpm2;
     mtmd_music3 music3;
     mtmd_breeze breeze;
-    mtmd_reverb reverb;
+    mtmd_reverb reverb; // the tables of MOSS-TTS too: code_embd, code_head, rvq_w, rvq_b
+
+    // MOSS-TTS
+    struct moss_stage {
+        ggml_tensor * in_w  = nullptr;
+        ggml_tensor * out_w = nullptr; // the last stage only
+        std::vector<mtmd_layer> layers;
+    };
+    std::vector<moss_stage> moss_stages;
+    ggml_tensor * moss_books = nullptr; // entries of all codebooks, [8, n_codebooks * 1024]
+    ggml_tensor * moss_slots = nullptr; // text embeddings of the tokens a frame can have
     mtmd_snake_vae snake_vae; // yue2, minimax_music3, reverb
     mtmd_tiny_voca tiny_voca;
 

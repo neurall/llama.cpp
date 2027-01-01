@@ -1207,6 +1207,7 @@ struct mtmd_model_loader {
                         hparams.audio_sample_rate = 48000;
                     } break;
                 case PROJECTOR_TYPE_REVERB_GEN:
+                case PROJECTOR_TYPE_MOSS_GEN:
                     {
                         hparams.audio_sample_rate = 24000;
                     } break;
@@ -3602,6 +3603,47 @@ struct mtmd_model_loader {
                     }
                     LOG_INF("%s: %zu predefined voices\n", __func__, model.gen_voices.size());
                 } break;
+            case PROJECTOR_TYPE_MOSS_GEN:
+                {
+                    using g = mtmd_graph_moss_gen;
+                    auto & r = model.reverb;
+                    r.code_embd = get_tensor(mtmd_format(TN_A_GEN_CODE_EMBD, "weight"));
+                    r.code_head = get_tensor(mtmd_format(TN_A_GEN_CODE_HEAD, "weight"));
+                    r.rvq_w     = get_tensor("a.gen.rvq.weight");
+                    r.rvq_b     = get_tensor("a.gen.rvq.bias");
+                    model.moss_books = get_tensor("a.gen.rvq.codebooks");
+                    model.moss_slots = get_tensor("a.gen.text.slots");
+                    bool fits = r.code_embd->ne[1] == g::n_codes && r.code_embd->ne[2] == g::n_codebooks && ggml_are_same_shape(r.code_embd, r.code_head) &&
+                                model.moss_books->ne[1] == (int64_t) g::n_codebooks * g::n_book && model.moss_slots->ne[1] == g::n_slots;
+                    for (int i = 0; i < g::n_stages; i++) {
+                        mtmd_model::moss_stage stage;
+                        const std::string of = "a.gen.dec." + std::to_string(i) + ".";
+                        stage.in_w  = get_tensor(of + "in.weight");
+                        stage.out_w = get_tensor(of + "out.weight", false);
+                        for (int il = 0; ; il++) {
+                            const std::string at = of + "blk." + std::to_string(il) + ".";
+                            mtmd_layer layer;
+                            layer.qkv_w = get_tensor(at + "attn_qkv.weight", false);
+                            if (!layer.qkv_w) { break; }
+                            layer.o_w       = get_tensor(at + "attn_out.weight");
+                            layer.ln_1_w    = get_tensor(at + "ln1.weight");
+                            layer.ln_1_b    = get_tensor(at + "ln1.bias");
+                            layer.ln_2_w    = get_tensor(at + "ln2.weight");
+                            layer.ln_2_b    = get_tensor(at + "ln2.bias");
+                            layer.ls_1_w    = get_tensor(at + "ls1.weight");
+                            layer.ls_2_w    = get_tensor(at + "ls2.weight");
+                            layer.ff_up_w   = get_tensor(at + "ffn_up.weight");
+                            layer.ff_down_w = get_tensor(at + "ffn_down.weight");
+                            fits = fits && layer.qkv_w->ne[1] == 3 * stage.in_w->ne[1];
+                            stage.layers.push_back(layer);
+                        }
+                        fits = fits && !stage.layers.empty() && stage.in_w->ne[1] % g::head_dim == 0;
+                        model.moss_stages.push_back(stage);
+                    }
+                    if (!fits || !model.moss_stages.back().out_w || model.moss_stages.back().out_w->ne[1] != g::patch[g::n_stages - 1]) {
+                        throw std::runtime_error(mtmd_format("%s: moss: unexpected tensor shapes\n", __func__));
+                    }
+                } break;
             case PROJECTOR_TYPE_REVERB_SPKENC:
                 {
                     auto & r = model.reverb;
@@ -5730,6 +5772,7 @@ int mtmd_model::n_output_tokens(const mtmd_image_f32 * img, bool is_video) const
         case PROJECTOR_TYPE_FISH_S2_GEN:
         case PROJECTOR_TYPE_VOXCPM2_GEN:
         case PROJECTOR_TYPE_REVERB_GEN:
+        case PROJECTOR_TYPE_MOSS_GEN:
             {
                 // one hidden-state vector fed back to the talker per call
                 n_patches = 1;
@@ -5955,6 +5998,7 @@ int mtmd_model::n_mmproj_embd() const {
             return hparams.projection_dim;
         case PROJECTOR_TYPE_REVERB_GEN:
         case PROJECTOR_TYPE_REVERB_SPKENC:
+        case PROJECTOR_TYPE_MOSS_GEN:
             return reverb.code_embd->ne[0];
         case PROJECTOR_TYPE_BREEZE_GEN:
             return gen_code_embd_w->ne[0];

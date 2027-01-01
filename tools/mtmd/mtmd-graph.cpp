@@ -1118,6 +1118,15 @@ std::unique_ptr<mtmd_graph> mtmd_get_graph_builder(mtmd_subcontext * ctx, const 
                 }
                 builder = std::make_unique<mtmd_graph_yue2_gen>(ctx, img, gen_process, n_rows);
             } break;
+        case PROJECTOR_TYPE_MOSS_GEN:
+            {
+                using g = mtmd_graph_moss_gen;
+                const auto proc = params ? params->gen_process : MTMD_SUBCTX_GEN_PROCESS_LATENT_IN;
+                const size_t n_in  = proc == MTMD_SUBCTX_GEN_PROCESS_LATENT_OUT ? (size_t) ctx->model.reverb.code_head->ne[0] : g::n_codebooks + (proc == MTMD_SUBCTX_GEN_PROCESS_LATENT_IN ? 1 : 0);
+                const size_t n_all = !params ? n_in : params->feats ? params->feats->size() : params->codes ? params->codes->size() : n_in;
+                GGML_ASSERT(n_all > 0 && n_all % n_in == 0);
+                builder = std::make_unique<mtmd_graph_moss_gen>(ctx, img, proc, (int) (n_all / n_in));
+            } break;
         case PROJECTOR_TYPE_BREEZE_GEN:
             {
                 const auto proc = params ? params->gen_process : MTMD_SUBCTX_GEN_PROCESS_GEN_CODE;

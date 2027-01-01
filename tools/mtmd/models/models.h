@@ -1038,6 +1038,33 @@ struct mtmd_graph_reverb_gen : mtmd_graph_snake_vae {
     int n_rows;
 };
 
+// MOSS-TTS: LATENT_IN:  rows of a text slot and 32 codes -> backbone rows
+//           LATENT_OUT: backbone states -> logits of the 32 codebooks
+//           GEN_WAV:    frames of 32 codes -> samples
+struct mtmd_graph_moss_gen : mtmd_graph {
+    mtmd_graph_moss_gen(mtmd_subcontext * ctx, const mtmd_image_f32 & img, mtmd_subctx_gen_process gen_process, int n_rows)
+        : mtmd_graph(ctx, img), gen_process(gen_process), n_rows(n_rows) {}
+    ggml_cgraph * build() override;
+    ggml_tensor * build_mm(ggml_tensor * w, ggml_tensor * x) const override;
+    int rows_of(int stage) const;
+
+    static constexpr int n_codebooks = 32;
+    static constexpr int n_codes     = 1025; // 1024 codes and the one of a codebook that does not speak yet, or no more
+    static constexpr int n_book      = 1024;
+    static constexpr int slot_first  = 151652, n_slots = 11; // tokens from audio_start to audio_assistant_delay_slot
+    static constexpr int hop         = 1920;
+    static constexpr int n_stages    = 4;
+    static constexpr int patch[n_stages]  = { 2, 2, 2, 240 };
+    static constexpr int window[n_stages] = { 125, 250, 500, 1000 }; // rows that a row sees: 10 seconds
+    static constexpr int head_dim    = 64;
+    static constexpr float norm_eps   = 1e-5f;
+    static constexpr float rope_theta = 10000.0f;
+    static constexpr int n_wav_frames_max = 500;
+
+    mtmd_subctx_gen_process gen_process;
+    int n_rows;
+};
+
 // Higgs Audio v2 codec encoder: 24 kHz waveform -> RVQ codes -> backbone rows
 // HuBERT runs at 16 kHz; activations are [C, T], a conv is one matmul per tap
 struct mtmd_graph_reverb_spkenc : mtmd_graph {

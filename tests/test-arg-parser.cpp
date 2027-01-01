@@ -57,7 +57,11 @@ static void test_model_files() {
     assert(split(codec + "," + breeze) == breeze + "|" + codec + "," + breeze);
     assert(split(higgs) == higgs + "|" + higgs);
     assert(split(higgs + "," + higgs) == higgs + "|" + higgs);
-    for (const auto & f : { breeze, codec, higgs }) { std::filesystem::remove(f); }
+    const std::string moss = "test-files-moss.gguf"; // its backbone is a text model
+    write(moss.c_str(), "moss_tts_delay", nullptr);
+    assert(split(text + "," + moss) == text + "|" + text + "," + moss);
+    assert(split(moss + "," + text) == text + "|" + moss + "," + text);
+    for (const auto & f : { breeze, codec, higgs, moss }) { std::filesystem::remove(f); }
     assert(split(text + "," + speak, hear) == text + "," + speak + "|" + hear);   // given by hand: as it is
     bool refused = false;
     try { split(text + ",test-files-missing.gguf"); } catch (const std::invalid_argument & e) { refused = std::string(e.what()).find("missing") != std::string::npos; }

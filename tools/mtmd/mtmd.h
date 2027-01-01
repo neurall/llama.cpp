@@ -635,6 +635,7 @@ enum mtmd_gen_audio_type {
     MTMD_GEN_AUDIO_TYPE_REVERB,
     MTMD_GEN_AUDIO_TYPE_BREEZE,
     MTMD_GEN_AUDIO_TYPE_HIGGS,
+    MTMD_GEN_AUDIO_TYPE_MOSS,
 };
 
 struct mtmd_gen_audio_info {

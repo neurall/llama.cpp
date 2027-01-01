@@ -530,6 +530,11 @@ void common_models_split_fork(common_params & params) {
                 for (const auto & p : paths) { params.mmproj.path += (params.mmproj.path.empty() ? "" : ",") + p; }
                 return;
             }
+            if (arch_of(path) == "moss_tts_delay" && paths.size() == 2) { // the other one is its backbone, whose text embeddings its frames need too
+                params.model.path = paths[path == paths[0]];
+                params.mmproj.path = paths[0] + "," + paths[1];
+                return;
+            }
         }
     }
     if (one) {
