@@ -41,6 +41,26 @@ int main() {
         chat["messages"].push_back({ {"role", "user"}, {"content", "What is the capital of France?"} });
         assert(media_page_rules(chat).empty());
     }
+    { // what is dropped on the page is known by how it begins, not by its name
+        const auto box = [](const char * brand) { return std::string("\0\0\0\x20", 4) + "ftyp" + brand + std::string(8, '\0'); };
+        assert(given_kind("\x89PNG\r\n") == "image" && given_kind("\xff\xd8\xff\xe0") == "image" && given_kind("RIFF1234WEBPVP8 ") == "image" && given_kind("RIFF1234WAVEfmt ") == "audio");
+        assert(given_kind(box("isom")) == "video" && given_kind(box("M4A ")) == "audio" && given_kind(box("isom"), "audio/mp4") == "audio" && given_kind(box("avif")) == "image");
+        assert(given_kind("ID3\x04") == "audio" && given_kind("\xff\xfb\x90") == "audio" && given_kind("\x1a\x45\xdf\xa3") == "video");
+        assert(given_kind("A fox.\n") == "text" && given_kind("") == "" && given_kind("<!doctype html><html>") == "" && given_kind(std::string("MZ\0\x01", 4)) == "" && given_kind("\xfe\x01\x02") == "");
+        for (const char * good : { "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=3s", "https://youtu.be/dQw4w9WgXcQ", "http://m.youtube.com/shorts/abc_-1" }) { assert(given_youtube(good)); }
+        for (const char * bad : { "https://youtube.com.evil.org/watch?v=1", "https://evil.org/youtube.com/1", "--exec=https://youtu.be/1", "https://youtu.be/1 --exec rm", "https://youtu.be/1;ls", "file:///youtu.be/1", "https://youtu.be@evil.org/1" }) { assert(!given_youtube(bad)); }
+        const std::string sound = "sound-given-my-voice-20270101-160000-0a1b2c3d.wav", clip = "clip-given-20270101-160000-0a1b2c3d.mp4";
+        assert(media_given(sound) && media_given(clip) && !media_given("sound-1-a.wav") && !media_given("sound-given-x.txt"));
+        const json told = { {"messages", json::array({ { {"role", "user"}, {"content", json::array({ { {"type", "text"}, {"text", "Say it."} }, { {"type", "text"}, {"text", sound + "\n"}, {"of_chat", true} } })} } })} };
+        assert(given_voice(told) == sound && picture_prompt_of(told) == "Say it.");
+        json ears = told, eyes = told;
+        media_feed(ears, { "text", "audio" }, [](const std::string &, bool) { return std::string("DATA"); });
+        assert(!voice_of(ears).empty()); // it came with the message, as if it had been sent as data
+        eyes["messages"][0]["content"][1]["text"] = clip;
+        std::string asked;
+        media_feed(eyes, { "text", "image" }, [](const std::string &, bool) { return std::string(); }, [&](const std::string &, bool, const std::string & spec) { asked = spec; return std::vector<clip_frame>{ { 1, "F" } }; });
+        assert(asked == "64"); // a clip from elsewhere may be long
+    }
     // words of the prompt in a name, but only in front of the time and the random end: a file that the user put there is not given away
     assert(media_words("A red fox, sitting in THE snow!", "512x512") == "red-fox-sitting-in-snow-512x512" && media_words("", "8x8") == "8x8" && media_words("\xc5\xa1", "") == "");
     assert(media_words("seamless grass texture, top view, video game ground") == "seamless-grass-texture-top-view-video");

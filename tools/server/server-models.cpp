@@ -2152,7 +2152,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                 return made_here ? media_read(params.media_path + file) : chat_media_allowed(file, local, readable) ? media_read(file) : "";
             };
             media_feed(body, json_value(meta->architecture, "input_modalities", std::vector<std::string>()), read, frames);
-            const std::string voice = json_value(body, "voice_file", std::string());
+            const std::string dropped = given_voice(body), voice = dropped.empty() ? json_value(body, "voice_file", std::string()) : dropped;
             body.erase("voice_file");
             if (!voice.empty() && json_value(meta->architecture, "output_modalities", std::vector<std::string>()) == std::vector<std::string> { "audio" }) {
                 const std::string data = read(voice, media_kind(voice) != nullptr);
@@ -4017,6 +4017,14 @@ void server_models_routes::init_routes() {
         }
         auto res = std::make_unique<server_http_res>();
         res->data = safe_json_to_str(out);
+        return res;
+    };
+
+    this->post_given_fork = [this](const server_http_req & req) {
+        if (!chat_from_own_page(req.headers)) { throw std::invalid_argument("files are taken from the page of this server only"); }
+        auto res = std::make_unique<server_http_res>();
+        const std::string title = req.get_param("title");
+        res->data = safe_json_to_str(title.empty() ? media_take_link(params, json::parse(req.body).at("url").get<std::string>(), req.should_stop) : media_take(params, req.body, title, req.get_param("kind")));
         return res;
     };
 

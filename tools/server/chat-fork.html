@@ -30,9 +30,20 @@ main > div { max-width: 48rem; margin: 0 auto 1rem; overflow-wrap: anywhere; whi
 #board { flex: 1; min-height: 0; position: relative; }
 #board canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
 #board input { position: absolute; font: 18px sans-serif; background: #fff; color: #111; border: 1px dashed #888; padding: 0; }
-#given { max-width: 50rem; width: 100%; margin: 0 auto; padding: 0 1rem; display: flex; flex-wrap: wrap; gap: .5rem; }
-#given button { padding: .2rem; }
-#given img { height: 4rem; margin: 0; }
+/* what the next message gives: one large, several as a grid in their order */
+#given { max-width: 50rem; width: 100%; margin: 0 auto; padding: 0 1rem; display: flex; flex-wrap: wrap; gap: .5rem; max-height: 34dvh; overflow-y: auto; }
+#given > div { position: relative; max-width: 100%; }
+#given img, #given video { display: block; height: 11rem; max-height: 30dvh; max-width: 100%; margin: 0; border-radius: .4rem; object-fit: contain; }
+#given > div:nth-last-child(n + 2), #given > div:nth-last-child(n + 2) ~ div { flex: 0 1 calc(50% - .25rem); }
+#given > div:nth-last-child(n + 2) :is(img, video), #given > div:nth-last-child(n + 2) ~ div :is(img, video) { width: 100%; height: 7rem; max-height: 15dvh; }
+#given audio { display: block; width: 18rem; max-width: 100%; }
+#given .file { padding: .5rem 2.4rem .5rem .7rem; background: var(--box); border: 1px solid var(--line); border-radius: .6rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 18rem; }
+#given button { position: absolute; top: .2rem; right: .2rem; min-width: 2rem; height: 2rem; padding: 0; z-index: 1; }
+#given b { position: absolute; left: .3rem; bottom: .3rem; padding: 0 .45rem; background: var(--box); border-radius: .4rem; pointer-events: none; }
+body.over #given:not(:empty), body.over .last-seen { outline: 2px dashed var(--line); outline-offset: 2px; }
+body.over #typed { outline: 2px dashed var(--mark); outline-offset: 2px; border-radius: .6rem; }
+body.over-adds #typed { outline: none; }
+body.over-adds #given:not(:empty), body.over-adds .last-seen.hit { outline: 2px dashed var(--mark); }
 form { max-width: 50rem; width: 100%; margin: 0 auto; padding: .5rem 1rem 1rem; display: flex; gap: .5rem; align-items: flex-end; }
 textarea, select, button { font: inherit; color: inherit; background: var(--box); border: 1px solid var(--line); border-radius: .6rem; padding: .5rem .7rem; }
 #typed { flex: 1; min-width: 0; display: grid; }
@@ -289,8 +300,8 @@ form:has(> #meadow) { position: relative; }
 <div id="offers" role="listbox" aria-label="Commands" hidden></div>
 <div id="sets"><select id="name" aria-label="Model" hidden></select><b id="of"></b><span id="fields"></span></div>
 <form id="form">
-<button type="button" id="more" title="Add pictures" aria-label="Add pictures">+</button>
-<input type="file" id="files" accept="image/*" multiple hidden>
+<button type="button" id="more" title="Add files" aria-label="Add files">+</button>
+<input type="file" id="files" accept="image/*,video/*,audio/*,text/*,.md,.json,.csv,.log,.ini,.lst" multiple hidden>
 <div id="typed"><textarea id="text" rows="1" placeholder="Message" aria-label="Message" aria-controls="offers" autocomplete="off" enterkeyhint="send" autofocus></textarea><div id="ghost" aria-hidden="true"></div></div>
 <button id="send">Enter</button>
 <button type="button" id="cog" title="Model and settings" aria-label="Model and settings" aria-controls="sets"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M10.4 5.0L10.6 1.9L13.4 1.9L13.6 5.0L15.8 5.9L18.1 3.9L20.1 5.9L18.1 8.2L19.0 10.4L22.1 10.6L22.1 13.4L19.0 13.6L18.1 15.8L20.1 18.1L18.1 20.1L15.8 18.1L13.6 19.0L13.4 22.1L10.6 22.1L10.4 19.0L8.2 18.1L5.9 20.1L3.9 18.1L5.9 15.8L5.0 13.6L1.9 13.4L1.9 10.6L5.0 10.4L5.9 8.2L3.9 5.9L5.9 3.9L8.2 5.9Z"/></svg></button>
@@ -522,6 +533,18 @@ function show(to, words, ended, now) {
     });
 }
 
+// what a message gives beside its words: a picture as data:, a clip or sound by its name on the server, { kind, name }, a text as it is, { kind: 'text', text, title }
+const part_of = g => typeof g === 'string' ? { type: 'image_url', image_url: { url: g } } : g.kind === 'text' ? { type: 'text', text: 'File ' + g.title + ':\n\n' + g.text + '\n\nEnd of file ' + g.title + '.\n\n', title: g.title } : { type: 'text', text: g.name + '\n', of_chat: true };
+const shown_given = (to, g) => {
+    if (typeof g === 'string') return void (add(to, 'img').src = g);
+    if (g.kind === 'text') { add(to, 'div', g.title).className = 'file'; return; }
+    const e = add(to, g.kind === 'audio' ? 'audio' : 'video');
+    e.controls = true;
+    e.preload = 'metadata';
+    e.playsInline = true;
+    e.src = 'media?file=' + g.name;
+};
+const files_of = m => Array.isArray(m.content) ? m.content.slice(1).filter(p => p.type === 'text').map(p => p.of_chat ? { kind: p.text.startsWith('sound-') ? 'audio' : 'video', name: p.text.trim() } : { kind: 'text', title: p.title }) : [];
 const pictures = m => Array.isArray(m.content) ? m.content.filter(p => p.image_url).map(p => p.image_url.url) : [];
 // what an upscaler made larger: the last picture or clip above the message at this place
 function original(all, at) {
@@ -553,7 +576,7 @@ function before_after(to, was) {
     }
 }
 // now: it was made just now, so objects and pages in it start
-const bubble = (m, at, now) => { const e = add(chat, 'div'); e.className = m.role; if (m.cells) { e.classList.add('grid'); for (const c of m.cells) { const cell = add(e, 'div'); add(cell, 'b', c.name); const to = add(cell, 'div'); show(to, c.content, true, now); if (c.larger) before_after(to, original(said, at)); } return e; } if (m.role === 'user') { e.textContent = m.shown ?? m.content; for (const url of pictures(m)) add(e, 'img').src = url; } else show(e, m.content, true); if (m.larger) before_after(e, original(said, at)); return e; };
+const bubble = (m, at, now) => { const e = add(chat, 'div'); e.className = m.role; if (m.cells) { e.classList.add('grid'); for (const c of m.cells) { const cell = add(e, 'div'); add(cell, 'b', c.name); const to = add(cell, 'div'); show(to, c.content, true, now); if (c.larger) before_after(to, original(said, at)); } return e; } if (m.role === 'user') { e.textContent = m.shown ?? m.content; for (const url of pictures(m)) add(e, 'img').src = url; for (const g of files_of(m)) shown_given(e, g); } else show(e, m.content, true); if (m.larger) before_after(e, original(said, at)); return e; };
 const busy = on => { send.textContent = on ? 'Stop' : 'Enter'; send.classList.toggle('busy', on); };
 const down = () => { chat.scrollTop = chat.scrollHeight; };
 // Every chat has its own entry, sparky-chats lists them, the last one used first. A browser keeps about 5 MB: a chat that does not fit is kept without the pictures that were added
@@ -807,7 +830,7 @@ async function compare(words, { all: ups, options, prompt }, added) {
 // first: the last take of the same picture begins there on the page, it goes when this one is seen
 async function run(words, added = [], name = pick.value, fields = {}, since = said.length, first = chat.children.length) {
     const all = said, as = id, asked = command(words), who = told, mine = { role: 'user', shown: words,
-        content: added.length ? [{ type: 'text', text: asked }, ...added.map(url => ({ type: 'image_url', image_url: { url } }))] : asked };
+        content: added.length ? [{ type: 'text', text: asked }, ...added.map(part_of)] : asked };
     const last = comparing ? [] : [...chat.children].slice(first), last_said = comparing ? 0 : all.length - since, large = last.filter(e => !e.hidden).map(e => e.querySelector('img, video, canvas')).findLast(Boolean)?.getBoundingClientRect();
     const older = last.some(e => !('left' in e.dataset)); // a whole one, not only one that was dropped while it was made
     const in_place = () => { for (const e of last) e.hidden = true; asks.hidden = place.hidden = false; };
@@ -916,12 +939,13 @@ $('form').onsubmit = e => {
 function preview() {
     send.classList.toggle('given', given.length > 0);
     $('given').replaceChildren();
-    given.forEach((url, i) => {
-        const b = add($('given'), 'button');
+    given.forEach((g, i) => {
+        const e = add($('given'), 'div'), b = add(e, 'button', '×');
         b.type = 'button';
-        b.title = b.ariaLabel = 'Remove this picture';
-        add(b, 'img').src = url;
+        b.title = b.ariaLabel = 'Remove this one';
         b.onclick = () => { given.splice(i, 1); preview(); };
+        shown_given(e, g);
+        if (given.length > 1) add(e, 'b', i + 1);
     });
 }
 
@@ -936,11 +960,51 @@ async function picture(file) {
     }
     return new Promise((done, bad) => { const r = new FileReader(); r.onload = () => done(r.result); r.onerror = bad; r.readAsDataURL(file); });
 }
-async function attach(files) {
-    for (const f of files) { try { given.push(await picture(f)); } catch { alert(f.name + ' is no picture that this browser can read'); } }
+// a clip, a sound, a text or a link: the server keeps it, or reads it and gives the text back. A link to YouTube gives nothing where yt-dlp is not installed
+async function taken(what) {
+    const link = typeof what === 'string', own = link && new URL(what, location.href), name = own && own.origin === location.origin && own.searchParams.get('file');
+    let got = name ? { kind: /^(picture|mask)/.test(name) ? 'image' : /^sound/.test(name) ? 'audio' : /\.(mp4|gif)$/.test(name) ? 'video' : '', name: name.replace(/\.gif$/, '.mp4') } : null;
+    if (!got) {
+        if (!link && what.size > 100 * 1024 * 1024) throw Error(what.name + ' has more than 100 MB');
+        const sent = await ask('moe/given' + (link ? '' : '?title=' + encodeURIComponent(what.name || 'file') + '&kind=' + encodeURIComponent(what.type)), link ? JSON.stringify({ url: what }) : what);
+        got = await sent.json();
+        if (!sent.ok) throw Error(got.error?.message || 'the server did not take it');
+    }
+    if (got.kind === 'image') return await as_data(await (await fetch('media?file=' + got.name)).blob());
+    return got.kind ? got : null;
+}
+// first: they come instead of what was given before
+async function attach(files, first = false) {
+    const wait = add($('given'), 'div'), all = [];
+    add(wait, 'div', 'Reading…').className = 'file';
+    for (const f of files) {
+        try {
+            const one = typeof f !== 'string' && f.type.startsWith('image/') ? await picture(f).catch(() => taken(f)) : await taken(f);
+            if (one) all.push(one);
+            else if (typeof f === 'string' && !/^https?:\/\/([\w-]+\.)*(youtube(-nocookie)?\.com|youtu\.be)\//i.test(f)) { text.value += (text.value && !/\s$/.test(text.value) ? ' ' : '') + f; offer(); } // a page: its address is all there is to say
+        } catch (e) { alert(e.message); }
+    }
+    wait.remove();
+    if (all.length) given = first ? all : [...given, ...all];
     preview();
     text.focus();
 }
+// Files and links that are dropped: on the chat they are the input of the next message, on what is given already or on the last result one more beside it
+const last_seen = () => [...chat.querySelectorAll('.assistant')].at(-1)?.querySelector('img[src*="media?file="], video[src*="media?file="]');
+const brings = e => [...e.dataTransfer.types].some(t => t === 'Files' || t === 'text/uri-list');
+const adds_to = e => { const seen = last_seen(); return given.length && e.target.closest?.('#given') ? 'given' : !given.length && seen && (e.target === seen || e.target.closest?.('.both')?.contains(seen)) ? 'seen' : ''; };
+const over = (on, adds) => { document.body.classList.toggle('over', on); document.body.classList.toggle('over-adds', on && !!adds); chat.querySelectorAll('.last-seen').forEach(e => e.classList.remove('last-seen', 'hit')); if (on) last_seen()?.classList.add('last-seen', ...(adds === 'seen' ? ['hit'] : [])); };
+addEventListener('dragover', e => { if (brings(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; over(true, adds_to(e)); } });
+addEventListener('dragleave', e => { if (!e.relatedTarget) over(false); });
+addEventListener('dragend', () => over(false));
+addEventListener('drop', async e => {
+    if (!brings(e)) return;
+    e.preventDefault();
+    const to = adds_to(e), links = e.dataTransfer.getData('text/uri-list').split(/\r?\n/).filter(l => /^https?:/.test(l)), own = links.some(l => l.startsWith(location.origin + '/')), files = !own && e.dataTransfer.files.length ? [...e.dataTransfer.files] : links;
+    const before = to === 'seen' ? [new URL(last_seen().src, location.href).href] : [];
+    over(false);
+    if (files.length) await attach([...before, ...files], !to);
+});
 $('more').onclick = () => $('files').click();
 $('files').onchange = async e => { await attach([...e.target.files]); e.target.value = ''; };
 text.onpaste = e => { if (e.clipboardData.files.length) { e.preventDefault(); attach([...e.clipboardData.files]); } };

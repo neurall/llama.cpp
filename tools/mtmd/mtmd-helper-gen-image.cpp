@@ -332,6 +332,15 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
         }
     }
 
+    mtmd::bitmap end;
+    if (input->end_image) {
+        end.ptr.reset(mtmd_gen_image_fit(input->end_image, params->width, params->height, true));
+        if (!end.ptr) {
+            LOG_ERR("%s: the last frame cannot be used\n", __func__);
+            return 1;
+        }
+    }
+
     const bool guided = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f;
     if (!guided && input->negative_prompt && input->negative_prompt[0]) {
         LOG_WRN("%s: the negative prompt has no effect with a guidance scale of 1\n", __func__);
@@ -394,7 +403,7 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
         }
         const size_t n_embd = llama_model_n_embd(llama_get_model(lctx));
         const mtmd_gen_image_input inp = {
-            text.data(), text.size() / n_embd, text_neg.data(), text_neg.size() / n_embd, init.ptr.get(), /* images */ nullptr, 0, /* slots */ nullptr, 0, input->mask,
+            text.data(), text.size() / n_embd, text_neg.data(), text_neg.size() / n_embd, init.ptr.get(), /* images */ nullptr, 0, /* slots */ nullptr, 0, input->mask, end.ptr.get(),
         };
         if (input->encoded) {
             input->encoded(input->encoded_user_data);

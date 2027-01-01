@@ -1978,13 +1978,14 @@ bool mtmd_gen_image_runner::upscale_tiles(const uint8_t * rgba, int width, int h
     return true;
 }
 
-bool mtmd_gen_image_runner::encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent, int n_grey) {
+bool mtmd_gen_image_runner::encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent, int n_grey, bool ends) {
     const int    p = n_vae_patch, w = width / p, h = height / p;
     const size_t n_plane = (size_t) w * h, n_frame = n_plane * n_colors * p * p;
     std::vector<float> pixels(n_frame * n_frames, 0.0f);
     for (size_t i = 0; i < (size_t) width * height * (n_frames - n_grey); i++) {
         const int    x = (int) (i % width), y = (int) (i / width % height);
-        const size_t cell = i / ((size_t) width * height) * n_frame + (size_t) (y / p) * w + x / p;
+        const int    given = (int) (i / ((size_t) width * height)), frame = ends && given == n_frames - n_grey - 1 ? n_frames - 1 : given;
+        const size_t cell = frame * n_frame + (size_t) (y / p) * w + x / p;
         for (int c = 0; c < n_colors; c++) {
             pixels[cell + ((c * p + x % p) * p + y % p) * n_plane] = rgba[i * 4 + c] / 127.5f - 1.0f;
         }

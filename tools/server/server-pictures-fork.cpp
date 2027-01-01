@@ -96,6 +96,68 @@ bool run_ffmpeg(const std::vector<std::string> & cmd, std::string & said) {
     return proc.join() == 0;
 }
 
+json media_take(const common_params & params, std::string data, const std::string & title, const std::string & said) {
+    const std::string kind = given_kind(data, said), words = media_words(title.substr(0, title.find_last_of('.')));
+    if (kind.empty()) { throw std::invalid_argument(title + " is no picture, sound, clip or text"); }
+    if (kind == "text") { return { {"kind", kind}, {"text", std::move(data)}, {"title", title} }; }
+    const bool png = data[0] == '\x89', jpg = data[0] == '\xff' && kind == "image", mp4 = kind == "video" && data.compare(4, 8, "ftypqt  ") != 0 && data.compare(4, 4, "ftyp") == 0, wav = kind == "audio" && data.compare(0, 4, "RIFF") == 0;
+    const std::string start = kind == "image" ? "picture-" : kind == "audio" ? "sound-" : "clip-", end = jpg ? ".jpg" : kind == "image" ? ".png" : kind == "audio" ? ".wav" : ".mp4";
+    const std::string name = media_new_name(start.c_str(), end.c_str(), MEDIA_GIVEN + (words.empty() ? "" : "-" + words)), to = params.media_path + name;
+    const bool as_is = png || jpg || mp4 || wav;
+    const std::string file = as_is ? to : to + ".in";
+    std::ofstream out(std::filesystem::u8path(file), std::ios::binary);
+    out.write(data.data(), (std::streamsize) data.size());
+    out.close();
+    if (!out) { throw std::runtime_error("failed to write " + file); }
+    if (!as_is) { // the kinds that the page and every model read
+        std::string wrong;
+        std::vector<std::string> cmd = { "ffmpeg", "-y", "-loglevel", "error", "-protocol_whitelist", "file", "-i", "file:" + file };
+        if (kind == "image") { cmd.insert(cmd.end(), { "-frames:v", "1" }); }
+        if (kind == "video") { cmd.insert(cmd.end(), { "-pix_fmt", "yuv420p", "-movflags", "+faststart" }); }
+        cmd.push_back("file:" + to);
+        const bool fine = run_ffmpeg(cmd, wrong);
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::u8path(file), ec);
+        if (!fine) { std::filesystem::remove(std::filesystem::u8path(to), ec); throw std::invalid_argument(title + " cannot be read" + (wrong.empty() ? ", is ffmpeg installed?" : ": " + wrong)); }
+    }
+    return { {"kind", kind}, {"name", name}, {"title", title} };
+}
+
+json media_take_link(const common_params & params, const std::string & url, const std::function<bool()> & should_stop) {
+    if (given_youtube(url)) {
+        const std::string name = media_new_name("clip-", ".mp4", MEDIA_GIVEN), to = params.media_path + name;
+        common_subproc proc;
+        if (!proc.create({ "yt-dlp", "--no-playlist", "--no-warnings", "--no-progress", "--newline", "-f", "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b", "--merge-output-format", "mp4", "--force-overwrites", "-o", to, "--", url },
+                subprocess_option_search_user_path | subprocess_option_inherit_environment | subprocess_option_combined_stdout_stderr | subprocess_option_no_window)) {
+            return { {"kind", ""} }; // no yt-dlp here
+        }
+        std::atomic<bool> done { false };
+        std::thread watch([&] { while (!done.load()) { if (should_stop && should_stop()) { proc.terminate(); return; } std::this_thread::sleep_for(std::chrono::milliseconds(200)); } });
+        std::string said, last;
+        char line[512];
+        while (std::fgets(line, sizeof(line), proc.stdout_file())) { said = line; if (said.rfind("ERROR", 0) == 0) { last = said; } }
+        done = true;
+        watch.join();
+        const int code = proc.join();
+        std::error_code ec;
+        if (code == 127 && last.empty()) { return { {"kind", ""} }; }
+        if (code != 0 || !std::filesystem::exists(std::filesystem::u8path(to), ec)) { throw std::invalid_argument("yt-dlp did not get this clip: " + string_strip(last.empty() ? said : last)); }
+        return { {"kind", "video"}, {"name", name}, {"title", url} };
+    }
+    if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) { throw std::invalid_argument("only links of http and https can be read"); }
+    common_remote_params remote;
+    remote.max_size = 100 * 1024 * 1024; // as large as what the page can send
+    remote.timeout  = 120;
+    remote.resolve_host = [allow = params.media_allow_private_urls](const std::string & host) { return server_resolve_public_addr(host, allow); };
+    auto [code, data] = common_remote_get_content(url, remote);
+    if (code < 200 || code >= 300) { throw std::invalid_argument("the link answers with error " + std::to_string(code)); }
+    std::string file = url.substr(0, url.find_first_of("?#"));
+    file = file.substr(file.find_last_of('/') + 1);
+    std::string all(data.begin(), data.end());
+    if (given_kind(all).empty()) { return { {"kind", ""} }; } // a page
+    return media_take(params, std::move(all), file.empty() ? "file" : file, "");
+}
+
 // every clip made here keeps its frames as clip-.../000001.jpg in a folder beside it
 static std::string frames_folder(const std::string & clip) {
     return clip.substr(0, clip.size() - 4);

@@ -525,11 +525,14 @@ struct mtmd_gen_image_input {
     size_t          n_slots;
     // a byte for each pixel of the result, 0 = it stays as in init_image, which the parts that are drawn anew fit to; NULL: all is drawn
     const unsigned char * mask;
+
+    const mtmd_bitmap * end_image; // the last frame of a clip, of the size of the result, NULL for none. See mtmd_gen_video_takes_end
 };
 
 MTMD_API bool mtmd_support_gen_image(const mtmd_context * ctx);
 // the model makes videos (and reads the prompt through an encoder-only text model)
 MTMD_API bool mtmd_support_gen_video(const mtmd_context * ctx);
+MTMD_API bool mtmd_gen_video_takes_end(mtmd_context * ctx); // its clips can have a given last frame beside the first one
 
 // a size that suits the model, a random seed, everything else is not given
 MTMD_API struct mtmd_gen_image_params mtmd_gen_image_params_default(const mtmd_context * ctx);

@@ -179,7 +179,7 @@ struct gen_image_options {
     uint32_t    seed      = UINT32_MAX;
     bool        std_noise = false;
     std::string prompt, out; // of the program
-    std::string sampler, schedule, init_img, pool, models, loras; // loras: a comma before each one
+    std::string sampler, schedule, init_img, end_img, pool, models, loras; // loras: a comma before each one
     std::string negative_prompt;
     bool        negative_given = false;
     std::vector<float>       sigmas;
@@ -270,9 +270,13 @@ struct gen_image_run {
         return !mtmd_support_gen_video(ctx.get()) && mtmd_gen_image_reads_layers(ctx.get()) == 0 && !mtmd_gen_image_has_text_encoder(ctx.get()) && mtmd_support_vision(ctx.get());
     }
 
-    // --image means the same for every model: one that edits changes them, the others start from the first one. Before make_params: an edited picture keeps its size,
+    // --image means the same for every model: one that edits changes them, one whose clips have a given last frame goes from the first to the last one, the others start from the last one. Before make_params: an edited picture keeps its size,
     // one with a mask too
     void place_images() {
+        if (!o.images.empty() && !edits()) { // what was given last counts, for a clip between two pictures both do
+            if (o.images.size() > 1 && o.end_img.empty() && mtmd_gen_video_takes_end(ctx.get())) { o.end_img = o.images.back(); }
+            else { o.images = { o.images.back() }; }
+        }
         const std::string first = !o.images.empty() ? o.images[0] : !o.ref_images.empty() ? o.ref_images[0] : o.init_img;
         if (!o.mask.empty() && first.empty())                       { throw std::invalid_argument("a mask needs the picture that it belongs to"); }
         if (!o.mask.empty() && mtmd_support_gen_video(ctx.get()))   { throw std::invalid_argument("a mask is for pictures, this model makes clips"); }
@@ -514,6 +518,7 @@ struct gen_image_run {
             refs.push_back(load(path));
         }
         const mtmd_bitmap * init = o.init_img.empty() ? nullptr : load(o.init_img);
+        const mtmd_bitmap * last = o.end_img.empty() ? nullptr : load(o.end_img);
         for (const auto & picture : pictures) {
             if (!picture.ptr) {
                 return false;
@@ -539,7 +544,7 @@ struct gen_image_run {
         void (*leave)(void *) = [](void * data) { ((gen_image_run *) data)->text_to_ram(); };
         if (shared && !text_on_card()) { return false; }
         const mtmd_helper_gen_image_input inp = {
-            prompt.c_str(), o.negative_given ? o.negative_prompt.c_str() : nullptr, init, refs.data(), refs.size(), own && !beside ? leave : nullptr, this, mask.empty() ? nullptr : mask.data(),
+            prompt.c_str(), o.negative_given ? o.negative_prompt.c_str() : nullptr, init, refs.data(), refs.size(), own && !beside ? leave : nullptr, this, mask.empty() ? nullptr : mask.data(), last,
         };
         out.assign((size_t) gp.width * gp.height * 4 * gp.n_frames * gp.n_batch, 0);
         if (mtmd_helper_gen_image(ctx.get(), lctx, 0, &inp, &gp, out.data()) != 0) { return false; }

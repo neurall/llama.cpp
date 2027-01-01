@@ -14,7 +14,10 @@ bool server_take_picture_flags_fork(int & argc, char ** argv);
 server_http_res_ptr media_page_fork(const common_params & params, const server_http_req & req);
 json server_moe_stats_fork(); // what the memory cache of this process tells, and its process id
 std::string media_new_name(const char * start, const char * end, const std::string & words = ""); // start, words of media_words, the time, a random number, end
-// frames of a clip as pictures (frames_share), empty when ffmpeg is not there or cannot read it
+// A file or a link that was dropped on the page of a chat becomes one that a message can name: { kind, name } in the media folder, { kind: "text", text, title }, or { kind: "" } for a link
+// that nothing here can read. Throws what is wrong with it
+json media_take(const common_params & params, std::string data, const std::string & title, const std::string & said);
+json media_take_link(const common_params & params, const std::string & url, const std::function<bool()> & should_stop);
 bool run_ffmpeg(const std::vector<std::string> & cmd, std::string & said); // any program: what it printed
 std::string media_with_sound(const std::string & clip, const std::string & sound, const std::string & to, bool mix); // mix: with the clip's own, half and half. "" or what went wrong
 // a mask of what stands in the boxes (pixels) of a picture, by the model that cuts out; and the picture with that mask as its transparency. "" or what went wrong
@@ -22,6 +25,7 @@ std::pair<int, int> media_size(const std::string & picture); // of a file's byte
 std::string media_mask(const std::string & model, const std::string & picture, const std::vector<std::array<double, 4>> & boxes, const std::string & to);
 std::string media_cut(const std::string & picture, const std::string & mask, const std::string & to);
 struct clip_frame; // server-picture-request-fork.h
+// frames of a clip as pictures (frames_share), empty when ffmpeg is not there or cannot read it
 std::vector<clip_frame> media_frames(const std::string & clip, const std::string & spec);
 std::string media_url_fork(const common_params & params, const server_http_req & req);
 
