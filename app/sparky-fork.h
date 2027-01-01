@@ -25,8 +25,8 @@ inline const char * sparky_command(int argc, const char * const * argv) {
     if (argc < 2 || argv[1][0] != '-' || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h") || !strcmp(argv[1], "--version") || !strcmp(argv[1], "--licenses") || !strcmp(argv[1], "--credits")) {
         return nullptr;
     }
-    bool asks = false; // -p TEXT: one answer from the command line, also with folders of models
-    for (int i = 1; i < argc; i++) { asks = asks || !strcmp(argv[i], "-p") || !strcmp(argv[i], "--prompt"); }
+    bool asks = false; // -p TEXT or a picture: one answer from the command line, also with folders of models
+    for (int i = 1; i < argc; i++) { asks = asks || !strcmp(argv[i], "-p") || !strcmp(argv[i], "--prompt") || !strcmp(argv[i], "--image") || !strcmp(argv[i], "--init-img"); }
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-p") || !strcmp(argv[i], "--prompt")) {
             i++;   // a prompt may be anything

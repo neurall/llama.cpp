@@ -2103,7 +2103,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                         if (!same.empty()) { one = same; }
                         for (const auto & part : same.empty() ? parts : decltype(parts)()) {
                             const std::string path = first + chat_url_file(part).second;
-                            if (!std::filesystem::exists(std::filesystem::u8path(path))) { wanted.files.push_back({ own, part, path }); }
+                            if (!std::filesystem::exists(std::filesystem::u8path(path))) { wanted.files.push_back({ entry.acronym, part, path }); } // named by the model that is loaded, not by another that has this file too
                         }
                     }
                     entry.files.push_back(one);

@@ -36,7 +36,7 @@ main > div { max-width: 48rem; margin: 0 auto 1rem; overflow-wrap: anywhere; whi
 #given img, #given video { display: block; height: 11rem; max-height: 30dvh; max-width: 100%; margin: 0; border-radius: .4rem; object-fit: contain; }
 #given > div:nth-last-child(n + 2), #given > div:nth-last-child(n + 2) ~ div { flex: 0 1 calc(50% - .25rem); }
 #given > div:nth-last-child(n + 2) :is(img, video), #given > div:nth-last-child(n + 2) ~ div :is(img, video) { width: 100%; height: 7rem; max-height: 15dvh; }
-#given .file { padding: .5rem 2.4rem .5rem .7rem; background: var(--box); border: 1px solid var(--line); border-radius: .6rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 18rem; }
+#given .file, .user > .file { padding: .5rem 2.4rem .5rem .7rem; background: var(--box); border: 1px solid var(--line); border-radius: .6rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 18rem; }
 #given button { position: absolute; top: .2rem; right: .2rem; min-width: 2rem; height: 2rem; padding: 0; z-index: 1; }
 #given b { position: absolute; left: .3rem; bottom: .3rem; padding: 0 .45rem; background: var(--box); border-radius: .4rem; pointer-events: none; }
 body.over #given:not(:empty), body.over .last-seen { outline: 2px dashed var(--line); outline-offset: 2px; }
@@ -132,8 +132,10 @@ td, th { border: 1px solid var(--line); padding: .15rem .5rem; text-align: left;
 .grid .page { width: 100%; margin: .4rem 0; }
 .grid .page iframe { height: min(60dvh, 26rem); }
 .grid > div { border: 1px solid var(--line); border-radius: .5rem; padding: .4rem .6rem; min-width: 0; overflow-wrap: anywhere; }
-.assistant { position: relative; }
-.leave { position: absolute; min-width: 2rem; height: 2rem; padding: 0; z-index: 1; }
+.assistant, .user { position: relative; }
+.leave { position: absolute; min-width: 2rem; height: 2rem; padding: 0; margin: 0; z-index: 1; }
+.user > .file { width: fit-content; box-sizing: border-box; min-height: 2.75rem; margin-top: .4rem; }
+.leave.inside { position: static; flex: none; }
 .out { opacity: .3; }
 .both { display: block; position: relative; width: fit-content; max-width: 100%; }
 .both > .was { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; margin: 0; opacity: 0; pointer-events: none; }
@@ -564,6 +566,7 @@ function fix(error) {
 function play(to, code, now, file) {
     const box = add(to, 'div'), go = add(box, 'button', file ? 'Show in 3D' : 'Run');
     box.className = 'page';
+    box.file = file;
     go.onclick = async () => {
         box.replaceChildren();
         const f = add(box, 'iframe'), big = add(box, 'button', 'Full screen'), again = add(box, 'button', 'Restart'), about = add(box, 'small'), wrong = add(box, 'div');
@@ -655,7 +658,7 @@ function before_after(to, was) {
     }
 }
 // now: it was made just now, so objects and pages in it start
-const bubble = (m, at, now) => { const e = add(chat, 'div'); e.className = m.role; if (m.cells) { e.classList.add('grid'); for (const c of m.cells) { const cell = add(e, 'div'); add(cell, 'b', c.name); const to = add(cell, 'div'); show(to, c.content, true, now); if (c.larger) before_after(to, original(said, at)); } return e; } if (m.role === 'user') { e.textContent = m.shown ?? m.content; for (const url of pictures(m)) add(e, 'img').src = url; for (const g of files_of(m)) shown_given(e, g); } else show(e, m.content, true); if (m.larger) before_after(e, original(said, at)); return e; };
+const bubble = (m, at, now) => { const e = add(chat, 'div'); e.className = m.role; e.of = m; if (m.cells) { e.classList.add('grid'); for (const c of m.cells) { const cell = add(e, 'div'); add(cell, 'b', c.name); const to = add(cell, 'div'); show(to, c.content, true, now); if (c.larger) before_after(to, original(said, at)); } return e; } if (m.role === 'user') { e.textContent = m.shown ?? m.content; for (const url of pictures(m)) add(e, 'img').src = url; for (const g of files_of(m)) shown_given(e, g); } else show(e, m.content, true); if (m.larger) before_after(e, original(said, at)); return e; };
 const busy = on => { send.classList.toggle('busy', on); };
 const down = () => { chat.scrollTop = chat.scrollHeight; }, near_end = () => chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
 // Every chat has its own entry, sparky-chats lists them, the last one used first. A browser keeps about 5 MB: a chat that does not fit is kept without the pictures that were added
@@ -1128,21 +1131,34 @@ const leave = document.createElement('button');
 leave.type = 'button';
 leave.className = 'leave';
 let last_given = null; // the last result among what is given
-const leave_place = () => { const e = leave.seen, to = leave.parentNode; if (!e?.isConnected || !to) return; const a = e.getBoundingClientRect(), b = to.getBoundingClientRect(); leave.style.left = a.right - b.left - 40 + 'px'; leave.style.top = a.top - b.top + 6 + 'px'; };
+const leave_all = []; // one × for each picture, clip, sound, 3D object, page and file of the chat; leave is the one of the last result
+const leave_place = () => { for (const x of leave_all) { const e = x.seen, to = x.parentNode; if (!e.isConnected || !to || to === e) continue; const a = e.getBoundingClientRect(), b = to.getBoundingClientRect(); x.style.left = a.right - b.left - 40 + 'px'; x.style.top = a.top - b.top + 6 + 'px'; } };
 const leave_sized = new ResizeObserver(leave_place);
+const previews = () => [...chat.querySelectorAll('img, video, .player, .page, .user > .file')].filter(e => !e.classList.contains('was') && !e.parentNode.closest('.page, .player, .live'));
+const message_of = e => { const m = e.closest('.assistant, .user')?.of; return said.includes(m) ? m : null; };
 function leave_shown() {
-    const e = last_seen(), m = e && said_of(e);
+    const last = last_seen();
     leave_sized.disconnect();
     leave.seen?.classList.remove('out');
     leave.seen = null;
-    if (!m || stop) return leave.remove();
-    leave.seen = e;
-    e.classList.toggle('out', !!m.out);
-    leave.textContent = m.out ? '+' : '×';
-    leave.title = leave.ariaLabel = m.out ? 'Go on with this one again' : 'Remove this result from the chat';
-    e.closest('.assistant').append(leave);
-    leave_sized.observe(e);
-    leave_sized.observe(chat); // a scrollbar that comes moves it
+    for (const x of leave_all.splice(0)) x.remove();
+    if (stop) return;
+    for (const e of previews()) {
+        const m = message_of(e), out = e === last && !!m?.out;
+        if (!m) continue;
+        const x = e === last ? leave : leave.cloneNode();
+        x.seen = e;
+        x.textContent = out ? '+' : '×';
+        x.title = x.ariaLabel = out ? 'Go on with this one again' : 'Remove this from the chat';
+        x.onclick = ev => { ev.stopPropagation(); if (out) leave_out(false); else leave_gone(e); };
+        x.classList.toggle('inside', e.classList.contains('player'));
+        x.style.left = x.style.top = '';
+        (e.classList.contains('player') ? e : e.closest('.assistant, .user')).append(x);
+        e.classList.toggle('out', out);
+        leave_all.push(x);
+        leave_sized.observe(e);
+    }
+    leave_sized.observe(chat); // a scrollbar that comes moves them
     leave_place();
 }
 function leave_out(out) {
@@ -1153,15 +1169,30 @@ function leave_out(out) {
     save();
     leave_shown();
 }
-function leave_gone() {
-    const seen = leave.seen, m = said_of(seen), at = said.indexOf(m), place = seen.closest('.assistant'), file = new URL(seen.src, location.href).searchParams.get('file').replace(/\.gif$/, '');
-    if (drawing && text.value.trim() === drawing.words) { text.value = ''; offer(); }
-    kept_drawing();
-    if (last_given) { given = given.filter(g => g !== last_given); last_given = null; preview(); }
-    if (m.cells?.length > 1) { // one of several models: the others stay
-        m.cells = m.cells.filter(c => !c.content.includes(file));
-        m.content = (m.content[0] === '\u2063' ? '\u2063' : '') + m.cells.map(c => c.name + ':\n\n' + c.content.replace(/^\u2063/, '')).join('\n\n');
-        [...place.children].find(e => e.contains(seen)).remove();
+// what a preview shows: the name of a file made here without its ending, as a clip has a small picture beside it, or the picture itself as data:
+const name_of = url => { const n = /[?&]file=([^&]+)/.exec(url)?.[1]; return n ? decodeURIComponent(n).replace(/\.\w+$/, '') : url; };
+const shows = e => e.classList.contains('page') ? e.file && name_of(e.file) : e.classList.contains('file') ? e.textContent : name_of((e.classList.contains('player') ? e.querySelector('audio') : e).src);
+const LINKS = /!?\[[^\]]*\]\(([^()\s]*media\?file=[^()\s]*)\)/g;
+// × takes one preview out of the chat. An answer that made nothing else goes with the message that asked for it
+function leave_gone(seen) {
+    const m = message_of(seen), at = said.indexOf(m), place = seen.closest('.assistant, .user'), file = shows(seen);
+    if (seen === leave.seen) {
+        if (drawing && text.value.trim() === drawing.words) { text.value = ''; offer(); }
+        kept_drawing();
+        if (last_given) { given = given.filter(g => g !== last_given); last_given = null; preview(); }
+    }
+    const less = words => words.replace(LINKS, (all, url) => name_of(url) === file ? '' : all).replace(/\n{3,}/g, '\n\n').trim(), more = words => [...words.matchAll(LINKS)].some(l => name_of(l[1]) !== file);
+    let stays = m.role === 'user';
+    if (stays) {
+        const k = m.content.findIndex((p, i) => i && (p.image_url?.url === file || p.title === file || (p.of_chat && p.text.trim().replace(/\.\w+$/, '') === file)));
+        if (k > 0) m.content = m.content.length > 2 ? m.content.toSpliced(k, 1) : m.content[0].text;
+    } else if (file && more(m.content)) { // the other files of this answer stay
+        stays = true;
+        if (m.cells) m.cells = m.cells.map(c => ({ ...c, content: less(c.content) })).filter((c, i) => c.content === m.cells[i].content || c.content.replace(/[\u2063\s]/g, ''));
+        m.content = m.cells ? (m.content[0] === '\u2063' ? '\u2063' : '') + m.cells.map(c => c.name + ':\n\n' + c.content.replace(/^\u2063/, '')).join('\n\n') : less(m.content);
+    }
+    if (stays) {
+        place.replaceWith(bubble(m, at));
     } else {
         const asked = said[at - 1]?.role === 'user', before = [];
         for (let e = place.previousElementSibling; asked && e; e = e.previousElementSibling) { before.push(e); if (e.classList.contains('user')) break; }
@@ -1172,7 +1203,6 @@ function leave_gone() {
     if (said.length) save(); else forget(id);
     leave_shown();
 }
-leave.onclick = e => { e.stopPropagation(); if (said_of(leave.seen).out) leave_out(false); else leave_gone(); };
 // files that come beside the last result: both are for the next message
 async function attach_beside(files) {
     const e = !given.length && last_seen(), with_last = e && !said_of(e)?.out;
