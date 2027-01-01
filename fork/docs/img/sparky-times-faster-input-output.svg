@@ -342,7 +342,7 @@
 <text x="621" y="1524" font-size="12.5" fill="#fbbf24">Background removal, 1024x1024</text>
 <text x="621" y="1550" font-size="12.5" fill="#6f7f96">Also supported: BiRefNet V2, BiRefNet</text>
 <text x="36" y="1600" font-size="13" fill="#a9b6c8">Uses one or several GPUs, NVIDIA or AMD, on Linux and Windows. Planned: NVIDIA and AMD cards mixed in one computer.</text>
-<text x="36" y="1622" font-size="12" fill="#6f7f96">Every group has its own scale. Sparky up to b20857, llama.cpp up to b13729, stable-diffusion.cpp master-1352 (on one GPU).</text>
+<text x="36" y="1622" font-size="12" fill="#6f7f96">Every group has its own scale. Sparky up to b20876, llama.cpp up to b13729, stable-diffusion.cpp master-1352 (on one GPU).</text>
 <text x="36" y="1640" font-size="12" fill="#6f7f96">Total: 13,000 tokens in and 1,000 out, calculated from the two speeds of one test. Kimi: llama.cpp read a shorter prompt. All tests and builds: fork/bench/readme-gains.csv.</text>
 <text x="36" y="1665" font-size="15" fill="#fbbf24" font-weight="700" xml:space="preserve">https://github.com/neurall/Sparky  by Ladislav Nevery ... looking for a job</text>
 </svg>
