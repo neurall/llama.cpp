@@ -8824,6 +8824,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         while (ok && off < n) {
             uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint32_t fit, bool say, std::vector<uint32_t> * passes);   // llama-moecache-fork.cpp (no header edit)
             const uint32_t left = n - off, cells0 = kv_cells_held_fork(memory.get(), cparams);
+            const uint32_t call_cap = g_pass_cap_fork > 0 ? std::min(cparams.n_ubatch, g_pass_cap_fork) : cparams.n_ubatch;   // after a refusal the plan itself keeps to the smaller pass: cut at the cap behind it, 6656 planned tokens ran as 6592 and 64
+            uint32_t call_fit = 0;
             std::vector<uint32_t> plan;
             uint32_t run = 0, len = 0;
             if (joint_loop) {
@@ -8834,12 +8836,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             pass_att_set(model, kv_type_k);
             llama_moe_cache_pp_cells_fork((uint64_t) cells0 + left);
             (void) llama_dsplit_plan_get_fork(model, std::min(left, cparams.n_ubatch));   // the split model's inputs at this call's cells: the passes are priced with them
-            if (left >= 1024) { llama_moe_cache_dense_pass_pick_fork(left, cells0, std::min(cparams.n_ubatch, llama_moe_cache_pass_fit_fork(cells0 + left, cparams.n_ubatch)), off > 0, &plan); }
+            if (left >= 1024) {
+                call_fit = std::min(call_cap, llama_moe_cache_pass_fit_fork(cells0 + left, call_cap));
+                llama_moe_cache_dense_pass_pick_fork(left, cells0, call_fit, off > 0, &plan);
+            }
             len = plan.empty() ? 0 : plan[0];
             for (uint32_t v : plan) { if (v + 1 < len || v > len + 1) { break; } run += v; len = std::max(len, v); }   // the grid rounds by one token
             }
             if (off == 0 && (plan.empty() || run == left)) { break; }   // one length: the call as it is
-            if (off == 0 && !joint_loop) { llama_moe_cache_dense_pass_pick_fork(left, cells0, std::min(cparams.n_ubatch, llama_moe_cache_pass_fit_fork(cells0 + left, cparams.n_ubatch)), true, nullptr); }   // the whole plan in the log: only its rest was
+            if (off == 0 && !joint_loop) { llama_moe_cache_dense_pass_pick_fork(left, cells0, call_fit, true, nullptr); }   // the whole plan in the log: only its rest was
             if (run == 0) { run = left; len = left; }
             llama_batch_ext sub = llama_batch_part_fork(batch_inp, off, off + run);
             g_plan_len = len;
@@ -9695,7 +9700,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // included (pp_cap_to_pool counts mirror_b), not the pinned-mask budget alone: Qwen4 128k 12-05, ceiling 16384 gave 3 passes of 15296, the kv-tail refused
     // them (graph 5744 MiB over a 5552 MiB floor), "failed to prepare attention ubatches", and the call fell back to 11456 (layer-major forced: 718-token pieces)
     const uint32_t pool_ceil = cparams.moe_cache && memory && n_tokens_all >= 1024 && n_ubatch_split == 0
-        ? std::min(n_ubatch_lim, llama_moe_cache_pass_fit_fork((kv_cells_held_fork(memory.get(), cparams) + (uint32_t) n_tokens_all), n_ubatch_lim))
+        ? std::min(g_pass_cap_fork > 0 ? std::min(n_ubatch_lim, g_pass_cap_fork) : n_ubatch_lim, llama_moe_cache_pass_fit_fork((kv_cells_held_fork(memory.get(), cparams) + (uint32_t) n_tokens_all), n_ubatch_lim))
         : n_ubatch_lim;
     uint32_t n_ubatch_call = n_ubatch_split > 0 ? n_ubatch_split
         : pipe_cache ? std::min(n_ubatch_lim, ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, pipe_cap > 0 ? std::min(pipe_cap, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim)) : llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), pipe_stages), 0))
