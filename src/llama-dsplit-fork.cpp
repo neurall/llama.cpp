@@ -2019,7 +2019,11 @@ static void dsplit_att_kv_bench_shape(const llama_model & model, ggml_backend_de
                 ggml_build_forward_expand(gp[ty][i], ggml_flash_attn_ext(ctx, ggml_permute(ctx, qp[i], 0, 2, 1, 3), kt, vt, mp[i], 1.0f / sqrtf((float) hsk), 0.0f, 0.0f));
             }
         }
-        ggml_backend_buffer_t buf = ok ? ggml_backend_alloc_ctx_tensors(ctx, be) : nullptr;
+        size_t free_b = 0, total_b = 0;
+        ggml_backend_dev_memory(d, &free_b, &total_b);
+        // asked only for what the card has free: a card without memory figures (0) is asked as it is
+        const bool fits = total_b == 0 || ggml_backend_alloc_ctx_tensors_from_buft_size(ctx, ggml_backend_get_default_buffer_type(be)) <= free_b;
+        ggml_backend_buffer_t buf = ok && fits ? ggml_backend_alloc_ctx_tensors(ctx, be) : nullptr;
         if (buf) {
             ggml_backend_buffer_clear(buf, 0);
             const auto med = [&](ggml_cgraph * gr) {

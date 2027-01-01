@@ -83,6 +83,13 @@ static inline bool dense_can_move(bool opt_given, int n_layer, size_t copy_b, si
 // layer down, the last card first, each layer with the KV of an answer. The output matrix is a part like the others: it lies on the last card when that puts more bytes
 // of the model on the cards than layers in its place. Qwen3.8 27B (995 MiB of output, layers of 217) on 2 GB: the fit left no layer there, here 5 and the output in RAM.
 // out_fixed: the output matrix is the token table too and cannot be left out
+// The layers at the end that the loader leaves out (a built-in draft's, when no draft runs) weigh nothing: the file holds them, the loaded model is that much smaller. Counted as
+// weights they took the place of a layer that is there (Qwen3.8 27B on 2 GB: 4 layers on the card where 5 fit)
+static inline void layers_not_loaded(std::vector<double> & layer_b, double rest_b, double loaded_b) {
+    double missing = rest_b - loaded_b;
+    for (double l : layer_b) { missing += l; }
+    for (size_t il = layer_b.size(); il-- > 0 && layer_b[il] > 0.0 && missing >= layer_b[il] * 0.99; ) { missing -= layer_b[il]; layer_b[il] = 0.0; }
+}
 struct pool_count { bool whole = false; int n = 0; bool out = false; std::vector<int> per; double bytes = 0.0; };
 static inline pool_count pool_layers_count(const std::vector<double> & layer_b, double out_b, double kv_layer_b, const std::vector<double> & room, bool out_fixed) {
     auto fill = [&](bool out) {

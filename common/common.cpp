@@ -4668,7 +4668,7 @@ static bool common_pool_layers(const common_params & params, llama_model_params 
     const int one = 1;
     std::vector<double> us(g_gpu_used.size(), 0.0);
     llama_gpu_probe_layer_fork(g_gpu_used.data(), (int) g_gpu_used.size(), common_model_main_type(params.model.path), g_dense_src_fork.n_embd, layer_b.back(), &one, 1, us.data());
-    const std::vector<double> layers(layer_b.begin(), layer_b.begin() + g_dense_movable_fork);
+    std::vector<double> layers(layer_b.begin(), layer_b.begin() + g_dense_movable_fork);
     double weights = 0.0, kv = 0.0;
     std::vector<double> room;
     for (size_t c = 0; c < devs.size(); ++c) {
@@ -4678,8 +4678,10 @@ static bool common_pool_layers(const common_params & params, llama_model_params 
         ggml_backend_dev_memory(devs[c], &free, &total);
         room.push_back((double) free - (double) (given == unset ? llama_moe_cache_vram_margin_fork(devs[c]) : given) - (double) dmd[c].compute - 4.0 * 1048576.0);   // two of the pool's blocks: its rounding
     }
+    const double own_out = (double) common_model_tensor_bytes(params.model.path, [](const char * name) { return strcmp(name, "output.weight") == 0; });
+    const bool   tied    = own_out <= 0.0;
+    layers_not_loaded(layers, tied ? (double) common_model_tensor_bytes(params.model.path, [](const char * name) { return strcmp(name, "token_embd.weight") == 0; }) : own_out, weights);
     const double out_b = std::max(0.0, weights - std::accumulate(layers.begin(), layers.end(), 0.0));
-    const bool   tied  = common_model_tensor_bytes(params.model.path, [](const char * name) { return strcmp(name, "output.weight") == 0; }) <= 0;
     pc = pool_layers_count(layers, out_b, kv / g_dense_movable_fork, room, tied);
     decide_fork("pool_layers", std::to_string(pc.n).c_str(), string_format("of %d layers lie on the cards for an answer, the output matrix (%.0f MiB) %s: %.0f MiB of weights in %.0f MiB of the last card's room beside a pass of %u tokens (%.0f MiB) "
                 "and what stays free for the backend; the KV of %u tokens takes %.1f MiB a layer", g_dense_movable_fork, out_b / 1048576.0, pc.out ? "too" : "waits in RAM", pc.bytes / 1048576.0, room.back() / 1048576.0, cp.n_ubatch,

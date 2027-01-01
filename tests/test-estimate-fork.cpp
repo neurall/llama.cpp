@@ -1017,6 +1017,12 @@ int main() {
                 check("pool count: a token table that is the output too is never left out", pool_layers_count(qwen, 995 * MiB, 1 * MiB, { 1134 * MiB }, true).n == 0);
                 const pool_count two = pool_layers_count(qwen, 995 * MiB, 1 * MiB, { 2200 * MiB, 3200 * MiB }, false);
                 check("pool count: two cards, the last one holds the output and the last layers", two.out && two.per == std::vector<int>({ 10, 10 }) && two.n == 20);
+                std::vector<double> mtp(65, 217 * MiB); mtp[64] = 253 * MiB;
+                layers_not_loaded(mtp, 995 * MiB, (64 * 217 + 995 + 1) * MiB);
+                check("pool count: a built-in draft's layer that is not loaded takes no room", mtp[64] == 0.0 && mtp[63] > 0.0 && pool_layers_count(mtp, 995 * MiB, 1 * MiB, { 1134 * MiB }, false).n == 6);
+                std::vector<double> all(65, 217 * MiB);
+                layers_not_loaded(all, 995 * MiB, (65 * 217 + 995 + 1) * MiB);
+                check("pool count: every layer loaded, every layer counted", all[64] > 0.0);
                 check("pool count: no room, no layer", pool_layers_count(qwen, 995 * MiB, 1 * MiB, { -5 * MiB }, false).n == 0);
             }
             check("the pool counts the layers when they can leave", dense_can_move(false, 65, 15 * GiB, 200 * GiB) && dense_can_move(false, 65, 15 * GiB, 0));
