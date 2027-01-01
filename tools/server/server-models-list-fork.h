@@ -38,6 +38,8 @@ int eyes_points(const model_side & text, const model_side & eyes);
 
 // gives each that has none its acronym
 void models_name(std::vector<listed_model> & models);
+// the name of a file as it is spoken, "Qwen3.6-35B-A3B-UD-Q4_K_M" -> "Qwen3.6 35B A3B"
+std::string models_title(std::string file);
 
 // the models a word means: the acronym itself, else the acronyms that begin with it, else the names that hold it. loras: among the LoRAs, else among the others
 std::vector<listed_model> models_meant(const std::vector<listed_model> & models, const std::string & word, bool loras);

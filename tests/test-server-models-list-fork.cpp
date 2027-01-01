@@ -17,6 +17,12 @@
 #include <filesystem>
 
 int main() {
+    // spoken names: no quantization, no dashes
+    assert(models_title("Qwen3.6-35B-A3B-UD-Q4_K_M") == "Qwen3.6 35B A3B");
+    assert(models_title("Ling-3.3-Flash-IQ2_S")      == "Ling 3.3 Flash");
+    assert(models_title("Kandinsky3D with colours")  == "Kandinsky3D with colours");
+    assert(models_title("Kokoro-82M-F32")            == "Kokoro 82M");
+
     std::vector<listed_model> m;
     for (const char * name : { "OLMoE-1B-7B-0125-Instruct-Q4_K_M", "gemma-4-12b-it-Q4_K_M", "gemma-4-31B-it-UD-Q4_K_XL", "Qwen3.6-35B-A3B-GSQ-hybrid", "Qwen3.6-27B-Q4_K_M", "Qwen3.6-27B-Q8_0", "same", "same", "stable-diffusion-xl-base-1.0-Q8_0", "stable-diffusion-v1-5" }) {
         m.push_back({ "Text", name, "", std::string("/m/") + name + ".gguf", "", 1ull << 30 });

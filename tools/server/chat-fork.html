@@ -685,7 +685,7 @@ setInterval(tell, 1000);
 function live_view(to, enough, other, large) { // large: the size on the page of the picture whose place it takes
     const box = document.createElement('div'), canvas = add(box, 'canvas'), at = add(box, 'span'), good = add(box, 'button', 'Good enough'), take = add(box, 'button', 'Other take'), pen = canvas.getContext('2d');
     box.className = 'live';
-    if (large) canvas.style.cssText = `width: ${large.width}px; max-height: none; margin: 0 0 .3rem`;
+    if (large) canvas.style.cssText = `width: ${large.width}px; height: ${large.height}px; max-height: none; margin: 0 0 .3rem`;
     canvas.setAttribute('role', 'img');
     canvas.setAttribute('aria-label', 'What it looks like so far');
     good.title = 'Ends the steps here and keeps what is seen, in full quality';
@@ -727,6 +727,8 @@ function live_view(to, enough, other, large) { // large: the size on the page of
             if (points || frames.length > 1) timer = setInterval(paint, points ? 50 : 125);
         },
         end() { clearInterval(timer); box.remove(); },
+        leave() { good.disabled = take.disabled = true; box.dataset.left = true; }, // it stays as it is until the next one is seen
+        seen: () => box.isConnected && !canvas.hidden,
     };
 }
 // true: a picture or clip came
@@ -734,6 +736,7 @@ function live_view(to, enough, other, large) { // large: the size on the page of
 // The new take comes in the place of the last one, which is seen until then. Enter keeps the picture, a command that was not there at the start of the words is a new message.
 // A text model begins again in the same way, but only while it answers: what is written after an answer is the next question
 let drawing = null, running = null, retaken = false, rest = 0; // drawing: { words, added, name, seed, chat, since, first, hint, picked }, since and first: where it begins in the chat and on the page
+const full_name = name => models.find(m => m.name === name)?.title || name;
 const draws_for = name => /^(Pictures and|Clips)/.test(type_of(name));
 async function retake(other) { // other: with another seed
     clearTimeout(rest);
@@ -805,12 +808,14 @@ async function compare(words, { all: ups, options, prompt }, added) {
 async function run(words, added = [], name = pick.value, fields = {}, since = said.length, first = chat.children.length) {
     const all = said, as = id, asked = command(words), who = told, mine = { role: 'user', shown: words,
         content: added.length ? [{ type: 'text', text: asked }, ...added.map(url => ({ type: 'image_url', image_url: { url } }))] : asked };
-    const last = comparing ? [] : [...chat.children].slice(first), last_said = comparing ? 0 : all.length - since, large = last.map(e => e.querySelector('img, video')).find(Boolean)?.getBoundingClientRect();
-    const in_place = () => { for (const e of last) e.hidden = true; };
+    const last = comparing ? [] : [...chat.children].slice(first), last_said = comparing ? 0 : all.length - since, large = last.filter(e => !e.hidden).map(e => e.querySelector('img, video, canvas')).findLast(Boolean)?.getBoundingClientRect();
+    const older = last.some(e => !('left' in e.dataset)); // a whole one, not only one that was dropped while it was made
+    const in_place = () => { for (const e of last) e.hidden = true; asks.hidden = place.hidden = false; };
     kept_drawing();
     all.push(mine);
     const asks = bubble(mine), place = add(chat, 'div', '…');
-    down();
+    if (last.length) asks.hidden = place.hidden = true; // nothing moves before there is something to see
+    else down();
     const now_runs = stop = new AbortController();
     busy(true);
     let answer = '', thought = '', wrong = '', phase = '', made = '';
@@ -819,7 +824,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     const seen = live_view(place, () => ask('moe/enough', JSON.stringify({ id: made })), () => retake(true), large?.width && large);
     const fix = fixing ? 'Fix ' + fixing.size + ' · ' + [...fixing].at(-1).slice(0, 80) + ' · ' : '', bad = [];
     doing = null;
-    tell({ what: fix + 'waiting for ' + (pick.value || 'the model') });
+    tell({ what: fix + 'waiting for ' + (full_name(name) || 'the model') });
     const draw = ended => {
         const near = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
         show(place, answer, ended, true);
@@ -862,10 +867,11 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
         }
     } catch (e) { if (e.name !== 'AbortError') wrong = e.message; }
     load_end(now_runs);
-    seen.end();
+    const leaves = retaken && !answer && seen.seen();
+    if (leaves) seen.leave(); else seen.end();
     const drew = !wrong && /media\?file=(picture|clip)-/.test(answer);
     if (own && id === as && !retaken) {
-        if (wrong && last.length && !ear) own.seed ??= fields.seed; // the picture before it still stands and can be changed
+        if (wrong && older && !ear) own.seed ??= fields.seed; // the picture before it still stands and can be changed
         else if (drew && !ear && text.value.trim()) add(own.hint = add(place.parentNode, 'div'), 'span', 'Change the words to change it. Enter keeps it.').parentNode.className = 'live';
         else { if (text.value.trim() === own.words && !now_runs.signal.aborted) { text.value = ''; offer(); } if (drawing === own) drawing = null; }
     }
@@ -873,10 +879,12 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     const larger = type_of(who).startsWith('Larger') && !/--(image|video)/.test(words);
     if (larger) before_after(place, original(all.slice(0, since).concat(mine), since + 1));
     if (answer) all.push({ role: 'assistant', content: answer, ...(larger && { larger }) });
-    else { all.pop(); if (!wrong) place.textContent = 'Stopped.'; } // nothing came: the message is not part of the chat
+    else { all.pop(); if (!wrong && !leaves) place.textContent = 'Stopped.'; } // nothing came: the message is not part of the chat
     if (answer && last.length) { all.splice(since, last_said); last.forEach(e => e.remove()); }
-    else for (const e of last) e.hidden = false; // nothing came in its place
-    if ((retaken || (last.length && !wrong)) && !answer) { asks.remove(); place.remove(); }
+    else if (leaves) asks.dataset.left = place.dataset.left = true;
+    else if (!retaken) for (const e of last) { if ('left' in e.dataset) e.remove(); else e.hidden = false; } // nothing came in its place
+    asks.hidden = place.hidden = false;
+    if ((retaken ? !leaves : older && !wrong) && !answer) { asks.remove(); place.remove(); }
     if (wrong) add(place, 'div', wrong).className = 'wrong';
     if (id !== as) return save(all, as, ''); // another chat was opened
     tell(null);
@@ -1481,7 +1489,7 @@ async function listen() {
             if (!c) await say('I know no model ' + it.call);
             else if (stop) await say('Please wait');
             else {
-                const words = 'Loading ' + (c.model.title || c.model.name);
+                const words = 'Loading ' + full_name(c.model.name);
                 await soon(words); // asked for before the large model is
                 say(words);
                 run(c.model.name).then(() => { if (sending) send_it(); });
