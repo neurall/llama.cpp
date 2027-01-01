@@ -75,6 +75,10 @@ static inline bool dense_entries_auto(bool opt_given, int n_layer, int n_gpu_lay
     const bool whole = n_layer > 0 && dense_card_layers(n_layer, n_gpu_layers) == n_layer + 1;
     return !opt_given && (whole ? kv_short : n_gpu_layers > 1 && dense_stay_refit(true, n_layer, n_gpu_layers)) && !(ram_b > 0 && ram_b < copy_b + copy_b / 10);
 }
+// What the layer fit leaves free on a card when the card's layers can leave (dense_entries_auto). An answer needs its KV and small graph, which the fit counts, and what the
+// pool keeps for the backend; a prompt's larger pass and a longer KV take the room of layers that leave. The general target (1 GiB) is for memory nobody gives back. given: the
+// target in force, unset: its default (another value is the user's own and stays). LFM3 1.7B on 2 GB: 13 of 24 layers on the card, 118 answer tokens/s and 7982 prompt tokens/s; with this 24, 294 and 11431
+static inline size_t dense_move_target(size_t given, size_t unset, size_t pool_margin) { return given == unset ? std::min(given, pool_margin) : given; }
 // Does the KV of `trained` tokens in q4_0 (9/32 of f16's bytes) fit on no card beside what lies there? room: a card's free bytes beside the model and a context of `at` tokens,
 // kv and graph: what one token more takes there in f16 and in the graphs' buffers (common_auto_ctx)
 struct dense_kv_card { double room = 0, kv = 0, graph = 0; };

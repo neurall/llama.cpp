@@ -1005,6 +1005,8 @@ int main() {
             // the walk both arms share: 45 layers of 220 MiB, 4.5 GiB of room beside the ring: 20 fit; beside a held layer no room: none
             const std::vector<double> dl(45, 220.0 * 1048576);
             check("expert model: the fit walk gives the layers for the answer", moe_spill_from(dl, 4.5 * GiB) == 20 && moe_spill_from(dl, 1.0) == 0);
+            check("layers that can leave: the fit leaves what the pool keeps, not the general 1 GiB", dense_move_target(1u << 30, 1u << 30, 484u << 20) == 484u << 20);
+            check("the user's own fit target stays", dense_move_target(700u << 20, 1u << 30, 484u << 20) == 700u << 20);
             {   // OLMoE on a 2 GB card: 1.74 GiB free, 16 layers with 0.2 GiB of dense weights, 0.01 GiB outside them (the output went to RAM), a layer of experts 0.23 GiB
                 const std::vector<double> small(16, 0.2 * GiB / 16);
                 const double least = 0.625 * GiB, guess = 1.75 * GiB;   // what an answer needs of KV and buffers, and the guess for the largest prompt pass

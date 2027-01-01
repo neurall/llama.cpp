@@ -391,7 +391,7 @@ void     llama_dsplit_note_limit_fork(uint32_t cap);   // src/llama-dsplit-fork.
 void     llama_dsplit_note_card_max_fork(uint32_t cap);   // src/llama-dsplit-fork.cpp: the context's card limit (what %limit is of)
 size_t   llama_moe_cache_alias_room_fork(ggml_backend_dev_t dev, uint32_t n_tokens);   // src/llama-moecache-fork.cpp: what a card's pool lends a prompt graph of n tokens
 size_t   llama_moe_cache_alias_short_fork(ggml_backend_dev_t dev);   // src/llama-moecache-fork.cpp: bytes the last worst-case reserve ran over what a card's pool lends
-size_t   llama_moe_cache_vram_margin_fork(ggml_backend_dev_t dev);
+LLAMA_API size_t llama_moe_cache_vram_margin_fork(ggml_backend_dev_t dev);
 void     llama_moe_cache_kv_arena_shape_fork(ggml_backend_dev_t dev, size_t * margin, size_t * fixed, size_t * row);   // src/llama-moecache-fork.cpp: the KV arena beside the first graph
 void     llama_moe_cache_alias_refused_fork(uint32_t n_tokens);                        // src/llama-moecache-fork.cpp: a graph that did not fit the lent blocks counts as a refusal                     // src/llama-moecache-fork.cpp: the VRAM margin a card keeps (the first micro-batch cap below)
 bool     llama_moe_cache_pp_short_fork();
