@@ -28,6 +28,23 @@ int main() {
         assert(models_title(file) == title);
     }
     assert(models_title_of("diffusion_pytorch_model", "/m/FLUX.2-klein-4B/diffusion_pytorch_model.safetensors") == "FLUX.2");
+    { // most of its bytes tell the quantization, a known family inside tells the name
+        const std::string file = (std::filesystem::temp_directory_path() / "first-try.gguf").u8string();
+        ggml_context * ctx = ggml_init({ 1 << 20, nullptr, false });
+        ggml_tensor * big = ggml_new_tensor_2d(ctx, GGML_TYPE_Q2_K, 256, 64), * small_one = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8);
+        ggml_set_name(big, "a"); ggml_set_name(small_one, "b");
+        for (const auto & [inside, want] : std::vector<std::pair<std::string, std::string>> { { "Qwen3.6-35B-A3B", "Qwen3.6 q2" }, { "Open_Instruct_Dev", "first q2" } }) {
+            gguf_context * g = gguf_init_empty();
+            gguf_set_val_str(g, "general.name", inside.c_str());
+            gguf_add_tensor(g, big); gguf_add_tensor(g, small_one);
+            const std::string at = file + inside + ".gguf";
+            gguf_write_to_file(g, at.c_str(), false);
+            gguf_free(g);
+            assert(models_title_of("first-try", at) == want);
+            std::filesystem::remove(at);
+        }
+        ggml_free(ctx);
+    }
     assert(models_title_of("model", "/no/such/model/model.safetensors") == "model");
 
     std::vector<listed_model> m;

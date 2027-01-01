@@ -908,10 +908,20 @@ std::string models_place(const std::string & folder, const std::vector<named_mod
     return res;
 }
 
-// the name for people and for the voice: family, its number and the quantization, "Qwen4 q4". Of a family that is not here the first word and the first number
-std::string models_title(std::string file) {
+// the family that a word of a name begins with, as it is written: qwen3.8 is Qwen. Empty for none
+static std::string family_of(const std::string & word) {
     static const char * const families[] = { "Agnes", "Bonsai", "Breeze", "DeepSeek", "ERNIE", "FLUX", "Gemma", "GLM", "Glimmer", "Higgs", "Hunyuan", "Hy", "Inkling", "Kimi", "Kokoro", "Ling",
         "LFM", "Llama", "MiMo", "MiniMax", "Mistral", "MOSS", "NemoChonk", "Nemotron", "OLMoE", "oss", "Qwen", "Voxtral", "VoxCPM", "Wan" };
+    const std::string low = brief(word);
+    for (const std::string f : families) {
+        const std::string start = brief(f);
+        if (low.rfind(start, 0) == 0 && (low.size() == start.size() || !std::isalpha((unsigned char) low[start.size()]))) { return f; }
+    }
+    return "";
+}
+
+// the name for people and for the voice: family, its number and the quantization, "Qwen4 q4". Of a family that is not here the first word and the first number
+std::string models_title(std::string file) {
     static const std::regex quant("(?:^|[-_.])(?:UD-)?[PB]?I?Q([0-9])", std::regex::icase), how("[-_.](UD[-_])?(I?Q[0-9]|BF16|F16|F32|FP8|FP16|NVFP4|GGUF).*$", std::regex::icase),
         number("[A-Za-z]?[0-9]{1,2}(\\.[0-9]+)?");
     if (file.find(' ') != std::string::npos) { return file; } // a title already
@@ -924,15 +934,8 @@ std::string models_title(std::string file) {
     size_t at = 0;
     std::string family;
     for (size_t i = 0; family.empty() && i < words.size(); i++) {
-        const std::string low = brief(words[i]);
-        for (const std::string f : families) {
-            const std::string start = brief(f);
-            if (low.rfind(start, 0) == 0 && (low.size() == start.size() || !std::isalpha((unsigned char) low[start.size()]))) {
-                at = i;
-                family = f + words[i].substr(f.size()); // Qwen3.8, FLUX.2
-                break;
-            }
-        }
+        const std::string f = family_of(words[i]);
+        if (!f.empty()) { at = i; family = f + words[i].substr(f.size()); } // Qwen3.8, FLUX.2
     }
     if (family.empty()) { family = words[0]; }
     if (std::none_of(family.begin(), family.end(), [](unsigned char c) { return std::isdigit(c); })) {
@@ -948,25 +951,38 @@ std::string models_title(std::string file) {
 }
 
 std::string models_title_of(const std::string & name, const std::string & path) {
-    static const std::regex tells("[0-9]"), nothing("model|diffusion.*|unet|transformer|text.?encoder|vae|tokenizer|first.*", std::regex::icase);
-    const std::string res = models_title(name);
-    if (std::regex_search(res, tells) || !std::regex_match(res.substr(0, res.find(' ')), nothing)) { return res; }
-    // the file's name says nothing: what stands inside a GGUF, then the folder
-    if (path.size() > 5 && path.compare(path.size() - 5, 5, ".gguf") == 0) {
-        struct gguf_init_params params = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
-        if (gguf_context * g = gguf_init_from_file(path.c_str(), params)) {
-            std::string inside;
-            for (const char * key : { "general.basename", "general.name" }) {
-                const int64_t id = gguf_find_key(g, key);
-                if (inside.empty() && id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_STRING) { inside = gguf_get_val_str(g, id); }
-            }
-            gguf_free(g);
+    static std::mutex one;
+    static std::map<std::string, std::string> known;
+    std::lock_guard<std::mutex> lock(one);
+    if (const auto it = known.find(path + "\n" + name); it != known.end()) { return it->second; }
+    static const std::regex bits(" q[0-9]$"), nothing("model|diffusion.*|unet|transformer|text.?encoder|vae|tokenizer", std::regex::icase);
+    const auto named = [](const std::string & title) { return !family_of(title.substr(0, title.find(' '))).empty(); };
+    std::string res = models_title(name), type;
+    gguf_init_params params = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+    const bool is_gguf = path.size() > 5 && path.compare(path.size() - 5, 5, ".gguf") == 0;
+    if (gguf_context * g = is_gguf && (!named(res) || !std::regex_search(res, bits)) ? gguf_init_from_file(path.c_str(), params) : nullptr) {
+        // what stands inside is often a folder of whoever converted it (Src, Meta, Open_Instruct_Dev): only a family that is known counts
+        for (const char * key : { "general.basename", "general.name" }) {
+            const int64_t id = gguf_find_key(g, key);
+            if (named(res) || id < 0 || gguf_get_kv_type(g, id) != GGUF_TYPE_STRING) { continue; }
+            std::string inside = gguf_get_val_str(g, id);
             std::replace(inside.begin(), inside.end(), ' ', '-');
-            if (!inside.empty() && !std::regex_match(inside, nothing)) { return models_title(inside); }
+            if (const std::string title = models_title(inside); named(title)) { res = title; }
         }
+        std::map<std::string, size_t> sizes; // the type that most of its bytes have
+        for (int64_t i = 0; i < gguf_get_n_tensors(g); i++) { sizes[ggml_type_name(gguf_get_tensor_type(g, i))] += gguf_get_tensor_size(g, i); }
+        size_t most = 0;
+        for (const auto & [t, size] : sizes) { if (size > most) { most = size; type = t; } }
+        gguf_free(g);
     }
-    const std::string folder = fs::u8path(path).parent_path().filename().u8string();
-    return folder.empty() || std::regex_match(folder, nothing) ? res : models_title(folder);
+    if (std::regex_match(res.substr(0, res.find(' ')), nothing)) {
+        const std::string folder = fs::u8path(path).parent_path().filename().u8string();
+        if (!folder.empty() && !std::regex_match(folder, nothing)) { res = models_title(folder); }
+    }
+    if (const size_t digit = type.find_first_of("123456789"); !std::regex_search(res, bits) && digit != std::string::npos && type.find("f16") == std::string::npos && type.find("f32") == std::string::npos) {
+        res += " q" + type.substr(digit, 1);
+    }
+    return known[path + "\n" + name] = res;
 }
 
 void models_name(std::vector<listed_model> & models) {
