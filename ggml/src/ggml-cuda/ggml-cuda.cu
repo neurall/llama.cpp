@@ -6527,7 +6527,9 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 const auto touch_check = [&](int n_skip) {
                     if (!touch) { return; }
                     const std::vector<int> grouped = g_mm_multi_far, also = g_stream_also_fork;
-                    const std::vector<int> m = launch_members(i, n_skip, nodes_fused, fused_was);
+                    std::vector<int> m = launch_members(i, n_skip, nodes_fused, fused_was);
+                    static const bool forget = atoi(getenv("GGML_CUDA_TOUCH_CHECK")) == 2;   // the test of the test: notes that hold only the first node must be found
+                    if (forget) { m.resize(1); }
                     touch->check(ggml_cuda_stream_unit_fork(cgraph, i, m, also), m, [&] {
                         std::vector<bool> f = fused_was;
                         g_mm_multi_far.clear();

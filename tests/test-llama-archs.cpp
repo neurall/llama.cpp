@@ -2653,6 +2653,7 @@ static int test_launch_memory(const std::string & arch_filter, const size_t seed
         for (const bool moe : { false, true }) {
             if (moe ? !moe_implemented(arch) : moe_mandatory(arch)) { continue; }
             const int was = g_launch_memory_bad;
+            const int64_t t0 = ggml_time_ms();
             std::string error;
             try {
                 gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe);
@@ -2671,6 +2672,7 @@ static int test_launch_memory(const std::string & arch_filter, const size_t seed
                 }
             } catch (const std::exception & e) { error = e.what(); }
             const int bad = g_launch_memory_bad - was;
+            if (ggml_time_ms() - t0 > 10000) { fprintf(stderr, "%s: %s%s: %.0f s\n", __func__, llama_arch_name(arch), moe ? " (experts)" : "", (ggml_time_ms() - t0) / 1000.0); }
             (bad || (!error.empty() && error.find("kv_offload_dir") == std::string::npos) ? n_fail : n_ok)++;
             if (bad) { fprintf(stderr, "%s: %s%s: %d launches touch memory they do not name  FAIL\n", __func__, llama_arch_name(arch), moe ? " (experts)" : "", bad); }
             else if (!error.empty() && error.find("kv_offload_dir") == std::string::npos) { fprintf(stderr, "%s: %s%s: %s  FAIL\n", __func__, llama_arch_name(arch), moe ? " (experts)" : "", error.c_str()); }
@@ -3429,7 +3431,7 @@ int main(int argc, char ** argv) {
 #ifdef _WIN32
             _putenv_s("GGML_CUDA_TOUCH_CHECK", "1");
 #else
-            setenv("GGML_CUDA_TOUCH_CHECK", "1", 1);
+            setenv("GGML_CUDA_TOUCH_CHECK", "1", 0);   // 2 = notes cut to the first node: the test must fail
 #endif
         } else if (strcmp(argv[i], "--matrix-parts") == 0 || strcmp(argv[i], "--matrix-parts-ram") == 0) {
             matrix_parts     = true;
