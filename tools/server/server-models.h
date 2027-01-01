@@ -354,6 +354,8 @@ private:
     std::map<std::string, std::vector<double>> place_share; // GiB of each card that a model was started with
     std::map<std::string, std::pair<double, double>> place_took; // GiB of the cards and of the RAM it took when it ran
     void place_fork(const std::string & name);
+    bool place_once_fork(const std::string & name); // false: a model that had to go got a request in between, the plan is made anew
+    bool unload_idle_fork(const std::string & name); // false: it works on a request
     std::vector<std::string> base_env;
     common_preset base_preset; // base preset from llama-server CLI args
 

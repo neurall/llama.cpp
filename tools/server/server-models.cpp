@@ -1405,10 +1405,25 @@ static std::string chat_stats(server_models & models, const std::string & progra
 // makes a place for a model that is loaded next: which others go, and what it may take of each card
 void server_models::place_fork(const std::string & name) {
     std::lock_guard<std::mutex> one(place_mutex);
+    while (!place_once_fork(name)) { SRV_INF("%s: a model that had to go is asked again, the place is looked for anew\n", name.c_str()); }
+}
+
+// looks and stops under one lock: a request that arrived after the plan was made is never cut off
+bool server_models::unload_idle_fork(const std::string & name) {
+    std::lock_guard<std::mutex> lk(mutex);
+    const auto it = mapping.find(name);
+    if (it == mapping.end() || !it->second.meta.is_running()) { return true; }
+    if (!it->second.can_evict()) { return false; }
+    SRV_INF("stopping model instance name=%s\n", name.c_str());
+    request_stop(name, true);
+    return true;
+}
+
+bool server_models::place_once_fork(const std::string & name) {
     const auto all = get_all_meta();
     place_share.erase(name);
     static const auto cards_known = chat_memory_now({}, bin_path); // while they are empty
-    if (std::none_of(all.begin(), all.end(), [&](const server_model_meta & m) { return m.is_running() && m.name != name; })) { return; }
+    if (std::none_of(all.begin(), all.end(), [&](const server_model_meta & m) { return m.is_running() && m.name != name; })) { return true; }
     const auto now = chat_memory_now(all, bin_path);
     std::vector<double> cards;
     for (const auto & c : now.cards) { cards.push_back(c.all); }
@@ -1453,7 +1468,7 @@ void server_models::place_fork(const std::string & name) {
     const auto plan = place_for(cards, running, need, now.ram_free, base_params.models_max > 0 ? base_params.models_max - 1 : -1);
     for (const auto & other : plan.unload) {
         SRV_INF("%s goes, %s needs %.1f GiB of the cards and %.1f GiB of RAM, %.1f GiB of RAM are free\n", other.c_str(), name.c_str(), need.vram, need.ram, now.ram_free);
-        unload(other);
+        if (!unload_idle_fork(other)) { return false; }
         wait(other, [](const server_model_meta & m) { return !m.is_running(); });
         place_share.erase(other);
     }
@@ -1463,6 +1478,7 @@ void server_models::place_fork(const std::string & name) {
         SRV_INF("%s starts with %s GiB of the cards, the rest stays for the others\n", name.c_str(), told.c_str());
         place_share[name] = plan.share;
     }
+    return true;
 }
 
 static std::string chat_unload(server_models & models, const std::vector<listed_model> & there, const std::vector<std::string> & names) {

@@ -1314,15 +1314,16 @@ async function listen() {
     }, me = ear = { end, signal: of.signal };
     of.signal.addEventListener('abort', () => end());
     mic.ariaPressed = 'true';
-    text.placeholder = 'The model that listens is loaded';
+    text.placeholder = 'The models that listen and speak are loaded';
     try {
         sound = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+        for (const words of ['OK', 'Ready', 'The picture is ready', 'The answer is ready', 'That did not work', 'Please wait']) await sound_of(words); // before the model that listens: the next one to start moves the one before
         await hear(of);
+        sound_of('Loading'); // back beside it, for the names of models
         box = new AudioContext({ sampleRate: RATE });
         await box.audioWorklet.addModule(URL.createObjectURL(new Blob(["registerProcessor('tap', class extends AudioWorkletProcessor { process([[c]]) { if (c) this.port.postMessage(c.slice()); return true; } })"], { type: 'text/javascript' })));
     } catch (e) { return end(e.name === 'AbortError' ? '' : 'The microphone does not work: ' + e.message); }
     if (ear !== me) return;
-    (async () => { for (const words of ['OK', 'Ready', 'The picture is ready', 'The answer is ready', 'That did not work', 'Please wait']) await sound_of(words); })(); // ready before they are needed
     text.placeholder = 'Speak. "Sparky" and a model loads it, "go" sends';
     let before = '', shown = '', sending = false; // the message without the phrase that is spoken now
     const write = words => { if (text.value !== shown) before = text.value; text.value = shown = [before.trimEnd(), words].filter(Boolean).join(' '); };
