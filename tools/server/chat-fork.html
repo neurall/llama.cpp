@@ -121,8 +121,10 @@ nav button:hover, nav button:focus-visible { opacity: 1; }
 #things .eye { fill: var(--ink); stroke: none; transform-box: fill-box; transform-origin: 50% 50%; }
 #gifts button { position: relative; }
 #gifts .fun { z-index: 1; }
-/* --near is 0 to 1: how close the pointer is */
+/* --near is 0 to 1: how close the pointer is to the support button */
 #things .near:not(.fun) svg { animation: dance .7s ease-in-out infinite; }
+#home button.near:last-child:not(.fun) svg { animation-name: hop; }
+@keyframes hop { 0%, 50%, 100% { transform: none; } 25%, 75% { transform: translateY(calc(var(--near) * -3px)); } }
 @keyframes dance { 0%, 50%, 100% { transform: none; } 25% { transform: translate(calc(var(--near) * -3px), calc(var(--near) * -7px)) rotate(calc(var(--near) * -12deg)); } 75% { transform: translate(calc(var(--near) * 3px), calc(var(--near) * -7px)) rotate(calc(var(--near) * 12deg)); } }
 #things .arm { opacity: var(--near, 0); stroke-width: 2.2; transform-box: view-box; animation: wave .35s ease-in-out infinite alternate; }
 #things .arm circle { fill: #fffaf2; }
@@ -1427,16 +1429,17 @@ function arms(b, [x, y]) {
         cup.insertAdjacentHTML('beforebegin', `<g class="arm" style="transform-origin: ${edge}px ${at}px"><path d="M${edge} ${at}q${side * 7} 1 ${side * 9} -9"/><circle cx="${edge + side * 9.5}" cy="${at - 11}" r="2.6"/></g>`);
     }
 }
-// an icon is happier the closer the mouse comes: from 11rem away it starts to smile, dance and wave
+// the chosen icon is happier the closer the mouse comes to the support button: from 16rem away it starts to smile, dance and wave. None chosen: all of them
+let goal_shown = -1;
 function nears(e) {
     if (calm.matches || e.pointerType === 'touch') return;
-    const reach = 11 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const reach = 16 * parseFloat(getComputedStyle(document.documentElement).fontSize), box = $('give').getBoundingClientRect();
+    const away = Math.hypot(Math.max(box.left - e.clientX, 0, e.clientX - box.right), Math.max(box.top - e.clientY, 0, e.clientY - box.bottom));
+    const near = e.type === 'pointerleave' ? 0 : Math.max(0, 1 - away / reach);
     icons.forEach((b, i) => {
         const face = gifts.things[i].face;
-        if (!face) return;
-        const box = b.getBoundingClientRect(), away = Math.hypot(Math.max(box.left - e.clientX, 0, e.clientX - box.right), Math.max(box.top - e.clientY, 0, e.clientY - box.bottom));
-        b.near = e.type === 'pointerleave' ? 0 : Math.max(0, 1 - away / reach);
-        if (b.near && !b.querySelector('.arm')) arms(b, face);
+        b.near = goal_shown < 0 || goal_shown === i ? near : 0;
+        if (b.near && face && !b.querySelector('.arm')) arms(b, face);
         b.style.setProperty('--near', b.near);
         b.classList.toggle('near', b.near > 0);
         smile(b);
@@ -1475,7 +1478,7 @@ gifts.things.forEach((t, i) => {
         ${t.face ? `<g transform="translate(${x} ${y}) scale(${size})"><path class="smile" d="M-3 4Q0 6.2 3 4"/><circle class="eye" cx="-6" r="1.7"/><circle class="eye" cx="6" r="1.7"/></g>` : ''}${t.prop || ''}</svg><span>${t.got}$</span><q hidden></q>`;
     b.classList.add(t.fun);
     fills(i);
-    listens(b, t.says, () => tell_goal(t.text + '\n\nGoal: ' + t.how + '.'));
+    listens(b, t.says, () => { goal_shown = i; tell_goal(t.text + '\n\nGoal: ' + t.how + '.'); });
 });
 // by itself, without words: one of them, then a pause of 1 to 3 seconds
 (function by_itself() {
@@ -1505,7 +1508,7 @@ for (let i = 0; i < 18; i++) {
     b.style.left = x + 10 * Math.floor(i / 3) + 'rem';
     b.style.bottom = y + 'rem';
 }
-$('dog').onclick = () => { tell_goal(gifts.about); $('gifts').showModal(); $('gifts').scrollTop = 0; };
+$('dog').onclick = () => { goal_shown = -1; tell_goal(gifts.about); $('gifts').showModal(); $('gifts').scrollTop = 0; };
 
 enter(); // always an empty chat, the old ones are behind +
 ask('moe/names').then(got => got.ok ? got.json() : []).then(list => {
