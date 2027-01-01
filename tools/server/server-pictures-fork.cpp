@@ -340,6 +340,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         bool looks_on = false; // the page wants to see it grow
         json live;             // how it looks now, null: no news
         bool done = false;
+        double seconds = 0;    // it took, 0: it was ended before its last step
     };
     std::mutex mutex;
     std::condition_variable changed;
@@ -436,7 +437,9 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 out = "data: " + safe_json_to_str(event) + "\n\n";
                 return true;
             }
-            out = "data: " + safe_json_to_str(failed().empty() ? answer_of(shown, job->id, job->file, true) : json { {"error", format_error_response(failed(), ERROR_TYPE_SERVER)} }) + "\n\ndata: [DONE]\n\n";
+            json last = answer_of(shown, job->id, job->file, true);
+            if (job->seconds > 0) { last["timings"] = { {"seconds", job->seconds} }; }
+            out = "data: " + safe_json_to_str(failed().empty() ? last : json { {"error", format_error_response(failed(), ERROR_TYPE_SERVER)} }) + "\n\ndata: [DONE]\n\n";
             return false;
         };
         return res;
@@ -603,9 +606,10 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             run.o = own;
             if (!job->mask_file.empty()) { job->pictures.push_back(job->mask_file); }
             for (const auto & f : job->pictures) { std::error_code ec; std::filesystem::remove(std::filesystem::u8path(f), ec); } // copies of what came with the request
-            SRV_INF("%s%s in %.2f s\n", (params.media_path + file).c_str(), error.empty() ? "" : (" FAILED: " + error).c_str(),
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            SRV_INF("%s%s in %.2f s\n", (params.media_path + file).c_str(), error.empty() ? "" : (" FAILED: " + error).c_str(), seconds);
             std::lock_guard<std::mutex> lock(mutex);
+            job->seconds = job->enough ? 0 : seconds;
             job->file  = error.empty() ? media_answer(job->url, file, preview) + "\n\n" + about + mask : "";
             job->error = error;
             job->done  = true;

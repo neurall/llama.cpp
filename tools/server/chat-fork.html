@@ -841,7 +841,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     else down();
     const now_runs = stop = new AbortController();
     busy(true);
-    let answer = '', thought = '', wrong = '', phase = '', made = '';
+    let answer = '', thought = '', wrong = '', phase = '', made = '', times = null;
     if (!comparing && (draws_for(name) || (/^Text/.test(type_of(name)) && !fixing && !ear && (!text.value || text.value.trim() === words)))) { drawing = { words, added, name, chat: all, since, first, picked: pick.value }; text.value ||= words; }
     const own = drawing;
     const seen = live_view(place, () => ask('moe/enough', JSON.stringify({ id: made })), () => retake(true), large?.width && large);
@@ -859,6 +859,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
         for await (const all of events(got)) {
             for (const data of all) {
                 const delta = data.choices?.[0]?.delta;
+                times = data.timings || times;
                 if (data.live && id === as) {
                     const near = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
                     made = data.id;
@@ -899,6 +900,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
         else { if (text.value.trim() === own.words && !now_runs.signal.aborted) { text.value = ''; offer(); } if (drawing === own) drawing = null; }
     }
     draw(true);
+    if (times && answer && !wrong && !(doing?.all?.length > 1)) was_fast(who, times);
     const larger = type_of(who).startsWith('Larger') && !/--(image|video)/.test(words);
     if (larger) before_after(place, original(all.slice(0, since).concat(mine), since + 1));
     if (answer) all.push({ role: 'assistant', content: answer, ...(larger && { larger }) });
@@ -1060,7 +1062,8 @@ function offer(fresh = true) {
         row.role = 'option';
         row.ariaSelected = i === chosen_offer;
         if (o.name) add(row, 'b', o.name);
-        add(row, 'span', o.what);
+        const fast = !o.past && models.find(m => m.name === o.name)?.speed;
+        add(row, 'span', (fast ? fast + ' · ' : '') + o.what);
         row.onpointerdown = e => e.preventDefault(); // the input keeps the keys
         row.onclick = () => take(o); // not at the touch: that may be the begin of scrolling
     });
@@ -1777,6 +1780,19 @@ for (let i = 0; i < 18; i++) {
 }
 $('dog').onclick = () => { goal_shown = -1; tell_goal(gifts.about); $('gifts').showModal(); $('gifts').scrollTop = 0; };
 
+// its name in the list, and how fast it was the last time: seconds for one output, tokens a second read and written for a text model
+const option_of = m => m.group.split(' ')[0] + ' ' + m.name + (m.here ? '' : ' ↓') + (m.speed ? '  ' + m.speed : '');
+function was_fast(name, t) {
+    const words = /^Text/.test(type_of(name)), seconds = t.seconds || ((t.prompt_ms || 0) + (t.predicted_ms || 0)) / 1000;
+    const told = words ? { read: t.prompt_n >= 128 ? t.prompt_per_second : 0, written: t.predicted_n >= 16 ? t.predicted_per_second : 0 } : { seconds }; // a few tokens tell nothing
+    if (!type_of(name) || name[0] === '@' || !Object.values(told).some(v => v > 0)) return;
+    ask('moe/speed', JSON.stringify({ name, ...told })).then(got => got.ok ? got.json() : {}).then(({ speed }) => {
+        const m = models.find(m => m.name === name);
+        if (!speed || !m) return;
+        m.speed = speed;
+        for (const o of pick.options) if (o.value === name) o.textContent = option_of(m);
+    }).catch(() => {});
+}
 // each kind of model in its own colour, readable on light and dark
 const color_of = group => 'light-dark(' + ({ Text: '#1d4ed8, #8ab4ff', Pictures: '#a21caf, #f0a5ff', Clips: '#be123c, #ff9db0', Listening: '#0f766e, #6fe3d3', Speech: '#15803d, #86e3a0', Music: '#a16207, #f5cf6b', '3D': '#c2410c, #ffb184' }[group.split(' ')[1]] || '#4b5563, #b6bfcc') + ')';
 enter(); // always an empty chat, the old ones are behind +
@@ -1790,7 +1806,7 @@ ask('moe/names').then(got => got.ok ? got.json() : []).then(list => {
         const group = document.createElement('optgroup');
         group.label = title;
         group.style.color = color_of(title);
-        for (const m of list.filter(m => m.group === title)) { const o = add(group, 'option', title.split(' ')[0] + ' ' + m.name + (m.here ? '' : ' ↓')); o.style.color = color_of(title); o.value = m.name; o.title = about(m) + (m.here ? '' : '\nDownloads first'); }
+        for (const m of list.filter(m => m.group === title)) { const o = add(group, 'option', option_of(m)); o.style.color = color_of(title); o.value = m.name; o.title = about(m) + (m.here ? '' : '\nDownloads first'); }
         pick.append(group);
     }
     const last = load('sparky-name', '');

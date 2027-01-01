@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -513,17 +514,19 @@ static std::vector<named_model> read_ini(const fs::path & file) {
     std::vector<named_model> res;
     std::ifstream in(file);
     std::string above;
+    bool speeds = false; // [speed HARDWARE] is no model
     for (std::string line; std::getline(in, line);) {
         line = trimmed(line);
         if (line.empty()) { above.clear(); }
         if (line[0] == ';' && line.find('=') == std::string::npos) { above = trimmed(line.substr(1, line.find(',') - 1)); }
         if (line.size() > 2 && line[0] == '[' && line.back() == ']') {
+            if ((speeds = line.rfind("[speed ", 0) == 0)) { continue; }
             res.push_back({ line.substr(1, line.size() - 2) });
             res.back().title = above;
             continue;
         }
         const size_t is = line.find('=');
-        if (is == std::string::npos || res.empty()) { continue; }
+        if (is == std::string::npos || res.empty() || speeds) { continue; }
         const std::string key = trimmed(line.substr(0, is));
         const auto values = string_split<std::string>(trimmed(line.substr(is + 1)), ',');
         const std::string value = trimmed(line.substr(is + 1));
@@ -683,7 +686,101 @@ std::vector<named_model> models_known(const std::string & file) {
     return res;
 }
 
+static std::mutex ini_writes; // a download ends while a model reports its speed
+
+static void ini_replace(const fs::path & file, const std::string & text) {
+    fs::path next = file;
+    next += ".new";
+    std::ofstream out(next, std::ios::trunc);
+    std::error_code ec;
+    if (fs::exists(file, ec)) { fs::permissions(next, fs::status(file, ec).permissions(), ec); } // others' tokens stand in it
+    out << text;
+    out.close();
+    if (!out) { throw std::runtime_error("failed to write " + file.u8string()); }
+    fs::rename(next, file);
+}
+
+std::string models_hardware(const std::vector<card_memory> & cards, std::string cpu, int dies, const std::string & memory, double ram) {
+    const auto plain = [](std::string s) {
+        static const std::regex marks(R"(\((?:R|TM|tm|r)\)|[\[\]=;#]|[^ -~])"), noise(R"(\b(NVIDIA|AMD|Intel|GeForce|Radeon|CPU|Processor|\d+-Cores?)( |$)|@ .*|w/ .*)"), blanks("  +");
+        s = std::regex_replace(std::regex_replace(std::regex_replace(s, marks, ""), noise, ""), blanks, " ");
+        return trimmed(s);
+    };
+    std::map<std::string, int> same; // in one order, whichever card comes first
+    for (const auto & c : cards) { 
+        int width = 0, gen = 0;
+        same[plain(c.name) + string_format(" %.0f GB", c.all) + (sscanf(c.slot.c_str(), "x%dg%d", &width, &gen) == 2 ? string_format(" %dx%d", gen, width) : "")]++;
+    }
+    std::string res;
+    for (const auto & [name, n] : same) { res += (n > 1 ? std::to_string(n) + "x " : "") + name + ", "; }
+    cpu = plain(cpu);
+    if (!cpu.empty()) { res += cpu + (dies > 1 ? string_format(" %d CCD", dies) : "") + ", "; }
+    #ifdef _WIN32
+    const char * os = ", Windows";
+#elif defined(__APPLE__)
+    const char * os = ", macOS";
+#else
+    const char * os = ", Linux";
+#endif
+    if (!memory.empty()) { return res + memory + os; }
+    const double step = std::max(4.0, std::exp2(std::floor(std::log2(std::max(ram, 1.0)))) / 8); // of installed sizes: 62.6 of 64, 251.5 of 256
+    return res + string_format("%.0f GB RAM", std::ceil(ram / step) * step) + os;
+}
+
+std::map<std::string, std::string> models_speeds(const std::string & file, const std::string & hardware) {
+    std::map<std::string, std::string> res;
+    std::ifstream in(fs::u8path(file));
+    bool mine = false;
+    for (std::string line; std::getline(in, line);) {
+        line = trimmed(line);
+        if (line.empty() || line[0] == ';') { continue; }
+        if (line[0] == '[') { mine = line == "[speed " + hardware + "]"; continue; }
+        const size_t is = line.find('=');
+        if (mine && is != std::string::npos) { res[trimmed(line.substr(0, is))] = trimmed(line.substr(is + 1)); }
+    }
+    return res;
+}
+
+std::string models_speed_text(const std::string & before, double seconds, double read, double written) {
+    const auto number = [](double v) { return string_format(v < 1 ? "%.1f" : "%.0f", v); };
+    if (seconds > 0) { return number(std::max(seconds, 0.1)) + "s"; }
+    std::smatch m;
+    const auto part = [&](double now, const char * unit) {
+        if (now > 0) { return number(std::max(now, 0.1)) + unit; }
+        return std::regex_search(before, m, std::regex(std::string("[0-9.]+") + unit)) ? m.str() : std::string();
+    };
+    const std::string a = part(read, " i/s"), b = part(written, " o/s");
+    return a + (a.empty() || b.empty() ? "" : " ") + b;
+}
+
+void models_speed_set(const std::string & folder, const std::string & hardware, const std::string & name, double seconds, double read, double written, const std::map<std::string, double> & gbs) {
+    std::lock_guard<std::mutex> lock(ini_writes);
+    const fs::path file = fs::u8path(folder) / "models.ini";
+    const auto had = models_speeds(file.u8string(), hardware);
+    auto all = had;
+    if (const std::string now = models_speed_text(all[name], seconds, read, written); !now.empty()) { all[name] = now; }
+    if (all[name].empty()) { all.erase(name); }
+    for (const auto & [key, v] : gbs) { if (v > 0) { all[key] = string_format(v < 10 ? "%.1f GB/s" : "%.0f GB/s", v); } }
+    if (all == had) { return; }
+    const std::string own = "[speed " + hardware + "]";
+    std::string table = own + "\n", res;
+    for (const auto & [key, value] : all) { table += key + " = " + value + "\n"; }
+    std::ifstream in(file);
+    bool mine = false, there = false;
+    for (std::string line; std::getline(in, line);) {
+        const std::string t = trimmed(line);
+        if (!t.empty() && t[0] == '[') { mine = t == own; }
+        if (t == own) { res += table; there = true; continue; }
+        if (mine && !t.empty() && t[0] != ';') { continue; } // written anew above, notes stay
+        res += line + "\n";
+    }
+    in.close();
+    if (!there) { res += (res.empty() ? "" : "\n") + std::string("; how fast each model was the last time on this computer: seconds for one output, or tokens a second read (i/s) and written (o/s)\n") + table; }
+    ini_replace(file, res);
+}
+
 void models_ini_add(const std::string & folder, const named_model & entry) {
+    std::lock_guard<std::mutex> lock(ini_writes);
     const fs::path file = fs::u8path(folder) / "models.ini";
     std::ofstream out(file, std::ios::app);
     if (!entry.oai.empty()) {
@@ -696,9 +793,10 @@ void models_ini_add(const std::string & folder, const named_model & entry) {
 }
 
 bool models_ini_drop(const std::string & folder, const std::string & acronym) {
+    std::lock_guard<std::mutex> lock(ini_writes);
     const auto known = models_ini_read(folder);
     if (std::none_of(known.begin(), known.end(), [&](const named_model & k) { return k.acronym == acronym && !k.oai.empty(); })) { return false; }
-    const fs::path file = fs::u8path(folder) / "models.ini", next = fs::u8path(folder) / "models.ini.new";
+    const fs::path file = fs::u8path(folder) / "models.ini";
     std::string kept;
     {
         std::ifstream in(file);
@@ -709,13 +807,7 @@ bool models_ini_drop(const std::string & folder, const std::string & acronym) {
             if (!drop) { kept += line + "\n"; }
         }
     }
-    std::ofstream out(next, std::ios::trunc);
-    std::error_code ec;
-    fs::permissions(next, fs::status(file, ec).permissions(), ec); // others' tokens stand in it
-    out << kept;
-    out.close();
-    if (!out) { throw std::runtime_error("failed to write models.ini in " + folder); }
-    fs::rename(next, file);
+    ini_replace(file, kept);
     return true;
 }
 
