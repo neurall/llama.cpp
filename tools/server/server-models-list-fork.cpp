@@ -327,7 +327,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         }
     }
     if (object.count("flow_shape")) {
-        listed_model m { TYPES[8], object["flow_shape"]->name };
+        listed_model m { TYPES[8], "TRELLIS.2" };
         for (const auto & part : object_parts) {
             const auto it = object.find(part == "cutter" && !object.count(part) ? "cutter_1" : part);
             if (it == object.end() && part == "cutter") { continue; } // the background is cut off by its colour then
@@ -479,11 +479,14 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
     }
     const auto file_of = [](const std::string & path) { return path.substr(path.find_last_of("/\\") + 1); };
     const auto pictures = [](const std::string & type) { return type == TYPES[3] || type == TYPES[6] || type == "Clips"; };
+    const auto by_content = [](const std::string & type) { return type == TYPES[8] || type == TYPES[9]; }; // such a file says what it is: saved by hand it can have any name
     for (const auto & k : g_known) { // by its first file: the text encoder of a picture model may be here as a text model
         if (std::any_of(res.begin(), res.end(), [&](const listed_model & m) { return m.acronym == k.acronym; })) { continue; }
         for (auto & m : res) {
             const std::string first = file_of(m.path.substr(0, m.path.find(',')));
-            if (m.acronym.empty() && m.missing.empty() && pictures(m.type) == pictures(k.type) && (m.type == TYPES[8]) == (k.type == TYPES[8]) && (m.type == TYPES[9] || k.type == TYPES[9] ? m.type == k.type && m.name == k.title : true) && m.type != TYPES[4] && std::any_of(k.urls.begin(), k.urls.end(), [&](const std::string & u) { return file_of(u) == first; })) {
+            const bool same = by_content(m.type) || by_content(k.type) ? m.type == k.type && (k.title == m.name || k.title.rfind(m.name + " ", 0) == 0) : // Hunyuan3D 2.1
+                pictures(m.type) == pictures(k.type) && m.type != TYPES[4] && std::any_of(k.urls.begin(), k.urls.end(), [&](const std::string & u) { return file_of(u) == first; });
+            if (m.acronym.empty() && m.missing.empty() && same) {
                 m.acronym = k.acronym;
                 break;
             }

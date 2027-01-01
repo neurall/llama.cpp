@@ -1586,6 +1586,7 @@ static std::vector<held_file> chat_held(std::vector<chat_downloads::file> & file
 // a model that is loaded from the web when it is named: { its name, its addresses with commas between them }, by one or the other
 static std::pair<std::string, std::string> chat_known(const std::string & word, const std::string & url = "") {
     const std::string name = models_known_name(word);
+    for (const auto & e : chat_known_models()) { if (!url.empty() && !e.urls.empty() && e.urls[0] == url) { return { e.acronym, string_join(e.urls, ",") }; } } // the background remover, not TRELLIS that needs it
     for (const auto & e : chat_known_models()) {
         if (url.empty() ? e.acronym == name : std::find(e.urls.begin(), e.urls.end(), url) != e.urls.end()) { return { e.acronym, string_join(e.urls, ",") }; }
     }

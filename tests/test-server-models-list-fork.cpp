@@ -243,6 +243,21 @@ int main() {
         one("shape/it_512_bf16.safetensors", { { "decoder.res_blocks.0.compact_proj.weight", "4,4" }, { "decoder.final_layer.linear.weight", "1,4" } });
         assert(finer().missing.empty() && finer().path.find("/shape/it_512_bf16.safetensors," + d + "/3d/shape/it_1024_bf16.safetensors," + d + "/3d/idol/an-eye.safetensors") != std::string::npos);
         assert(coarse().missing.empty() && coarse().path.find("it_512") == std::string::npos);
+        // saved by hand under any name, each still answers to the name of the shipped list. (Direct3D alone is told by names, so they keep their ends)
+        std::filesystem::create_directories(d + "/byhand");
+        int n_saved = 0;
+        for (const auto & f : std::filesystem::recursive_directory_iterator(d + "/3d")) {
+            if (f.is_regular_file()) { std::filesystem::copy_file(f.path(), d + "/byhand/saved-" + std::to_string(n_saved++) + "-" + f.path().filename().string()); }
+        }
+        models_known_use(models_known(KNOWN_MODELS_FILE));
+        std::set<std::string> byhand;
+        for (const auto & m : models_find({ d + "/byhand" })) { byhand.insert(m.acronym); }
+        for (const char * name : { "trl2", "idol", "flito", "mundus", "bone", "grog", "vecs", "d3d", "hy3d", "hy3dc", "kan3", "kan3c", "brn1", "brn2" }) {
+            if (!byhand.count(name)) { fprintf(stderr, "saved by hand, not known as %s\n", name); }
+            assert(byhand.count(name));
+        }
+        models_known_use({});
+        std::filesystem::remove_all(d + "/byhand");
         std::filesystem::remove_all(d + "/3d");
     }
     {   // music: its network with its sound decoder and its own text model, not the larger language model beside them
