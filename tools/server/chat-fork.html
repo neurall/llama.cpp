@@ -972,7 +972,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
                 if (!steps.length || steps.includes(null)) thought += other.length === lines.length ? delta?.reasoning_content || '' : other.join('\n') + '\n';
                 if (id !== as) continue;
                 const first = doing?.all ? fix + 'command ' + (doing.at + 1) + ' of ' + doing.all.length + ' · ' : fix;
-                if (steps.length && !steps.includes(null)) { tell({ ...steps.at(-1), what: first + steps.at(-1).what }); continue; }
+                if (steps.length && !steps.includes(null)) { if (!phase && id === as) { phase = 'steps'; tell_held(); } tell({ ...steps.at(-1), what: first + steps.at(-1).what }); continue; }
                 if (read_so?.processed < read_so?.total) {
                     const now = read_so.processed - read_so.cache;
                     tell({ what: first + 'reading', share: read_so.processed / read_so.total, left: now > 0 ? read_so.time_ms / 1000 / now * (read_so.total - read_so.processed) : null });
