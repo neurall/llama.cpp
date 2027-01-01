@@ -22,21 +22,28 @@ struct ggml_cuda_touch_check_fork {
     static bool on() { static const bool v = getenv("GGML_CUDA_TOUCH_CHECK") && atoi(getenv("GGML_CUDA_TOUCH_CHECK")) != 0; return v; }
 
     ggml_cuda_touch_check_fork(const ggml_cgraph * g, cudaStream_t stream, ggml_backend_buffer_type_t card) : g(g), stream(stream) {
-        std::map<ggml_backend_buffer_t, std::pair<char *, char *>> all;   // one piece per allocation: hundreds of small copies took 24 s for one model
+        std::map<ggml_backend_buffer_t, std::vector<std::pair<char *, char *>>> all;   // per allocation: no copy goes over two
         const auto put = [&](const ggml_tensor * t) {
             if (!t || !t->data || !ggml_nbytes(t)) { return; }
             const ggml_backend_buffer_t b = t->view_src && t->view_src->buffer ? t->view_src->buffer : t->buffer;
             if (!b || ggml_backend_buffer_get_usage(b) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS || ggml_backend_buffer_get_type(b) != card) { return; }
             char * lo = (char *) t->data, * hi = lo + ggml_nbytes(t);
-            const auto it = all.emplace(b, std::make_pair(lo, hi)).first;
-            it->second = { std::min(it->second.first, lo), std::max(it->second.second, hi) };
+            all[b].push_back({ lo, hi });
         };
         for (int i = 0; i < g->n_nodes; i++) {
             put(g->nodes[i]);
             for (const ggml_tensor * s : g->nodes[i]->src) { put(s); }
             put(ggml_cuda_convert_scratch(g->nodes[i]));
         }
-        for (const auto & [b, r] : all) { areas.push_back({ r.first, (size_t) (r.second - r.first) }); }
+        for (auto & [b, v] : all) {   // few pieces (hundreds of small copies took 24 s for one model), but not the large gaps, which are no node's (gemma3n: 87 s)
+            std::sort(v.begin(), v.end());
+            char * lo = v[0].first, * hi = v[0].second;
+            for (const auto & r : v) {
+                if (r.first > hi + (1 << 20)) { areas.push_back({ lo, (size_t) (hi - lo) }); lo = r.first; }
+                hi = std::max(hi, r.second);
+            }
+            areas.push_back({ lo, (size_t) (hi - lo) });
+        }
     }
     void save(std::vector<char> & to) const {
         size_t n = 0;
