@@ -18,6 +18,7 @@
 #include <mutex>
 #include <regex>
 #include <set>
+#include <cstring>
 
 namespace fs = std::filesystem;
 
@@ -131,8 +132,16 @@ struct file_facts {
     bool beside = false; // of MOSS-TTS: codes and codec, a text model beside it is its backbone
     int scale = 0;      // of an upscaler's network or decoder: so many times larger
     long long width = 0; // of a text model's rows, of what a projector gives
+    long long reads = 0; // of the rows that a picture network takes, one or several of its text model side by side; 0 = not known
+    bool t5 = false;     // a text model of that kind, or a network that needs one
     std::string of; // the model a projector says it belongs to
 };
+
+// a text model that this network can take its text from
+static bool writes_for(const file_facts & net, const file_facts & text) {
+    if (text.kind != MTMD_FILE_TEXT || !text.width || !net.reads) { return true; } // shortcut: nothing to compare, the load says what does not fit
+    return net.t5 == text.t5 && net.reads % text.width == 0 && net.reads / text.width <= 16;
+}
 
 static file_facts read_facts(const std::string & path) {
     file_facts res;
@@ -155,7 +164,16 @@ static file_facts read_facts(const std::string & path) {
     if (res.kind != MTMD_FILE_TEXT && res.kind != MTMD_FILE_PACKED && res.kind != MTMD_FILE_NETWORK) {
         return res;
     }
-    gguf_context_ptr gguf(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
+    ggml_context * shapes = nullptr;
+    gguf_context_ptr gguf(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ res.kind == MTMD_FILE_TEXT ? nullptr : &shapes }));
+    const ggml_context_ptr meta(shapes);
+    for (ggml_tensor * t = shapes ? ggml_get_first_tensor(shapes) : nullptr; t && !res.reads; t = ggml_get_next_tensor(shapes, t)) {
+        const std::string name = t->name;
+        for (const char * of : { "text_embedding.0.weight", "txt_in.weight", "txt_in.text_norm.weight", "cap_embedder.1.weight", "llm_cond_proj.weight" }) {
+            const size_t n = std::strlen(of);
+            if (name.size() >= n && name.compare(name.size() - n, n, of) == 0) { res.reads = t->ne[0]; res.t5 = of == std::string("text_embedding.0.weight"); } // Wan
+        }
+    }
     const auto keys = [&](const char * key) { return gguf_find_key(gguf.get(), key) >= 0; };
     if (!gguf || (gguf_get_n_tensors(gguf.get()) == 0 && keys("tokenizer.ggml.tokens") && !keys("split.count"))) { // the second: a vocabulary alone, llama.cpp's sources have many
         res.kind = MTMD_FILE_UNKNOWN;
@@ -208,6 +226,7 @@ static file_facts read_facts(const std::string & path) {
     }
     res.width = number(std::string(gguf_get_val_str(gguf.get(), arch)) + ".embedding_length");
     res.chats = gguf_find_key(gguf.get(), "tokenizer.chat_template") >= 0;
+    res.t5    = std::string(gguf_get_val_str(gguf.get(), arch)).find("t5") == 0;
     return res;
 }
 
@@ -371,7 +390,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
             for (const auto & x : files) { // beside it or below
                 if (x.path == f.path || (x.folder != f.folder && x.folder.rfind(f.folder + "/", 0) != 0 && x.folder.rfind(f.folder + "\\", 0) != 0)) { continue; }
                 const bool writes = x.facts.kind == MTMD_FILE_TEXT || x.facts.kind == MTMD_FILE_TEXT_TO_ROWS || x.facts.kind == MTMD_FILE_OWN_TEXT;
-                if ((writes && text) || (!writes && packed)) { continue; }
+                if ((writes && (text || !writes_for(f.facts, x.facts))) || (!writes && packed)) { continue; }
                 if (f.facts.makes_music && (writes ? (f.facts.own_text ? x.facts.kind != MTMD_FILE_OWN_TEXT : x.facts.width != 1024) : x.facts.kind != MTMD_FILE_SOUND && !(f.facts.own_text && x.facts.kind == MTMD_FILE_TO_ROWS))) { continue; } // the language model that plans songs lies there too
                 if (!writes && x.facts.kind != MTMD_FILE_VAE && x.facts.kind != MTMD_FILE_TO_ROWS && x.facts.kind != MTMD_FILE_SOUND) { continue; }
                 text = text || writes;

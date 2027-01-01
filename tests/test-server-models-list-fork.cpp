@@ -513,6 +513,30 @@ int main() {
         for (const auto & m : speech) { assert((m.type == "Speech") == (m.path == d + "/music/moss-tts-v1.5-q4_k_m.gguf," + d + "/music/moss-tts-v1.5-q8_0.extras.gguf")); }
         std::filesystem::remove_all(d + "/music");
     }
+    {   // all in one folder: a network takes the text model whose rows it reads, not the first one that lies there
+        std::filesystem::create_directories(d + "/flat");
+        const auto write = [&](const std::string & name, const char * arch, uint32_t width, const char * tensor, int64_t n, const char * flag) {
+            gguf_context * g = gguf_init_empty();
+            gguf_set_val_str(g, "general.architecture", arch);
+            if (flag) { gguf_set_val_bool(g, flag, true); }
+            if (width) { gguf_set_val_u32(g, (std::string(arch) + ".embedding_length").c_str(), width); gguf_set_val_str(g, "tokenizer.ggml.model", "gpt2"); }
+            ggml_context * ctx = ggml_init({ 1 << 18, nullptr, false });
+            ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, 2);
+            ggml_set_name(x, tensor);
+            gguf_add_tensor(g, x);
+            assert(gguf_write_to_file(g, (d + "/flat/" + name).c_str(), false));
+            gguf_free(g);
+            ggml_free(ctx);
+        };
+        const auto clip = [&] { for (const auto & m : models_find({ d + "/flat" })) { if (m.name.find("Wan") == 0) { return m; } } return listed_model {}; };
+        write("mmproj-Wan2.2.gguf", "clip", 0, "v.gen.dit.text_embedding.0.weight", 4096, "clip.has_gen_image_encoder");
+        write("Qwen3-4B.gguf", "qwen3", 2560, "token_embd.weight", 2, nullptr);
+        write("Qwen3-8B.gguf", "qwen3", 4096, "token_embd.weight", 2, nullptr); // the width is right, the kind is not
+        assert(clip().missing == "its text encoder" && clip().path == d + "/flat/mmproj-Wan2.2.gguf");
+        write("umt5.gguf", "t5encoder", 4096, "token_embd.weight", 2, nullptr);
+        assert(clip().missing.empty() && clip().path == d + "/flat/mmproj-Wan2.2.gguf," + d + "/flat/umt5.gguf");
+        std::filesystem::remove_all(d + "/flat");
+    }
     {   // MiniMax H3 makes clips, its picture model has the same layers but a table of times and no sound
         std::filesystem::create_directories(d + "/h3");
         const auto type_of = [&](const std::string & name, std::initializer_list<const char *> tensors) -> std::string {
