@@ -1577,6 +1577,19 @@ static std::string chat_models_dir(const common_params & params) {
     return chat_reached_from_elsewhere(params.hostnames) ? params.models_dir : folders_joined(params.models_dir, settings_folders(settings_file(beside_program("settings.ini"), json())));
 }
 
+// -m q4 on the command line: the files of that model, "" = none is here
+std::string chat_files_of_word(const std::string & word);
+std::string chat_files_of_word(const std::string & word) {
+    const auto folders = model_folders_looked(chat_models_dir(common_params()), chat_download_folders());
+    std::vector<std::string> lists;
+    for (const auto & folder : folders) { lists.push_back((std::filesystem::u8path(folder) / "models.ini").u8string()); }
+    lists.push_back(beside_program("models.ini"));
+    models_alias_use(lists);
+    models_known_use(models_known(lists.back()));
+    for (const auto & m : models_meant(models_find(folders), models_alias(word), /*loras=*/ false)) { if (m.missing.empty()) { return m.path; } }
+    return "";
+}
+
 // where models.ini lies: in the folders of the models, or beside what a chat downloaded when none was given
 static std::vector<std::string> chat_ini_folders(const common_params & params) {
     auto res = model_folders(chat_models_dir(params));

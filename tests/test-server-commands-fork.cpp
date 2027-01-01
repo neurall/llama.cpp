@@ -437,6 +437,15 @@ int main() {
         chat_commands_of(b, {}, "..", names);
         assert(b["messages"].size() == 3);
     }
+    {   // -m with a short name: a message, or a model for a chat and a server; files stay files
+        size_t at = 0;
+        const auto word = [&](std::vector<std::string> a) { a.insert(a.begin(), "sparky"); return cli_model_word(a, at); };
+        assert(word({ "-m", "q4" }) == "q4" && word({ "--port", "8080", "-m", "q4" }) == "q4" && at == 3 && word({ "-m", "q4.gguf" }).empty() && word({ "-m", "/m/q4" }).empty());
+        assert(word({ "-p", "-m", "x" }).empty() && word({ "-m" }).empty() && word({ "-m", "a,b" }).empty());
+        typedef std::vector<std::string> list;
+        assert(cli_word_message({ "sparky", "-m", "fl2", "-p", "a fox", "-o", "f.png" }, 1) == (list { "sparky", "-o", "f.png", "-p", "fl2. a fox" }));
+        assert(cli_word_message({ "sparky", "-m", "hat", "-i", "f.png" }, 1) == (list { "sparky", "--image", "f.png", "-p", "hat" }) && cli_word_message({ "sparky", "-m", "q4" }, 1).empty());
+    }
     {   // its options and what the terminal shows of the answer
         const auto of = [](std::vector<const char *> args) { args.insert(args.begin(), "sparky"); return cli_message_of((int) args.size(), args.data()); };
         assert(!of({ "-m", "a.gguf", "-p", "x" }).on && !of({ "--server-base", "http://x", "-p", "x" }).on && !of({ "-o", "x" }).on && !of({ "-p" }).on);

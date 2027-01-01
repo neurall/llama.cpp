@@ -1,10 +1,13 @@
 #include "build-info.h"
 #include "server-service.h"
+#include "../tools/cli/cli-commands-fork.h"
 #include "one-sparky-fork.h"
 #include "sparky-fork.h"
 
 #include "llama.h"
 
+#include <cstring>
+#include <fstream>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -16,6 +19,7 @@ extern const char * LICENSES[];
 // visible
 int llama_serve(int argc, char ** argv);
 int llama_cli(int argc, char ** argv);
+std::string chat_files_of_word(const std::string & word); // tools/server/server-models.cpp
 
 // hidden
 int llama_server(int argc, char ** argv);
@@ -152,6 +156,27 @@ int main(int argc, char ** argv) {
     if (argc == 1 && self.rfind("sparky", 0) == 0) {
         argc = 2;
         argv = alone;
+    }
+    // fork: -m q4, a short name as in a chat
+    static std::vector<std::string> words; // what argv points to
+    static std::vector<char *> word_argv;
+    size_t at = 0;
+    const char * asked = sparky_command(argc, argv);
+    if (const std::string word = argv == alone || !asked ? "" : cli_model_word(std::vector<std::string>(argv, argv + argc), at); !word.empty() && !std::ifstream(word)) {
+        words.assign(argv, argv + argc);
+        const std::vector<std::string> message = std::strcmp(asked, "cli") == 0 ? cli_word_message(words, at) : std::vector<std::string>();
+        if (!message.empty()) {
+            words = message;
+        } else if (const std::string files = chat_files_of_word(word); !files.empty()) {
+            words[at + 1] = files;
+        } else {
+            fprintf(stderr, "error: no model '%s' is here. %s -p \"%s. hello\" downloads it when it is in the list, %s -p mls shows the list\n", word.c_str(), progname, word.c_str(), progname);
+            return 1;
+        }
+        for (auto & w : words) { word_argv.push_back(&w[0]); }
+        word_argv.push_back(nullptr);
+        argc = (int) words.size();
+        argv = word_argv.data();
     }
     const char * deduced = argc == 2 && argv == alone ? "serve-child" : sparky_command(argc, argv);   // options without a command
     const std::string arg = deduced ? deduced : argc < 2 || std::string(argv[1]) == "-h" ? "help" : argv[1];

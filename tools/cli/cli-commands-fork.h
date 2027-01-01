@@ -33,6 +33,33 @@ inline cli_message cli_message_of(int argc, const char * const * argv) {
     return res;
 }
 
+// -m q4: a short name of the list instead of files. "": files, or nothing
+inline std::string cli_model_word(const std::vector<std::string> & args, size_t & at) {
+    for (at = 1; at + 1 < args.size(); at++) {
+        if (args[at] == "-p" || args[at] == "--prompt") { at++; continue; }
+        if (args[at] != "-m" && args[at] != "--model") { continue; }
+        const std::string & word = args[at + 1];
+        return word.empty() || word[0] == '-' || word.find_first_of("./\\,: ") != std::string::npos ? "" : word;
+    }
+    return "";
+}
+// with a prompt or a picture it is the message "q4. prompt", and what is missing is downloaded. Empty: it stays a model for a chat or a server
+inline std::vector<std::string> cli_word_message(const std::vector<std::string> & args, size_t at) {
+    std::vector<std::string> res;
+    std::string text = args[at + 1];
+    bool asks = false;
+    for (size_t i = 0; i < args.size(); i++) {
+        if (i == at) { i++; continue; }
+        if ((args[i] == "-p" || args[i] == "--prompt") && i + 1 < args.size()) { text += ". " + args[++i]; asks = true; continue; }
+        const bool picture = args[i] == "-i" || args[i] == "--init-img" || args[i] == "--image";
+        asks = asks || picture;
+        res.push_back(picture ? "--image" : args[i]);
+    }
+    if (!asks) { return {}; }
+    res.insert(res.end(), { "-p", text });
+    return res;
+}
+
 // a streamed answer for the terminal: a link to a file that was made becomes the name of the file, the picture above it goes
 struct cli_media_text {
     std::vector<std::string> files; // named so far
