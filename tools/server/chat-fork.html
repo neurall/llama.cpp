@@ -1626,7 +1626,8 @@ async function hear(of, samples, rate) {
     const content = samples ? [{ type: 'text', text: TONGUES[tongue] + '.' }, { type: 'input_audio', input_audio: { format: 'wav', data: (await as_data(new Blob([wav(samples, rate)]))).split(',')[1] } }] : TONGUES[tongue];
     return (await told_by(of, content, { language: tongue })).replace(/^[^]*<asr_text>/, '').trim();
 }
-const heard = words => { $('heard').hidden = !words; $('heard').textContent = (words[0] === '✗' ? '' : '🎙 ') + words; $('heard').scrollTop = 1e6; };
+let told_wrong = 0; // when: an error stays eight seconds before the level comes back
+const heard = words => { if (words[0] === '✗') told_wrong = Date.now(); $('heard').hidden = !words; $('heard').textContent = (words[0] === '✗' ? '' : '🎙 ') + words; $('heard').scrollTop = 1e6; };
 // the confirmations, made ahead: until they are there the browser's voice speaks
 async function voices_ready(mine) {
     const of = tongue;
@@ -1705,7 +1706,7 @@ async function listen() {
         const loud = Math.sqrt(data.reduce((a, v) => a + v * v, 0) / data.length), talks = loud > Math.max(.0015, floor * 3);
         peak = Math.max(peak * .97, loud);
         silent = loud > 1e-5 ? 0 : silent + BLOCK;
-        if (!voiced && Date.now() - at > 150 && Date.now() - since > 4000) { at = Date.now(); waits(); } // the last words stay a moment
+        if (!voiced && Date.now() - at > 150 && Date.now() - since > 4000 && Date.now() - told_wrong > 8000) { at = Date.now(); waits(); } // the last words stay a moment
         floor += (loud < floor ? .05 : .0005) * (loud - floor);
         kept.push(data);
         voiced += talks;
