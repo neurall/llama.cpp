@@ -615,7 +615,7 @@ void ggml_kf_flush_fork() {
     }
     pending().clear();
     if (k.absent > 0) {
-        fprintf(stderr, KF_LOG ": %d kernels of this module are in no kernel file (instances for another architecture list): served from files otherwise, they fail if launched\n", k.absent);
+        GGML_LOG_WARN(KF_LOG ": %d kernels of this module are in no kernel file (instances for another architecture list): served from files otherwise, they fail if launched\n", k.absent);
     }
 }
 
