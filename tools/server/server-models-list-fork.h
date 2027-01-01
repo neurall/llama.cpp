@@ -17,6 +17,10 @@ struct listed_model {
 
 // folders with commas between them, also a folder that has one in its name
 std::vector<std::string> model_folders(const std::string & list);
+// both lists in one, each folder once
+std::string folders_joined(const std::string & a, const std::string & b);
+// those that are folders, as full paths with commas between them
+std::string folders_there(const std::vector<std::string> & named);
 // where the names of a chat are looked up: those folders, without any the start folder and the one that a chat downloads into
 std::vector<std::string> model_folders_looked(const std::string & list, const std::vector<std::string> & downloads);
 

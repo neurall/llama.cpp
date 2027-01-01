@@ -552,6 +552,7 @@ const std::string & common_chat_separator_fork(); // arg.cpp, -ssep
 static std::map<std::string, std::string> g_chat_start; // fork: the model options the server got at its start
 
 static std::vector<std::string> chat_download_folders();
+static std::string chat_models_dir(const common_params & params);
 server_models::server_models(
         const common_params & params,
         int argc,
@@ -593,7 +594,7 @@ server_models::server_models(
 
     const std::string shipped = (get_server_exec_path().parent_path() / "models.ini").u8string();
     std::vector<std::string> lists; // the user's own come first: an update of the program leaves them as they are
-    for (const auto & folder : model_folders_looked(params.models_dir, chat_download_folders())) { lists.push_back((std::filesystem::u8path(folder) / "models.ini").u8string()); }
+    for (const auto & folder : model_folders_looked(chat_models_dir(params), chat_download_folders())) { lists.push_back((std::filesystem::u8path(folder) / "models.ini").u8string()); }
     lists.push_back(shipped);
     models_alias_use(lists);
     models_known_use(models_known(shipped));
@@ -1545,9 +1546,17 @@ static std::vector<std::string> chat_download_folders() {
     return res;
 }
 
+// a shipped file beside the program
+static std::string beside_program(const char * name) { return (get_server_exec_path().parent_path() / name).u8string(); }
+
+// the folders of --models-dir and those that a chat named with .models, which settings.ini keeps. A server that is open to other computers has those of --models-dir only
+static std::string chat_models_dir(const common_params & params) {
+    return chat_reached_from_elsewhere(params.hostnames) ? params.models_dir : folders_joined(params.models_dir, settings_folders(settings_file(beside_program("settings.ini"), json())));
+}
+
 // where models.ini lies: in the folders of the models, or beside what a chat downloaded when none was given
 static std::vector<std::string> chat_ini_folders(const common_params & params) {
-    auto res = model_folders(params.models_dir);
+    auto res = model_folders(chat_models_dir(params));
     if (res.empty()) { res = chat_download_folders(); }
     return res;
 }
@@ -1559,9 +1568,6 @@ static std::vector<named_model> chat_remotes(const common_params & params) {
     }
     return res;
 }
-
-// a shipped file beside the program
-static std::string beside_program(const char * name) { return (get_server_exec_path().parent_path() / name).u8string(); }
 
 static const std::vector<named_model> & chat_known_models() {
     static const auto known = models_known(beside_program("models.ini"));
@@ -1651,7 +1657,7 @@ static int chat_named(const std::string & word, const std::vector<listed_model> 
 // a message from the command line with the rules for the text model that answers it. Named none: the one behind llm in models.ini, without that one the largest text model that the cards and the RAM hold, and when none is here the one behind llm in models.ini from the web
 // body: the chat it belongs to. One that stays with a model that is none of text goes there as it is
 static std::string chat_taught_here(const common_params & params, const std::string & text, const json & body = json::object()) {
-    const auto there = models_find(model_folders_looked(params.models_dir, chat_download_folders()));
+    const auto there = models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()));
     const auto is_text = [&](const std::string & word) {
         const auto meant = models_meant(there, word, false);
         if (meant.empty()) { for (const auto & e : chat_known_models()) { if (e.acronym == models_known_name(word)) { return e.type.rfind("Text", 0) == 0; } } }
@@ -1751,7 +1757,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
         "What a chat has set stays for that chat. A path with spaces stands in quotes.";
     chat_commands c;
     std::vector<listed_model> found;
-    std::vector<std::string> folders = model_folders(params.models_dir);
+    std::vector<std::string> folders = model_folders(chat_models_dir(params));
     bool looked = false;
     const auto look = [&]() -> const std::vector<listed_model> & {
         if (!looked) { found = models_find(folders.empty() ? model_folders_looked("", chat_download_folders()) : folders); }
@@ -1783,12 +1789,12 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
         std::string where;
         for (const auto & f : c.asked.empty() ? folders : c.asked) { where += (where.empty() ? "" : ", ") + f; }
 #ifdef _WIN32
-        const std::string where_models = "**Where are your models?** Write the folder behind the command: `.models D:\\models`. Several have commas between them. `sparky -sint --models-dir D:\\models` keeps it for every start.";
+        const std::string where_models = "**Where are your models?** Write the folder behind the command: `.models D:\\models`. Several have commas between them. They are kept for every chat and every start.";
 #else
-        const std::string where_models = "**Where are your models?** Write the folder behind the command: `.models /home/me/models`. Several have commas between them. `sparky -sint --models-dir /home/me/models` keeps it for every start.";
+        const std::string where_models = "**Where are your models?** Write the folder behind the command: `.models /home/me/models`. Several have commas between them. They are kept for every chat and every start.";
 #endif
         if (some.empty() && !loras && folders.empty()) { return where_models + "\n\n"; }
-        if (some.empty()) { return "No " + std::string(loras ? "LoRA" : "model") + " lies in " + (where.empty() ? "the folder where sparky was started" : where) + ". " + cmd("mls /models") + " looks in another folder, `sparky -sint --models-dir /models` always.\n\n"; }
+        if (some.empty()) { return "No " + std::string(loras ? "LoRA" : "model") + " lies in " + (where.empty() ? "the folder where sparky was started" : where) + ". " + cmd("mls /models") + " looks in another folder.\n\n"; }
         std::string away;
         for (const auto & e : loras ? std::vector<named_model>() : chat_remotes(params)) { away += "| `@" + e.acronym + "` | " + e.model + " | " + e.oai + " |\n"; }
         const std::string ask = loras || !folders.empty() ? "" : where_models + "\n\n";
@@ -1797,7 +1803,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
     try {
         const bool open = chat_reached_from_elsewhere(params.hostnames);
         if (chat_from_own_page(req.headers) && !json_value(body, "of_model", false)) { // what a model writes reads no files
-            std::vector<std::string> readable = model_folders(params.models_dir);
+            std::vector<std::string> readable = model_folders(chat_models_dir(params));
             readable.push_back(params.media_path);
             if (const std::string told = read_into(body, [&](const std::string & file) { return chat_media_allowed(file, !open, readable); }); !told.empty()) { return say(told); }
         }
@@ -1823,8 +1829,16 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             if (open) { return say(std::string(CHAT_NOT_DONE) + "this server is open to other computers, so no chat adds or removes models of other servers."); }
             return say(chat_remote_change(params, c.remote, [&](const std::string & w) { return models.get_meta(w).has_value() || std::any_of(look().begin(), look().end(), [&](const listed_model & m) { return m.acronym == w; }); }, req.should_stop));
         }
-        if (!c.list.empty()) { return say(table(c.list == "loras") + cmd("sts") + " tells what is loaded, " + cmd("NAME", "Hello") + " loads a model by its name, " + cmd("--lora NAME") + " a LoRA."); }
-        std::vector<std::string> readable = model_folders(params.models_dir);
+        std::string kept;
+        if (!c.list.empty() && !c.asked.empty()) { // for the next chats and the next start
+            try {
+                const std::string file = beside_program("settings.ini"), before = settings_folders(settings_file(file, json()));
+                const std::string all = folders_joined(before, folders_there(c.asked));
+                if (all != before) { settings_file(file, json { {"folders", { {"models", all} }} }); kept = "Kept for every chat and every start, in " + file + ".\n\n"; }
+            } catch (const std::exception & e) { kept = std::string("**Warning:** only this chat knows the folder: ") + e.what() + "\n\n"; }
+        }
+        if (!c.list.empty()) { return say(kept + table(c.list == "loras") + cmd("sts") + " tells what is loaded, " + cmd("NAME", "Hello") + " loads a model by its name, " + cmd("--lora NAME") + " a LoRA."); }
+        std::vector<std::string> readable = model_folders(chat_models_dir(params));
         readable.push_back(params.media_path);
         const auto frames = [&params, local, readable](const std::string & file, bool made_here, const std::string & spec) {
             return made_here ? media_frames(params.media_path + file, spec) : chat_media_allowed(file, local, readable) ? media_frames(file, spec) : std::vector<clip_frame>();
@@ -1924,7 +1938,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                 chat_answer(*res, body, shown, shows("picture", made));
                 return res;
             }
-            const auto mine = model_folders_looked(params.models_dir, chat_download_folders());
+            const auto mine = model_folders_looked(chat_models_dir(params), chat_download_folders());
             std::string cutter;
             const auto [mask_folder, mask_url] = chat_command_model("getmask");
             for (const auto & folder : mine) {
@@ -1966,7 +1980,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
         }
         // a download that was stopped: some files of the model are here and look like a model of their own. All of them came when models.ini has the name
         const auto cut_off = [&](const std::string & word) {
-            const auto mine = model_folders(params.models_dir);
+            const auto mine = model_folders(chat_models_dir(params));
             const std::string folder = mine.empty() ? chat_download_folder() : mine[0];
             const auto [name, urls] = chat_known(word);
             if (urls.empty()) { return false; }
@@ -1997,7 +2011,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                 c.state.model["-m"] += "," + c.state.model["--mmproj"];
                 c.state.model.erase("--mmproj");
             }
-            const auto mine = model_folders(params.models_dir);
+            const auto mine = model_folders(chat_models_dir(params));
             wanted.folder = mine.empty() ? chat_download_folder() : mine[0];
             auto known = models_ini_read(wanted.folder);
             auto there = look();
@@ -2086,7 +2100,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             }
             if (c.state.model.count("-m")) { c.state.model.erase("-m"); } // its name, not a file
         } else {
-            if (const auto why = chat_files_refused(c.state, local, model_folders(params.models_dir)); !why.empty()) { return say(CHAT_NOT_DONE + why + "."); }
+            if (const auto why = chat_files_refused(c.state, local, model_folders(chat_models_dir(params))); !why.empty()) { return say(CHAT_NOT_DONE + why + "."); }
         }
         if (listed.has_value() && c.state.model.empty()) {
             name = listed->name;
@@ -2479,7 +2493,7 @@ static server_http_res_ptr chat_others(server_models & models, const common_para
         const std::function<server_http_res_ptr(const server_http_req &)> & here) {
     json * text = chat_last_text(body);
     if (!text || text->get<std::string>().find('@') == std::string::npos) { return nullptr; }
-    const auto there   = models_find(model_folders_looked(params.models_dir, chat_download_folders()));
+    const auto there   = models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()));
     const auto remotes = chat_remotes(params);
     const auto remote  = [&](const std::string & w) { return std::find_if(remotes.begin(), remotes.end(), [&](const named_model & e) { return e.acronym == w; }); };
     const std::string sep = common_chat_separator_fork();
@@ -4004,7 +4018,7 @@ void server_models_routes::init_routes() {
     this->get_defaults_fork = [this](const server_http_req & req) {
         const std::string name = models_alias(req.get_param("name"));
         json out = json::object();
-        for (const auto & m : models_find(model_folders_looked(params.models_dir, chat_download_folders()))) {
+        for (const auto & m : models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()))) {
             if (m.acronym != name || !m.missing.empty() || m.type.compare(0, 4, "Text") == 0) { continue; }
             try {
                 const auto d = mtmd_models_defaults(mtmd_models_sort(m.path).media);
@@ -4077,8 +4091,10 @@ void server_models_routes::init_routes() {
         auto res = std::make_unique<server_http_res>();
         const json sent = req.body.empty() ? json() : json::parse(req.body);
         if (!sent.is_null() && !chat_from_own_page(req.headers)) { throw std::invalid_argument("settings are taken from the page of this server only"); }
+        if (sent.is_object() && sent.contains("folders")) { throw std::invalid_argument("folders are named in a chat: .models"); }
         json all = json::object();
         for (const auto & [name, keys] : settings_file(beside_program("settings.ini"), sent)) {
+            if (name == "folders") { continue; }
             all[name] = json::object();
             for (const auto & [key, value] : keys) { all[name][key] = value; }
         }
@@ -4102,7 +4118,7 @@ void server_models_routes::init_routes() {
         };
         const auto licence = [](const std::vector<std::string> & files) { return licences_line(licences_of(chat_licences(), files)); };
         if (common_chat_commands_fork()) {
-            for (const auto & m : models_find(model_folders_looked(params.models_dir, chat_download_folders()))) { if (m.missing.empty()) { const std::string type = m.clips ? "Clips" : m.type; put(m.acronym, type, true, licence(string_split<std::string>(m.path, ',')), m.name + " " + file(m.path), models_title(m.name)); } }
+            for (const auto & m : models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()))) { if (m.missing.empty()) { const std::string type = m.clips ? "Clips" : m.type; put(m.acronym, type, true, licence(string_split<std::string>(m.path, ',')), m.name + " " + file(m.path), models_title(m.name)); } }
             for (const auto & e : chat_remotes(params)) { put("@" + e.acronym, "Text", true, "", e.model, e.model); }
             for (const auto & e : chat_known_models()) { put(e.acronym, e.type, false, licence(e.urls), e.title + " " + file(e.urls[0]), e.title); }
             for (const auto & [task, model] : models_aliases()) { // by the name of the task too
@@ -4138,7 +4154,7 @@ void server_models_routes::init_routes() {
         const auto find = [this](const std::string & said) {
             // no line looks like one: the folders need no look
             if (chat_commands_in(said, [](const std::string & w) { return w.back() == '.'; }).empty()) { return std::vector<std::pair<std::string, std::string>>(); }
-            const auto there = models_find(model_folders_looked(params.models_dir, chat_download_folders()));
+            const auto there = models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()));
             return chat_commands_in(said, [&](const std::string & w) { return chat_named(w, there, {}); });
         };
         const auto run = [this, req, find](const std::string & command, const std::string & said, bool stream) -> server_http_res_ptr {

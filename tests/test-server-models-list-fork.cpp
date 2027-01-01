@@ -52,6 +52,13 @@ int main() {
     {   // settings.ini: whole sections, null takes one away, nothing changes when a part does not fit into the file
         settings_sections all = settings_read("; mine\n[model q36]\ntemperature = 0.6\n\n[profile Text my prose]\r\ntop_p=0.9\r\n");
         assert(all.size() == 2 && all["model q36"]["temperature"] == "0.6" && all["profile Text my prose"]["top_p"] == "0.9");
+        { // the folders of .models stay, each once, and only those that are there
+            settings_sections kept;
+            settings_change(kept, common_json::parse("{\"folders\":{\"models\":\"/m,/more\"}}"));
+            assert(settings_folders(settings_read(settings_text(kept))) == "/m,/more" && settings_folders({}).empty());
+            assert(folders_joined("/m,/more", "/m/,/new") == "/m,/more,/new" && folders_joined("", "/m") == "/m" && folders_joined("/m", "") == "/m");
+            assert(folders_there({ "/no/such/folder" }).empty() && folders_there({ "." }) == std::filesystem::absolute(".").lexically_normal().u8string());
+        }
         settings_change(all, common_json::parse("{\"model q36\":null,\"global\":{\"on\":1},\"model sd\":{\"sampling_method\":\"euler\",\"steps\":20}}"));
         assert(all.size() == 3 && !all.count("model q36") && settings_read(settings_text(all)) == all && all["global"]["on"] == "1" && all["model sd"]["sampling_method"] == "euler");
         const auto before = all;

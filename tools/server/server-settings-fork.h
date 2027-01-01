@@ -1,5 +1,6 @@
 #pragma once
 // fork: settings.ini beside the program: what the chat page keeps for everyone who opens it. [global], [global Text], [model q36], [profile Text my prose], below each its keys and values.
+// [folders] models = the folders that a chat named with .models, commas between them
 // The page sends whole sections; one that is null goes away
 #include "json.h"
 
@@ -47,13 +48,13 @@ inline void settings_change(settings_sections & all, const common_json & sent) {
     settings_sections res = all;
     for (const auto & [name, keys] : sent.items()) {
         const std::string kind = name.substr(0, name.find(' '));
-        if (!plain(name, 120, "[]") || (kind != "global" && kind != "model" && kind != "profile")) { throw std::invalid_argument("no section for settings: " + name); }
+        if (!plain(name, 120, "[]") || (kind != "global" && kind != "model" && kind != "profile" && name != "folders")) { throw std::invalid_argument("no section for settings: " + name); }
         res.erase(name);
         if (keys.is_null()) { continue; }
         if (!keys.is_object()) { throw std::invalid_argument(name + " holds no keys"); }
         for (const auto & [key, value] : keys.items()) {
             const std::string said = value.is_string() ? value.template get<std::string>() : value.dump();
-            if (!plain(key, 40, "=[];#") || !plain(said, 200, "")) { throw std::invalid_argument("no setting: " + key); }
+            if (!plain(key, 40, "=[];#") || !plain(said, name == "folders" ? 4000 : 200, "")) { throw std::invalid_argument("no setting: " + key); }
             res[name][key] = said;
         }
         if (res.size() > 2000) { throw std::invalid_argument("too many sections"); }
@@ -80,4 +81,9 @@ inline settings_sections settings_file(const std::string & path, const common_js
     }
     std::filesystem::rename(next, file);
     return all;
+}
+
+inline std::string settings_folders(const settings_sections & all) {
+    const auto it = all.find("folders");
+    return it == all.end() || !it->second.count("models") ? std::string() : it->second.at("models");
 }

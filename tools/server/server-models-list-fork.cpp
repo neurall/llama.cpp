@@ -76,6 +76,26 @@ std::vector<std::string> model_folders(const std::string & list) {
     return res;
 }
 
+std::string folders_joined(const std::string & a, const std::string & b) {
+    if (a.empty() || b.empty()) { return a + b; }
+    std::string res = a;
+    const auto same = [](const std::string & f) { const auto p = fs::u8path(f).lexically_normal(); return (p.has_filename() ? p : p.parent_path()).generic_u8string(); };
+    auto has = model_folders(a);
+    for (const auto & f : model_folders(b)) {
+        if (std::none_of(has.begin(), has.end(), [&](const std::string & h) { return same(h) == same(f); })) { res += "," + f; has.push_back(f); }
+    }
+    return res;
+}
+
+std::string folders_there(const std::vector<std::string> & named) {
+    std::string res;
+    std::error_code ec;
+    for (const auto & f : named) {
+        if (fs::is_directory(fs::u8path(f), ec)) { res = folders_joined(res, fs::absolute(fs::u8path(f), ec).lexically_normal().u8string()); }
+    }
+    return res;
+}
+
 std::vector<std::string> model_folders_looked(const std::string & list, const std::vector<std::string> & downloads) {
     auto res = model_folders(list);
     if (res.empty()) { res = downloads; res.insert(res.begin(), "."); }
