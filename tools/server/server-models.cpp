@@ -4114,11 +4114,11 @@ void server_models_routes::init_routes() {
         std::map<std::string, std::string> names_of;
         const auto put = [&](const std::string & name, const std::string & type, bool there, const std::string & licence, const std::string & all_names, const std::string & own_title) { // all_names: its title and its file
             const auto at = models_shown_at(type, all_names);
-            if (here.insert(name).second) { list.push_back({ {"name", name}, {"type", type}, {"here", there}, {"title", title(name).empty() ? own_title : title(name)}, {"licence", licence}, {"speed", speeds[models_alias(name)]}, {"group", at.title}, {"profiles", json::parse_no_throw(models_profiles(all_names))} }); places[name] = at; names_of[name] = all_names; }
+            if (here.insert(name).second) { list.push_back({ {"name", name}, {"type", type}, {"here", there}, {"title", title(name).empty() || (there && type.rfind("Text", 0) == 0) ? own_title : title(name)}, {"licence", licence}, {"speed", speeds[models_alias(name)]}, {"group", at.title}, {"profiles", json::parse_no_throw(models_profiles(all_names))} }); places[name] = at; names_of[name] = all_names; }
         };
         const auto licence = [](const std::vector<std::string> & files) { return licences_line(licences_of(chat_licences(), files)); };
         if (common_chat_commands_fork()) {
-            for (const auto & m : models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()))) { if (m.missing.empty()) { const std::string type = m.clips ? "Clips" : m.type; put(m.acronym, type, true, licence(string_split<std::string>(m.path, ',')), m.name + " " + file(m.path), models_title(m.name)); } }
+            for (const auto & m : models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()))) { if (m.missing.empty()) { const std::string type = m.clips ? "Clips" : m.type; put(m.acronym, type, true, licence(string_split<std::string>(m.path, ',')), m.name + " " + file(m.path), models_title_of(m.name, m.path.substr(0, m.path.find(',')))); } }
             for (const auto & e : chat_remotes(params)) { put("@" + e.acronym, "Text", true, "", e.model, e.model); }
             for (const auto & e : chat_known_models()) { put(e.acronym, e.type, false, licence(e.urls), e.title + " " + file(e.urls[0]), e.title); }
             for (const auto & [task, model] : models_aliases()) { // by the name of the task too

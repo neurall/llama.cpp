@@ -910,14 +910,16 @@ std::string models_place(const std::string & folder, const std::vector<named_mod
 
 // the name for people and for the voice: family, its number and the quantization, "Qwen4 q4". Of a family that is not here the first word and the first number
 std::string models_title(std::string file) {
-    static const char * const families[] = { "Agnes", "Bonsai", "Breeze", "DeepSeek", "FLUX", "Gemma", "GLM", "Glimmer", "Higgs", "Hunyuan", "Hy", "Inkling", "Kimi", "Kokoro", "Ling",
+    static const char * const families[] = { "Agnes", "Bonsai", "Breeze", "DeepSeek", "ERNIE", "FLUX", "Gemma", "GLM", "Glimmer", "Higgs", "Hunyuan", "Hy", "Inkling", "Kimi", "Kokoro", "Ling",
         "LFM", "Llama", "MiMo", "MiniMax", "Mistral", "MOSS", "NemoChonk", "Nemotron", "OLMoE", "oss", "Qwen", "Voxtral", "VoxCPM", "Wan" };
     static const std::regex quant("(?:^|[-_.])(?:UD-)?[PB]?I?Q([0-9])", std::regex::icase), how("[-_.](UD[-_])?(I?Q[0-9]|BF16|F16|F32|FP8|FP16|NVFP4|GGUF).*$", std::regex::icase),
         number("[A-Za-z]?[0-9]{1,2}(\\.[0-9]+)?");
     if (file.find(' ') != std::string::npos) { return file; } // a title already
     std::smatch q;
     const std::string bits = std::regex_search(file, q, quant) ? " q" + q[1].str() : "";
-    std::vector<std::string> words = string_split<std::string>(std::regex_replace(std::regex_replace(file, how, ""), std::regex("_"), "-"), '-');
+    // Wan2_2 is Wan2.2
+    const std::string bare = std::regex_replace(std::regex_replace(file, how, ""), std::regex("([0-9])_([0-9])(?![0-9])"), "$1.$2");
+    std::vector<std::string> words = string_split<std::string>(std::regex_replace(bare, std::regex("_"), "-"), '-');
     if (words.empty()) { return file; }
     size_t at = 0;
     std::string family;
@@ -934,11 +936,37 @@ std::string models_title(std::string file) {
     }
     if (family.empty()) { family = words[0]; }
     if (std::none_of(family.begin(), family.end(), [](unsigned char c) { return std::isdigit(c); })) {
-        for (size_t i = at + 1; i < words.size() && i < at + 3; i++) {
-            if (std::regex_match(words[i], number)) { family += " " + words[i]; break; }
+        size_t i = at + 1; // a word between belongs to the name: Qwen Image 2.1
+        while (i < words.size() && i < at + 3 && !std::regex_match(words[i], number)) { i++; }
+        if (i < words.size() && i < at + 3) {
+            for (size_t k = at + 1; k <= i; k++) { family += " " + words[k]; }
+        } else if (family.size() <= 2 && at + 1 < words.size()) {
+            family += " " + words[at + 1]; // z image, sd turbo
         }
     }
     return family + bits;
+}
+
+std::string models_title_of(const std::string & name, const std::string & path) {
+    static const std::regex tells("[0-9]"), nothing("model|diffusion.*|unet|transformer|text.?encoder|vae|tokenizer|first.*", std::regex::icase);
+    const std::string res = models_title(name);
+    if (std::regex_search(res, tells) || !std::regex_match(res.substr(0, res.find(' ')), nothing)) { return res; }
+    // the file's name says nothing: what stands inside a GGUF, then the folder
+    if (path.size() > 5 && path.compare(path.size() - 5, 5, ".gguf") == 0) {
+        struct gguf_init_params params = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+        if (gguf_context * g = gguf_init_from_file(path.c_str(), params)) {
+            std::string inside;
+            for (const char * key : { "general.basename", "general.name" }) {
+                const int64_t id = gguf_find_key(g, key);
+                if (inside.empty() && id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_STRING) { inside = gguf_get_val_str(g, id); }
+            }
+            gguf_free(g);
+            std::replace(inside.begin(), inside.end(), ' ', '-');
+            if (!inside.empty() && !std::regex_match(inside, nothing)) { return models_title(inside); }
+        }
+    }
+    const std::string folder = fs::u8path(path).parent_path().filename().u8string();
+    return folder.empty() || std::regex_match(folder, nothing) ? res : models_title(folder);
 }
 
 void models_name(std::vector<listed_model> & models) {

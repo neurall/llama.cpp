@@ -22,10 +22,13 @@ int main() {
     for (const auto & [file, title] : std::vector<std::pair<std::string, std::string>> {
             { "Qwen4-35B-A3B-UD-IQ4_XS", "Qwen4 q4" }, { "qwen3.6-35b-a3b-q4_k_m", "Qwen3.6 q4" }, { "Ling-3.3-Flash-IQ2_S", "Ling 3.3 q2" },
             { "DeepSeek-V4.1-Flash-Q4_K_M", "DeepSeek V4.1 q4" }, { "MiniMax-M2.5-Q3_K_S", "MiniMax M2.5 q3" }, { "Muse-Glimmer-1.5-30B-INT4-Q4_K", "Glimmer 1.5 q4" },
-            { "gemma-4-31B-it-UD-Q4_K_XL", "Gemma 4 q4" }, { "Kokoro-82M-F32", "Kokoro" }, { "Some-Model-2-7B-Q8_0", "Some 2 q8" }, { "Lingua-7B", "Lingua" },
-            { "Kandinsky3D with colours", "Kandinsky3D with colours" } }) {
+            { "gemma-4-31B-it-UD-Q4_K_XL", "Gemma 4 q4" }, { "Kokoro-82M-F32", "Kokoro" }, { "Some-Model-2-7B-Q8_0", "Some Model 2 q8" }, { "Lingua-7B", "Lingua" },
+            { "Kandinsky3D with colours", "Kandinsky3D with colours" },
+            { "Qwen-Image-2.1-Q6_K", "Qwen Image 2.1 q6" }, { "Wan2_2-TI2V-5B-Turbo-Q8_0", "Wan2.2 q8" }, { "z_image_turbo-Q8_0", "z image q8" } }) {
         assert(models_title(file) == title);
     }
+    assert(models_title_of("diffusion_pytorch_model", "/m/FLUX.2-klein-4B/diffusion_pytorch_model.safetensors") == "FLUX.2");
+    assert(models_title_of("model", "/no/such/model/model.safetensors") == "model");
 
     std::vector<listed_model> m;
     for (const char * name : { "OLMoE-1B-7B-0125-Instruct-Q4_K_M", "gemma-4-12b-it-Q4_K_M", "gemma-4-31B-it-UD-Q4_K_XL", "Qwen3.6-35B-A3B-GSQ-hybrid", "Qwen3.6-27B-Q4_K_M", "Qwen3.6-27B-Q8_0", "same", "same", "stable-diffusion-xl-base-1.0-Q8_0", "stable-diffusion-v1-5" }) {
