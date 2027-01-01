@@ -95,6 +95,12 @@ static inline bool dense_streams(int il, int n_layer, int n) {
     const int64_t m = n_layer - 1, k = std::min<int64_t>(n, m);
     return il > 0 && k > 0 && il * k / m > (il - 1) * k / m;
 }
+// The room for them in an answer. They are pool entries that give way, so what an answer needs at least counts here (the KV's start and the small graph of a token),
+// not the KV and buffers of the largest prompt pass: those take their blocks back. OLMoE on 2 GB: 0.2 GiB of dense weights stayed in RAM with 1.1 GiB of experts on the
+// card, 163 graph parts a token, 91 against 234 answer tokens/s with them on the card
+static inline double expert_entries_room(double vram_free, double answer_least, double non_layer, double ring_least) {
+    return vram_free - answer_least - (non_layer > 0.0 ? non_layer : 0.0) - ring_least;
+}
 static inline int expert_entries_auto(bool opt_off, int k, int k_fit) { return !opt_off && k_fit > k ? k_fit : 0; }
 // Why a dense model's layers do not move although it is not whole on the cards (dense_entries_auto refused): said as a warning, a silent stay cost Glimmer 30B on 8 GB
 // 38 % of its prompt speed (700 against 1120 i/s). nullptr: they move, or nothing is lost (whole on the cards, no layer there to move, the user's own switch)

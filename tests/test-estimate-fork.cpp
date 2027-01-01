@@ -1005,6 +1005,13 @@ int main() {
             // the walk both arms share: 45 layers of 220 MiB, 4.5 GiB of room beside the ring: 20 fit; beside a held layer no room: none
             const std::vector<double> dl(45, 220.0 * 1048576);
             check("expert model: the fit walk gives the layers for the answer", moe_spill_from(dl, 4.5 * GiB) == 20 && moe_spill_from(dl, 1.0) == 0);
+            {   // OLMoE on a 2 GB card: 1.74 GiB free, 16 layers with 0.2 GiB of dense weights, 0.01 GiB outside them (the output went to RAM), a layer of experts 0.23 GiB
+                const std::vector<double> small(16, 0.2 * GiB / 16);
+                const double least = 0.625 * GiB, guess = 1.75 * GiB;   // what an answer needs of KV and buffers, and the guess for the largest prompt pass
+                check("expert model on 2 GB: every layer's dense weights come for the answer", moe_spill_from(small, expert_entries_room(1.74 * GiB, least, 0.01 * GiB, 0.23 * GiB)) == 16);
+                check("expert model on 2 GB: with the prompt's guess none came", moe_spill_from(small, expert_entries_room(1.74 * GiB, guess, 0.01 * GiB, 0.23 * GiB)) == 0);
+                check("expert model: no room in an answer either: none moves", expert_entries_auto(false, 0, moe_spill_from(small, expert_entries_room(0.8 * GiB, least, 0.01 * GiB, 0.23 * GiB))) == 0);
+            }
         }
         {   // layers that leave for the prompt: Glimmer on 8 GB (24 card layers of 288 MB, 25 GB/s, 0.37 MiB of graph a token, room for 22 layers and 1856 tokens)
             dense_req_fork r;
