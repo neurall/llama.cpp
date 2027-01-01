@@ -553,6 +553,7 @@ const std::string & common_chat_separator_fork(); // arg.cpp, -ssep
 static std::map<std::string, std::string> g_chat_start; // fork: the model options the server got at its start
 
 static std::vector<std::string> chat_download_folders();
+static std::string beside_program(const char * name);
 static std::string chat_models_dir(const common_params & params);
 server_models::server_models(
         const common_params & params,
@@ -594,6 +595,7 @@ server_models::server_models(
     }
 
     const std::string shipped = (get_server_exec_path().parent_path() / "models.ini").u8string();
+    models_config_use(beside_program("config.ini"));
     std::vector<std::string> lists; // the user's own come first: an update of the program leaves them as they are
     for (const auto & folder : model_folders_looked(chat_models_dir(params), chat_download_folders())) { lists.push_back((std::filesystem::u8path(folder) / "models.ini").u8string()); }
     lists.push_back(shipped);
@@ -1580,7 +1582,11 @@ static std::string chat_models_dir(const common_params & params) {
 // -m q4 on the command line: the files of that model, "" = none is here
 std::string chat_files_of_word(const std::string & word);
 std::string chat_files_of_word(const std::string & word) {
-    const auto folders = model_folders_looked(chat_models_dir(common_params()), chat_download_folders());
+    common_params params; // with the folders of config.ini and of the environment
+    char self[] = "sparky", * argv[] = { self, nullptr };
+    common_params_parse(1, argv, params, LLAMA_EXAMPLE_SERVER);
+    models_config_use(beside_program("config.ini"));
+    const auto folders = model_folders_looked(chat_models_dir(params), chat_download_folders());
     std::vector<std::string> lists;
     for (const auto & folder : folders) { lists.push_back((std::filesystem::u8path(folder) / "models.ini").u8string()); }
     lists.push_back(beside_program("models.ini"));

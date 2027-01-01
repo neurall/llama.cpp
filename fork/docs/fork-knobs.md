@@ -53,6 +53,8 @@ All flags of llama.cpp are there too. Without a command, `--port`, `--host`, `--
 | `-sint`, `--chat-commands` | off; on when `sparky` starts without options | commands at the start of a chat message are carried out ([list](features.md#commands-in-a-chat)). As many models stay loaded as fit |
 | `-ssep TEXT`, `--chat-separator` | `..` | what stands before and after a command. No spaces, no quotes, not a `-` at the start |
 | `--models-dir DIR` | none | folder of models for a server that is started without `-m` |
+| `-m NAME` | | a short name of `models.ini` instead of files, when no file has that name. With `-p` or `--image` what is missing is downloaded |
+| `[NAME]` with `path = FOLDER, FOLDER` in `config.ini` | none | folders of a model that does not lie in the models folder; they are looked in too |
 | `--models-max N` | 4; no limit with `-sint` | most models loaded at the same time; `0` = no limit |
 | `--media-path DIR` | off | folder for pictures, clips and sounds that the server makes, and for files that requests name |
 | `-np N`, `--parallel` | 1 | requests served at the same time |

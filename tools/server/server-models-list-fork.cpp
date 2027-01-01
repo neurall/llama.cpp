@@ -118,6 +118,29 @@ std::vector<std::string> models_up(const std::string & from) {
     return res;
 }
 
+static std::vector<std::string> g_config_folders;
+
+std::vector<std::string> models_config_folders(const std::string & file) {
+    std::vector<std::string> res;
+    std::ifstream f(fs::u8path(file));
+    bool model = false;
+    for (std::string line; std::getline(f, line);) {
+        line = string_strip(line);
+        if (!line.empty() && line[0] == '[') { model = line != "[*]" && line != "[default]"; continue; }
+        const size_t eq = line.find('=');
+        if (!model || eq == std::string::npos || string_strip(line.substr(0, eq)) != "path") { continue; }
+        for (const auto & given : model_folders(string_strip(line.substr(eq + 1)))) {
+            const std::string path = string_strip(given);
+            std::error_code ec;
+            const std::string folder = fs::is_regular_file(fs::u8path(path), ec) ? fs::u8path(path).parent_path().u8string() : path;
+            if (std::find(res.begin(), res.end(), folder) == res.end()) { res.push_back(folder); }
+        }
+    }
+    return res;
+}
+
+void models_config_use(const std::string & file) { g_config_folders = models_config_folders(file); }
+
 std::vector<std::string> model_folders_looked(const std::string & list, const std::vector<std::string> & downloads, const std::string & from) {
     auto res = model_folders(list);
     if (res.empty()) {
@@ -125,6 +148,7 @@ std::vector<std::string> model_folders_looked(const std::string & list, const st
         res.insert(res.begin(), ".");
         res.insert(res.end(), downloads.begin(), downloads.end());
     }
+    for (const auto & folder : g_config_folders) { if (std::find(res.begin(), res.end(), folder) == res.end()) { res.push_back(folder); } }
     return res;
 }
 

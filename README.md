@@ -38,10 +38,31 @@ Same machine for both, stock with its default settings. Speeds in tokens per sec
 ## Start
 
 ```sh
-sparky -m model.gguf -p "write a story"   # one answer
-sparky -m model.gguf                      # chat in the terminal
-sparky -m model.gguf --port 8080          # server for one model
-sparky                                    # server with all your models and a chat page
+sparky                                                                             # server with all your models and a chat page
+sparky -m model.gguf                                                               # chat in the terminal, with a file as in llama.cpp
+sparky -m model.gguf -p "write a story"                                            # one answer
+sparky -m model.gguf --port 8080                                                   # server for one model
+sparky -m q4 -p "write a story"                                                    # the same with a short name instead of files
+sparky -m fl2 -p "a red fox sitting in the snow" -o fox.png                        # picture
+sparky -m fl2 --image fox.png -p "make the fox white" -o white.png                 # edit a picture
+sparky -m hat --image fox.png -o big.png                                           # make a picture 4 times larger
+sparky -m rmb --image fox.png -o cut.png                                           # remove the background
+sparky -m t3d --image fox.png -o fox.glb                                           # 3D object from a picture
+sparky -m w22t -p "a red fox runs through deep snow" -o run.mp4                    # clip from text
+sparky -m w22t --image fox.png -p "the fox stands up and walks away" -o walk.mp4   # clip from a picture
+sparky -m as15 -p "calm piano with soft rain" -o rain.wav                          # music
+sparky -m kkr -p "The red fox sits in the snow." -o fox.wav                        # speech
+```
+
+`-m` takes files, as it always did in llama.cpp, or a short name. A file comes first. When there is no file of that name, Sparky looks the name up in `models.ini` and finds its files in your models folder. What is missing is downloaded when its licence allows that. `sparky -p mls` lists the names.
+
+This is made for people with many models in many folders: nobody has to remember paths or which files belong together. A model that lies somewhere else gets its folders in `config.ini` beside the program:
+
+```ini
+models-dir = /models
+
+[fl2]
+path = /disk2/flux, /disk3/text-encoders
 ```
 
 The switches are the same as in `llama-cli` and `llama-server`, just in one program: with `--port` or without any switch it is the server.
