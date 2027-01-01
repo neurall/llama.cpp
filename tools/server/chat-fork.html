@@ -304,8 +304,9 @@ form:has(> #meadow) { position: relative; }
 </dialog>
 <script>
 const $ = id => document.getElementById(id), chat = $('chat'), text = $('text'), pick = $('name'), send = $('send');
+let wrote = null; // see written()
 const load = (key, or) => { try { return JSON.parse(localStorage.getItem(key)) ?? or; } catch { return or; } };
-const keep = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; } };
+const keep = (key, value) => { wrote = null; try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; } };
 const PHONE = matchMedia('(pointer: coarse), (max-width: 40rem)');
 let id = '', said = [], told = '', names = [], models = [], loras = [], stop = null, given = [];
 
@@ -589,6 +590,7 @@ function list() {
             if (!confirm('Delete this chat? ' + c.title)) return;
             keep('sparky-chats', past().filter(o => o.id !== c.id));
             localStorage.removeItem('sparky-chat-' + c.id);
+            wrote = null;
             if (c.id === id) { said.gone = true; enter(); } else list();
         };
     }
@@ -680,9 +682,10 @@ function tell(now) {
 }
 setInterval(tell, 1000);
 // what is made, seen while its steps run. A picture, the frames of a clip one after the other, or the places of an object, which turns
-function live_view(to, enough, other) {
+function live_view(to, enough, other, large) { // large: the size on the page of the picture whose place it takes
     const box = document.createElement('div'), canvas = add(box, 'canvas'), at = add(box, 'span'), good = add(box, 'button', 'Good enough'), take = add(box, 'button', 'Other take'), pen = canvas.getContext('2d');
     box.className = 'live';
+    if (large) canvas.style.cssText = `width: ${large.width}px; max-height: none; margin: 0 0 .3rem`;
     canvas.setAttribute('role', 'img');
     canvas.setAttribute('aria-label', 'What it looks like so far');
     good.title = 'Ends the steps here and keeps what is seen, in full quality';
@@ -727,28 +730,44 @@ function live_view(to, enough, other) {
     };
 }
 // true: a picture or clip came
-// The words stay in the input until the picture is done. Changed, they begin a new take as soon as the keys rest, with the same seed: only what was changed looks different
-let drawing = null, running = null, retaken = false, rest = 0; // drawing: { words, added, name, seed }
+// The words stay in the input, also when the picture is done. Changed, they begin a new take as soon as the keys rest, with the same seed: only what was changed looks different.
+// The new take comes in the place of the last one, which is seen until then. Enter keeps the picture, a command that was not there at the start of the words is a new message.
+// A text model begins again in the same way, but only while it answers: what is written after an answer is the next question
+let drawing = null, running = null, retaken = false, rest = 0; // drawing: { words, added, name, seed, chat, since, first, hint, picked }, since and first: where it begins in the chat and on the page
 const draws_for = name => /^(Pictures and|Clips)/.test(type_of(name));
 async function retake(other) { // other: with another seed
     clearTimeout(rest);
     if (!drawing || retaken) return;
-    const { added, seed, words: before } = drawing;
+    const { added, seed, name, words: before, since, first } = drawing;
     retaken = true;
-    stop.abort();
+    stop?.abort();
     await running;
     retaken = false;
     let words = text.value.trim() || before; // what was typed meanwhile counts too
     if (other) words = words.replace(/ *--seed +\d+/, '');
-    const name = meant();
     if (other) choose(name, 'seed', '');
-    ask_for(words, added, name, other || seed === undefined || /--seed\b/.test(words) ? {} : { seed });
+    told = ''; // the message that named the model is not sent any more
+    ask_for(words, added, name, other || seed === undefined || /--seed\b/.test(words) ? {} : { seed }, since, first);
 }
-const tweaked = () => drawing && text.value.trim() && text.value.trim() !== drawing.words && draws_for(meant());
-async function ask_for(words, added, name, fields) {
+function kept_drawing() { clearTimeout(rest); drawing?.hint?.remove(); drawing = null; }
+// the command that the words begin with: "sd", "models"
+function begins(words) {
+    const [, dot, first] = /^\s*(\.?)(@?[\w-]+)/.exec(words) || [], name = first?.toLowerCase(), ends = /^\s*\.?@?[\w-]+(?:(?:\s[^\n]*?)?\.(?=\s|$)|$)/.test(words);
+    return name && (dot || (ends && known().some(([n, long]) => n.split(' ')[0] === name || long.split(' ')[0] === name))) ? name : '';
+}
+function tweaked() {
+    const words = text.value.trim();
+    if (!drawing || drawing.chat !== said || drawing.picked !== pick.value || !words || words === drawing.words) return false;
+    const begin = begins(words);
+    return !begin || begin === drawing.name || begin === begins(drawing.words);
+}
+async function ask_for(words, added, name, fields, since = said.length, first = chat.children.length) {
     const up = chosen_for(name);
-    running = run(words, added, name, fields);
-    if (await running && up.larger && draws_for(name)) running = run(up.larger + (up.times ? ' --scale ' + up.times : '') + '.', [], up.larger);
+    running = run(words, added, name, fields, since, first);
+    if (!await running || !up.larger || !draws_for(name)) return;
+    const now = drawing;
+    running = run(up.larger + (up.times ? ' --scale ' + up.times : '') + '.', [], up.larger);
+    drawing = now;
 }
 // "sd krea --seed 7. a fox", "hat svr2 supir": several models that all do the same, options behind the names count for each
 let comparing = null;
@@ -782,17 +801,22 @@ async function compare(words, { all: ups, options, prompt }, added) {
     save();
 }
 // since: what was said from there on is not sent
-async function run(words, added = [], name = pick.value, fields = {}, since = said.length) {
+// first: the last take of the same picture begins there on the page, it goes when this one is seen
+async function run(words, added = [], name = pick.value, fields = {}, since = said.length, first = chat.children.length) {
     const all = said, as = id, asked = command(words), who = told, mine = { role: 'user', shown: words,
         content: added.length ? [{ type: 'text', text: asked }, ...added.map(url => ({ type: 'image_url', image_url: { url } }))] : asked };
+    const last = comparing ? [] : [...chat.children].slice(first), last_said = comparing ? 0 : all.length - since, large = last.map(e => e.querySelector('img, video')).find(Boolean)?.getBoundingClientRect();
+    const in_place = () => { for (const e of last) e.hidden = true; };
+    kept_drawing();
     all.push(mine);
     const asks = bubble(mine), place = add(chat, 'div', '…');
     down();
     const now_runs = stop = new AbortController();
     busy(true);
     let answer = '', thought = '', wrong = '', phase = '', made = '';
-    if (draws_for(name) && !comparing) { drawing = { words, added, name }; text.value ||= words; }
-    const seen = live_view(place, () => ask('moe/enough', JSON.stringify({ id: made })), () => retake(true));
+    if (!comparing && (draws_for(name) || (/^Text/.test(type_of(name)) && !fixing && !ear && (!text.value || text.value.trim() === words)))) { drawing = { words, added, name, chat: all, since, first, picked: pick.value }; text.value ||= words; }
+    const own = drawing;
+    const seen = live_view(place, () => ask('moe/enough', JSON.stringify({ id: made })), () => retake(true), large?.width && large);
     const fix = fixing ? 'Fix ' + fixing.size + ' · ' + [...fixing].at(-1).slice(0, 80) + ' · ' : '', bad = [];
     doing = null;
     tell({ what: fix + 'waiting for ' + (pick.value || 'the model') });
@@ -810,11 +834,12 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
                 if (data.live && id === as) {
                     const near = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
                     made = data.id;
-                    if (drawing) drawing.seed = data.live.seed;
+                    if (own) own.seed = data.live.seed;
                     seen.show(data.live);
+                    if (data.live.n) in_place();
                     if (near) down();
                 }
-                if (delta?.content) seen.end();
+                if (delta?.content) { seen.end(); if (id === as) in_place(); }
                 answer += delta?.content || '';
                 const lines = (delta?.reasoning_content || '').split('\n').filter(Boolean), other = lines.filter(line => !load_row(now_runs, line));
                 if (lines.length && !other.length) { if (id === as) tell({ what: 'downloading' }); continue; }
@@ -838,14 +863,20 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     } catch (e) { if (e.name !== 'AbortError') wrong = e.message; }
     load_end(now_runs);
     seen.end();
-    if (drawing && id === as && !retaken && text.value.trim() === drawing.words && !stop.signal.aborted) { text.value = ''; offer(); }
-    drawing = null;
+    const drew = !wrong && /media\?file=(picture|clip)-/.test(answer);
+    if (own && id === as && !retaken) {
+        if (wrong && last.length && !ear) own.seed ??= fields.seed; // the picture before it still stands and can be changed
+        else if (drew && !ear && text.value.trim()) add(own.hint = add(place.parentNode, 'div'), 'span', 'Change the words to change it. Enter keeps it.').parentNode.className = 'live';
+        else { if (text.value.trim() === own.words && !now_runs.signal.aborted) { text.value = ''; offer(); } if (drawing === own) drawing = null; }
+    }
     draw(true);
     const larger = type_of(who).startsWith('Larger') && !/--(image|video)/.test(words);
     if (larger) before_after(place, original(all.slice(0, since).concat(mine), since + 1));
     if (answer) all.push({ role: 'assistant', content: answer, ...(larger && { larger }) });
     else { all.pop(); if (!wrong) place.textContent = 'Stopped.'; } // nothing came: the message is not part of the chat
-    if (retaken && !answer) { asks.remove(); place.remove(); }
+    if (answer && last.length) { all.splice(since, last_said); last.forEach(e => e.remove()); }
+    else for (const e of last) e.hidden = false; // nothing came in its place
+    if ((retaken || (last.length && !wrong)) && !answer) { asks.remove(); place.remove(); }
     if (wrong) add(place, 'div', wrong).className = 'wrong';
     if (id !== as) return save(all, as, ''); // another chat was opened
     tell(null);
@@ -854,14 +885,17 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     if (!answer || answer.startsWith('\u2063Not done')) told = ''; // the server did not take the name either
     save();
     if (ear) say(ending(answer, wrong, now_runs.signal.aborted));
-    return !wrong && /media\?file=(picture|clip)-/.test(answer);
+    return drew;
 }
 
 $('form').onsubmit = e => {
     fixing = null;
     e.preventDefault();
-    if (stop) { if (tweaked()) return void retake(); comparing = null; return stop.abort(); }
+    if (tweaked()) return void retake();
+    if (stop) { comparing = null; return stop.abort(); }
     let words = text.value.trim();
+    if (drawing && (!words || words === drawing.words) && !given.length) { kept_drawing(); text.value = ''; offer(); settings(); return; } // it stays as it is
+    kept_drawing();
     const asks = /^\.?paint(?:$|\.(?:\s+|$))/i.exec(words); // the drawing opens, what follows the dot stays as the message
     if (asks) { text.value = words.slice(asks[0].length); return paint(true); }
     if (!$('paint').hidden) {
@@ -907,7 +941,7 @@ const COMMANDS = [ // name, long name, what it does, what mostly follows
     ['mls', 'models', 'the models that are here', '.'], ['lrs', 'loras', 'the LoRAs that are here', '.'], ['sts', 'stats', 'free memory and what is loaded', '.'], ['unl', 'unload', 'takes a model out of memory', ' NAME.'],
     ['rld', 'reload', 'loads the model again without LoRAs', '.'], ['rls', 'rules', 'tells a text model how to draw and speak', '.'], ['xtr', 'extract', 'pictures out of the last clip', ' 25%.'], ['frm', 'frame', 'one picture of the last clip', ' 1.'],
     ['sau', 'set audio', 'the last sound on the last clip', '.'], ['aau', 'append audio', "the last sound mixed with the clip's own", '.'], ['getmask', '', 'a mask of what you name in the last picture', ' NAME.'], ['setmask', '', 'cuts out what you name', ' NAME.'], ['to spz', '', 'the last .ply of Gaussians as a small .spz', '.'],
-    ['rma', 'add oai', 'adds a model of another server', ' ADDRESS TOKEN NAME MODEL.'], ['rmd', 'remove', 'takes a model of another server away', ' NAME.'], ['paint', '', 'opens the drawing sheet', ''],
+    ['rma', 'add oai', 'adds a model of another server', ' ADDRESS TOKEN NAME MODEL.'], ['rmd', 'remove', 'takes a model of another server away', ' NAME.'], ['read', '', 'text files for a text model, -r with the folders below', ' PATH.'], ['paint', '', 'opens the drawing sheet', ''],
 ];
 const OPTIONS = { '--seed': '7', '--steps': '20', '-W': '1024', '-H': '1024', '--cfg-scale': '3.5', '--lora': 'NAME', '--image': 'FILE', '--mask': 'auto', '--temp': '0.2', '-n': '500' };
 const about = m => m.type + (m.licence ? '\nLicence: ' + m.licence : '');
@@ -942,37 +976,66 @@ function offers(typed) {
     const more = next(of[0], of[3]);
     return more.startsWith(head[2]) && more !== head[2] ? [{ put: typed + more.slice(head[2].length), ghost: more.slice(head[2].length), name: of[0], what: of[2] }] : [];
 }
-let offered = [], chosen_offer = 0;
+let offered = [], chosen_offer = 0, moved = false; // moved: with the arrows
 function offer(fresh = true) {
-    if (fresh) { offered = text.selectionStart === text.value.length ? offers(text.value) : []; chosen_offer = 0; }
+    if (fresh) { offered = text.selectionStart === text.value.length ? with_past(text.value) : []; chosen_offer = 0; moved = false; }
     const one = offered[chosen_offer], list = $('offers');
-    $('ghost').textContent = one ? text.value : '';
-    if (one) add($('ghost'), 'span', one.ghost);
+    $('ghost').textContent = one?.ghost ? text.value : '';
+    if (one?.ghost) add($('ghost'), 'span', one.ghost);
     list.replaceChildren();
     offered.forEach((o, i) => {
         const row = add(list, 'div');
         row.role = 'option';
         row.ariaSelected = i === chosen_offer;
-        add(row, 'b', o.name);
+        if (o.name) add(row, 'b', o.name);
         add(row, 'span', o.what);
-        row.onpointerdown = e => { e.preventDefault(); take(o); };
+        row.onpointerdown = e => e.preventDefault(); // the input keeps the keys
+        row.onclick = () => take(o); // not at the touch: that may be the begin of scrolling
     });
     list.hidden = !offered.length;
     list.children[chosen_offer]?.scrollIntoView({ block: 'nearest' });
 }
 function take(o) {
     text.value = o.put;
-    const blank = /\b(NAME|FILE|ADDRESS)\b/.exec(o.put); // to be typed over
-    offer();
+    const blank = !o.past && /\b(NAME|FILE|ADDRESS|PATH)\b/.exec(o.put); // to be typed over
+    if (o.past) { offered = []; offer(false); settings(); } else offer();
     if (blank) { text.setSelectionRange(blank.index, blank.index + blank[0].length); offered = []; offer(false); }
     text.focus();
+    redraw_soon();
 }
-text.oninput = () => { offer(); settings(); clearTimeout(rest); if (tweaked()) rest = setTimeout(retake, 700); };
+// A command that is typed: what comes next, and how it was written before. The names come first until one is complete
+function with_past(typed) {
+    const now = offers(typed), bare = s => s.trimStart().replace(/^\./, ''), begin = bare(typed).toLowerCase(), name = /^@?[\w-]*/.exec(begin)[0]; // with a dot in front or without
+    const whole = known().some(([n, long]) => n.split(' ')[0] === name || long.split(' ')[0] === name);
+    if (!begin || !(typed.trimStart()[0] === '.' || whole || now.length)) return now;
+    const before = written().filter(o => bare(o.put).length > begin.length && bare(o.put).toLowerCase().startsWith(begin) && (o.put[0] === '.' || begins(o.put))).slice(0, 50).map(o => ({ ...o, ghost: bare(o.put).slice(begin.length) }));
+    return name === begin && !whole ? [...now, ...before] : [...before, ...now];
+}
+// what was written before, in all chats, the last one first. A command that holds a token is left out
+function written() {
+    if (wrote) return wrote;
+    const seen = new Set();
+    for (const words of [said, ...past().filter(c => c.id !== id).map(c => load('sparky-chat-' + c.id, {}).said || [])].flatMap(all => all.filter(m => m.role === 'user').map(m => (m.shown || '').trim()).reverse()))
+        if (words && !/^\.?(rma|add oai)\b/i.test(words)) { seen.add(words); if (seen.size === 200) break; }
+    return wrote = [...seen].map(words => ({ put: words, past: true, what: words.replace(/\s+/g, ' ') }));
+}
+text.onclick = () => {
+    if (offered.length) { if (chosen_offer < 0) { offered = []; offer(false); } return; }
+    if (text.selectionStart !== text.selectionEnd) return;
+    offered = written();
+    chosen_offer = -1;
+    offer(false);
+    $('offers').scrollTop = 0;
+};
+const redraw_soon = () => { clearTimeout(rest); if (tweaked()) rest = setTimeout(retake, 700); };
+text.oninput = () => { offer(); settings(); redraw_soon(); };
 text.onblur = () => { offered = []; offer(false); };
 text.onkeydown = e => {
+    if (e.key === 'ArrowUp' && !text.value && !offered.length && !e.isComposing) { offered = written(); chosen_offer = -1; } // like a shell
     if (e.isComposing || !offered.length) return typed_key(e);
-    if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); take(offered[chosen_offer]); }
-    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); chosen_offer = (chosen_offer + (e.key === 'ArrowDown' ? 1 : offered.length - 1)) % offered.length; offer(false); }
+    const one = offered[chosen_offer];
+    if (one && ((e.key === 'Tab' && !e.shiftKey) || (e.key === 'Enter' && !e.shiftKey && one.past && moved))) { e.preventDefault(); take(one); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); chosen_offer = (Math.max(chosen_offer, e.key === 'ArrowDown' ? -1 : 0) + (e.key === 'ArrowDown' ? 1 : offered.length - 1)) % offered.length; moved = true; offer(false); }
     else if (e.key === 'Escape') { e.preventDefault(); offered = []; offer(false); }
     else typed_key(e);
 };

@@ -4,6 +4,7 @@
 #include "server-commands-fork.h"
 #include "splat-file-fork.h"
 #include "own-folder-fork.h"
+#include "server-read-fork.h"
 #include "server-settings-fork.h"
 #include "server-models-list-fork.h"
 #include "server-place-fork.h"
@@ -1740,7 +1741,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
         cmd("--mask 40%,5%,75%,40%", "a green hat") + " draws only this box of the last picture anew (left, top, right, bottom; pixels too), " + cmd("--mask name.png") + " the white parts of a picture. " + cmd("--mask auto", "remove the ball") + " lets an editing model change what it wants and puts everything else back exactly.\n\n" +
         cmd("getmask NAME") + " makes a mask of what you name in the last picture, " + cmd("setmask NAME") + " cuts it out: the rest gets transparent. " + cmd("to spz") + " makes the last .ply of Gaussians a small .spz.\n\n" +
         cmd("sau") + " puts the last sound of the chat on its last clip, " + cmd("aau") + " mixes it with the clip's own. Both make a new clip.\n\n" +
-        cmd("mls") + " shows the models, " + cmd("lrs") + " the LoRAs, " + cmd("mls /models,/more") + " those of other folders. " + cmd("sts") + " tells the free memory and what is loaded, " + cmd("unl NAME") + " unloads it. `@NAME Hello` talks to another model, `ask @NAME how much is 1+1` lets the model of this chat ask it. " + cmd("rma https://api.example.com/v1 TOKEN NAME") + " adds a model of another server under a name. " + cmd("rls NAME", "make a picture book of three pages") + " tells a text model how it uses the others; the commands it writes run in their order, with names of models and settings only. The names there do for `-m` and `--lora`, several with spaces or commas between them: " + cmd("olmoe --temp 0.2", "Hello") + ".\n\n"
+        cmd("mls") + " shows the models, " + cmd("lrs") + " the LoRAs, " + cmd("mls /models,/more") + " those of other folders. `.read /books/*.txt` reads text files for the next question, `.read -r /books *victor*.txt|md` those of the folders below too. " + cmd("sts") + " tells the free memory and what is loaded, " + cmd("unl NAME") + " unloads it. `@NAME Hello` talks to another model, `ask @NAME how much is 1+1` lets the model of this chat ask it. " + cmd("rma https://api.example.com/v1 TOKEN NAME") + " adds a model of another server under a name. " + cmd("rls NAME", "make a picture book of three pages") + " tells a text model how it uses the others; the commands it writes run in their order, with names of models and settings only. The names there do for `-m` and `--lora`, several with spaces or commas between them: " + cmd("olmoe --temp 0.2", "Hello") + ".\n\n"
         "What a chat has set stays for that chat. A path with spaces stands in quotes.";
     chat_commands c;
     std::vector<listed_model> found;
@@ -1789,6 +1790,11 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
     };
     try {
         const bool open = chat_reached_from_elsewhere(params.hostnames);
+        if (chat_from_own_page(req.headers) && !json_value(body, "of_model", false)) { // what a model writes reads no files
+            std::vector<std::string> readable = model_folders(params.models_dir);
+            readable.push_back(params.media_path);
+            if (const std::string told = read_into(body, [&](const std::string & file) { return chat_media_allowed(file, !open, readable); }); !told.empty()) { return say(told); }
+        }
         // folders that the chat named before hold for the names of its later messages
         const auto remotes = chat_remotes(params);
         const auto words = [&](const std::string & word) { const int n = chat_named(word, look(), remotes); return n != 3 && models.get_meta(word).has_value() ? 1 : n; };

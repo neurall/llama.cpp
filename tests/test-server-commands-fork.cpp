@@ -1,5 +1,6 @@
 // options inside a chat message (tools/server/server-commands-fork.h), no model needed
 #include "server-commands-fork.h"
+#include "server-read-fork.h"
 #include "cli-commands-fork.h"
 #undef NDEBUG
 #include <cassert>
@@ -469,6 +470,67 @@ int main() {
         }
         std::string text = "\"Hello\" said Tom. He left.", command;
         assert(chat_line_command(text, command, names[2]) == 0 && text == "\"Hello\" said Tom. He left.");
+    }
+    { // .read
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / ("test-read-fork-" + std::to_string(std::time(nullptr)));
+        fs::create_directories(dir / "in" / "deep");
+        const auto put = [](const fs::path & to, const std::string & data) { std::ofstream(to, std::ios::binary) << data; };
+        put(dir / "A Victor 1.TXT", "first book");
+        put(dir / "victor.lst", std::string("\xFF\xFEs\0e\0c\0o\0n\0d\0", 14));
+        put(dir / "other.txt", "other");
+        put(dir / "victor.bin", "x");
+        put(dir / "in" / "deep" / "my victor.txt", "caf\xE9");
+        put(dir / "none.dat", std::string("a\0b", 3));
+        const std::string at = dir.u8string();
+        const auto names = [&](const std::string & line) {
+            read_asked asked;
+            std::string before, rest, res;
+            assert(read_command(line, asked, before, rest));
+            for (const auto & f : read_found(asked)) { res += f.filename().u8string() + ","; }
+            return res;
+        };
+        assert(names(".read " + at + " *victor*.txt|lst") == "A Victor 1.TXT,victor.lst,");
+        assert(names(".read -r " + at + " *victor*.txt|lst") == "A Victor 1.TXT,my victor.txt,victor.lst,");
+        assert(names(".READ " + at + "/*.txt") == "A Victor 1.TXT,other.txt,");
+        assert(names(".read " + at + "/i*/d??p/*.txt") == "my victor.txt,");
+        assert(names(".read \"" + at + "/A Victor 1.TXT\". Who is it?") == "A Victor 1.TXT,");
+        assert(names(".read " + at + "/nothing*") == "");
+
+        read_asked asked;
+        std::string before, rest;
+        assert(read_command(".read -r n:\\books *victor*.txt|lst. Who is Victor?", asked, before, rest) && asked.deep && asked.path == "n:\\books" && asked.patterns == (std::vector<std::string> { "*victor*.txt", "*victor*.lst" }) && rest == "Who is Victor?");
+        assert(read_command("q36.\n.read ../a.txt\nAnd now?", asked, before, rest) && before == "q36.\n" && asked.path == "../a.txt" && rest == "And now?");
+        assert(!read_command("read me a book. Please.", asked, before, rest) && !read_command("See:\nthis\n.read x", asked, before, rest) && !read_command(".readme", asked, before, rest));
+
+        const auto any = [](const std::string &) { return true; };
+        const auto user = [](const std::string & text) { return json { {"role", "user"}, {"content", text} }; };
+        json body = { {"messages", json::array({ user(".read " + at + "/*.lst. What is it?") })} };
+        assert(read_into(body, any) == "");
+        std::string text = body["messages"][0]["content"];
+        assert(text.find("second") != std::string::npos && text.find("What is it?") != std::string::npos && text.find(".read") == std::string::npos);
+
+        // only read: the server answers, and the next message still knows the text
+        body = { {"messages", json::array({ user(".read -r " + at + " my*") })} };
+        const std::string told = read_into(body, any);
+        assert(told.rfind("Read 1 file,", 0) == 0);
+        body = { {"messages", json::array({ user(".read -r " + at + " my*"), { {"role", "assistant"}, {"content", CHAT_OWN + told} }, user("And?") })} };
+        assert(read_into(body, any) == "");
+        chat_commands_of(body, {}, "..");
+        assert(body["messages"].size() == 3);
+        text = body["messages"][0]["content"];
+        assert(text.find("caf\xC3\xA9") != std::string::npos);
+
+        // not allowed, no text, not there: told at the last message, no stop for a later one
+        for (const auto & [path, ok] : { std::pair<std::string, bool> { "/other.txt", false }, { "/none.dat", true }, { "/gone.txt", true } }) {
+            body = { {"messages", json::array({ user(".read " + at + path) })} };
+            bool refused = false;
+            try { read_into(body, [&, ok = ok](const std::string &) { return ok; }); } catch (const std::exception &) { refused = true; }
+            assert(refused);
+        }
+        body = { {"messages", json::array({ user(".read " + at + "/gone.txt. What?"), user("And?") })} };
+        assert(read_into(body, any) == "");
+        fs::remove_all(dir);
     }
     printf("ok\n");
 }
