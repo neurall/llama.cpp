@@ -34,9 +34,6 @@ void   llama_dsplit_mirror_invalidate_fork(const llama_model & model, ggml_backe
 // the speculative draft's compute area took the first `front` bytes of dev's pool: dev's copies move behind it (filled again before the next split)
 void   llama_dsplit_mirror_shift_fork(ggml_backend_dev_t dev, size_t front);
 
-// llama-arch.cpp: its token ranges run in the replay layout of a rollback for a draft
-bool llm_arch_ranges_replay_fork(llm_arch arch);
-
 // the copy of weight t on device dev; t itself when t lives on dev or has no copy (routed experts, tensors in host memory)
 ggml_tensor * llama_dsplit_mirror_fork(const llama_model & model, ggml_tensor * t, ggml_backend_dev_t dev);
 

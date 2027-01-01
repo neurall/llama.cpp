@@ -50,6 +50,7 @@ int llama_lm_window_key_fork() { return g_lm_win_lo_fork.load() * 65536 + (g_lm_
 #include "llama-moecache-fork.h"
 #include "llama-nextlayer-pred-fork.h"
 #include "llama-dsplit-fork.h"
+bool llm_arch_ranges_replay_fork(llm_arch arch);   // llama-arch.cpp: its token ranges run in the replay layout of a rollback for a draft
 
 #include "llama-impl.h"
 #include "llama-moestate-fork.h"
