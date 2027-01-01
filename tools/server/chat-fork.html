@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <!-- a page made in the chat may not go to another address with what it knows -->
 <meta http-equiv="Content-Security-Policy" content="frame-src 'none'">
 <title>Sparky</title>
@@ -46,24 +46,22 @@ textarea, select, button { font: inherit; color: inherit; background: var(--box)
 #offers [aria-selected=true] { background: var(--line); }
 textarea { width: 100%; resize: none; field-sizing: content; max-height: 40dvh; }
 select { max-width: 8rem; }
-#sets { max-width: 50rem; width: 100%; margin: 0 auto; padding: .4rem 1rem 0; display: flex; gap: .5rem; align-items: center; font-size: .8rem; flex: none; }
-#sets select, #sets button { padding: .15rem .35rem; border-radius: .4rem; }
-#tune { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: .2rem .6rem; border: 0; background: none; color: var(--dim); font-size: inherit; }
-#tune::after { content: ' ▴'; }
-#tune:hover, #tune:focus-visible, #tune.own { color: var(--mark); }
-#fields { position: fixed; inset: auto auto 0 50%; translate: -50%; width: min(34rem, 100vw - 1rem); max-height: 70dvh; overflow: auto; margin: 0; padding: .9rem; color: var(--text); background: var(--box); border: 1px solid var(--line); border-radius: .75rem; font-size: .85rem; }
-#fields:popover-open { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .7rem 1rem; align-items: end; }
-#fields label { display: grid; grid-template-columns: 1fr auto; gap: .2rem; color: var(--dim); }
-#fields input, #fields select { grid-row: 2; grid-column: 1 / -1; width: 100%; height: 2.2rem; box-sizing: border-box; font-size: 1rem; }
-#fields input[type=number] { font: inherit; font-size: 1rem; color: inherit; background: var(--back); border: 1px solid var(--line); border-radius: .4rem; padding: .15rem .5rem; }
-#fields input[type=range] { padding: 0; accent-color: var(--mark); }
-#fields select { max-width: none; padding: 0 .4rem; }
-#fields input[type=range] { margin: 0; }
-#fields > button { grid-column: 1 / -1; }
+#sets { width: fit-content; max-width: 100%; margin: 0 auto; padding: .3rem .5rem 0; display: flex; gap: .5rem; align-items: center; font-size: .7rem; flex: none; white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
+#sets[hidden] { display: none; }
+#sets > *, #fields > * { flex: none; }
+#sets select, #sets input, #sets button { font-size: inherit; padding: .1rem .25rem; border-radius: .3rem; max-width: 6rem; }
+#sets input { color: inherit; background: var(--box); border: 1px solid var(--line); font-family: inherit; width: 2.6rem; }
+@supports (field-sizing: content) { #sets input { field-sizing: content; width: auto; min-width: 1.4rem; } #sets select { field-sizing: content; } }
+#sets input[type=number] { appearance: textfield; }
+#sets input::-webkit-inner-spin-button { display: none; }
+#fields { display: flex; gap: .5rem; align-items: center; }
+#fields label { display: flex; gap: .2rem; align-items: center; color: var(--dim); }
 #fields .own { color: var(--mark); }
+#cog svg { display: block; width: 1.2rem; fill: none; stroke: currentColor; stroke-width: 1.8; }
+#cog.own, #cog[aria-expanded=true] { color: var(--mark); }
 #of:empty { display: none; }
-@media (max-width: 30rem) { #form { gap: .3rem; padding: .4rem .5rem .6rem; } #form > button { padding-inline: .6rem; } #sets { padding-inline: .5rem; } }
 button { cursor: pointer; }
+#form > button { flex: none; height: 2.65rem; display: grid; place-items: center; }
 #send { background: var(--mark); border-color: var(--mark); color: var(--back); }
 :focus-visible { outline: 2px solid var(--mark); outline-offset: 1px; }
 .live { margin: .4rem auto; font-size: .85rem; color: var(--dim); }
@@ -96,7 +94,7 @@ td, th { border: 1px solid var(--line); padding: .15rem .5rem; text-align: left;
 .both { display: block; position: relative; width: fit-content; max-width: 100%; }
 .both > .was { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; margin: 0; opacity: 0; pointer-events: none; }
 .both > video.was { clip-path: inset(0 0 3.5rem); } /* the controls below stay in sight */
-.both:hover > .was, .both:focus-visible > .was { opacity: 1; }
+.both:focus-visible > .was, .both.old > .was { opacity: 1; }
 a { color: var(--mark); }
 details { color: var(--dim); }
 nav { position: fixed; top: .2rem; right: 1.1rem; z-index: 1; }
@@ -212,6 +210,40 @@ form:has(> #meadow) { position: relative; }
 #home button:nth-child(2) svg { height: 2.6rem; stroke-width: 1.8; }
 #home button:last-child { flex-basis: 100%; justify-content: center; }
 #home button:last-child svg { height: 1.7rem; max-width: 100%; }
+/* phones and tablets: targets for a finger, what is not needed now hides */
+@media (pointer: coarse), (max-width: 40rem) {
+    main { padding: 2.6rem .7rem .7rem; overscroll-behavior: contain; }
+    #form { gap: .3rem; padding: .4rem .5rem max(.5rem, env(safe-area-inset-bottom)); }
+    #form > button { width: 2.75rem; height: 2.75rem; padding: 0; }
+    #form > button:focus:not(:focus-visible) { outline: 0; }
+    #form svg { width: 1.4rem; height: 1.4rem; }
+    #send { font-size: 0; }
+    #send::before { content: '➤'; font-size: 1.2rem; line-height: 1; }
+    #send.busy::before { content: '■'; }
+    #paint[hidden] ~ #form:has(#text:placeholder-shown) #send:not(.busy, .given), #form:not(:has(#text:placeholder-shown)) #mic[aria-pressed=false], #form:has(#send:is(.busy, .given)) #mic[aria-pressed=false], #paint:not([hidden]) ~ #form #mic[aria-pressed=false] { display: none; }
+    #sets { font-size: .8rem; gap: .6rem; margin: 0; width: auto; padding-right: 2rem; mask-image: linear-gradient(to left, transparent, #000 2rem); }
+    #sets select, #sets input, #sets button { height: 2.1rem; min-width: 2.1rem; text-align: center; }
+    body::before { content: ''; position: fixed; inset: 0 0 auto; height: 2.8rem; z-index: 1; pointer-events: none; background: linear-gradient(var(--back) 65%, transparent); }
+    nav, #dog, body::before { transition: translate .2s; }
+    .reads :is(nav, #dog), .reads::before { translate: 0 -3.5rem; }
+    nav { top: 0; right: .3rem; }
+    nav button, #dog { min-width: 2.75rem; height: 2.5rem; font-size: 1.1rem; }
+    nav button { opacity: .6; }
+    #dog { top: 0; left: .2rem; opacity: .25; }
+    #chats { margin: auto .5rem .5rem; width: auto; max-width: none; max-height: 75dvh; }
+    #chats button { min-height: 2.75rem; }
+    #past button:last-child { min-width: 2.75rem; }
+    #offers { width: calc(100% - 1rem); }
+    #offers div { padding-block: .6rem; }
+    #tools { flex-wrap: nowrap; gap: .2rem; padding: .3rem .2rem; }
+    #tools > * { flex: auto; min-width: 0; min-height: 2.5rem; }
+    #tools button { padding: 0; font-size: .8rem; }
+    .page { width: calc(100vw - 1rem); margin-left: calc(50% - 50vw + .5rem); }
+    .page iframe { height: 65dvh; } /* room beside it to scroll the chat */
+    .page button, .live button, #loads button { min-height: 2.5rem; padding-inline: .9rem; }
+    main table { display: block; width: fit-content; max-width: 100%; overflow-x: auto; overflow-wrap: normal; }
+    #gifts { width: calc(100% - 1rem); max-width: none; max-height: calc(100dvh - 1rem); padding: .8rem; }
+}
 </style>
 </head>
 <body>
@@ -224,13 +256,13 @@ form:has(> #meadow) { position: relative; }
 <div id="loads" aria-label="Downloads"></div>
 <div id="doing" role="status" hidden></div>
 <div id="offers" role="listbox" aria-label="Commands" hidden></div>
-<div id="sets"><select id="name" aria-label="Model" hidden></select><b id="of"></b><button type="button" id="tune" popovertarget="fields" title="Settings of this model" hidden></button></div>
-<div id="fields" popover aria-label="Settings of this model"></div>
+<div id="sets"><select id="name" aria-label="Model" hidden></select><b id="of"></b><span id="fields"></span></div>
 <form id="form">
 <button type="button" id="more" title="Add pictures" aria-label="Add pictures">+</button>
 <input type="file" id="files" accept="image/*" multiple hidden>
-<div id="typed"><textarea id="text" rows="1" placeholder="Message" aria-label="Message" aria-controls="offers" autocomplete="off" autofocus></textarea><div id="ghost" aria-hidden="true"></div></div>
+<div id="typed"><textarea id="text" rows="1" placeholder="Message" aria-label="Message" aria-controls="offers" autocomplete="off" enterkeyhint="send" autofocus></textarea><div id="ghost" aria-hidden="true"></div></div>
 <button id="send">Enter</button>
+<button type="button" id="cog" title="Model and settings" aria-label="Model and settings" aria-controls="sets"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M10.4 5.0L10.6 1.9L13.4 1.9L13.6 5.0L15.8 5.9L18.1 3.9L20.1 5.9L18.1 8.2L19.0 10.4L22.1 10.6L22.1 13.4L19.0 13.6L18.1 15.8L20.1 18.1L18.1 20.1L15.8 18.1L13.6 19.0L13.4 22.1L10.6 22.1L10.4 19.0L8.2 18.1L5.9 20.1L3.9 18.1L5.9 15.8L5.0 13.6L1.9 13.4L1.9 10.6L5.0 10.4L5.9 8.2L3.9 5.9L5.9 3.9L8.2 5.9Z"/></svg></button>
 <button type="button" id="mic" title="Speak" aria-label="Speak" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
 </form>
 <dialog id="gifts" aria-label="Support this project">
@@ -242,6 +274,7 @@ form:has(> #meadow) { position: relative; }
 const $ = id => document.getElementById(id), chat = $('chat'), text = $('text'), pick = $('name'), send = $('send');
 const load = (key, or) => { try { return JSON.parse(localStorage.getItem(key)) ?? or; } catch { return or; } };
 const keep = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; } };
+const PHONE = matchMedia('(pointer: coarse), (max-width: 40rem)');
 let id = '', said = [], told = '', names = [], models = [], loras = [], stop = null, given = [];
 
 function add(to, tag, words) { const e = document.createElement(tag); if (words !== undefined) e.textContent = words; to.append(e); return e; }
@@ -477,8 +510,10 @@ function before_after(to, was) {
         both.tabIndex = 0;
         both.title = 'Before';
         e.className = 'was';
+        both.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse') both.classList.add('old'); });
+        both.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') both.classList.remove('old'); });
         e.src = was;
-        if (!clip) { e.alt = 'before'; continue; }
+        if (!clip) { e.alt = 'before'; both.onpointerup = e => { if (e.pointerType !== 'mouse') both.classList.toggle('old'); }; continue; } // a finger taps
         e.muted = true;
         const same = () => { e.currentTime = now.currentTime; if (now.paused) e.pause(); else e.play().catch(() => {}); };
         both.onpointerenter = now.onplay = now.onpause = now.onseeked = same;
@@ -486,6 +521,7 @@ function before_after(to, was) {
 }
 // now: it was made just now, so objects and pages in it start
 const bubble = (m, at, now) => { const e = add(chat, 'div'); e.className = m.role; if (m.cells) { e.classList.add('grid'); for (const c of m.cells) { const cell = add(e, 'div'); add(cell, 'b', c.name); const to = add(cell, 'div'); show(to, c.content, true, now); if (c.larger) before_after(to, original(said, at)); } return e; } if (m.role === 'user') { e.textContent = m.shown ?? m.content; for (const url of pictures(m)) add(e, 'img').src = url; } else show(e, m.content, true); if (m.larger) before_after(e, original(said, at)); return e; };
+const busy = on => { send.textContent = on ? 'Stop' : 'Enter'; send.classList.toggle('busy', on); };
 const down = () => { chat.scrollTop = chat.scrollHeight; };
 // Every chat has its own entry, sparky-chats lists them, the last one used first. A browser keeps about 5 MB: a chat that does not fit is kept without the pictures that were added
 const past = () => load('sparky-chats', []);
@@ -498,7 +534,7 @@ function save(all = said, as = id, name = told) {
 function enter(which) {
     fixing = null;
     tell(null);
-    if (stop) { stop.abort(); stop = null; send.textContent = 'Enter'; }
+    if (stop) { stop.abort(); stop = null; busy(false); }
     id = which || Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     ({ said, told } = load('sparky-chat-' + id, { said: [], told: '' }));
     given = [];
@@ -507,7 +543,7 @@ function enter(which) {
     said.forEach((m, at) => bubble(m, at));
     down();
     $('chats').close();
-    text.focus();
+    if (!PHONE.matches) text.focus();
 }
 function list() {
     $('past').replaceChildren();
@@ -721,7 +757,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     const asks = bubble(mine), place = add(chat, 'div', '…');
     down();
     const now_runs = stop = new AbortController();
-    send.textContent = 'Stop';
+    busy(true);
     let answer = '', thought = '', wrong = '', phase = '', made = '';
     if (draws_for(name) && !comparing) { drawing = { words, added, name }; text.value ||= words; }
     const seen = live_view(place, () => ask('moe/enough', JSON.stringify({ id: made })), () => retake(true));
@@ -782,7 +818,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     if (id !== as) return save(all, as, ''); // another chat was opened
     tell(null);
     stop = null;
-    send.textContent = 'Enter';
+    busy(false);
     if (!answer || answer.startsWith('\u2063Not done')) told = ''; // the server did not take the name either
     save();
     return !wrong && /media\?file=(picture|clip)-/.test(answer);
@@ -799,10 +835,11 @@ $('form').onsubmit = e => {
         if (shapes.length) given.push(drawn());
         paint(false);
     }
-    if (words || given.length) { const added = given; const name = meant(); text.value = ''; given = []; preview(); used(words); offer(); settings(); const ups = compared(words, added); if (ups) compare(words, ups, added); else ask_for(words, added, name, {}); }
+    if (words || given.length) { const added = given; const name = meant(); text.value = ''; given = []; preview(); used(words); offer(); settings(); if (PHONE.matches) { text.blur(); settings_shown(false); } const ups = compared(words, added); if (ups) compare(words, ups, added); else ask_for(words, added, name, {}); }
 };
 
 function preview() {
+    send.classList.toggle('given', given.length > 0);
     $('given').replaceChildren();
     given.forEach((url, i) => {
         const b = add($('given'), 'button');
@@ -936,7 +973,7 @@ async function settings(again) {
     shown_for = name;
     const type = type_of(name), to = $('fields');
     if (!type.startsWith('Text') && !defaults[name]) {
-        $('tune').hidden = true; // those of the model before mean nothing for this one
+        to.replaceChildren(); // those of the model before mean nothing for this one
         const got = await ask('moe/defaults?name=' + encodeURIComponent(name)).catch(() => null);
         defaults[name] = got?.ok ? await got.json() : {};
         if (shown_for !== name) return;
@@ -951,13 +988,6 @@ async function settings(again) {
         i.onchange = () => { if (i.value !== '' && !i.checkValidity() && !i.validity.stepMismatch) i.value = Math.min(max, Math.max(min, +i.value)); set(l, key, i.value === '' ? '' : +i.value, usual); };
         return i;
     };
-    const slider = (words, key, usual, min, max, step, title) => {
-        const l = label(words, key, title), i = add(l, 'input'), o = add(l, 'output');
-        Object.assign(i, { type: 'range', min, max, step });
-        i.value = mine[key] ?? usual;
-        o.textContent = +i.value;
-        i.oninput = () => { o.textContent = +i.value; set(l, key, +i.value, usual); };
-    };
     const list = (words, key, usual, of, title) => { // of: [value, words]
         const l = label(words, key, title), s = add(l, 'select');
         for (const [value, shown] of of) add(s, 'option', shown).value = value;
@@ -967,15 +997,16 @@ async function settings(again) {
     };
     if (type.startsWith('Text')) {
         number('length', 'max_tokens', '', 1, 1e6, 1, 'Longest answer in tokens, empty: no limit').placeholder = 'no limit';
-        slider('temperature', 'temperature', 0, 0, 2, .05, '0: always the likeliest word');
-        slider('top p', 'top_p', .95, 0, 1, .01, 'Only the likeliest words that together have this share');
+        number('temperature', 'temperature', 0, 0, 2, .05, '0: always the likeliest word');
+        number('top p', 'top_p', .95, 0, 1, .01, 'Only the likeliest words that together have this share');
         number('top k', 'top_k', 40, 0, 1000, 1, 'Only so many of the likeliest words, 0: all');
-        slider('anti-loop', 'repeat_penalty', 1, 1, 2, .01, 'Makes words that were said less likely, 1: off');
+        number('anti-loop', 'repeat_penalty', 1, 1, 2, .01, 'Makes words that were said less likely, 1: off');
         number('over', 'repeat_last_n', 64, 0, 100000, 1, 'How many tokens back anti-loop looks');
     } else if (/^(Pictures and|Clips|Music)/.test(type)) {
         const clip = type === 'Clips' || own.makes === 'clip';
         if (type !== 'Music') {
-            const w = number('width', 'width', own.width, 64, 4096, 1, 'Width in pixels'), h = number('height', 'height', own.height, 64, 4096, 1, 'Height in pixels'), l = add(to, 'label', 'ratio'), r = add(l, 'select');
+            const w = number('size', 'width', own.width, 64, 4096, 1, 'Width in pixels'), h = number('×', 'height', own.height, 64, 4096, 1, 'Height in pixels'), l = add(to, 'label'), r = add(l, 'select');
+            l.title = r.ariaLabel = 'Width to height';
             const now = () => { const at = w.value / h.value; r.value = Object.keys(RATIOS).find(k => Math.abs(RATIOS[k] / at - 1) < .03) || ''; };
             for (const k of ['', ...Object.keys(RATIOS)]) add(r, 'option', k || 'other').value = k;
             r.onchange = () => { // as many pixels as before
@@ -987,12 +1018,12 @@ async function settings(again) {
             for (const i of [w, h]) i.addEventListener('change', now);
             now();
         }
-        if (clip || type === 'Music') number('seconds', 'seconds', own.seconds ? Math.round(own.seconds) : clip ? '' : 60, 1, 600, 1, 'Length');
+        if (clip || type === 'Music') number('s', 'seconds', own.seconds ? Math.round(own.seconds) : clip ? '' : 60, 1, 600, 1, 'Length');
         if (own.steps || type !== 'Music') number('steps', 'steps', own.steps, 1, 1000, 1, 'More take longer');
         if (type !== 'Music') {
-            slider('guidance', 'cfg_scale', own.cfg_scale || 1, 1, 15, .1, 'How closely it keeps to the words; above 1 each step is computed twice');
-            list('denoiser', 'sampling_method', own.sampling_method, (own.samplers || []).map(s => [s, s]), 'How the noise is taken away');
-            list('noise', 'scheduler', own.scheduler, [...(own.scheduler ? [] : [['', 'its own']]), ...(own.schedules || []).map(s => [s, s])], 'How the noise falls over the steps');
+            number('guidance', 'cfg_scale', own.cfg_scale || 1, 1, 15, .1, 'How closely it keeps to the words; above 1 each step is computed twice');
+            list('', 'sampling_method', own.sampling_method, (own.samplers || []).map(s => [s, s]), 'Denoiser: how the noise is taken away');
+            list('', 'scheduler', own.scheduler, [...(own.scheduler ? [] : [['', 'its own']]), ...(own.schedules || []).map(s => [s, s])], 'How the noise falls over the steps');
             number('shift', 'flow_shift', own.flow_shift || (clip ? 1 : ''), 0, 20, .1, 'Above 1 more steps work on the large shapes, empty: by the size').placeholder = 'by size';
         }
         number('seed', 'seed', '', 0, 4294967294, 1, 'The same number makes the same again, empty: random').placeholder = 'random';
@@ -1002,30 +1033,30 @@ async function settings(again) {
             if (up) {
                 if (!defaults[up]) { const got = await ask('moe/defaults?name=' + up).catch(() => null); defaults[up] = got?.ok ? await got.json() : {}; if (shown_for !== name) return; }
                 const can = defaults[up].scales || [];
-                if (can.length) list('times', 'times', can[0], can.map(n => [n, '×' + n]), 'How many times larger');
+                if (can.length) list('', 'times', can[0], can.map(n => [n, '×' + n]), 'How many times larger');
             }
         }
     } else if (type.startsWith('Larger')) {
         const can = own.scales || [];
-        if (can.length > 1) list('times', 'scale', can[0], can.map(n => [n, '×' + n]), 'How many times larger');
+        if (can.length > 1) list('', 'scale', can[0], can.map(n => [n, '×' + n]), 'How many times larger');
         else if (can.length) add(to, 'span', '×' + can[0]);
         number('seed', 'seed', '', 0, 4294967294, 1, 'Empty: random').placeholder = 'random';
     } else if (type.startsWith('3D')) number('seed', 'seed', '', 0, 4294967294, 1, 'Empty: random').placeholder = 'random';
-    if (Object.keys(mine).length) { const b = add(to, 'button', '↺ as the model does by itself'); b.title = 'Back to what the model does by itself'; b.onclick = () => { const all = load('sparky-set', {}); delete all[name]; keep('sparky-set', all); settings(true); }; }
+    if (Object.keys(mine).length) { const b = add(to, 'button', '↺'); b.title = 'Back to what the model does by itself'; b.onclick = () => { const all = load('sparky-set', {}); delete all[name]; keep('sparky-set', all); settings(true); }; }
     sum_up(name);
 }
-// the settings in one line, a click opens them all
+// orange when a setting is the user's own; while the line is hidden the input names the model
 function sum_up(name) {
-    const mine = chosen_for(name), now = { ...defaults[name], ...mine }, b = $('tune'), type = type_of(name);
-    const parts = type.startsWith('Text') ? Object.entries(mine).map(([k, v]) => k.replace(/_/g, ' ') + ' ' + v) :
-        [now.width && now.width + '×' + now.height, now.seconds && Math.round(now.seconds) + ' s', now.steps && now.steps + ' steps', now.scale && '×' + now.scale, mine.seed && 'seed ' + mine.seed, mine.larger && 'then ' + mine.larger];
-    b.textContent = parts.filter(Boolean).join(' · ') || 'settings';
-    b.classList.toggle('own', Object.keys(mine).length > 0);
-    b.hidden = !$('fields').childElementCount;
+    $('cog').classList.toggle('own', Object.keys(chosen_for(name)).length > 0);
+    text.placeholder = $('sets').hidden ? 'Message to ' + name : 'Message';
 }
-$('fields').onbeforetoggle = () => { $('fields').style.bottom = innerHeight - $('sets').getBoundingClientRect().top + 6 + 'px'; };
+const settings_shown = on => { $('sets').hidden = !on; $('cog').ariaExpanded = on; sum_up(meant()); };
+$('cog').onclick = () => { settings_shown($('sets').hidden); if (!PHONE.matches) keep('sparky-cog', !$('sets').hidden); };
+// reading on hides the buttons at the top, scrolling back shows them
+let read_to = 0;
+chat.addEventListener('scroll', () => { const at = chat.scrollTop; if (Math.abs(at - read_to) > 8) { document.body.classList.toggle('reads', at > read_to && at > 40); read_to = at; } }, { passive: true });
 const typed_key = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!stop || tweaked()) $('form').requestSubmit(); } };
-pick.onchange = () => { keep('sparky-name', pick.value); settings(); text.focus(); };
+pick.onchange = () => { keep('sparky-name', pick.value); settings(); if (!PHONE.matches) text.focus(); };
 $('fresh').onclick = () => enter();
 $('list').onclick = () => { list(); $('chats').showModal(); };
 
@@ -1433,7 +1464,7 @@ for (let i = 0; i < 18; i++) {
     b.style.left = x + 10 * Math.floor(i / 3) + 'rem';
     b.style.bottom = y + 'rem';
 }
-$('dog').onclick = () => { tell_goal(gifts.about); $('gifts').showModal(); };
+$('dog').onclick = () => { tell_goal(gifts.about); $('gifts').showModal(); $('gifts').scrollTop = 0; };
 
 enter(); // always an empty chat, the old ones are behind +
 ask('moe/names').then(got => got.ok ? got.json() : []).then(list => {
@@ -1451,6 +1482,7 @@ ask('moe/names').then(got => got.ok ? got.json() : []).then(list => {
     const last = load('sparky-name', '');
     pick.value = names.includes(last) ? last : (list.find(m => m.here && m.type.startsWith('Text')) || list[0]).name;
     pick.hidden = false;
+    settings_shown(!PHONE.matches && load('sparky-cog', true));
     settings();
 }).catch(() => {});
 </script>
