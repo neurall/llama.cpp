@@ -402,6 +402,7 @@ static bool split_lora(const std::string & key, std::string & base, std::string 
 static constexpr const char * MAGI_SOUND_FIRST = "decoder.layers.0.weight_v"; // the sound decoder of MAGI 2; a file of its own says how far its latent is from the normal one ("mean", "std")
 static constexpr const char * ACE_FIRST = "decoder.proj_in.1.weight", * ACE_SOUND_FIRST = "decoder.conv1.weight_v"; // of ACE-Step 1.5
 static constexpr const char * MING_TEXT_FIRST = "proj_directvlm.1.weight";
+static constexpr const char * BREEZE_ARCH = "breeze-tts-2", * BREEZE_CODEC_ARCH = "qwen3tts_tokenizer"; // what its two files call themselves
 static constexpr const char * SA_FIRST = "dit.memory_tokens", * SA_TEXT_FIRST = "te.embed.weight", * SA_SOUND_FIRST = "ae.running_std", * SA_REST_FIRST = "te.padding_embedding", * SA_WORDS = "sa3-tokenizer"; // of Stable Audio 3
 static constexpr const char * MAGI_FIRST = "pre_adapter.video_embedder.weight";
 static constexpr const char * UPSCALER_FIRST = "lq_proj_in.conv1.weight", * KANDINSKY_SR_FIRST = "visual_transformer_blocks.0.xattn_bias_table", * HAT_FIRST = "layers.0.residual_group.overlap_attn.relative_position_bias_table", * SEEDVR2_FIRST = "blocks.0.mlp.vid.proj_in_gate.weight", * SUPIR_FIRST = "model.control_model.input_hint_block.0.weight";
@@ -467,6 +468,11 @@ static std::string object_part(const safetensors & file) {
     return "";
 }
 
+static std::string arch_of(const gguf_context * gguf) {
+    const int64_t key = gguf_find_key(gguf, "general.architecture");
+    return key >= 0 ? gguf_get_val_str(gguf, key) : "";
+}
+
 static part_kind kind_of(const std::string & entry) {
     const std::string path = with_strength(entry).first;
     std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
@@ -521,9 +527,8 @@ static part_kind kind_of(const std::string & entry) {
             return PART_TO_ROWS;
         }
     }
-    const int64_t key = gguf_find_key(gguf.get(), "general.architecture");
-    const std::string arch = key >= 0 ? gguf_get_val_str(gguf.get(), key) : "";
-    return arch == "clip" ? PART_PACKED : arch == SA_WORDS ? PART_TO_ROWS : PART_TEXT;
+    const std::string arch = arch_of(gguf.get());
+    return arch == "clip" ? PART_PACKED : arch == SA_WORDS ? PART_TO_ROWS : arch == BREEZE_ARCH ? PART_TEXT_TO_ROWS : arch == BREEZE_CODEC_ARCH ? PART_SOUND : PART_TEXT;
 }
 
 mtmd_file_kind mtmd_file_kind_of(const std::string & path) {
@@ -595,10 +600,15 @@ mtmd_makes mtmd_models_make(const std::string & list) {
     try {
         for (const auto & path : split_list(list)) {
             const part_kind kind = kind_of(path);
+            gguf_context_ptr gguf(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
+            const std::string arch = gguf ? arch_of(gguf.get()) : "";
+            if (arch == BREEZE_ARCH || arch == BREEZE_CODEC_ARCH) {
+                speaks = true;
+                continue;
+            }
             if (kind != PART_TEXT && kind != PART_PACKED) {
                 return MTMD_MAKES_PICTURES;
             }
-            gguf_context_ptr gguf(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
             if (gguf_find_key(gguf.get(), "clip.has_gen_image_encoder") >= 0) {
                 return MTMD_MAKES_PICTURES;
             }
@@ -1878,6 +1888,127 @@ static mtmd_parts open_hat(const safetensors & net) {
     return res;
 }
 
+// Breeze TTS 2: its text encoder, its depth decoder and its tables from the file that holds its backbone too, and the codec of Qwen3-TTS from a file of its own
+static mtmd_parts open_breeze(const network & net, const network & codec) {
+    mtmd_parts res;
+    res.gguf.reset(gguf_init_empty());
+    gguf_context * g = res.gguf.get();
+    auto from_key = [&](const char * key) {
+        const int64_t i = gguf_find_key(net.gguf.get(), key);
+        if (i < 0) { throw std::runtime_error(net.path + " has no setting " + key); }
+        return gguf_get_val_u32(net.gguf.get(), i);
+    };
+    gguf_set_val_str (g, "general.architecture", "clip");
+    gguf_set_val_str (g, "general.type", "mmproj");
+    gguf_set_val_str (g, "general.name", "Breeze TTS 2");
+    gguf_set_val_bool(g, "clip.has_gen_audio_encoder", true);
+    gguf_set_val_str (g, "clip.gen.audio.projector_type", "breeze_gen");
+    gguf_set_val_f32 (g, "clip.gen.audio.attention.layer_norm_epsilon", 1e-5f);
+    for (const auto & [to, from] : { std::make_pair("projection_dim", "breeze.bb.d_model"), { "embedding_length", "breeze.dd.d_model" }, { "feed_forward_length", "breeze.dd.ff_dim" },
+            { "block_count", "breeze.dd.n_layers" }, { "attention.head_count", "breeze.dd.n_heads" }, { "attention.head_count_kv", "breeze.dd.n_kv_heads" } }) {
+        gguf_set_val_u32(g, (std::string("clip.gen.audio.") + to).c_str(), from_key(from));
+    }
+
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * (net.tensors.size() + codec.tensors.size()), nullptr, true }));
+    res.files = { { net.path, 0, file_size(net.path) } };
+    const size_t second = GGML_PAD(res.files[0].size, GRID);
+    res.files.push_back({ codec.path, second, file_size(codec.path) });
+    res.size = GGML_PAD(second + res.files[1].size, GRID);
+    auto add = [&](const std::string & name, ggml_type type, const std::vector<int64_t> & ne, size_t offset) {
+        ggml_tensor * t = ggml_new_tensor(res.meta.get(), type, (int) ne.size(), ne.data());
+        ggml_set_name(t, name.c_str());
+        gguf_add_tensor(g, t);
+        res.offsets[name] = offset;
+        return ggml_nbytes(t);
+    };
+    auto sizes = [](const ggml_tensor * t) { return std::vector<int64_t>(t->ne, t->ne + ggml_n_dims(t)); };
+    // tensors of one shape as one, in F16 as most of them are stored, or one tensor in another type
+    auto convert = [&](const std::string & name, const network & file, const std::vector<std::string> & keys, ggml_type to) {
+        auto read = [&](const std::string & key) {
+            mtmd_parts::made m;
+            m.path  = file.path;
+            m.from  = file.offsets.at(key);
+            m.type  = file.tensors.at(key)->type;
+            m.shape = { ggml_nelements(file.tensors.at(key)) };
+            m.to    = to;
+            return m;
+        };
+        file.size_of(keys[0], 0); // says what is missing
+        auto ne = sizes(file.tensors.at(keys[0]));
+        auto m  = read(keys[0]);
+        for (size_t i = 1; i < keys.size(); i++) { file.size_of(keys[i], 0); m.more.push_back(read(keys[i])); }
+        if (keys.size() > 1) { ne.push_back((int64_t) keys.size()); }
+        const size_t n = add(name, to, ne, res.size);
+        res.converted[res.size] = std::move(m);
+        res.size = GGML_PAD(res.size + n, 64);
+    };
+
+    static const std::vector<std::pair<std::string, std::string>> of_layer = {
+        { "attn_pre_norm", "ln1" }, { "attn_norm", "ln1" }, { "ffn_pre_norm", "ln2" }, { "ffn_norm", "ln2" }, { "attn_output", "attn_out" },
+        { "attn_post_norm", "attn_post_norm" }, { "ffn_post_norm", "ffn_post_norm" }, { "attn_q_norm", "attn_q_norm" }, { "attn_k_norm", "attn_k_norm" },
+    };
+    for (const auto & [key, t] : net.tensors) {
+        const bool is_text = key.rfind("te.blk.", 0) == 0;
+        std::string name;
+        if (is_text || key.rfind("depth.blk.", 0) == 0) {
+            name = is_text ? "a.gen.text." + key.substr(3) : "a.gen.code." + key.substr(6);
+            for (const auto & [from, to] : of_layer) {
+                if (const size_t at = name.find("." + from + ".weight"); at != std::string::npos) { name = name.substr(0, at + 1) + to + ".weight"; break; }
+            }
+        } else {
+            static const std::map<std::string, std::string> rest = {
+                { "te.token_embd.weight", "a.gen.text.token_embd.weight" }, { "te.output_norm.weight", "a.gen.text.output_norm.weight" }, { "te_proj.weight", "a.gen.text.proj.weight" },
+                { "depth.projection.weight", "a.gen.code.proj_in.weight" }, { "depth.output_norm.weight", "a.gen.code.output_norm.weight" },
+                { "backbone.audio_embd.weight", "a.gen.code.embd.weight" }, { "backbone.codebook0_head.weight", "a.gen.code.out_head.weight" },
+            };
+            const auto it = rest.find(key);
+            if (it == rest.end()) { continue; } // the backbone, which libllama reads
+            name = it->second;
+        }
+        add(name, t->type, sizes(t), net.offsets.at(key));
+    }
+    std::vector<std::string> heads, books;
+    for (int i = 0; i < net.blocks("depth.cb_head."); i++) { heads.push_back("depth.cb_head." + std::to_string(i) + ".weight"); }
+    for (int i = 0; i < codec.blocks("codec.dec.rvq_rest."); i++) { books.push_back("codec.dec.rvq_rest." + std::to_string(i) + ".codebook"); }
+    if (heads.empty() || heads.size() != books.size()) {
+        throw std::runtime_error(codec.path + " is not the codec of " + net.path);
+    }
+    convert("a.gen.code.head.weight", net, heads, GGML_TYPE_F16);
+    convert("a.gen.wav.quant.rest.codebook.weight", codec, books, GGML_TYPE_F16);
+
+    // the decoder of the codec; its encoder, which reads a voice to copy, stays in the file
+    static const std::vector<std::pair<std::string, std::string>> of_codec = { // the first match counts
+        { "rvq_first.codebook", "quant.first.codebook.weight" }, { "rvq_first.out_proj", "quant.first.out_proj" }, { "rvq_rest.out_proj", "quant.rest.out_proj" },
+        { "xfmr.in_proj", "tfm.in_proj" }, { "xfmr.out_proj", "tfm.out_proj" }, { "xfmr.norm", "tfm.output_norm" }, { "xfmr.blk.", "tfm.blk." },
+        { "out_conv", "dac.post_conv" }, { "out_snake", "dac.post_snake" }, { "in_conv", "dac.entry" }, { "pre_conv", "pre_conv" }, { "up.", "up.blk." }, { "blk.", "dac.blk." },
+    };
+    static const std::vector<std::pair<std::string, std::string>> of_block = {
+        { ".attn_norm", ".ln1" }, { ".ffn_norm", ".ln2" }, { ".attn_ls", ".ls1" }, { ".ffn_ls", ".ls2" }, { ".attn_o_", ".attn_out_" }, { ".tconv", ".conv" }, { ".cnx.dw_", ".dwconv_" }, { ".cnx.", "." },
+    };
+    const std::string begin = "codec.dec.";
+    for (const auto & [key, t] : codec.tensors) {
+        if (key.rfind(begin, 0) != 0 || key.rfind(begin + "rvq_rest.", 0) == 0) {
+            if (key != begin + "rvq_rest.out_proj_w") { continue; }
+        }
+        std::string name = key.substr(begin.size());
+        for (const auto & [from, to] : of_codec) { if (name.rfind(from, 0) == 0) { name = to + name.substr(from.size()); break; } }
+        for (const auto & [from, to] : of_block) { if (const size_t at = name.find(from); at != std::string::npos) { name.replace(at, from.size(), to); break; } }
+        static const std::vector<std::pair<std::string, std::string>> ends = { { "snake_a", "snake.alpha" }, { "snake_b", "snake.beta" }, { "act1_a", "act1.alpha" }, { "act1_b", "act1.beta" },
+            { "act2_a", "act2.alpha" }, { "act2_b", "act2.beta" }, { "_w", ".weight" }, { "_b", ".bias" } };
+        for (const auto & [from, to] : ends) { if (name.size() > from.size() && name.compare(name.size() - from.size(), from.size(), from) == 0) { name = name.substr(0, name.size() - from.size()) + to; break; } }
+        name = "a.gen.wav." + name;
+        auto ne = sizes(t);
+        if (name.find("out_proj.weight") != std::string::npos && ne.size() == 3 && ne[0] == 1) { ne.erase(ne.begin()); } // a convolution over one frame is a matrix
+        const bool turns = name.find(".conv.weight") != std::string::npos && name.find("pre_conv") == std::string::npos; // transposed convolutions are read in F32
+        if (turns && t->type != GGML_TYPE_F32) {
+            convert(name, codec, { key }, GGML_TYPE_F32);
+        } else {
+            add(name, t->type, ne, second + codec.offsets.at(key));
+        }
+    }
+    return res;
+}
+
 // ACE-Step 1.5: its network and its sound decoder, both GGUF
 static mtmd_parts open_music(const network & net, const network & sound) {
     const int64_t turbo = gguf_find_key(net.gguf.get(), "acestep.is_turbo"), window = gguf_find_key(net.gguf.get(), "acestep.sliding_window");
@@ -2436,6 +2567,13 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
         if (const safetensors net(paths[turned]); net.tensors.contains(SUPIR_FIRST)) { return open_stable_diffusion(paths[!turned], &net); }
         const safetensors net(paths[turned]), vae(paths[!turned]);
         return net.tensors.contains(KANDINSKY_SR_FIRST) ? open_kandinsky_sr(net, vae) : net.tensors.contains(SEEDVR2_FIRST) ? open_seedvr2(net, vae) : open_upscaler(net, vae);
+    }
+    for (size_t i = 0; i < paths.size(); i++) {
+        if (kind_of(paths[i]) != PART_TEXT_TO_ROWS || !is_gguf(paths[i])) { continue; }
+        if (paths.size() != 2 || kind_of(paths[1 - i]) != PART_SOUND) {
+            throw std::runtime_error("Breeze TTS 2 is its model and the codec of Qwen3-TTS, both GGUF: " + list);
+        }
+        return open_breeze(network(paths[i]), network(paths[1 - i]));
     }
     for (size_t i = 0; paths.size() > 1 && i < paths.size(); i++) {
         if (kind_of(paths[i]) != PART_NETWORK || !is_gguf(paths[i])) { continue; }

@@ -20,6 +20,9 @@ static constexpr const char * GGUF_COMPAT_QWEN3VL = "Qwen3-VL, weights alone";
 // Gemma 4 as LTX 2.5 publishes it: a safetensors file with its tokenizer.json as a tensor and the matrix that turns its states into rows for the picture network
 static constexpr const char * GGUF_COMPAT_GEMMA4 = "Gemma 4, weights and tokenizer.json";
 
+// Breeze TTS 2 in one file: its backbone is a Qwen3 that reads rows and hands out states, the other networks of the file are read by tools/mtmd
+static constexpr const char * GGUF_COMPAT_BREEZE = "breeze-tts-2";
+
 // a file without settings: which model it is by its tensors, "" when unknown
 static inline std::string gguf_compat_bare_fork(const gguf_context * g) {
     if (gguf_find_key(g, "general.architecture") >= 0 || gguf_find_tensor(g, "model.layers.0.self_attn.q_norm.weight") < 0) { return ""; }
@@ -145,7 +148,7 @@ template <typename F, typename B> static inline void gguf_compat_bare_kv_fork(gg
 
 // our name of a file's architecture, nullptr when the file uses ours
 static inline const char * gguf_compat_arch_fork(const std::string & arch) {
-    return arch == "ernie55" ? "ernie5_5" : nullptr;
+    return arch == "ernie55" ? "ernie5_5" : arch == GGUF_COMPAT_BREEZE ? "qwen3" : nullptr;
 }
 
 // our name of one of its tensors
@@ -169,6 +172,9 @@ static inline std::string gguf_compat_tensor_fork(const std::string & arch, cons
             for (const auto & r : of_layer) { if (name.substr(dot + 1) == std::string(r.from) + ".weight") { return "blk." + name.substr(begin.size(), dot - begin.size()) + "." + r.to + ".weight"; } }
         }
         return name;
+    }
+    if (arch == GGUF_COMPAT_BREEZE) { // it has no token embeddings, as no token is ever looked up: the output matrix of the first codes takes their place
+        return name == "backbone.codebook0_head.weight" ? "token_embd.weight" : name.compare(0, 9, "backbone.") == 0 ? name.substr(9) : name;
     }
     if (arch != "ernie55") { return name; }
     static const struct { const char * from, * to; } ren[] = {
@@ -238,6 +244,21 @@ static inline void gguf_compat_kv_fork(gguf_context * g, const std::string & fro
         }
     }
     gguf_set_val_str(g, "general.architecture", to);
+    if (from == GGUF_COMPAT_BREEZE) {
+        static const struct { const char * from, * to; } sizes[] = { { "n_layers", "block_count" }, { "max_pos", "context_length" }, { "d_model", "embedding_length" }, { "ff_dim", "feed_forward_length" },
+            { "n_heads", "attention.head_count" }, { "n_kv_heads", "attention.head_count_kv" }, { "head_dim", "attention.key_length" }, { "head_dim", "attention.value_length" } };
+        const std::string o = std::string(to) + ".";
+        for (const auto & r : sizes) { gguf_set_val_u32(g, (o + r.to).c_str(), (uint32_t) gguf_compat_int(g, std::string("breeze.bb.") + r.from, 0)); }
+        for (const auto & r : { std::make_pair("rope_theta", "rope.freq_base"), std::make_pair("rms_norm_eps", "attention.layer_norm_rms_epsilon") }) {
+            const int64_t i = gguf_find_key(g, (std::string("breeze.bb.") + r.first).c_str());
+            if (i >= 0) { gguf_set_val_f32(g, (o + r.second).c_str(), gguf_get_val_f32(g, i)); }
+        }
+        gguf_set_val_bool(g, (o + "states_only").c_str(), true);
+        gguf_set_val_bool(g, (o + "classifier_free_guidance").c_str(), true); // an instruction is followed by comparing with the text without it
+        gguf_set_val_str (g, "tokenizer.ggml.model", "gemma4");
+        gguf_set_val_bool(g, "tokenizer.ggml.add_bos_token", false);
+        gguf_set_val_bool(g, "tokenizer.ggml.add_space_prefix", false);
+    }
     if (from == "ernie55") {
         const std::string o = std::string(to) + ".attention.";
         const int64_t kv_lora = gguf_compat_int(g, pf + "attention.mla.kv_lora_rank", 512);
@@ -265,7 +286,8 @@ static inline void gguf_compat_kv_fork(gguf_context * g, const std::string & fro
 
 // tensors of such a file that hold metadata, not weights (read into keys by fork/ernie55_sidecar.py): left out of the model's tensors
 static inline bool gguf_compat_skip_tensor_fork(const std::string & arch, const std::string & name) {
-    return (arch == "ernie55" && name.compare(0, 16, "output.multimax_") == 0) || (arch == GGUF_COMPAT_QWEN3VL && name.compare(0, 7, "visual.") == 0) ||
+    return (arch == GGUF_COMPAT_BREEZE && (name.compare(0, 9, "backbone.") != 0 || name == "backbone.audio_embd.weight")) ||
+        (arch == "ernie55" && name.compare(0, 16, "output.multimax_") == 0) || (arch == GGUF_COMPAT_QWEN3VL && name.compare(0, 7, "visual.") == 0) ||
         (arch == GGUF_COMPAT_GEMMA4 && name.compare(0, 6, "model.") != 0); // shortcut: a bare file reads no pictures and no sound
 }
 

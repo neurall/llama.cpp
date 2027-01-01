@@ -1147,6 +1147,15 @@ struct mtmd_music3 {
     std::vector<mtmd_layer> dit;
 };
 
+// Breeze TTS 2: its text encoder and the matrix of its first code; the depth decoder is mtmd_model::layers, the codec mtmd_model::c2w
+struct mtmd_breeze {
+    ggml_tensor * text_embd_w = nullptr;
+    ggml_tensor * text_norm_w = nullptr;
+    ggml_tensor * text_proj_w = nullptr;
+    ggml_tensor * out_head_w  = nullptr;
+    std::vector<mtmd_layer> text;
+};
+
 // reverb gen: code tables and heads, the codec decoder is mtmd_model::snake_vae
 // reverb spkenc: DAC encoder, HuBERT (mtmd_model::layers), semantic encoder, RVQ
 struct mtmd_reverb {
@@ -1591,6 +1600,7 @@ struct mtmd_model {
     mtmd_yue2 yue2;
     mtmd_voxcpm2 voxcpm2;
     mtmd_music3 music3;
+    mtmd_breeze breeze;
     mtmd_reverb reverb;
     mtmd_snake_vae snake_vae; // yue2, minimax_music3, reverb
     mtmd_tiny_voca tiny_voca;

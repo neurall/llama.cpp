@@ -575,6 +575,24 @@ void mtmd_subcontext::warmup_steps() {
                 batch.entries.push_back(std::move(img));
                 reserve_step(batch, {});
             } break;
+        case PROJECTOR_TYPE_BREEZE_GEN:
+            {
+                using g = mtmd_graph_breeze_gen;
+                // a text of everyday length (a longer one allocates again), one frame with and without guidance, one window of sound
+                const auto & batch = batch1;
+                const std::vector<int32_t> tokens(g::text_window);
+                for (auto proc : { MTMD_SUBCTX_GEN_PROCESS_LATENT_IN, MTMD_SUBCTX_GEN_PROCESS_GEN_CODE, MTMD_SUBCTX_GEN_PROCESS_GEN_WAV }) {
+                    const std::vector<float> state(2 * (size_t) model.n_mmproj_embd());
+                    mtmd_subctx_encode_params p;
+                    p.imgs        = &batch;
+                    p.gen_process = proc;
+                    p.codes       = &tokens;
+                    p.feats       = proc == MTMD_SUBCTX_GEN_PROCESS_GEN_CODE ? &state : nullptr;
+                    p.cfg_scale   = g::cfg_default;
+                    p.temp        = g::temp_default;
+                    reserve_step(batch, p);
+                }
+            } break;
         case PROJECTOR_TYPE_QWEN3TTS_GEN:
             {
                 // one gen-audio step, the input of every gen step
@@ -1111,6 +1129,7 @@ bool mtmd_subcontext::encode_batch(int n_threads, const mtmd_image_f32_batch * i
 static std::vector<c2w_state_slot> list_gen_state_slots(const mtmd_hparams & hparams, const mtmd_model & model) {
     switch (model.proj_type) {
         case PROJECTOR_TYPE_QWEN3TTS_GEN:  return list_c2w_state_slots(hparams, model);
+        case PROJECTOR_TYPE_BREEZE_GEN:    return list_c2w_state_slots(hparams, model);
         case PROJECTOR_TYPE_FISH_S2_GEN:   return list_c2w_state_slots(hparams, model);
         case PROJECTOR_TYPE_DRAMA3_GEN:    return list_drama3_state_slots(hparams, model);
         case PROJECTOR_TYPE_POCKETTTS_GEN: return list_pockettts_state_slots(hparams, model);
@@ -2941,6 +2960,37 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
                     }
                 }
             } break;
+        case PROJECTOR_TYPE_BREEZE_GEN:
+            if (params->gen_process != MTMD_SUBCTX_GEN_PROCESS_GEN_WAV) {
+                using g = mtmd_graph_breeze_gen;
+                if (params->gen_process == MTMD_SUBCTX_GEN_PROCESS_LATENT_IN) {
+                    const int64_t n = (int64_t) params->codes->size();
+                    std::vector<int32_t> tokens = *params->codes;
+                    set_input_i32("inp_codes", tokens);
+                    if (n > g::text_window) {
+                        std::vector<float> mask(n * n, -INFINITY);
+                        for (int64_t q = 0; q < n; q++) {
+                            for (int64_t k = std::max<int64_t>(0, q - g::text_window + 1); k < std::min(n, q + g::text_window + 1); k++) { mask[q * n + k] = 0.0f; }
+                        }
+                        set_input_f32("inp_mask", mask);
+                    }
+                    break;
+                }
+                std::vector<float> penalty(g::n_codes + 1, 1.0f);
+                for (const int32_t code : *params->codes) { penalty.at(code) = params->penalty_repeat; }
+                std::vector<float> factors = g::rope_factors(get_inp_tensor("inp_freqs")->ne[0]);
+                set_input_f32("inp_feats", *params->feats);
+                set_input_f32("inp_penalty", penalty);
+                set_input_f32("inp_freqs", factors);
+                if (ggml_graph_get_tensor(gf, "inp_rand") != nullptr) { // the most likely code needs no draw
+                    std::uniform_real_distribution<float> dist(0.0f, 1.0f);
+                    std::vector<float> r(model.gen_code_head_w->ne[2] + 1);
+                    for (auto & v : r) { v = dist(params->gen_state->rng); }
+                    set_input_f32("inp_rand", r);
+                }
+                break;
+            }
+            [[fallthrough]]; // the codec is the one of Qwen3-TTS
         case PROJECTOR_TYPE_QWEN3TTS_GEN:
             {
                 if (params->gen_process == MTMD_SUBCTX_GEN_PROCESS_TOKENIZE) {

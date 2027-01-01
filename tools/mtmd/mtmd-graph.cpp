@@ -1118,6 +1118,13 @@ std::unique_ptr<mtmd_graph> mtmd_get_graph_builder(mtmd_subcontext * ctx, const 
                 }
                 builder = std::make_unique<mtmd_graph_yue2_gen>(ctx, img, gen_process, n_rows);
             } break;
+        case PROJECTOR_TYPE_BREEZE_GEN:
+            {
+                const auto proc = params ? params->gen_process : MTMD_SUBCTX_GEN_PROCESS_GEN_CODE;
+                const int n_rows = params && proc == MTMD_SUBCTX_GEN_PROCESS_LATENT_IN ? (int) params->codes->size()
+                                 : params && params->feats ? (int) (params->feats->size() / ctx->model.n_mmproj_embd()) : 1;
+                builder = std::make_unique<mtmd_graph_breeze_gen>(ctx, img, proc, n_rows, params ? params->cfg_scale : 1.0f, params ? params->temp : 1.0f);
+            } break;
         case PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN:
             {
                 using g = mtmd_graph_music3_gen;

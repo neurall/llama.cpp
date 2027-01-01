@@ -4174,6 +4174,11 @@ mtmd_gen_audio_info mtmd_gen_audio_get_info(const mtmd_context * ctx) {
             info.sample_rate = 48000;
             info.n_channels  = mtmd_graph_yue2_gen::n_channels;
             break;
+        case PROJECTOR_TYPE_BREEZE_GEN:
+            info.type = MTMD_GEN_AUDIO_TYPE_BREEZE;
+            info.sample_rate = 24000;
+            info.states_only = true;
+            break;
         case PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN:
             info.type = MTMD_GEN_AUDIO_TYPE_MINIMAX_MUSIC3;
             info.sample_rate = 44100;
@@ -4688,6 +4693,12 @@ mtmd_gen_inp mtmd_gen_inp_default(const mtmd_context * ctx) {
             inp.temp      = 1.0f;
             inp.n_steps   = mtmd_graph_voxcpm2_gen::n_steps_default;
             inp.cfg_scale = mtmd_graph_voxcpm2_gen::cfg_default;
+            break;
+        case PROJECTOR_TYPE_BREEZE_GEN:
+            inp.top_k          = mtmd_graph_breeze_gen::top_k; // fixed in the graph
+            inp.top_p          = 1.0f;
+            inp.temp           = mtmd_graph_breeze_gen::temp_default;
+            inp.penalty_repeat = mtmd_graph_breeze_gen::penalty_default;
             break;
         case PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN:
             // top-k 50 is fixed in the graph, like the reference
@@ -5605,6 +5616,46 @@ static bool music3_encode(mtmd_context * ctx, mtmd_gen_state * state, mtmd_subct
     return ctx->ctx_gen_a->encode(&params);
 }
 
+// breeze GEN_CODE: a text's rows, or one frame of codes, see mtmd_gen_inp
+static int32_t mtmd_gen_code_breeze(mtmd_context * ctx, mtmd_gen_state * state, const mtmd_gen_inp * inp, mtmd_gen_out * out) {
+    using g = mtmd_graph_breeze_gen;
+    const auto & m = ctx->ctx_gen_a->model;
+    const size_t n_embd = (size_t) m.n_mmproj_embd();
+    const bool   text   = inp->feats == nullptr;
+    const int64_t n_ids = text ? m.breeze.text_embd_w->ne[1] : g::n_codes;
+    const std::vector<int32_t> codes(inp->codes, inp->codes + inp->n_codes);
+    if ((text ? codes.empty() || codes.size() > (size_t) g::n_text_max : inp->n_feats != n_embd && inp->n_feats != 2 * n_embd) ||
+            std::any_of(codes.begin(), codes.end(), [&](int32_t c) { return c < 0 || c >= n_ids; })) {
+        LOG_ERR("%s: breeze takes 1 to %d tokens of text, or 1 or 2 states\n", __func__, g::n_text_max);
+        return 1;
+    }
+    const std::vector<float> states(inp->feats, inp->feats + (text ? 0 : inp->n_feats));
+    std::vector<float> row(n_embd);
+    mtmd_subctx_encode_params params;
+    params.gen_process    = text ? MTMD_SUBCTX_GEN_PROCESS_LATENT_IN : MTMD_SUBCTX_GEN_PROCESS_GEN_CODE;
+    params.codes          = &codes;
+    params.out_feats      = text ? &state->out_feats : nullptr;
+    params.out_embd       = text ? nullptr : &row;
+    params.out_codes      = text ? nullptr : &state->out_codes;
+    params.cfg_scale      = inp->cfg_scale > 0.0f ? inp->cfg_scale : g::cfg_default;
+    params.temp           = inp->temp;
+    params.penalty_repeat = inp->penalty_repeat;
+    if (!music3_encode(ctx, state, params, states)) {
+        LOG_ERR("%s: encode failed\n", __func__);
+        return 1;
+    }
+    if (text) {
+        out->feats   = state->out_feats.data();
+        out->n_feats = state->out_feats.size();
+        return 0;
+    }
+    state->out_embd = std::move(row);
+    out->embd    = state->out_embd.data();
+    out->codes   = state->out_codes.data();
+    out->n_codes = state->out_codes.size();
+    return 0;
+}
+
 // minimax_music3 GEN_CODE: the depth decoder of one frame, see _generate_depth_codes() of the reference (encoders.py)
 static int32_t mtmd_gen_code_music3(mtmd_context * ctx, mtmd_gen_state * state, const mtmd_gen_inp * inp, mtmd_gen_out * out) {
     using g = mtmd_graph_music3_gen;
@@ -5794,6 +5845,9 @@ static int32_t mtmd_gen_audio_process_impl(mtmd_context * ctx, mtmd_gen_state * 
     if (sctx->model.proj_type == PROJECTOR_TYPE_YUE2_GEN) {
         return inp->type == MTMD_GEN_PROCESS_TYPE_GEN_CODE ? mtmd_gen_flow_yue2(ctx, state, inp, out)
                                                            : mtmd_gen_wav_yue2(ctx, state, inp, out);
+    }
+    if (sctx->model.proj_type == PROJECTOR_TYPE_BREEZE_GEN && inp->type == MTMD_GEN_PROCESS_TYPE_GEN_CODE) {
+        return mtmd_gen_code_breeze(ctx, state, inp, out);
     }
     if (sctx->model.proj_type == PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN) {
         return inp->type == MTMD_GEN_PROCESS_TYPE_GEN_CODE ? mtmd_gen_code_music3(ctx, state, inp, out)

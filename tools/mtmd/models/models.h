@@ -917,6 +917,43 @@ struct mtmd_graph_music3_gen : mtmd_graph_snake_vae {
 };
 
 //
+// Breeze TTS 2, whose backbone is a Qwen3 in libllama that reads rows and hands out states:
+// LATENT_IN = text encoder, tokens of a piece of text -> backbone rows
+// GEN_CODE  = one frame: state -> first code, depth decoder -> the other 15, and the backbone's next row
+// GEN_WAV   = the codec of Qwen3-TTS, codes -> PCM
+//
+struct mtmd_graph_breeze_gen : mtmd_graph {
+    mtmd_graph_breeze_gen(mtmd_subcontext * ctx, const mtmd_image_f32 & img, mtmd_subctx_gen_process gen_process, int n_rows, float cfg_scale, float temp)
+        : mtmd_graph(ctx, img), gen_process(gen_process), n_rows(n_rows), cfg_scale(cfg_scale), temp(temp) {}
+    ggml_cgraph * build() override;
+
+    static constexpr int   n_codes         = 2048;  // spoken codes of a codebook; the first codebook has the end as one more
+    static constexpr int   top_k           = 50;
+    static constexpr int   text_window     = 256;   // rows a row of the text encoder sees on either side
+    static constexpr int   text_full_every = 6;     // of its layers, one that sees everything
+    static constexpr int   n_text_max      = 4096;  // tokens of one piece of text
+    static constexpr float temp_default    = 0.9f;
+    static constexpr float penalty_default = 1.1f;
+    static constexpr float cfg_default     = 4.0f;  // with an instruction
+    static constexpr int   n_frames_max    = 750;   // one minute
+
+    mtmd_subctx_gen_process gen_process;
+    int   n_rows; // LATENT_IN: tokens, GEN_CODE: 1, or 2 with guidance
+    float cfg_scale;
+    float temp;
+
+    struct rope_of { float eps = 1e-5f, theta = 10000.0f, scale = 1.0f; ggml_tensor * factors = nullptr; bool gelu = false; };
+
+    static std::vector<float> rope_factors(int64_t n);
+    ggml_tensor * positions(int64_t from, int64_t to);
+    ggml_tensor * layer_rows(ggml_tensor * x, const mtmd_layer & l, int64_t n_head, int64_t n_head_kv, const rope_of & rope,
+                             ggml_tensor * pos, ggml_tensor * mask, ggml_tensor ** k_past, ggml_tensor ** v_past, int il);
+    ggml_cgraph * build_text();
+    ggml_cgraph * build_frame();
+    ggml_cgraph * build_sound();
+};
+
+//
 // VoxCPM2 generation, the residual LM runs on a llama_context of the gen state, see mtmd_gen_code_voxcpm2():
 // RES_INP   = backbone row -> FSQ'd hidden state, residual LM input row, stop score
 // GEN_CODE  = LocDiT flow matching with CFG-Zero* -> next patch, then LocEnc -> next backbone input row

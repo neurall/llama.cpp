@@ -1168,6 +1168,9 @@ struct mtmd_model_loader {
                         get_f32(KEY_GEN_AUDIO_PENALTY_REPEAT, hparams.gen_penalty_repeat, false);
                         get_i32(KEY_GEN_AUDIO_PENALTY_LAST_N, hparams.gen_penalty_last_n, false);
                     } break;
+                case PROJECTOR_TYPE_BREEZE_GEN: // the codec is the one of Qwen3-TTS
+                    model.max_nodes = 65536;    // a frame is 15 passes of 12 layers in one graph
+                    [[fallthrough]];
                 case PROJECTOR_TYPE_QWEN3TTS_GEN:
                     {
                         // TODO: hardcoded for now, read from code_predictor_config instead
@@ -3681,6 +3684,46 @@ struct mtmd_model_loader {
                         throw std::runtime_error(mtmd_format("%s: reverb: unexpected codec encoder layout\n", __func__));
                     }
                 } break;
+            case PROJECTOR_TYPE_BREEZE_GEN:
+                {
+                    // the layers of the depth decoder are loaded above
+                    using g = mtmd_graph_breeze_gen;
+                    model.gen_code_proj_in_w = get_tensor(mtmd_format(TN_A_GEN_CODE_PROJ_IN, "weight"));
+                    model.gen_code_embd_w    = get_tensor(mtmd_format(TN_A_GEN_CODE_EMBD,    "weight"));
+                    model.gen_code_head_w    = get_tensor(mtmd_format(TN_A_GEN_CODE_HEAD,    "weight"));
+                    model.gen_code_norm_w    = get_tensor(mtmd_format(TN_A_GEN_CODE_NORM,    "weight"));
+                    load_code2wav(true);
+
+                    auto & m = model.breeze;
+                    const char * p = "a.gen.text";
+                    m.out_head_w  = get_tensor("a.gen.code.out_head.weight");
+                    m.text_embd_w = get_tensor("a.gen.text.token_embd.weight");
+                    m.text_norm_w = get_tensor("a.gen.text.output_norm.weight");
+                    m.text_proj_w = get_tensor("a.gen.text.proj.weight");
+                    for (int il = 0; gguf_find_tensor(ctx_gguf.get(), mtmd_format(TN_ATTN_Q, p, il, "weight").c_str()) >= 0; il++) {
+                        mtmd_layer layer;
+                        layer.ln_1_w           = get_tensor(mtmd_format(TN_LN_1,           p, il, "weight"));
+                        layer.q_w              = get_tensor(mtmd_format(TN_ATTN_Q,         p, il, "weight"));
+                        layer.k_w              = get_tensor(mtmd_format(TN_ATTN_K,         p, il, "weight"));
+                        layer.v_w              = get_tensor(mtmd_format(TN_ATTN_V,         p, il, "weight"));
+                        layer.o_w              = get_tensor(mtmd_format(TN_ATTN_OUTPUT,    p, il, "weight"));
+                        layer.q_norm           = get_tensor(mtmd_format(TN_ATTN_Q_NORM,    p, il, "weight"));
+                        layer.k_norm           = get_tensor(mtmd_format(TN_ATTN_K_NORM,    p, il, "weight"));
+                        layer.attn_post_norm_w = get_tensor(mtmd_format(TN_ATTN_POST_NORM, p, il, "weight"));
+                        layer.ln_2_w           = get_tensor(mtmd_format(TN_LN_2,           p, il, "weight"));
+                        layer.ff_up_w          = get_tensor(mtmd_format(TN_FFN_UP,         p, il, "weight"));
+                        layer.ff_gate_w        = get_tensor(mtmd_format(TN_FFN_GATE,       p, il, "weight"));
+                        layer.ff_down_w        = get_tensor(mtmd_format(TN_FFN_DOWN,       p, il, "weight"));
+                        layer.ff_post_norm_w   = get_tensor(mtmd_format(TN_FFN_POST_NORM,  p, il, "weight"));
+                        m.text.push_back(layer);
+                    }
+                    const int64_t n_voc = model.gen_code_head_w->ne[1], n_cb = model.gen_code_head_w->ne[2] + 1;
+                    if (m.text.empty() || n_voc < g::n_codes || model.gen_code_embd_w->ne[1] != n_voc * n_cb || m.out_head_w->ne[1] != n_voc + 1 ||
+                            model.gen_code_embd_w->ne[0] != hparams.projection_dim || m.out_head_w->ne[0] != hparams.projection_dim ||
+                            m.text_proj_w->ne[1] != hparams.projection_dim || model.gen_code_proj_in_w->ne[1] != hparams.n_embd) {
+                        throw std::runtime_error(mtmd_format("%s: breeze: unexpected layout\n", __func__));
+                    }
+                } break;
             case PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN:
                 {
                     // generic a.gen.code.* tensors (depth decoder layers, position_embd, post_ln) are loaded above
@@ -5682,6 +5725,7 @@ int mtmd_model::n_output_tokens(const mtmd_image_f32 * img, bool is_video) const
         case PROJECTOR_TYPE_ZONOS3_GEN:
         case PROJECTOR_TYPE_YUE2_GEN:
         case PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN:
+        case PROJECTOR_TYPE_BREEZE_GEN:
         case PROJECTOR_TYPE_FISH_S2_GEN:
         case PROJECTOR_TYPE_VOXCPM2_GEN:
         case PROJECTOR_TYPE_REVERB_GEN:
@@ -5911,6 +5955,8 @@ int mtmd_model::n_mmproj_embd() const {
         case PROJECTOR_TYPE_REVERB_GEN:
         case PROJECTOR_TYPE_REVERB_SPKENC:
             return reverb.code_embd->ne[0];
+        case PROJECTOR_TYPE_BREEZE_GEN:
+            return gen_code_embd_w->ne[0];
         case PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN:
             return gen_code_out_embd_w->ne[0];
         case PROJECTOR_TYPE_POCKETTTS_SPKENC:

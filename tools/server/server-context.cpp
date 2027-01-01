@@ -5184,6 +5184,16 @@ private:
         });
     }
 
+    // a backbone that gives states alone has nothing to sample from
+    void sample_tts(server_slot & slot) {
+        if (mtmd_gen_audio_get_info(mctx).states_only) {
+            slot.tts.sampled = LLAMA_TOKEN_NULL;
+            return;
+        }
+        slot.tts.sampled = common_sampler_sample(slot.smpl.get(), ctx_tgt, -1);
+        common_sampler_accept(slot.smpl.get(), slot.tts.sampled, true);
+    }
+
     void process_tts_slots() {
         iterate(slots, [&](server_slot & slot) {
             if (!slot.is_processing() || slot.task->type != SERVER_TASK_TYPE_TTS) {
@@ -5199,8 +5209,7 @@ private:
                     slot.release();
                 } else if (ret == 0) {
                     // done prompt, do sample and save h_state_prompt
-                    slot.tts.sampled = common_sampler_sample(slot.smpl.get(), ctx_tgt, -1);
-                    common_sampler_accept(slot.smpl.get(), slot.tts.sampled, true);
+                    sample_tts(slot);
                     const float * h_embd = llama_get_embeddings_ith(ctx_tgt, -1);
                     slot.tts.h_state_prompt.assign(h_embd, h_embd + llama_model_n_embd(model_tgt));
                     slot.tts.h_state = slot.tts.h_state_prompt.data();
@@ -5241,8 +5250,7 @@ private:
             slot.tts.stop = stop;
 
             if (!stop) {
-                slot.tts.sampled = common_sampler_sample(slot.smpl.get(), ctx_tgt, -1);
-                common_sampler_accept(slot.smpl.get(), slot.tts.sampled, true);
+                sample_tts(slot);
             }
 
             if (slot.task->params.stream) {
