@@ -926,7 +926,8 @@ std::string models_title(std::string file) {
         number("[A-Za-z]?[0-9]{1,2}(\\.[0-9]+)?");
     if (file.find(' ') != std::string::npos) { return file; } // a title already
     std::smatch q;
-    const std::string bits = std::regex_search(file, q, quant) ? " q" + q[1].str() : "";
+    static const std::regex average("[-_]([1-9])(\\.[0-9])?bit", std::regex::icase); // GSQ-RCO-3.5bit
+    const std::string bits = std::regex_search(file, q, quant) || std::regex_search(file, q, average) ? " q" + q[1].str() : "";
     // Wan2_2 is Wan2.2
     const std::string bare = std::regex_replace(std::regex_replace(file, how, ""), std::regex("([0-9])_([0-9])(?![0-9])"), "$1.$2");
     std::vector<std::string> words = string_split<std::string>(std::regex_replace(bare, std::regex("_"), "-"), '-');

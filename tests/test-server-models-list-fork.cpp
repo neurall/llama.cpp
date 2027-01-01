@@ -24,7 +24,7 @@ int main() {
             { "DeepSeek-V4.1-Flash-Q4_K_M", "DeepSeek V4.1 q4" }, { "MiniMax-M2.5-Q3_K_S", "MiniMax M2.5 q3" }, { "Muse-Glimmer-1.5-30B-INT4-Q4_K", "Glimmer 1.5 q4" },
             { "gemma-4-31B-it-UD-Q4_K_XL", "Gemma 4 q4" }, { "Kokoro-82M-F32", "Kokoro" }, { "Some-Model-2-7B-Q8_0", "Some Model 2 q8" }, { "Lingua-7B", "Lingua" },
             { "Kandinsky3D with colours", "Kandinsky3D with colours" },
-            { "Qwen-Image-2.1-Q6_K", "Qwen Image 2.1 q6" }, { "Wan2_2-TI2V-5B-Turbo-Q8_0", "Wan2.2 q8" }, { "z_image_turbo-Q8_0", "z image q8" } }) {
+            { "GLM-5.3-Flash-GSQ-RCO-3.5bit", "GLM 5.3 q3" }, { "Qwen-Image-2.1-Q6_K", "Qwen Image 2.1 q6" }, { "Wan2_2-TI2V-5B-Turbo-Q8_0", "Wan2.2 q8" }, { "z_image_turbo-Q8_0", "z image q8" } }) {
         assert(models_title(file) == title);
     }
     assert(models_title_of("diffusion_pytorch_model", "/m/FLUX.2-klein-4B/diffusion_pytorch_model.safetensors") == "FLUX.2");
