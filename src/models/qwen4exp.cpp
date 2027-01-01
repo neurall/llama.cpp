@@ -2634,6 +2634,20 @@ static void qwen4exp_ple_next(const llama_model & model, llama_memory_i * mem, c
 }
 static const bool g_qwen4exp_ple_next = llama_rowread_next_register_fork((int) LLM_ARCH_QWEN4EXP, &qwen4exp_ple_next);
 
+// fork: the PLE rows of a whole prompt call, asked for in front of its first pass. The call's tokens are their own predecessors; the first few also have some in the
+// cells, which the hash here does not see: those rows are read by their pass
+bool llama_rowread_call_register_fork(int arch, void (*fn)(const llama_model &, llama_memory_i *, const llama_ubatch &));
+void llama_rowread_call_fork(const ggml_tensor * t, const int32_t * ids, size_t n);
+static void qwen4exp_ple_call(const llama_model & model, llama_memory_i * mem, const llama_ubatch & call) {
+    GGML_UNUSED(mem);
+    if (model.hparams.ple_n_heads <= 0 || !llama_rowread_has_fork(model.per_layer_tok_embd)) { return; }
+    std::vector<llama_token> prev;
+    std::vector<int32_t> idx;
+    qwen4exp_ple_ids(model, (const llama_kv_cache *) nullptr, &call, prev, idx);
+    llama_rowread_call_fork(model.per_layer_tok_embd, idx.data(), idx.size());
+}
+static const bool g_qwen4exp_ple_call = llama_rowread_call_register_fork((int) LLM_ARCH_QWEN4EXP, &qwen4exp_ple_call);
+
 void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
     std::vector<int32_t> idx;
     qwen4exp_ple_ids(model, mctx, ubatch, prev, idx);

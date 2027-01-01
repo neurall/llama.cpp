@@ -397,6 +397,8 @@ void     llama_moe_cache_alias_refused_fork(uint32_t n_tokens);                 
 bool     llama_moe_cache_pp_short_fork();
 void     llama_moe_cache_pp_freeze_fork();
 void     llama_rowread_ahead_ubatch_fork(int arch, const llama_model & model, llama_memory_context_i * mctx, const llama_ubatch & ubatch);   // llama-rowread-fork.cpp
+bool     llama_rowread_call_has_fork(int arch);                                      // llama-rowread-fork.cpp: the arch names the rows of a whole prompt call
+void     llama_rowread_call_tokens_fork(int arch, const llama_model & model, llama_memory_i * mem, const llama_ubatch & call);
 void     llama_rowread_next_fork(int arch, const llama_model & model, llama_memory_i * mem, const llama_ubatch & nxt);   // llama-rowread-fork.cpp: rows of tokens not decoded yet
 void     llama_moe_cache_verify_fork(ggml_backend_sched_t sched, int32_t n_tokens);
 void     llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max);
@@ -8774,6 +8776,25 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
     }
     struct tokdbg_depth_t { tokdbg_depth_t() { g_tokdbg_depth++; } ~tokdbg_depth_t() { g_tokdbg_depth--; } } tokdbg_depth;
+    // fork: the rows all passes of this prompt gather from lazy row tables, read from here on beside the planning and the passes (llama-rowread-fork.cpp). The outermost call only: its parts find them
+    if (g_tokdbg_depth == 1 && !cparams.ctx_other && memory && batch_inp.tokens.size() > k_pass_granule && llama_rowread_call_has_fork((int) model.arch)) {
+        const size_t n = batch_inp.tokens.size();
+        std::vector<llama_token> tok(n);
+        std::vector<llama_seq_id> sid(n);
+        std::vector<llama_seq_id *> sidp(n);
+        std::vector<int32_t> nsi(n, 1);
+        bool plain = true;   // tokens of one sequence each; pictures and shared tokens: their passes ask for themselves
+        for (size_t i = 0; i < n && plain; ++i) {
+            const auto & t = batch_inp.tokens[i];
+            plain = t.id >= 0 && !t.has_embd && t.seq_ids.size() == 1;
+            if (plain) { tok[i] = t.id; sid[i] = *t.seq_ids.begin(); sidp[i] = &sid[i]; }
+        }
+        if (plain) {
+            llama_ubatch call = {};
+            call.n_tokens = (uint32_t) n; call.token = tok.data(); call.n_seq_id = nsi.data(); call.seq_id = sidp.data();
+            llama_rowread_call_tokens_fork((int) model.arch, model, memory.get(), call);
+        }
+    }
     // --moe draft-check: 1 the weights and the memory below, 2 without the weights' read back (GB a call)
     if (cparams.ctx_other && !cparams.moe_cache && !g_draft_w.empty() && !draft_restore_fork(cparams.ctx_other)) { return -1; }   // fork: the weights back from the prompt's lend
     if (cparams.ctx_other && !g_draft_exps.empty()) { draft_exps_refresh(this, (int64_t) batch_inp.tokens.size()); }

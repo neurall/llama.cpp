@@ -99,6 +99,7 @@ bool llama_rowread_has_fork(const ggml_tensor * t) {
 }
 
 // rows (sorted, unique) of t into dst, row i at dst + i*row size. False: no source or a read failed (dst incomplete).
+constexpr size_t MAXP = 16384;   // pages per batch: 64 MiB of bounce buffer
 static bool rowread_gather(const ggml_tensor * t, const int32_t * rows, size_t n, uint8_t * dst) {
     row_src s;
     {
@@ -109,7 +110,6 @@ static bool rowread_gather(const ggml_tensor * t, const int32_t * rows, size_t n
     }
     const size_t rs = ggml_row_size(t->type, t->ne[0]);
     const uint64_t pg = direct_align();
-    constexpr size_t MAXP = 16384;   // pages per batch: 64 MiB of bounce buffer
     GGML_ASSERT(rs <= (MAXP - 1)*pg);
     thread_local uint8_t * buf = nullptr;
     if (!buf) { buf = page_alloc(MAXP*pg); if (!buf) { return false; } }   // one per gathering thread, kept
@@ -152,6 +152,7 @@ struct row_job {
     std::vector<uint8_t> data;    // their bytes, u.size() rows
     bool started = false, done = false, ok = false;
 };
+constexpr int ROW_CALL = -1;      // the part of a whole call's reads (llama_rowread_call_fork); a pass's own gathers count from 0
 struct row_reader {
     std::mutex mu;
     std::condition_variable cv;
@@ -172,8 +173,8 @@ void reader_loop(row_reader * r) {
         std::shared_ptr<row_job> j;
         r->cv.wait(lk, [&] {
             if (r->stop) { return true; }
-            for (auto & x : r->q) { if (!x->started) { j = x; return true; } }
-            return false;
+            for (auto & x : r->q) { if (!x->started && (!j || (j->part == ROW_CALL && x->part != ROW_CALL))) { j = x; } }   // a pass's own rows before the call's next ones
+            return j != nullptr;
         });
         if (r->stop) { return; }
         j->started = true;
@@ -215,8 +216,40 @@ void llama_rowread_ahead_fork(const ggml_tensor * t, int part, const int32_t * i
     row_reader & r = reader();
     {
         std::lock_guard<std::mutex> lk(r.mu);
+        for (const auto & x : r.q) { if (x->t == t && x->part == ROW_CALL) { j->u = rowread_minus(j->u, x->u); } }   // the call reads them already
         r.q.erase(std::remove_if(r.q.begin(), r.q.end(), [&](const std::shared_ptr<row_job> & x) { return x->t == t && x->part == part && (!x->started || x->done); }), r.q.end());
+        if (j->u.empty()) { return; }
         r.q.push_back(j);
+    }
+    g_ahead_used = true;
+    r.cv.notify_all();
+}
+
+// The rows of every pass of a prompt call, ids in token order, asked for when the call starts. A pass asked for its own rows when the pass before it was launched, and the
+// host waited for the drive in front of each one: two cards that overlap their passes stood still for it (Agnes 3.1 Flash, 14k tokens: 110-180 ms of every 330 ms).
+// A row's bytes never change, so what an aborted call leaves is right for the next one too; the next call's reads take the place of those not started.
+void llama_rowread_call_fork(const ggml_tensor * t, const int32_t * ids, size_t n) {
+    if (n == 0 || !llama_rowread_has_fork(t)) { return; }
+    auto reads = rowread_call_reads(ids, n, MAXP);
+    std::vector<uint8_t> in;
+    row_reader & r = reader();
+    {
+        std::lock_guard<std::mutex> lk(r.mu);
+        for (auto & x : r.q) { if (x->t == t && x->part == ROW_CALL && !x->started) { x->started = x->done = true; } }   // ok stays false: nobody waits for a read that never comes
+        r.q.erase(std::remove_if(r.q.begin(), r.q.end(), [&](const std::shared_ptr<row_job> & x) { return x->t == t && x->part == ROW_CALL; }), r.q.end());
+        for (auto & u : reads) {
+            in.resize(u.size());
+            ggml_rampool_rows_has_fork(t, u.data(), u.size(), in.data());
+            size_t w = 0;
+            for (size_t k = 0; k < u.size(); ++k) { if (!in[k]) { u[w++] = u[k]; } }
+            u.resize(w);
+            if (u.empty()) { continue; }
+            auto j = std::make_shared<row_job>();
+            j->t = t;
+            j->part = ROW_CALL;
+            j->u = std::move(u);
+            r.q.push_back(j);
+        }
     }
     g_ahead_used = true;
     r.cv.notify_all();
@@ -247,6 +280,25 @@ struct llama_memory_i;
 using llama_rowread_next_fn = void (*)(const llama_model & model, llama_memory_i * mem, const llama_ubatch & nxt);
 static std::vector<std::pair<int, llama_rowread_next_fn>> & next_fns() { static std::vector<std::pair<int, llama_rowread_next_fn>> v; return v; }
 
+static std::vector<std::pair<int, llama_rowread_next_fn>> & call_fns() { static std::vector<std::pair<int, llama_rowread_next_fn>> v; return v; }
+
+// a whole prompt call's tokens, in front of its first pass (llama_context::decode); the model's function asks for them with llama_rowread_call_fork
+bool llama_rowread_call_register_fork(int arch, llama_rowread_next_fn fn) {
+    call_fns().emplace_back(arch, fn);
+    return true;
+}
+
+bool llama_rowread_call_has_fork(int arch) {
+    static const bool on = [] { const char * e = getenv("LLAMA_ROWREAD_CALL"); return !e || atoi(e) != 0; }();   // =0: the A/B arm without it
+    if (!on) { return false; }
+    for (const auto & f : call_fns()) { if (f.first == arch) { return true; } }
+    return false;
+}
+
+void llama_rowread_call_tokens_fork(int arch, const llama_model & model, llama_memory_i * mem, const llama_ubatch & call) {
+    for (const auto & f : call_fns()) { if (f.first == arch) { f.second(model, mem, call); } }
+}
+
 bool llama_rowread_next_register_fork(int arch, llama_rowread_next_fn fn) {
     next_fns().emplace_back(arch, fn);
     return true;
@@ -271,6 +323,21 @@ bool llama_rowread_fill_rows_fork(const ggml_tensor * t, int part, const int32_t
     for (size_t k = 0; k < nu; ++k) { if (!hit[k]) { mr.push_back(u[k]); mk.push_back(k); } }
     std::vector<uint8_t> mb(mr.size()*rs);
     std::shared_ptr<row_job> j;
+    std::vector<size_t> rest(mr.size());   // the misses no read-ahead brought, indexes into mr
+    for (size_t i = 0; i < mr.size(); ++i) { rest[i] = i; }
+    // takes from a finished read what it holds of them
+    auto take = [&](const row_job & x) {
+        std::vector<int32_t> want(rest.size());
+        for (size_t i = 0; i < rest.size(); ++i) { want[i] = mr[rest[i]]; }
+        std::vector<uint8_t> b(want.size()*rs);
+        const std::vector<size_t> miss = rowread_take(x.u, x.data.data(), want, rs, b.data());
+        std::vector<size_t> left;
+        size_t m = 0;
+        for (size_t i = 0; i < rest.size(); ++i) {
+            if (m < miss.size() && miss[m] == i) { left.push_back(rest[i]); m++; } else { memcpy(mb.data() + rest[i]*rs, b.data() + i*rs, rs); }
+        }
+        rest.swap(left);
+    };
     const int64_t t0 = ggml_time_us();
     if (g_ahead_used.load()) {
         row_reader & r = reader();
@@ -280,19 +347,29 @@ bool llama_rowread_fill_rows_fork(const ggml_tensor * t, int part, const int32_t
             r.cv.wait(lk, [&] { return j->done; });
             const auto it = std::find(r.q.begin(), r.q.end(), j);   // a newer read-ahead of t may have dropped it already
             if (it != r.q.end()) { r.q.erase(it); }
+            if (j->ok) { take(*j); }
+        }
+        // the call's reads in their order, waited for only when they hold a row of this pass; the ones before the last of those served earlier passes and go
+        std::vector<std::shared_ptr<row_job>> call;
+        for (const auto & x : r.q) { if (x->t == t && x->part == ROW_CALL) { call.push_back(x); } }
+        size_t last = 0;
+        for (size_t c = 0; c < call.size() && !rest.empty(); ++c) {
+            std::vector<int32_t> want(rest.size());
+            for (size_t i = 0; i < rest.size(); ++i) { want[i] = mr[rest[i]]; }
+            if (rowread_minus(want, call[c]->u).size() == want.size()) { continue; }
+            r.cv.wait(lk, [&] { return call[c]->done; });
+            if (call[c]->ok) { take(*call[c]); }
+            last = c;
+        }
+        for (size_t c = 0; c < last; ++c) {
+            const auto it = std::find(r.q.begin(), r.q.end(), call[c]);
+            if (it != r.q.end() && call[c]->done) { r.q.erase(it); }
         }
     }
     const int64_t t1 = ggml_time_us();
     bool ok = true;
     size_t n_miss = mr.size();
     if (!mr.empty()) {
-        std::vector<size_t> rest;
-        if (j && j->ok) {
-            rest = rowread_take(j->u, j->data.data(), mr, rs, mb.data());
-        } else {
-            rest.resize(mr.size());
-            for (size_t i = 0; i < mr.size(); ++i) { rest[i] = i; }
-        }
         n_miss = rest.size();
         if (!rest.empty()) {
             std::vector<int32_t> rr(rest.size());

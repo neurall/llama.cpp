@@ -35,6 +35,20 @@ int main() {
     check({ 1, 4, 8, 20 }, { 0, 4, 5, 8, 30 }, { 0, 2, 4 });      // interleaved: before, between and after its rows
     check({ 10, 11 }, { 3, 4 }, { 0, 1 });                        // disjoint
     check({ 3 }, {}, {});                                         // an empty pass
+    {   // a whole call: 2 ids a token, reads of 2 tokens; a row asked twice is read once, in the first read that needs it, and no pass waits for a later read
+        const std::vector<int32_t> ids = { 7, 3,  7, 9,   3, 1,  8, 9,   2, 2 };
+        const std::vector<std::vector<int32_t>> want = { { 3, 7, 9 }, { 1, 8 }, { 2 } };
+        assert(rowread_call_reads(ids.data(), ids.size(), 4) == want);
+        assert(rowread_call_reads(ids.data(), 0, 4).empty());
+        for (size_t tok = 0; tok < ids.size() / 2; ++tok) {
+            std::vector<int32_t> need = { std::min(ids[2*tok], ids[2*tok + 1]) };
+            if (ids[2*tok] != ids[2*tok + 1]) { need.push_back(std::max(ids[2*tok], ids[2*tok + 1])); }
+            for (size_t r = 0; r <= 2*tok / 4; ++r) { need = rowread_minus(need, want[r]); }
+            assert(need.empty());
+        }
+    }
+    assert(rowread_minus({ 1, 2, 5 }, { 2, 3 }) == (std::vector<int32_t>{ 1, 5 }));
+    assert(rowread_minus({ 1 }, {}) == (std::vector<int32_t>{ 1 }));
     printf("test-rowread-fork: all passed\n");
     return 0;
 }
