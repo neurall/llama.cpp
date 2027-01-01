@@ -310,6 +310,9 @@ void mtmd_sched_plan(ggml_backend_sched_t sched, ggml_cgraph * gf) {
 }
 
 bool mtmd_heavy_op(const ggml_tensor * t) {
+    if (ggml_is_empty(t)) {
+        return false;
+    }
     switch (t->op) {
         case GGML_OP_NONE: case GGML_OP_VIEW: case GGML_OP_RESHAPE: case GGML_OP_PERMUTE: case GGML_OP_TRANSPOSE: case GGML_OP_GET_ROWS: return false;
         case GGML_OP_MUL_MAT: case GGML_OP_FLASH_ATTN_EXT: return true;

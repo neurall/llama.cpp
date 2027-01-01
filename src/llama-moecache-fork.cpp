@@ -10732,6 +10732,7 @@ size_t llama_moe_cache_draft_area_set_fork(ggml_backend_dev_t dev, size_t need, 
     const size_t was = ap->draft_c;
     {
         std::lock_guard<llama_checked_mutex> lk(mc->mtx);
+        ap->want_b = poolx_want_shrunk(ap->want_b, was, c);
         poolx_draft_area_moved(*ap, c);
     }
     llama_dsplit_mirror_shift_fork(dev, c);

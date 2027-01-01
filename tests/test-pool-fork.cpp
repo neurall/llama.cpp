@@ -2152,6 +2152,15 @@ static void test_regress_draft_area() {
         report("back behind the prompt's lend, the draft's area does not fit the pool", poolx_lend_end_behind(g, 7928 * MiB) > 16943 * MiB);
         report("with the prompt's lend ended first it ends at its own size", poolx_lend_end_behind(d, 7928 * MiB) == 7928 * MiB);
     }
+    report("a matmul without rows is no fallback to the CPU", poolx_cpu_matmul_expected(0, true, true) && poolx_cpu_matmul_expected(0, false, true));
+    report("one output row of a weight that waits in RAM is none", poolx_cpu_matmul_expected(1, true, true));
+    report("a prompt's rows of such a weight are one, and every row of a weight on the card", !poolx_cpu_matmul_expected(672, true, true) && !poolx_cpu_matmul_expected(1, false, true));
+    {   // MOSS-TTS on 24 GB: the warm-up sentence's area of 2216 MiB is gone, the next sentence asks for 2208 of a pool of 3856 MiB
+        struct { size_t draft_c, want_b; } kept = { 0, 2216 * MiB }, moved = { 0, poolx_want_shrunk(2216 * MiB, 2216 * MiB, 0) };
+        report("counted behind the area that is gone, the next one does not fit", poolx_lend_end_behind(kept, 2208 * MiB) > 3856 * MiB);
+        report("the area that is gone is not counted", poolx_lend_end_behind(moved, 2208 * MiB) == 2208 * MiB);
+        report("the target's graph behind a shrunk area keeps its length", poolx_want_shrunk(2300 * MiB, 2216 * MiB, 100 * MiB) == 184 * MiB && poolx_want_shrunk(50 * MiB, 2216 * MiB, 100 * MiB) == 50 * MiB);
+    }
     // the ledger: the area's blocks stay lent when a smaller graph's lend is released
     tps ps; ps.owner.assign(64, -1); for (int b = 63; b >= 0; --b) { ps.free.push_back(b); }
     tseg sg{ 0, 0, B, 64, 0 };

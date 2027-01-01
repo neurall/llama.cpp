@@ -61,6 +61,18 @@ struct test_registry {
     static const test_registry test_registry_ ## name(#name, &name);  \
     static void name(testing & t)
 
+// fork: what the red line about work on the CPU counts
+MAKE_TEST(test_heavy_op_fork) {
+    ggml_context_ptr ctx(ggml_init({ 1024 * 1024, nullptr, true }));
+    ggml_tensor * w    = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_Q8_0, 4096, 32);
+    ggml_tensor * x    = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 4096, 1);
+    ggml_tensor * none = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 4096, 0);
+    t.assert_true("a matmul of one row is work", mtmd_heavy_op(ggml_mul_mat(ctx.get(), w, x)));
+    t.assert_true("a matmul without rows is none", !mtmd_heavy_op(ggml_mul_mat(ctx.get(), w, none)));
+    t.assert_true("a view is none", !mtmd_heavy_op(ggml_view_1d(ctx.get(), x, 8, 0)));
+    t.assert_true("a small sum is none", !mtmd_heavy_op(ggml_add(ctx.get(), x, x)));
+}
+
 
 //
 // mtmd_image

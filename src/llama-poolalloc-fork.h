@@ -439,6 +439,12 @@ template <class P> static size_t poolx_lend_end_behind(const P & ap, size_t c) {
 // the most a token's graph needed is an end too, the draft's area in it: it moves with the area (was -> c). Kept as it was when a draft of 1784 MiB left, the KV zone stayed
 // behind 1840 MiB, the layers of a dense model came back up to there and the KV had 0 cells: HTTP 500 (Glimmer 30B + DFlash on 8 GB)
 static inline size_t poolx_dec_need_moved(size_t dec_need, size_t was, size_t c) { return dec_need > was ? dec_need - was + c : dec_need; }
+// is it expected that the CPU runs a matmul of a card's layer: none of its rows are asked for (the last layer of a prompt pass without an output), or its weight waits in
+// RAM and a few rows cost less there than sending the matrix, or an override put it there. Counted by the rows, not the pass: 48 of 48 lines on small cards were false alarms
+static inline bool poolx_cpu_matmul_expected(int64_t rows, bool host, bool movable) { return rows == 0 || (host && (rows < 64 || !movable)); }
+// the lend's end when the area shrinks from `was` to c: the target's graph keeps its length and the left part no longer counts. It did count: a speech model's second area
+// of 2208 MiB was asked for behind the 2216 MiB the first one had left, a pool of 3856 MiB refused it, and the speech network of the first sentence ran from RAM
+static inline size_t poolx_want_shrunk(size_t want_b, size_t was, size_t c) { return want_b > was ? want_b - was + c : std::min(want_b, c); }
 // the one place that changes the draft's area: every end kept behind it moves along, and a refusal measured at the old place no longer holds
 template <class P> static void poolx_draft_area_moved(P & ap, size_t c) {
     ap.dec_need  = poolx_dec_need_moved(ap.dec_need, ap.draft_c, c);
