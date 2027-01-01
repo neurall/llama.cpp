@@ -4643,6 +4643,45 @@ void common_moe_cache_fit(common_params & params) {
     }
 }
 
+// The card layers of a model without experts by the pool's own terms (pool_layers_count). False: not counted (an own split, or the sizes are not known), the fit stands
+static bool common_pool_layers(const common_params & params, llama_model_params mp, llama_context_params cp, pool_count & pc) {
+    const std::vector<double> layer_b = common_model_dense_per_layer(params.model.path);
+    const size_t unset = common_params().fit_params_target[0];
+    if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR || std::any_of(std::begin(params.tensor_split), std::end(params.tensor_split), [](float v) { return v != 0.0f; }) || (int) layer_b.size() < g_dense_movable_fork) { return false; }
+    // the answer's context and a small pass, as the pool keeps them in front of the weights (dense_pool_start)
+    cp.n_ctx    = 4096;
+    cp.n_ubatch = std::min<uint32_t>(cp.n_ubatch, 512);
+    // its kernels are on the card before the free memory is read: they stay there beside the pool
+    const int one = 1;
+    std::vector<double> us(g_gpu_used.size(), 0.0);
+    llama_gpu_probe_layer_fork(g_gpu_used.data(), (int) g_gpu_used.size(), common_model_main_type(params.model.path), g_dense_src_fork.n_embd, layer_b.back(), &one, 1, us.data());
+    std::vector<ggml_backend_dev_t> devs;
+    uint32_t ngl = 0, nskip = 0, nctx = 0, nexp = 0;
+    common_device_memory_data_vec dmd;
+    try {
+        dmd = common_get_device_memory_data(params.model.get_paths(), &mp, &cp, devs, ngl, nskip, nctx, nexp, nullptr, GGML_LOG_LEVEL_ERROR);
+    } catch (const std::exception & e) {
+        LOG_WRN("%s: the sizes are not known (%s): the layer fit stands\n", __func__, e.what());
+        return false;
+    }
+    if (devs.empty() || dmd.size() < devs.size()) { return false; }
+    const std::vector<double> layers(layer_b.begin(), layer_b.begin() + g_dense_movable_fork);
+    double weights = 0.0, kv = 0.0;
+    std::vector<double> room;
+    for (size_t c = 0; c < devs.size(); ++c) {
+        const size_t given = params.fit_params_target[std::min(c, params.fit_params_target.size() - 1)];
+        weights += (double) dmd[c].model; kv += (double) dmd[c].context;
+        room.push_back((double) dmd[c].free - (double) (given == unset ? llama_moe_cache_vram_margin_fork(devs[c]) : given) - (double) dmd[c].compute - 4.0 * 1048576.0);   // two of the pool's blocks: its rounding
+    }
+    const double out_b = std::max(0.0, weights - std::accumulate(layers.begin(), layers.end(), 0.0));
+    const bool   tied  = common_model_tensor_bytes(params.model.path, [](const char * name) { return strcmp(name, "output.weight") == 0; }) <= 0;
+    pc = pool_layers_count(layers, out_b, kv / g_dense_movable_fork, room, tied);
+    decide_fork("pool_layers", std::to_string(pc.n).c_str(), string_format("of %d layers lie on the cards for an answer, the output matrix (%.0f MiB) %s: %.0f MiB of weights in %.0f MiB of the last card's room beside a pass of %u tokens (%.0f MiB) "
+                "and what stays free for the backend; the KV of %u tokens takes %.1f MiB a layer", g_dense_movable_fork, out_b / 1048576.0, pc.out ? "too" : "waits in RAM", pc.bytes / 1048576.0, room.back() / 1048576.0, cp.n_ubatch,
+                (double) dmd[devs.size() - 1].compute / 1048576.0, cp.n_ctx, kv / g_dense_movable_fork / 1048576.0).c_str());
+    return true;
+}
+
 void common_fit_apply(common_params & params, llama_model_params & mparams, llama_context_params & cparams) {
     if (!params.fit_params) {
         return;
@@ -4733,13 +4772,24 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         const size_t copy_b = common_model_file_size(params.model.path), ram_b = common_ram_available();
         const bool was_whole = n_card > g_dense_movable_fork;
         if (dense_move_refit(g_dense_layers_given_fork, g_dense_movable_fork, mparams.n_gpu_layers, copy_b, ram_b)) {   // the card's layers can leave: as many as an answer can hold
-            size_t keep = 0;
-            for (ggml_backend_dev_t d : g_gpu_used) { keep = std::max(keep, llama_moe_cache_vram_margin_fork(d)); }
-            std::vector<size_t> target = params.fit_params_target;
-            for (size_t & t : target) { t = dense_move_target(t, common_params().fit_params_target[0], keep); }
-            if (keep > 0 && target != params.fit_params_target) {
-                fit_from_start(std::min<uint32_t>(n_ubatch_before_fit, 512), target, nullptr);
-                cparams.n_ubatch = n_ubatch_before_fit;
+            // the pool counts them: the fit above only said that the model is not whole beside the free memory it keeps
+            pool_count pc;
+            if (common_pool_layers(params, mparams_before_fit, cparams_before_fit, pc)) {
+                mparams = mparams_before_fit;
+                cparams = cparams_before_fit;
+                std::copy(split_before_fit.begin(), split_before_fit.end(), std::begin(params.tensor_split));
+                std::copy(tbo_before_fit.begin(), tbo_before_fit.end(), params.tensor_buft_overrides.begin());
+                mparams.n_gpu_layers = pc.n + 1;
+                if (pc.per.size() > 1) {
+                    for (size_t c = 0; c < pc.per.size(); ++c) { params.tensor_split[c] = (float) (pc.per[c] + (c + 1 == pc.per.size() ? 1 : 0)); }
+                }
+                if (!pc.out) {
+                    auto & tbo = params.tensor_buft_overrides;
+                    const auto end = std::find_if(tbo.begin(), tbo.end(), [](const auto & o) { return o.pattern == nullptr; });
+                    GGML_ASSERT(tbo.end() - end >= 2);
+                    *end = { "^output\\.weight$", ggml_backend_cpu_buffer_type() };
+                    mparams.tensor_buft_overrides = tbo.data();
+                }
                 n_card = dense_card_layers(g_dense_movable_fork, mparams.n_gpu_layers);
             }
         }

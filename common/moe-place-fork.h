@@ -75,14 +75,38 @@ static inline bool dense_entries_auto(bool opt_given, int n_layer, int n_gpu_lay
     const bool whole = n_layer > 0 && dense_card_layers(n_layer, n_gpu_layers) == n_layer + 1;
     return !opt_given && (whole ? kv_short : n_gpu_layers > 1 && dense_stay_refit(true, n_layer, n_gpu_layers)) && !(ram_b > 0 && ram_b < copy_b + copy_b / 10);
 }
-// What the layer fit leaves free on a card when the card's layers can leave (dense_entries_auto). An answer needs its KV and small graph, which the fit counts, and what the
-// pool keeps for the backend; a prompt's larger pass and a longer KV take the room of layers that leave. The general target (1 GiB) is for memory nobody gives back. given: the
-// target in force, unset: its default (another value is the user's own and stays). LFM3 1.7B on 2 GB: 13 of 24 layers on the card, 118 answer tokens/s and 7982 prompt tokens/s; with this 24, 294 and 11431
 // Asked before the layers of the first fit are counted: that fit may leave the card none (Qwen3.8 27B on 2 GB: 0 of 65 layers, and the start was refused), this one some
 static inline bool dense_move_refit(bool opt_given, int n_layer, int n_gpu_layers, size_t copy_b, size_t ram_b) {
     return !opt_given && dense_stay_refit(true, n_layer, n_gpu_layers) && !(ram_b > 0 && ram_b < copy_b + copy_b / 10);
 }
-static inline size_t dense_move_target(size_t given, size_t unset, size_t pool_margin) { return given == unset ? std::min(given, pool_margin) : given; }
+// How many layers of a model without experts lie on the cards when the pool owns them. The layer fit runs before there is a pool: it keeps a fixed 1 GiB free, puts the
+// output matrix on the card first whatever it weighs, and cannot know that the pool lends the same bytes to weights, KV and graphs in turn. Here the pool's own terms:
+// room[c] = a card's free bytes less what the pool keeps for the backend, less the graph of a small pass and the pool's rounding. The cards fill from the last
+// layer down, the last card first, each layer with the KV of an answer. The output matrix is a part like the others: it lies on the last card when that puts more bytes
+// of the model on the cards than layers in its place. Qwen3.8 27B (995 MiB of output, layers of 217) on 2 GB: the fit left no layer there, here 5 and the output in RAM.
+// out_fixed: the output matrix is the token table too and cannot be left out
+struct pool_count { int n = 0; bool out = false; std::vector<int> per; double bytes = 0.0; };
+static inline pool_count pool_layers_count(const std::vector<double> & layer_b, double out_b, double kv_layer_b, const std::vector<double> & room, bool out_fixed) {
+    auto fill = [&](bool out) {
+        pool_count r;
+        r.out = out;
+        r.per.assign(room.size(), 0);
+        int il = (int) layer_b.size() - 1;
+        for (size_t k = room.size(); k-- > 0; ) {
+            double left = room[k];
+            if (out && k + 1 == room.size()) {
+                if (left < out_b) { r.per.assign(room.size(), 0); return r; }
+                left -= out_b; r.bytes += out_b;
+            }
+            for (; il >= 0 && left >= layer_b[(size_t) il] + kv_layer_b; --il) { left -= layer_b[(size_t) il] + kv_layer_b; r.bytes += layer_b[(size_t) il]; r.per[k]++; r.n++; }
+        }
+        return r;
+    };
+    const pool_count with = fill(true);
+    if (out_fixed) { return with; }
+    const pool_count without = fill(false);
+    return without.bytes > with.bytes ? without : with;
+}
 // Does the KV of `trained` tokens in q4_0 (9/32 of f16's bytes) fit on no card beside what lies there? room: a card's free bytes beside the model and a context of `at` tokens,
 // kv and graph: what one token more takes there in f16 and in the graphs' buffers (common_auto_ctx)
 struct dense_kv_card { double room = 0, kv = 0, graph = 0; };
