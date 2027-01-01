@@ -2066,7 +2066,7 @@ private:
             if (mmproj_in_pool) {
                 LLAMA_API bool llama_media_pool_due_fork(ggml_backend_dev_t dev);   // src/llama-context.cpp (no header edit)
                 for (const auto & [dev, size] : mmproj_usage.backend_mem_usage) {
-                    if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU || llama_media_pool_due_fork(dev)) { continue; }
+                    if (!dev || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU || llama_media_pool_due_fork(dev)) { continue; } // without a device: RAM
                     size_t free = 0, total = 0;
                     ggml_backend_dev_memory(dev, &free, &total);
                     if (free < size) {

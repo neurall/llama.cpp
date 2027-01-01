@@ -314,6 +314,7 @@ static inline void gguf_compat_kv_fork(gguf_context * g, const std::string & fro
     if (from == GGUF_COMPAT_HIGGS) { gguf_compat_higgs_kv_fork(g); }
     if (from == GGUF_COMPAT_OMNIVOICE) { // the file has the words, not which of them are special
         gguf_set_val_bool(g, "qwen3.attention.causal", false);
+        gguf_remove_key(g, "general.file_type"); // it is a word there, a number here
         const int64_t has = gguf_find_key(g, "tokenizer.ggml.tokens");
         std::vector<int32_t> types;
         for (size_t i = 0; has >= 0 && i < gguf_get_arr_n(g, has); i++) {

@@ -861,6 +861,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     if (last.length) asks.hidden = place.hidden = true; // nothing moves before there is something to see
     else down();
     const now_runs = stop = new AbortController();
+    if ($('heard').textContent[0] === '✗') heard('');
     busy(true);
     let answer = '', thought = '', wrong = '', phase = '', made = '', times = null;
     if (!comparing && (draws_for(name) || (/^Text/.test(type_of(name)) && !fixing && !ear && (!text.value || text.value.trim() === words)))) { drawing = { words, added, name, chat: all, since, first, picked: pick.value }; text.value ||= words; }
@@ -953,6 +954,8 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     if (wrong) add(place, 'div', wrong).className = 'wrong';
     if (id !== as) return save(all, as, ''); // another chat was opened
     tell(null);
+    const failed = wrong || /^\u2063?(Not done[^\n]*)/.exec(answer)?.[1];
+    if (failed) heard('✗ ' + failed);
     stop = null;
     leave_shown();
     busy(false);
@@ -1552,7 +1555,7 @@ let saying = 0;
 const VOICE = 'tts', spoken = new Map(); // words: their sound, a promise of its address
 function sound_of(words) {
     if (!spoken.has(words)) spoken.set(words, told_by({ signal: ear?.signal, abort: () => ear?.end() }, VOICE + '. ' + words, { save_file: false })
-        .then(answer => /\((data:audio[^)]+)\)/.exec(answer)?.[1]).catch(() => null).then(url => { if (!url) spoken.delete(words); return url; }));
+        .then(answer => /\((data:audio[^)]+)\)/.exec(answer)?.[1]).catch(e => { if (ear && e.name !== 'AbortError') heard('✗ the voice: ' + e.message); return null; }).then(url => { if (!url) spoken.delete(words); return url; }));
     return spoken.get(words);
 }
 const soon = words => Promise.race([sound_of(words), new Promise(end => setTimeout(end, 1500))]); // a voice that is still loaded is not waited for
@@ -1610,7 +1613,7 @@ $('tongue').onclick = () => {
     tongue_shown();
     if (ear) {
         heard('listens · ' + tongue);
-        const of = { signal: ear.signal, abort: () => ear?.end() }; hear(of).catch(e => e.name === 'AbortError' || alert(e.message)); } // loaded before the next words
+        const of = { signal: ear.signal, abort: () => ear?.end() }; hear(of).catch(e => e.name === 'AbortError' || heard('✗ ' + e.message)); } // loaded before the next words
 };
 tongue_shown();
 // what a model writes down of the samples; without samples it is only loaded
@@ -1618,10 +1621,10 @@ async function hear(of, samples, rate) {
     const content = samples ? [{ type: 'text', text: TONGUES[tongue] + '.' }, { type: 'input_audio', input_audio: { format: 'wav', data: (await as_data(new Blob([wav(samples, rate)]))).split(',')[1] } }] : TONGUES[tongue];
     return (await told_by(of, content, { language: tongue })).replace(/^[^]*<asr_text>/, '').trim();
 }
-const heard = words => { $('heard').hidden = !words; $('heard').textContent = '🎙 ' + words; $('heard').scrollTop = 1e6; };
+const heard = words => { $('heard').hidden = !words; $('heard').textContent = (words[0] === '✗' ? '' : '🎙 ') + words; $('heard').scrollTop = 1e6; };
 async function listen() {
     if (ear) { ear.end(); return; }
-    if (!navigator.mediaDevices?.getUserMedia) return alert('The browser gives the microphone only to a page at https:// or at localhost.');
+    if (!navigator.mediaDevices?.getUserMedia) return heard('✗ The browser gives the microphone only to a page at https:// or at localhost.');
     const of = new AbortController(), mic = $('mic');
     let sound, box, tap, last = Promise.resolve(), busy = false;
     const end = why => {
@@ -1633,8 +1636,7 @@ async function listen() {
         mic.ariaPressed = 'false';
         mic.className = '';
         text.placeholder = 'Message';
-        heard('');
-        if (why) alert(why);
+        heard(why ? '✗ ' + why : ''); // it stays until the microphone is used again
     }, me = ear = { end, signal: of.signal };
     of.signal.addEventListener('abort', () => end());
     mic.ariaPressed = 'true';
@@ -1650,7 +1652,7 @@ async function listen() {
         box.createMediaStreamSource(sound).connect(tap = new AudioWorkletNode(box, 'tap'));
     } catch (e) { return end(e.name === 'AbortError' ? '' : 'The microphone does not work: ' + e.message); }
     heard('listens · ' + tongue);
-    (async () => { for (const words of ['OK', 'Ready', 'The picture is ready', 'The answer is ready', 'That did not work', 'Please wait', 'Loading']) if (ear === me) await sound_of(words); })(); // the browser's voice speaks until they are there
+    (async () => { for (const words of ['OK', 'Ready', 'The picture is ready', 'The answer is ready', 'That did not work', 'Please wait', 'Loading']) if (ear !== me || !await sound_of(words)) break; })(); // the browser's voice speaks until they are there
     text.placeholder = 'Speak. "Sparky" and a model loads it, "go" sends';
     let before = '', shown = '', sending = false; // the message without the phrase that is spoken now
     const write = words => { if (text.value !== shown) before = text.value; text.value = shown = [before.trimEnd(), words].filter(Boolean).join(' '); };
