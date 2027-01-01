@@ -19,10 +19,18 @@ inline constexpr mesh_camera mesh_cameras[6] = {
     { { -1,  0, 0 }, { 0,  1, 0 }, {  0,  0, -1 } },
 };
 
+// those of Hunyuan3D, which see the front at the lower border from above and from below
+inline constexpr mesh_camera mesh_cameras_low[6] = {
+    mesh_cameras[0], mesh_cameras[1], mesh_cameras[2], mesh_cameras[3],
+    { {  0,  1, 0 }, { -1, 0, 0 }, {  0,  0,  1 } },
+    { {  0, -1, 0 }, { -1, 0, 0 }, {  0,  0, -1 } },
+};
+
 struct mesh_view {
     int side = 0;
     std::vector<float> place;  // 3 values a pixel, all 0: no surface
     std::vector<float> normal; // of its triangle, from 0 to 1 a value and then of length 1, as the network knows it
+    std::vector<float> flat;   // the same turned to the camera, as it is
     std::vector<float> depth;  // 1 near, 0: no surface
     std::vector<float> facing; // 1: it looks at the camera, 0: away
 };
@@ -69,6 +77,7 @@ inline mesh_view mesh_seen(const voxel_mesh & mesh, const std::vector<std::array
     }
     res.place.assign(3 * n, 0.0f);
     res.normal.assign(3 * n, 0.0f);
+    res.flat.assign(3 * n, 0.0f);
     res.depth.assign(n, 0.0f);
     res.facing.assign(n, 0.0f);
     const float front = *std::max_element(near_.begin(), near_.end());
@@ -93,7 +102,7 @@ inline mesh_view mesh_seen(const voxel_mesh & mesh, const std::vector<std::array
             float mapped[3], to[3];
             for (int k = 0; k < 3; k++) { mapped[k] = 0.5f * hard[k] * n_hard + 0.5f; to[k] = (away * camera.back[k] - p[k]) * n_soft; }
             const float length = std::sqrt(mesh_dot(mapped, mapped)) + 1e-6f;
-            for (int k = 0; k < 3; k++) { res.place[3 * i + k] = p[k]; res.normal[3 * i + k] = mapped[k] / length; }
+            for (int k = 0; k < 3; k++) { res.place[3 * i + k] = p[k]; res.normal[3 * i + k] = mapped[k] / length; res.flat[3 * i + k] = hard[k] * n_hard; }
             res.facing[i] = std::clamp(0.5f * mesh_dot(soft, to) + 0.5f, 0.0f, 1.0f);
             res.depth[i]  = front > last ? (near_[i] - last) / (front - last) : 0.0f;
         }
@@ -129,7 +138,7 @@ inline std::vector<float> mesh_trust(const mesh_view & view, float most_degrees)
 }
 
 // mesh: as mesh_before_cameras gives it. pictures: one a camera, 5 values from 0 to 1 a pixel: red, green, blue, metal, rough; as large as the views. looks: 6 values a corner. How many corners a picture shows
-inline size_t mesh_paint(const voxel_mesh & mesh, const std::vector<mesh_view> & views, const std::vector<std::vector<float>> & pictures, std::vector<float> & looks) {
+inline size_t mesh_paint(const voxel_mesh & mesh, const std::vector<mesh_view> & views, const std::vector<std::vector<float>> & pictures, std::vector<float> & looks, const mesh_camera * cameras = mesh_cameras) {
     static constexpr int   n_values = 5, n_views = 6;
     static constexpr float differ = 0.25f; // pictures that tell colours further apart are not mixed
     const size_t n = mesh.vertices.size();
@@ -160,7 +169,7 @@ inline size_t mesh_paint(const voxel_mesh & mesh, const std::vector<mesh_view> &
         voxel_threads(n, [&](size_t from, size_t to) {
             for (size_t i = from; i < to; i++) {
                 const float * v = mesh.vertices[i].data();
-                const float x = (mesh_dot(mesh_cameras[k].right, v) + 0.5f) * side - 0.5f, y = (0.5f - mesh_dot(mesh_cameras[k].up, v)) * side - 0.5f;
+                const float x = (mesh_dot(cameras[k].right, v) + 0.5f) * side - 0.5f, y = (0.5f - mesh_dot(cameras[k].up, v)) * side - 0.5f;
                 const int x0 = (int) std::floor(x), y0 = (int) std::floor(y);
                 float p[3] = {}, t = 0.0f;
                 std::array<float, n_values> c = {};

@@ -129,6 +129,7 @@ add_library(mtmd
             models/skintokens.cpp
             models/kandinsky3d.cpp
             models/kandinsky3d-colours.cpp
+            models/hunyuan3d-colours.cpp
             models/direct3d.cpp
             models/birefnet.cpp
             models/birefnet-1.cpp

@@ -1450,6 +1450,34 @@ static void test_direct3d(testing & t) {
         t.assert_true("as large as in its view", red(22, 11) && red(41, 52) && bare(20, 30) && bare(43, 30) && bare(30, 9) && bare(30, 54));
         t.assert_true("nothing to show", object_cut_like(std::vector<unsigned char>(16, 0).data(), 2, 2, { { 1, 1 } }, 64).empty());
     }
+    { // the colours of Hunyuan3D: its steps as diffusers takes them, the learned places as torch makes them fewer, and which voxels a cell shows
+        using hy = mtmd_graph_hunyuan3d_colours;
+        const auto noises = hy::noises(15);
+        t.assert_true("noise", noises.size() == 16 && std::fabs(noises[0] - 4096.0) < 0.01 && std::fabs(noises[1] - 29.0427) < 0.01 && std::fabs(noises[14] - 0.275203) < 1e-5 && noises[15] == 0.0);
+        t.assert_true("times", hy::time_of(0, 15) == 999.0f && hy::time_of(1, 15) == 932.0f && hy::time_of(2, 15) == 866.0f && hy::time_of(14, 15) == 66.0f);
+        hy::steps way = { noises };
+        std::vector<float> x = { 1.0f, -0.5f };
+        const std::map<int, std::array<float, 2>> known = { { 0, { 0.995999f, -0.470957f } }, { 1, { 0.990775f, -0.435959f } }, { 2, { 0.984103f, -0.395128f } }, { 8, { 0.904557f, -0.140516f } }, { 14, { 0.726092f, -0.018511f } } };
+        for (int i = 0; i < 15; i++) {
+            way.go(i, { 0.3f * x[0] - 0.2f + 0.01f * i, std::sin(2.0f * x[1]) }, x);
+            if (const auto it = known.find(i); it != known.end()) { t.assert_true("step " + std::to_string(i), std::fabs(x[0] - it->second[0]) < 2e-5f && std::fabs(x[1] - it->second[1]) < 2e-5f); }
+        }
+        std::vector<float> table((1 + 37 * 37) * hy::n_eye_width, 7.0f);
+        for (int i = 0; i < 37 * 37; i++) { table[(1 + i) * (size_t) hy::n_eye_width + 5] = std::sin(i * 0.37f) + i / 500.0f; }
+        const auto fewer = hy::eye_places(table, 16);
+        auto at = [&](int row, int column) { return fewer[(1 + row * 16 + column) * (size_t) hy::n_eye_width + 5]; };
+        t.assert_true("places of the patches", fewer.size() == (size_t) hy::n_seen * hy::n_eye_width && fewer[5] == 7.0f && std::fabs(fewer[hy::n_eye_width] - 7.0f) < 1e-4f &&
+            std::fabs(at(0, 0) - 0.80257f) < 1e-3f && std::fabs(at(0, 15) - 1.02225f) < 1e-3f && std::fabs(at(7, 9) - 2.29042f) < 1e-3f && std::fabs(at(15, 15) - 3.1944f) < 1e-3f);
+        std::vector<float> places(3 * (size_t) hy::n_views * hy::n_view * hy::n_view, 1.0f);
+        for (int y = 8; y < 16; y++) { for (int c = 0; c < 16; c++) { const float p[3] = { 0.25f, 0.5f, 0.75f }; std::copy_n(p, 3, &places[3 * (((size_t) 2 * hy::n_view + y) * hy::n_view + c)]); } } // in the third view, two cells beside each other in the second row
+        const auto voxels = hy::voxels_of(places, 2);
+        t.assert_equal("cells of all levels", (size_t) hy::n_places, voxels.size());
+        t.assert_true("voxels", voxels[2 * 4096 + 64] == 383 && voxels[2 * 4096 + 65] == 383 && voxels[2 * 4096] == 0 && voxels[2 * 4096 + 66] == 0 && voxels[6 * 4096 + 2 * 1024] == 191 && voxels[6 * 5120 + 2 * 256] == 95 && voxels[6 * 5376 + 2 * 64] == 0);
+        float turn[3] = { 1.0f, 0.0f, 0.0f }, place[3]; // the front
+        hy::shown_turn(turn);
+        hy::shown(std::array<float, 3>{ 0.2f, 0.1f, 0.3f }.data(), place);
+        t.assert_true("the front looks along minus y", turn[0] == 0.5f && turn[1] == 0.0f && turn[2] == 0.5f && place[0] > 0.5f && place[1] < 0.5f && std::fabs(place[2] - (0.5f + 0.3f * 1.2f / 1.15f)) < 1e-6f);
+    }
     mtmd_parts::made one, two; // the experts of a layer are one tensor
     one.values = { 1.0f, 2.0f };
     two.values = { 3.0f, 4.0f };

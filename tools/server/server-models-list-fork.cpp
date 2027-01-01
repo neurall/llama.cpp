@@ -256,7 +256,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
             std::error_code e;
             const fs::path & p = it->path();
             const std::string end = lower(p.extension().u8string());
-            if ((end != ".gguf" && end != ".safetensors" && end != ".pth" && end != ".ckpt" && end != ".pt") || !it->is_regular_file(e)) { continue; }
+            if ((end != ".gguf" && end != ".safetensors" && end != ".pth" && end != ".ckpt" && end != ".pt" && end != ".bin") || !it->is_regular_file(e)) { continue; }
             const std::string real = fs::weakly_canonical(p, e).u8string();
             if (!seen.insert(real).second) { continue; }
             found_file f;
@@ -321,6 +321,10 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
     std::map<std::string, const found_file *> object;
     for (const auto & f : files) {
         if (f.facts.kind == MTMD_FILE_OBJECT) { object.insert({ mtmd_object_part(f.path), &f }); }
+        if (f.facts.kind == MTMD_FILE_VAE && mtmd_object_part(f.path) == "hy_vae") { // as with Stable Diffusion: the one that came with the colours of Hunyuan3D goes first
+            auto & vae = object["hy_vae"];
+            if (!vae || f.folder.find("unyuan3") != std::string::npos) { vae = &f; }
+        }
     }
     if (object.count("flow_shape")) {
         listed_model m { TYPES[8], object["flow_shape"]->name };
@@ -377,7 +381,16 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
     if (const auto net = object.find("hunyuan3d"); net != object.end()) {
         listed_model m { TYPES[8], "Hunyuan3D", "", net->second->path, "", net->second->size };
         if (const auto it = object.find(object.count("cutter") ? "cutter" : "cutter_1"); it != object.end()) { m.path += "," + it->second->path; m.size += it->second->size; }
-        res.push_back(std::move(m));
+        res.push_back(m);
+        if (object.count("hy_paint") > 0) {
+            m.name = "Hunyuan3D with colours";
+            for (const char * part : { "hy_paint", "hy_vae", "hy_eye" }) {
+                const auto it = object.find(part);
+                if (it == object.end()) { m.missing = "its other parts"; continue; }
+                m.path += "," + it->second->path; m.size += it->second->size;
+            }
+            res.push_back(std::move(m));
+        }
     }
     if (const auto net = object.find("moge"); net != object.end()) { res.push_back({ TYPES[8], "Mundus", "", net->second->path, "", net->second->size }); }
     if (const auto net = object.find("scene_shape"); net != object.end()) {

@@ -28,10 +28,10 @@ static voxel_mesh box(const std::array<float, 3> & size, int n) {
 
 int main() {
     // each camera sees right hand, up and back as one turned system
-    for (const auto & c : mesh_cameras) {
+    for (const auto * cameras : { mesh_cameras, mesh_cameras_low }) { for (const auto & c : std::vector<mesh_camera>(cameras, cameras + 6)) {
         const float cross[3] = { c.right[1] * c.up[2] - c.right[2] * c.up[1], c.right[2] * c.up[0] - c.right[0] * c.up[2], c.right[0] * c.up[1] - c.right[1] * c.up[0] };
         for (int k = 0; k < 3; k++) { assert(cross[k] == c.back[k]); }
-    }
+    } }
 
     // an object whose front is at -y stands with it at +x, its longest side is 1
     voxel_mesh mesh = box({ 1.0f, 0.5f, 2.0f }, 40);
@@ -49,7 +49,7 @@ int main() {
     assert(near_to(front.place[3 * mid], 0.125f) && near_to(front.place[3 * mid + 1], 0.5f / side) && near_to(front.place[3 * mid + 2], -0.5f / side));
     assert(front.place[3 * left + 1] < -0.2f && front.depth[bare] == 0.0f && front.facing[bare] == 0.0f && near_to(front.depth[mid], 1.0f));
     assert(near_to(front.normal[3 * mid], 1.0f / std::sqrt(1.5f)) && near_to(front.normal[3 * mid + 1], 0.5f / std::sqrt(1.5f)));
-    assert(near_to(front.facing[mid], 1.0f));
+    assert(near_to(front.facing[mid], 1.0f) && near_to(front.flat[3 * mid], 1.0f) && near_to(front.flat[3 * mid + 1], 0.0f));
     // from above the left border of the picture is the side at +x, its upper one at -y
     const auto & above = views[4];
     const size_t corner = (size_t) 20 * side + 29;

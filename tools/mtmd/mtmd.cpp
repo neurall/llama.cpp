@@ -4022,7 +4022,10 @@ int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const
         }
         if (ctx->gen_image->is_hunyuan3d()) { cut = object_widen(cut, 0.85f, 1.0f); } // it learned with a border
         voxel_mesh mesh;
-        if (!ctx->gen_image->make_shape(object_patches(cut, vecshape::n_side, vecshape::n_patch_side), seed, go_on, mesh)) { return 2; }
+        const bool paints = ctx->gen_image->is_hunyuan3d_coloured();
+        const char * given = paints ? llama_moe_get_opt("object-mesh") : nullptr; // a .glb file that only needs colours
+        if (given) { mesh = glb_file(given).mesh; }
+        else if (!ctx->gen_image->make_shape(object_patches(cut, vecshape::n_side, vecshape::n_patch_side), seed, go_on, mesh)) { return 2; }
         if (ctx->gen_image->is_direct3d()) {
             auto grey = object_cut_tight(masked.data(), width, height, 127.0f / 255.0f, 1.0f);
             for (size_t i = 0; i < grey.rgb.size(); i += 3) { std::swap(grey.rgb[i], grey.rgb[i + 2]); } // it learned from pictures with red and blue swapped
@@ -4037,7 +4040,11 @@ int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const
             if (dark.side == 0 || !ctx->gen_image->make_coloured(object_patches(dark, 1024), seed + 3, go_on, mesh, colours)) { return 2; }
             for (size_t i = 0; i < mesh.vertices.size(); i++) { std::copy_n(&colours[3 * i], 3, &looks[6 * i]); }
         }
-        for (auto & v : mesh.vertices) { v = { v[0], -v[2], v[1] }; } // its second axis points up, that of a mesh here the third
+        for (auto & v : mesh.vertices) { if (!given) { v = { v[0], -v[2], v[1] }; } } // its second axis points up, that of a mesh here the third
+        if (paints) {
+            mesh_fewer(mesh, looks, n_faces); // the colours lie on the corners that stay
+            if (!ctx->gen_image->make_painted(cut, seed, go_on, mesh, looks)) { return 2; }
+        }
         return finish(mesh, looks);
     }
     const bool splats = ctx->gen_image->is_idol();

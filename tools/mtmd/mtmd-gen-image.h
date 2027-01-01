@@ -1133,6 +1133,56 @@ struct mtmd_graph_kandinsky3d_colours : mtmd_graph_trellis {
     ggml_cgraph * build_velocity(int n_passes);
 };
 
+// the colours of Hunyuan3D 2.1: Stable Diffusion 2.1 for twelve pictures that read each other, six views as colours and then as metal and roughness. mtmd_graph_flux_vae is its encoder and decoder
+struct mtmd_graph_hunyuan3d_colours : mtmd_graph_trellis {
+    static constexpr int n_view = 512, n_views = 6, n_steps = 15;                            // pixels a side of a view
+    static constexpr int n_values = 4, n_cells = 64, n_rows = 2 * n_views * n_cells * n_cells; // of the latent: values of a cell, cells a side of a picture, cells of all pictures
+    static constexpr int n_places = n_views * (64 * 64 + 32 * 32 + 16 * 16 + 8 * 8);         // cells of the views at the four levels of the network
+    static constexpr int n_head = 64, n_text_width = 1024;
+    static constexpr int n_kept = 5 * 64 * 64 * 320 + 5 * 32 * 32 * 640 + 5 * 16 * 16 * 1280 + 8 * 8 * 1280; // what the sixteen blocks keep of the picture of the thing
+    static constexpr int n_eye_whole = 256, n_eye_side = 224, n_eye_patch = 14, n_seen = 1 + 16 * 16, n_eye_width = 1536; // of DINOv2 giant: pixels a side, without the border, of a patch; its rows
+    static constexpr float n_ball = 1.15f, n_frame = 1.2f;                                   // across: a ball around the thing, and the picture
+
+    // a place before mesh_cameras_low, and the turn of a surface there, as the network knows them: x, minus y, z of a thing that looks along minus y, from 0 to 1
+    static void shown(const float * p, float * to) { to[0] = 0.5f + p[1] * n_frame / n_ball; to[1] = 0.5f - p[0] * n_frame / n_ball; to[2] = 0.5f + p[2] * n_frame / n_ball; }
+    static void shown_turn(float * n) { const float x = n[0]; n[0] = 0.5f + 0.5f * n[1]; n[1] = 0.5f - 0.5f * x; n[2] = 0.5f + 0.5f * n[2]; }
+
+    using mtmd_graph_trellis::mtmd_graph_trellis;
+
+    static std::vector<double> noises(int n_steps); // noise for each part of the picture, with the last 0
+    static float time_of(int step, int n_steps);    // 999 to 0
+    static std::vector<float> eye_places(const std::vector<float> & table, int n_side); // the learned places of the patches for fewer of them
+    static std::vector<int32_t> voxels_of(const std::vector<float> & places, int axis);
+    struct steps {
+        std::vector<double> noises;
+        std::vector<float> start = {}, seen = {}, before = {}; // where the last step began, and the pictures that the network saw in it and in the one before
+        void go(int i, const std::vector<float> & made, std::vector<float> & x);
+    };
+
+    // "inp_patches" [3 * n_eye_patch^2, n_seen - 1] to "out" [n_eye_width, n_seen]
+    ggml_cgraph * build_eye();
+    // "inp_latent" [n_values, cells] of the picture of the thing and 0 in "inp_time" to "out" [n_kept]
+    ggml_cgraph * build_kept();
+    // "inp_latent" [3 * n_values, n_rows]: what is made, then the turns and the places of the surface; time_of() in "inp_time", voxels_of() in "inp_pos_0" to "inp_pos_2", and for a pass with the picture
+    // what build_kept() gave in "inp_kept" and what build_eye() gave in "inp_seen", to "out" [n_values, n_rows]. Two passes: each on its lane with inputs of its own, those of the second end in _1, and it gives "out_1"
+    ggml_cgraph * build_velocity(const std::vector<bool> & passes);
+
+private:
+    struct state {
+        ggml_tensor * text = nullptr, * rows = nullptr, * inp_kept = nullptr, * inp_pos[3] = {};
+        std::vector<ggml_tensor *> kept;
+        int64_t at_kept = 0;
+    };
+    ggml_tensor * projected(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * group_normed(const std::string & name, ggml_tensor * x, float eps) const;
+    ggml_tensor * resnet(const std::string & name, ggml_tensor * x, ggml_tensor * time) const;
+    ggml_tensor * heads(ggml_tensor * x) const;
+    ggml_tensor * asked(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const;
+    ggml_tensor * block(const std::string & name, ggml_tensor * x, state & s) const;
+    ggml_tensor * transformer(const std::string & name, ggml_tensor * x, state & s) const;
+    ggml_tensor * network(const std::string & top, ggml_tensor * x, ggml_tensor * time, state & s) const;
+};
+
 // BiRefNet-V2: the mask of the thing in a picture
 struct mtmd_graph_birefnet : mtmd_gen_image_graph {
     static constexpr int n_side = 1024, n_patches = 64; // of the picture that it sees, in pixels and in patches of its encoder
@@ -1345,12 +1395,14 @@ struct mtmd_gen_image_runner {
     bool is_world() const; // makes a scene of a panorama, not a thing of a picture
     bool is_vecshape() const;  // or Hunyuan3D, whose layers are the same
     bool is_hunyuan3d() const;
+    bool is_hunyuan3d_coloured() const; // the network that paints is there too
     bool is_direct3d() const; // it begins with VecShape's mesh
     bool is_direct3d_coloured() const; // its third network is there too
     bool is_kandinsky3d() const;
     bool is_kandinsky3d_coloured() const; // the network that paints is there too
     // mesh: up is z and its front at -y. rgba: the picture without its background. looks: 6 values a corner as write_glb() takes them
     bool make_painted(const unsigned char * rgba, int width, int height, uint64_t seed, const std::function<bool(const char *)> & said, const struct voxel_mesh & mesh, std::vector<float> & looks);
+    bool make_painted(const struct object_square & picture, uint64_t seed, const std::function<bool(const char *)> & said, const struct voxel_mesh & mesh, std::vector<float> & looks); // that of Hunyuan3D
     // VecShape. patches: as mtmd_graph_vecshape::build_seen reads them
     bool make_shape(const std::vector<float> & patches, uint64_t seed, const std::function<bool(const char *)> & said, voxel_mesh & mesh);
     // looks: red, green and blue of each vertex. patches: at 1024 pixels a side
@@ -1445,7 +1497,7 @@ struct mtmd_gen_image_runner {
         std::vector<std::vector<float>> & out);
 
 private:
-    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS, WORLD_DISTANCE, SCENE_DISTANCES, BONES, KAN_FLOW_LOW, KAN_FLOW, KAN_MESH_LOW, KAN_MESH, KAN_PAINT }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS, WORLD_DISTANCE, SCENE_DISTANCES, BONES, KAN_FLOW_LOW, KAN_FLOW, KAN_MESH_LOW, KAN_MESH, KAN_PAINT, HY_EYE, HY_SEEN, HY_PAINT }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {

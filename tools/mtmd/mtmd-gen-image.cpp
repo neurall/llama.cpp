@@ -618,6 +618,9 @@ const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
         { "coarse decoder of Kandinsky3D", 1, { "v.gen.kan_mesh_low." } },
         { "finer decoder of Kandinsky3D",  1, { "v.gen.kan_mesh." } },
         { "colour network of Kandinsky3D", 2, { "v.gen.kan_paint." } }, // may be missing
+        { "picture encoder of Hunyuan3D's colours", 1, { "v.gen.hy_eye." } }, // these three too
+        { "network of Hunyuan3D that reads the picture", 1, { "v.gen.hy_paint.unet_dual." } },
+        { "colour network of Hunyuan3D", 2, { "v.gen.hy_paint.unet." } },
     };
     return parts;
 }
@@ -646,6 +649,7 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
         n_vae_patch = n_patch = n_time = n_downscale = 1;
         if (is_idol()) { n_channels = mtmd_graph_idol::n_fine_values; n_downscale = 16; n_colors = 3; } // its second encoder is that of a picture model
         if (is_kandinsky3d_coloured()) { n_channels = mtmd_graph_kandinsky3d_colours::n_values / 2; n_downscale = 16; }
+        if (is_hunyuan3d_coloured()) { n_channels = mtmd_graph_hunyuan3d_colours::n_values; n_downscale = 8; }
         n_seen = 0;
         two_networks = false;
         return;
@@ -3313,7 +3317,7 @@ void mtmd_gen_image_runner::read_to_ram(const std::string & prefix) {
 //
 
 std::unique_ptr<mtmd_graph_vae> mtmd_gen_image_runner::make_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) const {
-    if (is_flux() || is_ideogram() || (is_z_image() && !is_ming()) || is_moss_image() || is_kandinsky_sr() || is_sd() || is_idol() || is_kandinsky3d()) {
+    if (is_flux() || is_ideogram() || (is_z_image() && !is_ming()) || is_moss_image() || is_kandinsky_sr() || is_sd() || is_idol() || is_kandinsky3d() || is_hunyuan3d()) {
         auto g = std::make_unique<mtmd_graph_flux_vae>(weights);
         if (sees_noise) { g->encoder = "vae.encoder.noisy"; }
         return g;
@@ -4488,6 +4492,7 @@ template void mtmd_gen_image_runner::set_lanes(mtmd_graph_grog3d & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_skintokens & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_kandinsky3d & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_kandinsky3d_colours & g) const;
+template void mtmd_gen_image_runner::set_lanes(mtmd_graph_hunyuan3d_colours & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_vecshape & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_direct3d & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_birefnet & g) const;

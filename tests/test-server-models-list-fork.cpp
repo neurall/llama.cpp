@@ -188,6 +188,15 @@ int main() {
         { bool there = false; for (const auto & m : models_find({ d + "/3d" })) { there |= m.name == "SkinTokens" && m.missing.empty(); } assert(there); }
         one("hunyuan/net.safetensors", { { "model.blocks.0.attn1.to_q.weight", "4,4" }, { "vae.geo_decoder.query_proj.weight", "4,4" } });
         { bool there = false; for (const auto & m : models_find({ d + "/3d" })) { there |= m.name == "Hunyuan3D" && m.missing.empty() && m.path == d + "/3d/hunyuan/net.safetensors," + d + "/3d/cut/model.safetensors"; } assert(there); }
+        { // with colours: three more files, one of them as a program of its publisher saved it
+            const auto coloured = [&] { for (const auto & m : models_find({ d + "/3d" })) { if (m.name == "Hunyuan3D with colours") { return m; } } return listed_model {}; };
+            assert(coloured().name.empty());
+            one("hunyuan/paint.safetensors", { { "unet_dual.conv_in.weight", "4,4" }, { "unet.learned_text_clip_mr", "4,4" } });
+            one("hunyuan/vae.safetensors", { { "encoder.mid_block.attentions.0.query.weight", "4,4" }, { "decoder.conv_in.weight", "512,4,3,3" } });
+            assert(!coloured().missing.empty());
+            one("hunyuan/giant.safetensors", { { "embeddings.position_embeddings", "1,2,1536" }, { "encoder.layer.0.layer_scale1.lambda1", "1536" } });
+            assert(coloured().missing.empty() && coloured().path == d + "/3d/hunyuan/net.safetensors," + d + "/3d/cut/model.safetensors," + d + "/3d/hunyuan/paint.safetensors," + d + "/3d/hunyuan/vae.safetensors," + d + "/3d/hunyuan/giant.safetensors");
+        }
         // Kandinsky3D: two networks with the same names and two such decoders, told apart by their widths. It takes the larger eye
         const auto kan = [&] { for (const auto & m : models_find({ d + "/3d" })) { if (m.name == "Kandinsky3D") { return m; } } return listed_model {}; };
         for (const auto & [name, n] : { std::pair<std::string, std::string> { "fine", "128" }, { "low", "32" } }) {

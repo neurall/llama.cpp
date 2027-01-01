@@ -441,6 +441,9 @@ static std::string object_part(const safetensors & file) {
     if (file.tensors.contains("voxel_decoder.net.init_query")) { return "flito_coarse"; }
     if (file.tensors.contains("embeddings.register_tokens") && file.tensors.contains("encoder.layer.0.layer_scale1.lambda1")) { return "eye_2"; } // DINOv2 with registers
     if (file.tensors.contains("embeddings.position_embeddings") && size("encoder.layer.0.layer_scale1.lambda1", 0) == 1024) { return "vec_eye"; } // DINOv2 without them
+    if (file.tensors.contains("embeddings.position_embeddings") && size("encoder.layer.0.layer_scale1.lambda1", 0) == mtmd_graph_hunyuan3d_colours::n_eye_width) { return "hy_eye"; } // the giant one
+    if (file.tensors.contains("unet_dual.conv_in.weight") && file.tensors.contains("unet.learned_text_clip_mr")) { return "hy_paint"; } // the colours of Hunyuan3D
+    if (file.tensors.contains("encoder.mid_block.attentions.0.query.weight") && size("decoder.conv_in.weight", 1) == 4) { return "hy_vae"; }
     if (file.tensors.contains("layers.13.skip_linear.weight") && file.tensors.contains("layers.0.cross_attn.query_norm.weight")) { return "vec_flow"; }
     if (file.tensors.contains("decoder.res_blocks.0.compact_proj.weight")) { // Direct3D: only the names of the files tell the networks apart
         const std::string name = std::filesystem::u8path(file.path).filename().u8string(), folder = std::filesystem::u8path(file.path).parent_path().filename().u8string();
@@ -483,7 +486,7 @@ static part_kind kind_of(const std::string & entry) {
         if (file.tensors.contains(UPSCALER_FIRST) || file.tensors.contains(KANDINSKY_SR_FIRST) || file.tensors.contains(HAT_FIRST) || file.tensors.contains(SEEDVR2_FIRST) || file.tensors.contains(SUPIR_FIRST)) {
             return PART_UPSCALER;
         }
-        if (!object_part(file).empty()) {
+        if (const std::string part = object_part(file); !part.empty() && part != "hy_vae") { // that one is the decoder of Stable Diffusion too
             return PART_OBJECT;
         }
         if (file.tensors.contains(MAGI_FIRST) || file.tensors.contains(std::string("model.diffusion_model.") + SD_FIRST)) {
@@ -1749,6 +1752,8 @@ static std::string vae_name(std::string name) {
         { std::regex("(up\\.\\d)\\.resnets\\."), "$1.block." }, { std::regex("upsamplers\\.0\\.upscale_conv"), "upsample.spread" }, { std::regex("upsamplers\\.0"), "upsample" },
         { std::regex("mid_block\\.resnets\\.0"), "mid.block_1" }, { std::regex("mid_block\\.resnets\\.1"), "mid.block_2" }, { std::regex("mid_block\\.attentions\\.0"), "mid.attn_1" },
         { std::regex("attn_1\\.group_norm"), "attn_1.norm" }, { std::regex("attn_1\\.to_out\\.0"), "attn_1.proj_out" }, { std::regex("attn_1\\.to_"), "attn_1." },
+        { std::regex("attn_1\\.query"), "attn_1.q" }, { std::regex("attn_1\\.key"), "attn_1.k" }, { std::regex("attn_1\\.value"), "attn_1.v" }, { std::regex("attn_1\\.proj_attn"), "attn_1.proj_out" }, // older names
+        { std::regex("^quant_conv"), "encoder.quant_conv" }, { std::regex("^post_quant_conv"), "decoder.post_quant_conv" },
         { std::regex("conv_shortcut"), "nin_shortcut" }, { std::regex("conv_norm_out"), "norm_out" },
     };
     for (const auto & [from, to] : names) { name = std::regex_replace(name, from, to); }
@@ -2287,6 +2292,9 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
     const bool world = files.count("moge") > 0, bones = files.count("bones") > 0, hunyuan = files.count("hunyuan3d") > 0; // the one file of a model that makes scenes, or bones for a mesh, or a mesh
     const bool alone = files.size() == 1 && files.begin()->first.rfind("cutter", 0) == 0; // BiRefNet by itself: pictures without their background
     if (!missing.empty() && !alone && !world && !bones && !hunyuan) { throw std::runtime_error((lattice ? "Kandinsky3D is at least five" : scene ? "Grog3D is at least six" : fine ? "Direct3D is at least six" : vec ? "VecShape is at least three" : flito ? "FLiTo is at least four" : idol ? "Idol is at least five" : "TRELLIS.2 is at least eight") + std::string(" files, these are missing: ") + missing); }
+    if (const size_t n = files.count("hy_paint") + files.count("hy_vae") + files.count("hy_eye"); hunyuan && n > 0 && n < 3) {
+        throw std::runtime_error("the colours of Hunyuan3D are three more files, missing: " + std::string(files.count("hy_paint") == 0 ? "the unet" : files.count("hy_vae") == 0 ? "the vae" : "DINOv2 giant"));
+    }
     const auto & widest = (alone ? files.begin()->second : files.at(lattice ? "kan_flow" : bones ? "bones" : scene ? "scene_shape" : world ? "moge" : hunyuan ? "hunyuan3d" : vec ? "vec_flow" : flito ? "flito" : idol ? "flow_idol" : "flow_shape")).tensors;
     const std::string block = lattice ? "dit.flow.blocks.0." : bones ? "mesh_encoder.encoder.self_attn.resblocks.0." : world ? "encoder.backbone.blocks.0." : hunyuan ? "model.blocks.0." : vec ? "layers.0." : flito ? FLITO_NETWORK + std::string("shared_blocks.0.") : "blocks.0.";
     const bool first_one = files.count("cutter_1") > 0;
@@ -2351,6 +2359,18 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
                 if (part == "kan_vae") { of = "vae"; as = vae_name(key); }
                 if (part.rfind("kan_paint.", 0) == 0) { of = "kan_paint"; }
             }
+            if (part == "hy_vae") { of = "vae"; as = vae_name(key); }
+            if (key == "unet.learned_text_clip_ref") { as = "unet_dual.learned_text_clip_ref"; } // the network that reads the picture needs it
+            if (part == "hy_eye" && key == "embeddings.position_embeddings") {
+                m.to = GGML_TYPE_F32;
+                const auto bytes = m.bytes();
+                std::vector<float> table(bytes.size() / sizeof(float));
+                std::memcpy(table.data(), bytes.data(), bytes.size());
+                static constexpr int n_side = mtmd_graph_hunyuan3d_colours::n_eye_side / mtmd_graph_hunyuan3d_colours::n_eye_patch;
+                m = {};
+                m.values = mtmd_graph_hunyuan3d_colours::eye_places(table, n_side);
+                m.shape  = { mtmd_graph_hunyuan3d_colours::n_seen, mtmd_graph_hunyuan3d_colours::n_eye_width };
+            }
             if (part == "vae" && key == "bn.running_mean") { as = "latent_mean"; }
             if (part == "vae" && key == "bn.running_var") {
                 const auto bytes = m.bytes();
@@ -2365,7 +2385,7 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
             }
             const std::string end = ".weight";
             const bool bent = part == "cutter_1" && key.find("regular_conv") != std::string::npos;
-            const bool kernel = m.shape.size() == 4 && (part == "vae" || part == "kan_vae" || (part == "vggt" && key.rfind("dense_head.", 0) == 0) || (part == "moge" && key.rfind("encoder.", 0) != 0) || (part == "cutter" ? m.shape[3] > 1 && key.find("patch_embed") == std::string::npos : part == "cutter_1" && !bent)); // a convolution reads it as it is
+            const bool kernel = m.shape.size() == 4 && (part == "vae" || part == "kan_vae" || part == "hy_vae" || part == "hy_paint" || (part == "vggt" && key.rfind("dense_head.", 0) == 0) || (part == "moge" && key.rfind("encoder.", 0) != 0) || (part == "cutter" ? m.shape[3] > 1 && key.find("patch_embed") == std::string::npos : part == "cutter_1" && !bent)); // a convolution reads it as it is
             const bool matrix = m.shape.size() > 1 && key.size() > end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0;
             m.to = matrix ? GGML_TYPE_F16 : GGML_TYPE_F32;
             std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
@@ -2386,9 +2406,9 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
             add("v.gen." + (of_flito || of_hunyuan ? there : of + "." + as), ne, std::move(m));
         }
     }
-    if (files.count("kan_vae") > 0) { // its latent is used as it comes, 2 x 2 cells of 16 channels for each row
-        static constexpr int64_t n = mtmd_graph_kandinsky3d_colours::n_values / 2;
-        for (const auto & [name, value] : { std::make_pair("v.gen.vae.latent_mean", 0.0f), std::make_pair("v.gen.vae.latent_std", 1.0f) }) {
+    if (const bool hunyuan_paints = files.count("hy_vae") > 0; hunyuan_paints || files.count("kan_vae") > 0) { // the latent of Kandinsky3D is used as it comes, 2 x 2 cells of 16 channels for each row
+        const int64_t n = hunyuan_paints ? mtmd_graph_hunyuan3d_colours::n_values : mtmd_graph_kandinsky3d_colours::n_values / 2;
+        for (const auto & [name, value] : { std::make_pair("v.gen.vae.latent_mean", 0.0f), std::make_pair("v.gen.vae.latent_std", hunyuan_paints ? 1.0f / 0.18215f : 1.0f) }) {
             mtmd_parts::made m;
             m.values.assign(n, value);
             m.shape = { n };
