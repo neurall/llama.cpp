@@ -80,7 +80,15 @@ struct tray {
         if (GetConsoleProcessList(pids, 2) == 1) {
             HWND con = GetConsoleWindow(), owner = con ? GetAncestor(con, GA_ROOTOWNER) : nullptr; // of Windows Terminal it is the owner
             log = owner ? owner : con;
-            if (log) { ShowWindow(log, SW_HIDE); }
+            if (log) { // gone without a word it looks as if the program had ended
+                ShowWindow(log, SW_HIDE);
+                NOTIFYICONDATAA d = data();
+                d.uFlags |= NIF_INFO;
+                d.dwInfoFlags = NIIF_USER;
+                snprintf(d.szInfoTitle, sizeof d.szInfoTitle, "Sparky runs beside the clock");
+                snprintf(d.szInfo, sizeof d.szInfo, "Chat page: %s\nA click on the icon opens it, a right click shows this window again or ends Sparky.", url.c_str());
+                Shell_NotifyIconA(NIM_MODIFY, &d);
+            }
         }
         MSG m;
         while (GetMessageA(&m, nullptr, 0, 0) > 0) {
@@ -119,7 +127,7 @@ LRESULT CALLBACK tray::proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     if (msg == MSG_ICON) {
         switch (LOWORD(b)) {
             case WM_MOUSEMOVE:   { std::lock_guard<std::mutex> lock(t.mutex); t.hover = true; } t.cv.notify_all(); break;
-            case WM_LBUTTONUP:   t.page(); break;
+            case WM_LBUTTONUP: case NIN_BALLOONUSERCLICK: t.page(); break;
             case WM_RBUTTONUP:   t.menu(); break;
             default: break;
         }

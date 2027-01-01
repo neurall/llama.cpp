@@ -1022,7 +1022,7 @@ std::string models_title_of(const std::string & name, const std::string & path) 
     std::string res = models_title(name), type;
     gguf_init_params params = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
     const bool is_gguf = path.size() > 5 && path.compare(path.size() - 5, 5, ".gguf") == 0;
-    if (gguf_context * g = is_gguf && (!named(res) || !std::regex_search(res, bits)) ? gguf_init_from_file(path.c_str(), params) : nullptr) {
+    if (gguf_context * g = is_gguf && (!named(res) || !std::regex_search(res, bits)) ? gguf_init_from_file_long_names(path.c_str(), params) : nullptr) {
         // what stands inside is often a folder of whoever converted it (Src, Meta, Open_Instruct_Dev): only a family that is known counts
         for (const char * key : { "general.basename", "general.name" }) {
             const int64_t id = gguf_find_key(g, key);

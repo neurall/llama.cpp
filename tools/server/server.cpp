@@ -19,6 +19,7 @@
 #include "log.h"
 #include "speculative.h"
 
+#include <fstream>
 #include <algorithm>
 
 LLAMA_API void llama_kernel_pick_warmup_fork(bool warmup);   // fork, src/llama-moecache-fork.cpp: kernel picks before ready say so in their log line
@@ -789,7 +790,9 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
         }
     }
 
-    tray_start(string_format("%s://localhost:%d%s/", params.ssl_file_key.empty() || params.ssl_file_cert.empty() ? "http" : "https", ctx_http.port, params.api_prefix.c_str()), [&]() { return models_routes->models.tray_loaded_fork(); },
+    const std::string page = string_format("%s://localhost:%d%s/", params.ssl_file_key.empty() || params.ssl_file_cert.empty() ? "http" : "https", ctx_http.port, params.api_prefix.c_str());
+    if (const char * file = std::getenv("SPARKY_RUNS")) { std::ofstream(file) << page << "\n"; } // fork: where a second start finds this one, app/one-sparky-fork.h
+    tray_start(page, [&]() { return models_routes->models.tray_loaded_fork(); },
                [&]() { return models_routes->models.tray_memory_fork(params); }, []() { llama_server_terminate(); }); // fork
 
     ctx_http.join(); // keep the main thread alive

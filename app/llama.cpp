@@ -1,5 +1,6 @@
 #include "build-info.h"
 #include "server-service.h"
+#include "one-sparky-fork.h"
 #include "sparky-fork.h"
 
 #include "llama.h"
@@ -163,6 +164,11 @@ int main(int argc, char ** argv) {
 #else
             setenv("LLAMA_APP_CMD", cmd.name, 1);
 #endif
+            // fork: Sparky by its own name runs once at a time. A chat through the running service loads nothing here
+            if (self.rfind("sparky", 0) == 0 && sparky_takes_turn(cmd.name, std::vector<std::string>(argv + 1, argv + argc)) &&
+                    !(std::string(cmd.name) == "cli" && server_service_running()) && !sparky_turn(/*open=*/ argv == alone)) {
+                return 1;
+            }
             return deduced ? cmd.func(argc, argv) : cmd.func(argc - 1, argv + 1);
         }
     }

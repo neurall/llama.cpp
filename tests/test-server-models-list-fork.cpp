@@ -41,6 +41,16 @@ int main() {
             gguf_write_to_file(g, at.c_str(), false);
             gguf_free(g);
             assert(models_title_of("first-try", at) == want);
+            {   // a picture model with names of 76 characters, more than a tensor here holds: read all the same
+                std::ifstream in(at, std::ios::binary);
+                std::string b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                const size_t i = b.find(std::string("\1\0\0\0\0\0\0\0a", 9));
+                assert(i != std::string::npos);
+                b.replace(i, 9, std::string("\114\0\0\0\0\0\0\0", 8) + std::string(76, 'n'));
+                std::ofstream(at + "-long.gguf", std::ios::binary) << b << std::string(256, '\0');
+                assert(models_title_of("first-try", at + "-long.gguf") == want);
+                std::filesystem::remove(at + "-long.gguf");
+            }
             std::filesystem::remove(at);
         }
         ggml_free(ctx);

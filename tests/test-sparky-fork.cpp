@@ -1,5 +1,11 @@
 // one program: which command its options mean (app/sparky-fork.h)
+#include "../app/one-sparky-fork.h"
 #include "../app/sparky-fork.h"
+#ifndef _WIN32
+#include <csignal>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -34,6 +40,34 @@ int main() {
     is({ "-m", "m", "--port", "1" }, "cli", "./llama-cli");
     is({ "x" }, "quantize", "/a/llama-quantize");
     is({}, "", "/a/llama");
+    // one at a time: what loads a model waits for its turn, what only tells something does not
+    const auto turn = [&](const char * c, std::vector<std::string> args, bool want) { if (sparky_takes_turn(c, args) != want) { printf("turn of %s: FAILED\n", c); fails++; } };
+    turn("serve-child", { "-sint" }, true); turn("cli", { "-p", "a fox" }, true); turn("serve", {}, true);
+    turn("serve-child", { "--list-devices" }, false); turn("cli", { "--help" }, false); turn("version", {}, false); turn("download", { "x" }, false); turn("service", { "stop" }, false);
+    const auto page = [&](const char * u, bool want) { if (sparky_page_ok(u) != want) { printf("page %s: FAILED\n", u); fails++; } };
+    page("http://localhost:8080/", true); page("https://localhost:1/api", true); page("", false); page("http://localhost:1/';rm x'", false); page("http://elsewhere.org/", false); page("http://localhost:1/$(x)", false);
+#ifndef _WIN32
+    {   // the second of two processes gets no turn while the first lives, and one after it ended; a process of the first is free
+        unsetenv("SPARKY_RUNS"); unsetenv("SPARKY_MANY");
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("test-sparky-fork-" + std::to_string(getpid()));
+        std::filesystem::create_directories(dir);
+        const auto other = [&](const char * runs) {
+            fflush(stdout);
+            const pid_t p = fork();
+            if (p == 0) { if (runs) { setenv("SPARKY_RUNS", runs, 1); } _exit(sparky_turn(false, dir) ? 1 : 2); }
+            int st = 0; waitpid(p, &st, 0); return WEXITSTATUS(st);
+        };
+        int go[2]; if (pipe(go) != 0) { return 1; }
+        const pid_t first = fork();
+        if (first == 0) { const char c = sparky_turn(false, dir) ? 'y' : 'n'; if (write(go[1], &c, 1) != 1) {} pause(); _exit(0); }
+        char c = 0; if (read(go[0], &c, 1) != 1) {}
+        const int busy = other(nullptr), child = other("/tmp/x");
+        kill(first, SIGKILL); waitpid(first, nullptr, 0);
+        const int after = other(nullptr);
+        if (c != 'y' || busy != 2 || child != 1 || after != 1) { printf("one at a time: FAILED %c %d %d %d\n", c, busy, child, after); fails++; }
+        std::filesystem::remove_all(dir);
+    }
+#endif
     printf("%s\n", fails ? "FAILED" : "one program: all passed");
     return fails != 0;
 }

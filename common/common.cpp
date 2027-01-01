@@ -1800,7 +1800,7 @@ static spec_auto_meta spec_auto_read_meta(const std::string & path) {
     m.bytes = (uint64_t) std::filesystem::file_size(path, ec);
     ggml_context * meta = nullptr;   // the tensors' shapes
     gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ &meta };
-    gguf_context * g = gguf_init_from_file(path.c_str(), gp);
+    gguf_context * g = gguf_init_from_file_long_names(path.c_str(), gp);
     if (!g) { return m; }
     const int64_t ka = gguf_find_key(g, "general.architecture");
     if (ka >= 0 && gguf_get_kv_type(g, ka) == GGUF_TYPE_STRING) { m.arch = gguf_get_val_str(g, ka); }
