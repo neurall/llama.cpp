@@ -7,6 +7,7 @@ int main() {
     assert(tray_text({ {}, { 7.2 }, 20.04 }) == "RAM: free 20g\nVRAM: free 7.2g");
     assert(tray_text({ { { "kkr", 1, {} }, { "wan22", 20, { 22, 0 } } }, { 2, 23.6 }, 11 }) == "RAM: wan22 20g kkr 1g free 11g\nVRAM1: wan22 22g free 2g\nVRAM2: free 24g");
     assert(tray_text({ { { "cpu", 3, {} } }, {}, 1 }) == "RAM: cpu 3g free 1g"); // no card
+    assert(tray_text({ { { "tny", 0.12, { 0.2 } }, { "kkr", 0.87, { 0 } } }, { 7 }, 9 }) == "RAM: kkr 0.9g free 9g\nVRAM: free 7g"); // tiny ones are left out
     // any number of models: never longer, what is free always stands in each line, every model is shown or counted
     for (size_t n = 1; n < 30; n++) {
         for (size_t len : { 2, 5, 60 }) {

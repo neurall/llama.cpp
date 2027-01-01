@@ -15,7 +15,7 @@ struct tray_memory {
 };
 
 // the text under the mouse, one line for the RAM and one for each card: "RAM: kkr 1g wan22 20g free 11g", "VRAM1: wan22 22g free 2g". Windows cuts it at 127 characters:
-// what is free always stands there, of the models in a line as many as all lines find room for, the largest first, the others are counted
+// what is free always stands there, of the models in a line as many as all lines find room for, the largest first, the others are counted. What takes less than 0.3 GiB is not worth a word
 inline std::string tray_text(const tray_memory & now, size_t most = 127) {
     const auto gb = [](double n) { char s[32]; snprintf(s, sizeof s, n < 9.95 ? "%.1f" : "%.0f", n); std::string r = s; if (r.size() > 2 && r.compare(r.size() - 2, 2, ".0") == 0) { r.resize(r.size() - 2); } return r + "g"; };
     const auto text = [&](size_t shown) {
@@ -24,7 +24,7 @@ inline std::string tray_text(const tray_memory & now, size_t most = 127) {
             std::vector<std::pair<double, std::string>> in;
             for (const auto & m : now.models) {
                 const double n = place == 0 ? m.ram : place <= m.vram.size() ? m.vram[place - 1] : 0;
-                if (n >= 0.05) { in.push_back({ n, m.name.substr(0, 12) }); }
+                if (n >= 0.3) { in.push_back({ n, m.name.substr(0, 12) }); }
             }
             std::stable_sort(in.begin(), in.end(), [](const auto & a, const auto & b) { return a.first > b.first; });
             res += place == 0 ? "RAM:" : now.vram_free.size() == 1 ? "\nVRAM:" : "\nVRAM" + std::to_string(place) + ":";
