@@ -106,6 +106,19 @@ int main() {
         bad += !ok;
         ggml_free(c);
     }
+    {   // a split that begins with a rope: its write to the KV stays behind it, though the KV's view moves to the front; a view of memory that the graph still has to find does not allow it
+        ggml_context * c = ggml_init({ 1 << 20, nullptr, true });
+        ggml_tensor * kv = ggml_new_tensor_2d(c, F, 256, 8), * v = ggml_view_2d(c, kv, 256, 4, kv->nb[1], 0), * rows = ggml_new_tensor_1d(c, GGML_TYPE_I64, 1);
+        ggml_tensor * rope = ggml_rope(c, ggml_new_tensor_3d(c, F, 64, 4, 1), ggml_new_tensor_1d(c, GGML_TYPE_I32, 1), 64, 0), * flat = ggml_view_2d(c, rope, 256, 1, rope->nb[2], 0);
+        ggml_tensor * set = ggml_set_rows(c, v, flat, rows);
+        const auto lead = [&] { return ggml_cuda_lead_fork(rope, { flat, set }, { v }, { rope, flat, set, v }); };
+        const size_t unknown = lead();
+        kv->buffer = reinterpret_cast<ggml_backend_buffer *>(kv);   // only asked whether there is one
+        const bool ok = unknown == 1 && lead() == 2;
+        printf("  %-62s %s\n", "a rope at the front keeps its write to the KV", ok ? "OK" : "FAILED");
+        bad += !ok;
+        ggml_free(c);
+    }
     {   // a gate goes right before its product; with its reshape; two gates of one product end; the matmul at the front keeps its bias, a norm its reshape and weight
         ggml_context * c = ggml_init({ 1 << 20, nullptr, true });
         const auto order = [&](ggml_tensor * out) {

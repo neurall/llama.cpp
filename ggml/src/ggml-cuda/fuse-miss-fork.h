@@ -164,16 +164,19 @@ struct ggml_cuda_fuse_miss_fork {
     }
 };
 
-// fork: how many of the nodes behind the first one stay with it when the views of leaves move to the front: a norm's weight and bias, a matmul's bias, the experts' products and their sum
+// fork: how many of the nodes behind the first one stay with it when the views of leaves move to the front: a norm's weight and bias, a matmul's bias, the experts' products and their sum,
+// a rope and its write to the KV. A view of memory that exists before the graph (a weight, the KV) computes nothing and may come behind its reader
 static inline size_t ggml_cuda_lead_fork(const ggml_tensor * first, const std::vector<ggml_tensor *> & rest, const std::unordered_set<const ggml_tensor *> & hoisted,
         const std::unordered_set<const ggml_tensor *> & in_graph) {
-    if (first->op != GGML_OP_RMS_NORM && first->op != GGML_OP_NORM && first->op != GGML_OP_MUL && first->op != GGML_OP_MUL_MAT) { return 0; }
+    if (first->op != GGML_OP_RMS_NORM && first->op != GGML_OP_NORM && first->op != GGML_OP_MUL && first->op != GGML_OP_MUL_MAT && first->op != GGML_OP_ROPE) { return 0; }
     std::unordered_set<const ggml_tensor *> lead = { first };
     for (size_t i = 0; i < rest.size(); i++) {
         const ggml_tensor * t = rest[i];
-        bool ok = t->op == GGML_OP_MUL || t->op == GGML_OP_ADD || t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE, reads = false;
+        bool ok = t->op == GGML_OP_MUL || t->op == GGML_OP_ADD || t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_ROPE || t->op == GGML_OP_SET_ROWS ||
+            t->op == GGML_OP_CPY || (t->op == GGML_OP_MUL_MAT && first->op == GGML_OP_ROPE), reads = false;   // the last: the rotation of a quantized KV
         for (const ggml_tensor * s : t->src) {
-            ok    = ok && (!s || lead.count(s) || (!in_graph.count(s) && !hoisted.count(s)));
+            const bool there = s && hoisted.count(s) && s->view_src && s->view_src->buffer;
+            ok    = ok && (!s || lead.count(s) || there || (!in_graph.count(s) && !hoisted.count(s)));
             reads = reads || lead.count(s);
         }
         if (!ok || !reads) { return i; }

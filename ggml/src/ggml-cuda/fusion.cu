@@ -1714,6 +1714,19 @@ static int ggml_cuda_conv_silu_fork(const ggml_cgraph * cgraph, int i) {
     return ggml_cuda_check_fusion_memory_ranges(cgraph, i, j - i + 1, &j, 1) && ggml_cuda_fuse_on_fork(reshape ? "conv-reshape" : "conv-views") ? j : -1;
 }
 
+// fork: a matmul of one row, a RESHAPE of it and a bias of as many elements
+static bool ggml_cuda_bias_reshape_fork(const ggml_cgraph * cgraph, int i) {
+    const ggml_op ops[] = { GGML_OP_MUL_MAT, GGML_OP_RESHAPE, GGML_OP_ADD };
+    const int out = i + 2;
+    if (i + 2 >= cgraph->n_nodes || !ggml_can_fuse_subgraph(cgraph, i, 3, ops, &out, 1) || ggml_cuda_fuse_waits_fork(cgraph, i, i + 2)) {
+        return false;
+    }
+    const ggml_tensor * a = cgraph->nodes[i], * r = cgraph->nodes[i + 1], * s = cgraph->nodes[i + 2], * b = s->src[0] == r ? s->src[1] : s->src[0];
+    return r->src[0] == a && b != r && a->type == GGML_TYPE_F32 && b->type == GGML_TYPE_F32 && s->type == GGML_TYPE_F32 && ggml_are_same_shape(s, r) && ggml_are_same_shape(b, r) &&
+        ggml_is_contiguous(a) && ggml_is_contiguous(b) && ggml_is_contiguous(s) && !ggml_cuda_tensors_overlap(s, a->src[1]) && !ggml_cuda_overlaps_shifted_fork(s, b) &&
+        (ggml_cuda_should_fuse_mul_mat_vec_f(a) || ggml_cuda_should_fuse_mul_mat_vec_q(a)) && ggml_cuda_fuse_on_fork("bias-reshape");
+}
+
 // fork: an activation, a RESHAPE of it, then the product it gates. The elements keep their order
 static bool ggml_cuda_act_reshape_fork(const ggml_cgraph * cgraph, int i, ggml_op first, ggml_op then) {
     if (i + 2 >= cgraph->n_nodes || cgraph->nodes[i]->op != first || cgraph->nodes[i + 1]->op != GGML_OP_RESHAPE || cgraph->nodes[i + 2]->op != then) {
@@ -3842,6 +3855,20 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
             fused_node_count  = 2;
             break;
         }
+    }
+
+    if (!fused_mul_mat_vec && ggml_cuda_bias_reshape_fork(cgraph, i)) {   // fork: the kernel writes the sum in the matmul's shape
+        const ggml_tensor * sum = cgraph->nodes[i + 2], * b = sum->src[sum->src[0] == cgraph->nodes[i + 1] ? 1 : 0];
+        ggml_tensor out = *node, bias = *node;
+        out.data = sum->data, bias.data = b->data;
+        ggml_cuda_mm_fusion_args_host fusion_data{};
+        fusion_data.x_bias = &bias;
+        if (ggml_cuda_should_fuse_mul_mat_vec_f(node)) {
+            ggml_cuda_mul_mat_vec_f(*cuda_ctx, node->src[0], node->src[1], nullptr, &out, &fusion_data);
+        } else {
+            ggml_cuda_mul_mat_vec_q(*cuda_ctx, node->src[0], node->src[1], nullptr, &out, &fusion_data);
+        }
+        return 2;
     }
 
     if (fused_mul_mat_vec) {
