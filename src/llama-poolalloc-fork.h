@@ -405,6 +405,28 @@ template <class P> static size_t poolx_draft_area(const P & ap, size_t need, siz
     const size_t c = std::max(ap.draft_c, poolx_lend_round(ap, need));
     return c <= (alone ? lendable : poolx_draft_most(lendable, fixed)) ? c : 0;
 }
+// what is left of the `room` a network can have in memory of the driver, where no pool counts blocks, with the buffers that stand there. Each takes whole blocks of 2 MiB.
+// Without it every set of weights asked the driver, and those that did not fit were refused one by one (8 refusals of 1 GiB with 484 MiB free)
+static inline size_t poolx_driver_left(size_t room, const std::vector<size_t> & stand) {
+    static constexpr size_t B = (size_t) 2 << 20;
+    for (const size_t n : stand) { room -= std::min(room, (n + B - 1) / B * B); }
+    return room;
+}
+// which of the sets that stand there have to go so that `need` fits: those of the lowest rank first, the last first; rank 2 (the stage's own) stays
+struct poolx_stand { size_t bytes; int rank; };
+static inline std::vector<size_t> poolx_driver_go(size_t room, const std::vector<size_t> & need, const std::vector<poolx_stand> & stand) {
+    const size_t want = room - poolx_driver_left(room, need);
+    std::vector<size_t> stay, go;
+    for (const auto & g : stand) { stay.push_back(g.bytes); }
+    for (int rank = 0; rank < 2; ++rank) {
+        for (size_t i = stand.size(); i-- > 0;) {
+            if (stand[i].rank != rank || poolx_driver_left(room, stay) >= want) { continue; }
+            stay[i] = 0;
+            go.push_back(i);
+        }
+    }
+    return go;
+}
 // what a draft's area holds: for every shape the draft runs, the graph and the CUDA scratch behind it. The biggest graph and the biggest scratch belong to different shapes:
 // NemoChonk Nano: 3.3 + 1.7 MiB at 1 row, 2.0 + 5.5 at 4; an area of the graphs alone (4.8) sent the scratch to CUDA's own memory: out of it, HTTP 500
 static inline size_t poolx_draft_need(size_t have, size_t graph, size_t scratch) { return std::max(have, (graph + 255) / 256 * 256 + scratch); }

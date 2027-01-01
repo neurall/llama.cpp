@@ -16181,13 +16181,32 @@ static bool net_lay_card(moe_cache * mc, const llama_layer_list_fork & ll, ggml_
         };
         llama_pool_who_fork(POOL_RUN, "a network's graphs");
         while (open_ap(dev) && open_longest(dev) < run && net_yield_but(dev, run, false, keep())) {}
-        ggml_backend_buffer_t buf = ggml_backend_buft_alloc_buffer(buft, run);
+        bool fits = true;
+        if (!open_ap(dev)) {   // memory of the driver: what this stage needs is free before it is asked for, sets that the list does not name go first, then those of its other stages
+            auto named = [&](const net_set & g, bool own) { for (size_t i = 0; i < want.size(); ++i) { if ((!own || il[i] == il[0]) && net_same(g, want[i])) { return true; } } return false; };
+            std::vector<poolx_stand> stand;
+            for (const auto & g : sets) { stand.push_back({ g.bytes, named(g, true) ? 2 : named(g, false) ? 1 : 0 }); }
+            std::vector<size_t> need = { run };
+            for (size_t i = 0; i < want.size(); ++i) { if (il[i] == il[0] && std::none_of(sets.begin(), sets.end(), [&](const net_set & g) { return net_same(g, want[i]); })) { need.push_back(want[i].bytes); } }
+            for (const size_t i : poolx_driver_go(room, need, stand)) { net_drop(sets[i]); stand[i].bytes = 0; }
+            sets.erase(std::remove_if(sets.begin(), sets.end(), [](const net_set & g) { return !g.buf; }), sets.end());
+            std::vector<size_t> stay;
+            for (const auto & g : stand) { stay.push_back(g.bytes); }
+            fits = poolx_driver_left(room, stay) >= run;
+        }
+        ggml_backend_buffer_t buf = fits ? ggml_backend_buft_alloc_buffer(buft, run) : nullptr;
         if (!buf) { if (afresh || sets.empty()) { return false; } continue; }
         g_layer_bufs[dev] = buf;
         llama_pool_who_fork(POOL_WEIGHTS, "a network's weights");
         size_t sent = 0, stood = 0;
         bool whole = true;
         std::vector<net_set> fresh;
+        auto left_now = [&] {
+            if (open_ap(dev)) { return open_longest(dev); }
+            std::vector<size_t> all_now = { run };
+            for (const auto * of : { &sets, &fresh }) { for (const auto & g : *of) { all_now.push_back(g.bytes); } }
+            return poolx_driver_left(room, all_now);
+        };
         for (size_t i = 0; i < want.size(); ++i) {
             const auto st = std::find_if(sets.begin(), sets.end(), [&](const net_set & g) { return net_same(g, want[i]); });
             if (st != sets.end()) { net_point(*st, true); stood += st->bytes; continue; }
@@ -16195,15 +16214,12 @@ static bool net_lay_card(moe_cache * mc, const llama_layer_list_fork & ll, ggml_
         for (size_t i = 0; i < want.size(); ++i) {
             net_set g = want[i];
             if (std::any_of(sets.begin(), sets.end(), [&](const net_set & x) { return x.on && net_same(x, g); })) { continue; }
-            if (open_ap(dev)) {
-                while (open_longest(dev) < g.bytes && net_yield_but(dev, g.bytes, true, {})) {}
-                const size_t left = open_longest(dev);
-                if (left < g.bytes) {
-                    whole = false;
-                    if (il[i] != il[0]) { continue; }
-                    while (!g.w.empty() && g.bytes > left) { g.bytes -= g.w.back().bytes; g.w.pop_back(); }
-                    if (g.w.empty()) { continue; }
-                }
+            while (open_ap(dev) && open_longest(dev) < g.bytes && net_yield_but(dev, g.bytes, true, {})) {}
+            if (const size_t left = left_now(); left < g.bytes) {
+                whole = false;
+                if (il[i] != il[0]) { continue; }
+                while (!g.w.empty() && g.bytes > left) { g.bytes -= g.w.back().bytes; g.w.pop_back(); }
+                if (g.w.empty()) { continue; }
             }
             g.buf = ggml_backend_buft_alloc_buffer(buft, g.bytes);
             if (!g.buf) { whole = false; continue; }
@@ -16221,7 +16237,7 @@ static bool net_lay_card(moe_cache * mc, const llama_layer_list_fork & ll, ggml_
         size_t idle = 0;
         for (const auto & g : sets) { idle += g.on ? 0 : g.bytes; }
         LLAMA_LOG_WARN("pool: %s: a network's stage: %.0f MiB for its graphs, %.0f MiB of weights stood there, %.0f MiB sent in %.2f s, %.0f MiB of other stages wait there too, %.0f MiB free\n",
-                ggml_backend_dev_name(dev), run / 1048576.0, stood / 1048576.0, sent / 1048576.0, (ggml_time_us() - t0) / 1e6, idle / 1048576.0, (open_ap(dev) ? open_longest(dev) : 0) / 1048576.0);
+                ggml_backend_dev_name(dev), run / 1048576.0, stood / 1048576.0, sent / 1048576.0, (ggml_time_us() - t0) / 1e6, idle / 1048576.0, [&] { fresh.clear(); return left_now(); }() / 1048576.0);
         return true;
     }
     return false;

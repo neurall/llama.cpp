@@ -959,6 +959,19 @@ static void test_range_async() {
                 const size_t hit = pb.find("probed == gpus"), run = pb.find("max_gbs(");
                 report("the cards' probe runs once a process", hit != std::string::npos && run != std::string::npos && hit < run && pb.find("probed = gpus") != std::string::npos);
             }
+            {   // a network in memory of the driver: a set of weights is asked for only when it fits
+                const size_t M = (size_t) 1 << 20;
+                const std::string lay = fn(slurp("../src/llama-moecache-fork.cpp"), "static bool net_lay_card(");
+                const size_t check = lay.find("left_now(); left < g.bytes"), ask = lay.find("ggml_backend_buft_alloc_buffer(buft, g.bytes)");
+                report("weights that do not fit are not asked of the driver", poolx_driver_left(23232 * M, { 2404 * M, 20816 * M }) == 12 * M && poolx_driver_left(10 * M, { 3 * M, 1 }) == 4 * M &&
+                       poolx_driver_left(4 * M, { 5 * M }) == 0 && check != std::string::npos && ask != std::string::npos && check < ask &&
+                       lay.find("fits ? ggml_backend_buft_alloc_buffer(buft, run)") != std::string::npos);
+                // room for 24 blocks, full: an old set, the stage's own one and two of other stages
+                const std::vector<poolx_stand> stand = { { 6 * M, 0 }, { 12 * M, 2 }, { 20 * M, 1 }, { 10 * M, 1 } };
+                report("finished stages leave before the next one asks, no more than it needs", poolx_driver_go(48 * M, { 6 * M }, stand) == std::vector<size_t>{ 0 } &&
+                       poolx_driver_go(48 * M, { 10 * M }, stand) == (std::vector<size_t>{ 0, 3 }) && poolx_driver_go(48 * M, { 90 * M }, stand) == (std::vector<size_t>{ 0, 3, 2 }) &&
+                       poolx_driver_go(60 * M, { 12 * M }, stand).empty());
+            }
             {   // graph and scratch of the draft's 1-row and 4-row calls (KiB, that run's log)
                 size_t need = 0; for (const auto & g : { std::pair<size_t, size_t>{ 3379, 1741 }, { 2048, 5632 } }) { need = poolx_draft_need(need, g.first << 10, g.second << 10); }
                 const std::string cx = slurp("../src/llama-context.cpp"), da = fn(cx, "uint32_t llama_context::draft_area_fork("), gr = fn(cx, "bool llama_context::draft_area_grow_fork(");
