@@ -330,6 +330,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         std::string prompt, id, url;
         std::vector<std::string> pictures; // it changes or starts from
         std::vector<picture_box> boxes;    // what a background remover keeps of it, none: the main thing
+        std::string by;                    // "_up2": the short name of this model for the name of the file
         std::string larger;                // the picture or clip for an upscaler, a name made here or data:
         std::string mask, mask_file;       // --mask, and its file when one came with the request
         gen_image_options o;
@@ -394,6 +395,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         }
         if (job->mask.compare(0, 5, "data:") == 0) { job->mask = job->mask_file = keep(job->mask); }
         else if (job->mask.find_first_not_of("0123456789.,%") != std::string::npos && job->mask != "auto") { throw std::invalid_argument("--mask takes a picture, a box left,top,right,bottom or auto"); }
+        job->by     = media_by(body);
         job->id     = gen_chatcmplid();
         job->looks_on = json_value(body, "live", false) && json_value(body, "stream", false);
         job->url    = managed && body.contains("media_url") ? body.at("media_url").get<std::string>() : media_url_fork(params, req);
@@ -538,7 +540,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 const auto gp = run.make_params();
                 std::vector<unsigned char> out;
                 const bool music = mtmd_support_gen_music(run.ctx.get());
-                file = media_new_name(run.file_kind(gp.n_frames).first, run.file_kind(gp.n_frames).second, media_words(job->prompt, music ? "" : string_format("%dx%d", gp.width, gp.height)));
+                file = media_new_name(run.file_kind(gp.n_frames).first, (job->by + run.file_kind(gp.n_frames).second).c_str(), media_words(job->prompt, music ? "" : string_format("%dx%d", gp.width, gp.height)));
                 std::chrono::steady_clock::time_point second;
                 int n_steps = 0;
                 const auto step = [&](int i, int n) {
@@ -572,10 +574,17 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                     }
                 }
                 };
+                const auto made_of = [&](const std::string & done, const std::string & end) {
+                    namespace fs = std::filesystem;
+                    const fs::path source = fs::u8path(job->larger);
+                    return source.parent_path() != fs::u8path(params.media_path + "x").parent_path() ? "" :
+                        media_made_of(source.filename().u8string(), done, end, [&](const std::string & n) { return fs::exists(fs::u8path(params.media_path + n)); });
+                };
                 const auto enlarge = [&]() {
                     int n_frames = 1;
                     error = upscale_file(run.ctx.get(), job->larger, [&](bool clip) {
-                        file = clip ? media_new_name("clip-", ".mp4") : media_new_name("picture-", ".png");
+                        file = made_of("_x" + std::to_string(mtmd_gen_image_upscale_factor(run.ctx.get())) + job->by, clip ? ".mp4" : ".png");
+                        if (file.empty()) { file = clip ? media_new_name("clip-", ".mp4") : media_new_name("picture-", ".png"); }
                         preview = clip;
                         return params.media_path + file;
                     }, run.o.seed, run.o.scale, run.o.strength, [&](int n, int all) {
@@ -590,7 +599,8 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 };
                 const auto build = [&]() {
                     const bool cut = mtmd_gen_object_cuts_only(run.ctx.get());
-                    file  = cut ? media_new_name("picture-", ".png", media_words("cut out")) : media_new_name("object-", mtmd_gen_object_ending(run.ctx.get()));
+                    file  = made_of(cut ? "_nobg" : job->by, cut ? ".png" : mtmd_gen_object_ending(run.ctx.get()));
+                    if (file.empty()) { file = cut ? media_new_name("picture-", ".png", media_words("cut out")) : media_new_name("object-", mtmd_gen_object_ending(run.ctx.get())); }
                     about = cut ? "without its background" : mtmd_gen_object_bones_only(run.ctx.get()) ? "with bones" : "seed " + std::to_string(run.o.seed);
                     error = object_file(run.ctx.get(), job->larger, params.media_path + file, run.o.seed, [&](const std::string & part) {
                         std::lock_guard<std::mutex> lock(mutex);

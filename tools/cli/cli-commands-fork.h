@@ -33,13 +33,13 @@ inline cli_message cli_message_of(int argc, const char * const * argv) {
     return res;
 }
 
-// -m q4: a short name of the list instead of files. "": files, or nothing
+// -m q4: a short name of the list instead of files, or several that work one after the other, -m "kr2 up2 rmb t3d". "": files, or nothing
 inline std::string cli_model_word(const std::vector<std::string> & args, size_t & at) {
     for (at = 1; at + 1 < args.size(); at++) {
         if (args[at] == "-p" || args[at] == "--prompt") { at++; continue; }
         if (args[at] != "-m" && args[at] != "--model") { continue; }
         const std::string & word = args[at + 1];
-        return word.empty() || word[0] == '-' || word.find_first_of("./\\,: ") != std::string::npos ? "" : word;
+        return word.empty() || word[0] == '-' || word.find_first_of("./\\,:") != std::string::npos ? "" : word;
     }
     return "";
 }

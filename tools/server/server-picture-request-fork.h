@@ -164,12 +164,13 @@ static constexpr const char * MEDIA_PAGE = "/media?file=";
 // "image", "audio", "video" or "object" for a name that was made here, nullptr for every other: no folder, no other file. The random end keeps the names from being
 // guessed, the page asks for no key: words of the prompt are allowed in front of a time and such an end alone
 inline const char * media_kind(const std::string & name) {
-    static const std::regex middle("[0-9a-f-]+|[0-9a-z-]{1,80}-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}(-[0-9]{1,4})?");
-    static const std::vector<std::array<const char *, 3>> known = { { "picture-", ".png", "image" }, { "picture-", ".jpg", "image" }, { "clip-", ".mp4", "video" }, { "clip-", ".gif", "preview" }, { "sound-", ".wav", "audio" }, { "mask-", ".png", "mask" }, { "object-", ".glb", "object" }, { "object-", ".ply", "object" }, { "object-", ".spz", "object" } };
+    static const std::regex middle("[0-9a-f-]+|[0-9a-z-]{1,80}-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}(-[0-9]{1,4}|_[0-9a-z]{1,16}){0,24}");   // behind the random end: what was done to it, _x2_up2_nobg_t3d
+    static const std::vector<std::array<const char *, 3>> known = { { "picture-", ".png", "image" }, { "picture-", ".jpg", "image" }, { "clip-", ".mp4", "video" }, { "clip-", ".gif", "preview" }, { "sound-", ".wav", "audio" }, { "mask-", ".png", "mask" }, { "object-", ".glb", "object" }, { "object-", ".ply", "object" }, { "object-", ".spz", "object" },
+        { "picture-", ".glb", "object" }, { "picture-", ".ply", "object" }, { "picture-", ".spz", "object" } };   // made from that picture
     for (const auto & [start, end, kind] : known) {
         const size_t a = std::strlen(start), b = std::strlen(end);
         if (name.size() > a + b && name.compare(0, a, start) == 0 && name.compare(name.size() - b, b, end) == 0 &&
-                std::regex_match(name.substr(a, name.size() - a - b), middle)) {
+                std::regex_match(name.substr(a, name.size() - a - b), middle) && (std::strcmp(start, "picture-") || std::strcmp(kind, "object") || name.find('_') != std::string::npos)) {
             return kind;
         }
     }
@@ -256,15 +257,15 @@ inline std::string media_unlink(std::string text) {
     return text;
 }
 
-inline std::vector<std::string> media_names(const std::string & text) {
+inline std::vector<std::string> media_names(const std::string & text, bool objects = false) { // objects: these too, which no text or picture model reads
     std::vector<std::string> res;
-    const char * in = "abcdefghijklmnopqrstuvwxyz0123456789-.";
+    const char * in = "abcdefghijklmnopqrstuvwxyz0123456789-_.";
     for (size_t at = 0; (at = text.find_first_of(in, at)) != std::string::npos;) {
         const size_t end = std::min(text.find_first_not_of(in, at), text.size());
         std::string word = text.substr(at, end - at);
         while (!word.empty() && word.back() == '.') { word.pop_back(); } // end of a sentence
         const std::string kind = media_kind(word) ? media_kind(word) : "";
-        if (kind == "image" || kind == "video" || kind == "audio") { res.push_back(word); } // what a model can be given
+        if (kind == "image" || kind == "video" || kind == "audio" || (objects && kind == "object")) { res.push_back(word); } // what a model can be given
         at = end;
     }
     return res;
@@ -357,7 +358,7 @@ inline std::pair<std::string, bool> media_last(const json & body, const char * k
         }
         const json content = json_value(m, "content", json());
         const auto look = [&](const std::string & text) {
-            for (const auto & name : media_names(text)) { if (std::strcmp(media_kind(name), kind) == 0) { res = { name, true }; } }
+            for (const auto & name : media_names(text, true)) { if (std::strcmp(media_kind(name), kind) == 0) { res = { name, true }; } }
         };
         if (content.is_string()) { look(content.get<std::string>()); }
         if (content.is_array())  { for (const auto & part : content) { look(json_value(part, "text", std::string())); } }
@@ -417,6 +418,19 @@ inline std::string media_next_name(const std::string & name, const std::function
         const std::string next = start + "-" + std::to_string(n) + name.substr(dot);
         if (!there(next)) { return next; }
     }
+}
+
+// what a model made of a file of this folder has that file's name and what was done to it: picture-X.png, picture-X_x2_up2.png, picture-X_x2_up2_nobg.png, picture-X_x2_up2_nobg_t3d.glb.
+// "": the file has no name of this folder, or the new one gets too long
+inline std::string media_made_of(const std::string & from, const std::string & done, const std::string & end, const std::function<bool(const std::string &)> & there) {
+    const std::string name = from.substr(0, from.rfind('.')) + done + end;
+    if (!media_kind(from) || !media_kind(name) || name.size() > 200) { return ""; }
+    return there(name) ? media_next_name(name, there) : name;
+}
+// the short name of the model that a request was sent to, for the name of its file, "" = none that can stand there
+inline std::string media_by(const json & body) {
+    const std::string by = json_value(body, "by", std::string());
+    return !by.empty() && by.size() <= 16 && by.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz") == std::string::npos ? "_" + by : "";
 }
 
 // Gives a model the files of a chat: what was made here (its name stands in the text) and what --image, --audio and --video of a message named (field "media_fork",

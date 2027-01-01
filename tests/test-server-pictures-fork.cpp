@@ -3,6 +3,7 @@
 #include "server-picture-request-fork.h"
 
 #undef NDEBUG
+#include <set>
 #include <cassert>
 #include <fstream>
 #include <iterator>
@@ -67,6 +68,17 @@ int main() {
     assert(!strcmp(media_kind("picture-red-fox-512x512-20261231-145300-0a1b2c3d.png"), "image") && !strcmp(media_kind("clip-tv-show-20261231-145300-0a1b2c3d-2.mp4"), "video"));
     for (const char * bad : { "picture-my-holiday.png", "picture-red-fox-512x512.png", "picture-red/fox-20261231-145300-0a1b2c3d.png", "picture-..-20261231-145300-0a1b2c3d.png" }) { assert(!media_kind(bad)); }
     assert(!strcmp(media_kind("object-1-a.glb"), "object") && !strcmp(media_kind("object-1-a.ply"), "object") && !strcmp(media_kind("object-1-a.spz"), "object"));
+    {   // each step of a chain keeps the name of the file it began with and adds what it did; the same step again counts up
+        std::set<std::string> files;
+        const auto there = [&](const std::string & n) { return files.count(n) > 0; };
+        const auto step = [&](const std::string & from, const char * done, const char * end) { const auto n = media_made_of(from, done, end, there); files.insert(n); return n; };
+        const std::string made = "picture-cyborg-1024x1024-20270102-001500-0a1b2c3d_kr2", a = step(made + ".png", "_x2_up2", ".png"), b = step(a, "_nobg", ".png"), c = step(b, "_t3d", ".glb"), d = step(c, "_rig", ".glb");
+        assert(a == made + "_x2_up2.png" && b == made + "_x2_up2_nobg.png" && c == made + "_x2_up2_nobg_t3d.glb" && d == made + "_x2_up2_nobg_t3d_rig.glb");
+        assert(!strcmp(media_kind(b), "image") && !strcmp(media_kind(d), "object") && step(a, "_nobg", ".png") == made + "_x2_up2_nobg-2.png" && media_kind(made + "_x2_up2_nobg-2_t3d.glb"));
+        assert(step("holiday.png", "_nobg", ".png").empty() && media_by({ {"by", "t3d"} }) == "_t3d" && media_by({ {"by", "../x"} }).empty() && media_by(json::object()).empty());
+        const json chat = { {"messages", json::array({ { {"role", "assistant"}, {"content", b + " " + c} } })} };
+        assert(media_last(chat, "object").first == c && media_to_enlarge(chat).first == b);
+    }
     assert((media_names("object-1-a.glb and picture-1-a.png") == std::vector<std::string>{ "picture-1-a.png" })); // no model reads an object
     {
         const std::string url = "http://h:1/media?file=", fox = media_answer(url, "picture-1-a.png"), clip = media_answer(url, "clip-1-a.mp4", true), sound = media_answer(url, "sound-1-a.wav");

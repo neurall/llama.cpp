@@ -52,9 +52,20 @@ sparky -m w22t -p "a red fox runs through deep snow" -o run.mp4                 
 sparky -m w22t --image fox.png -p "the fox stands up and walks away" -o walk.mp4   # clip from a picture
 sparky -m as15 -p "calm piano with soft rain" -o rain.wav                          # music
 sparky -m kkr -p "The red fox sits in the snow." -o fox.wav                        # speech
+sparky -m "kr2 ups bgr t3d rig" -p "a cyborg"                                      # one after the other: picture, larger, background off, 3D object, bones
 ```
 
 `-m` takes files, as it always did in llama.cpp, or a short name. A file comes first. When there is no file of that name, Sparky looks the name up in `models.ini` and finds its files in your models folder. What is missing is downloaded when its licence allows that. `sparky -p mls` lists the names.
+
+Several names work one after the other, each on what the one before it made, in the chat too: `kr2 ups bgr t3d rig. a cyborg`. Every step stays as a file of its own in the folder you are in, named by what was done:
+
+```
+picture-cyborg-1024x1024-20270102-001500-0a1b2c3d_kr2.png
+picture-cyborg-1024x1024-20270102-001500-0a1b2c3d_kr2_x2_up2.png
+picture-cyborg-1024x1024-20270102-001500-0a1b2c3d_kr2_x2_up2_nobg.png
+picture-cyborg-1024x1024-20270102-001500-0a1b2c3d_kr2_x2_up2_nobg_t3d.glb
+picture-cyborg-1024x1024-20270102-001500-0a1b2c3d_kr2_x2_up2_nobg_t3d_rig.glb
+```
 
 This is made for people with many models in many folders: nobody has to remember paths or which files belong together. A model that lies somewhere else gets its folders in `config.ini` beside the program:
 

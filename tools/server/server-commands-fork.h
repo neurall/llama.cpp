@@ -243,6 +243,28 @@ inline int chat_line_command(std::string & text, std::string & command, const st
     return dot && rest != std::string::npos && rest < line ? 2 : 1;
 }
 
+// "kr2 up2 rmb t3d rig. a cyborg": several short names and nothing else in front of the dot (or alone on the line) work one after the other, each on what the one before it made.
+// The first one gets the text. Empty: no chain
+inline std::vector<std::string> chat_chain_of(std::string & text, const std::function<int(const std::string &)> & named) {
+    const size_t start = text.find_first_not_of(" .\t\r\n");
+    if (start == std::string::npos || !named) { return {}; }
+    const size_t end = std::min(text.find_first_of(".\n", start), text.size());
+    if (end + 1 < text.size() && text[end] == '.' && !std::isspace((unsigned char) text[end + 1])) { return {}; }
+    std::vector<std::string> res;
+    std::string word;
+    for (size_t i = start; i <= end; i++) {
+        const unsigned char c = i < end ? text[i] : ' ';
+        if (std::isalnum(c)) { word += (char) std::tolower(c); continue; }
+        if (c != ' ' && c != '\t' && c != '\r') { return {}; }
+        if (word.empty()) { continue; }
+        if (res.size() == 8 || named(word + ".") != 1) { return {}; }
+        res.push_back(std::exchange(word, ""));
+    }
+    if (res.size() < 2) { return {}; }
+    text = end < text.size() ? text.substr(std::min(text.find_first_not_of(" \t\r\n", end + 1), text.size())) : "";
+    return res;
+}
+
 // The command a text begins with, and the text without it. Between two separators, or a line of its own (chat_line_command). A table, a pipe of a shell or <|im_start|> is none
 // named: a word without a switch is the short name of a model, the same as -m WORD. prompt: what is left is the prompt and holds no other command
 inline bool chat_command_of(std::string & text, std::string & command, const std::string & sep, const std::function<int(const std::string &)> & named = nullptr, bool * prompt = nullptr) {

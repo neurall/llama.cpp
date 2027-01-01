@@ -2204,6 +2204,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             meta->preset.get_option("LLAMA_ARG_MODEL", files);
             if (mtmd_models_make(files) == MTMD_MAKES_PICTURES) {
                 body["media_url"] = media_url_fork(params, req);
+                if (json_value(body, "by", std::string()).empty() || mtmd_models_upscale(files)) { body["by"] = chat_name_of(*meta, models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()))); }
                 if (mtmd_models_upscale(files) || mtmd_models_object(files)) { // up2. alone is a request: it takes the last picture or clip
                     const bool bones = mtmd_object_part(files) == "bones";
                     auto [file, made_here] = bones ? media_last(body, "object") : media_to_enlarge(body);
@@ -2465,13 +2466,14 @@ static server_http_res_ptr chat_more(server_http_res_ptr from, bool stream, std:
 // fork: the commands in the answer of a text model run one after the other when it is complete, what they give stands below it. find: the commands in an answer. run: one
 // of them, with the answer so far
 static server_http_res_ptr chat_act(server_http_res_ptr from, bool stream, const std::string & shown, std::function<std::vector<std::pair<std::string, std::string>>(const std::string &)> find,
-        std::function<server_http_res_ptr(const std::string & command, const std::string & said, bool stream)> run) {
+        std::function<server_http_res_ptr(const std::string & command, const std::string & said, bool stream)> run, bool chain = false) { // chain: each one takes what the one before it made, without that the rest is left out
     struct acting : server_http_res {
         server_http_res_ptr from;
         chat_stream_more add;
         std::vector<std::pair<std::string, std::string>> todo;
         size_t at = 0;
         bool told = false;
+        size_t made = 0;         // files before the command that runs
         server_http_res_ptr part; // the answer of the command that runs
         chat_live live;
         void on_complete() override { for (auto * r : { &from, &part }) { if (*r) { (*r)->on_complete(); } } }
@@ -2492,7 +2494,7 @@ static server_http_res_ptr chat_act(server_http_res_ptr from, bool stream, const
     res->add.hold     = true;
     res->from         = std::move(from);
     if (stream && res->from->is_stream()) {
-        res->next = [r = res.get(), find, begin, head, shown](std::string & out) {
+        res->next = [r = res.get(), find, begin, head, shown, chain](std::string & out) {
             while (r->from) {
                 std::string piece;
                 const bool go = r->from->next(piece);
@@ -2513,6 +2515,7 @@ static server_http_res_ptr chat_act(server_http_res_ptr from, bool stream, const
                     r->part->on_complete();
                     r->part.reset();
                     r->add.said += r->live.text;
+                    if (chain && media_names(r->add.said, true).size() == r->made) { r->at = r->todo.size(); }
                 }
                 if (!out.empty()) { return true; }
             }
@@ -2531,10 +2534,12 @@ static server_http_res_ptr chat_act(server_http_res_ptr from, bool stream, const
             }
             std::string wrong;
             r->live = {};
+            r->made = media_names(r->add.said, true).size();
             r->part = begin(c, r->add.said, true, wrong);
             r->told = false;
             r->at++;
             r->add.said += wrong;
+            if (chain && !wrong.empty()) { r->at = r->todo.size(); }
             out = chat_event(shown, { {"content", wrong} });
             return true;
         };
@@ -2550,11 +2555,13 @@ static server_http_res_ptr chat_act(server_http_res_ptr from, bool stream, const
             said += head(c.first);
             std::string wrong;
             chat_live live;
+            const size_t made = media_names(said, true).size();
             if (const auto part = begin(c, said, false, wrong)) {
                 live.take(chat_all_of(*part), true, shown);
                 part->on_complete();
             }
             said += wrong + live.text;
+            if (chain && media_names(said, true).size() == made) { break; }
         }
         answer["choices"][0]["message"]["content"] = said;
         res->data = safe_json_to_str(answer);
@@ -4257,6 +4264,37 @@ void server_models_routes::init_routes() {
             one.body = safe_json_to_str(asks);
             return post_chat_fork(one);
         };
+        { // a chain of names: the first one answers, the others follow. In what was said before, the first one stands for all of them
+            const auto there = models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()));
+            std::vector<std::string> chain;
+            for (auto & m : body["messages"]) {
+                if (json_value(m, "role", std::string()) != "user") { continue; }
+                json one = { {"messages", json::array({ m })} };
+                json * t = chat_last_text(one);
+                if (!t) { continue; }
+                std::string rest = t->get<std::string>();
+                chain = chat_chain_of(rest, [&](const std::string & w) { return chat_named(w, there, {}); });
+                if (chain.empty()) { continue; }
+                *t = chain[0] + (rest.empty() ? "." : ". " + rest);
+                m = one["messages"][0];
+            }
+            if (!chain.empty() && !of_model) {
+                server_http_req one = req;
+                body["of_model"] = true;
+                one.body = safe_json_to_str(body);
+                auto first = post_chat_fork(one);
+                if (first->status != 200) { return first; }
+                std::vector<std::pair<std::string, std::string>> rest;
+                for (size_t i = 1; i < chain.size(); i++) { rest.push_back({ chain[i] + ".", "" }); }
+                const auto next = [rest](const std::string & said) { return media_names(said, true).empty() ? std::vector<std::pair<std::string, std::string>>() : rest; };
+                return chat_act(std::move(first), json_value(body, "stream", false), shown, next, run, /*chain=*/ true);
+            }
+        }
+        if (const json * text = chat_last_text(body)) { // the name as it was typed stands in the name of the file
+            std::string word = text->get<std::string>();
+            word = word.substr(0, word.find_first_of(". \n"));
+            body["by"] = chat_named(word + ".", models_find(model_folders_looked(chat_models_dir(params), chat_download_folders())), {}) ? word : "";
+        }
         std::string others;
         bool taught = false;
         if (auto res = of_model ? nullptr : chat_others(models, params, req, body, shown, others, taught, [this](const server_http_req & r) { return post_chat_fork(r); })) {

@@ -437,11 +437,17 @@ int main() {
         chat_commands_of(b, {}, "..", names);
         assert(b["messages"].size() == 3);
     }
+    {   // several names: one after the other, the first one gets the text
+        const auto named = [](const std::string & w) { return w == "kr2." || w == "up2." || w == "t3d." ? 1 : w == "pixel." ? 2 : 0; };
+        const auto chain = [&](std::string text) { const auto c = chat_chain_of(text, named); return string_join(c, "+") + "|" + text; };
+        assert(chain("kr2 up2 t3d. a cyborg. Blue.") == "kr2+up2+t3d|a cyborg. Blue." && chain(".Kr2  up2\na cyborg") == "kr2+up2|a cyborg" && chain("up2 t3d") == "up2+t3d|");
+        for (const char * none : { "kr2. a cyborg", "kr2 a cyborg. up2", "kr2 pixel. a cyborg", "kr2 --seed 3 up2. x", "kr2 up2.x", "", "kr2,up2. x" }) { assert(chain(none) == std::string("|") + none); }
+    }
     {   // -m with a short name: a message, or a model for a chat and a server; files stay files
         size_t at = 0;
         const auto word = [&](std::vector<std::string> a) { a.insert(a.begin(), "sparky"); return cli_model_word(a, at); };
         assert(word({ "-m", "q4" }) == "q4" && word({ "--port", "8080", "-m", "q4" }) == "q4" && at == 3 && word({ "-m", "q4.gguf" }).empty() && word({ "-m", "/m/q4" }).empty());
-        assert(word({ "-p", "-m", "x" }).empty() && word({ "-m" }).empty() && word({ "-m", "a,b" }).empty());
+        assert(word({ "-p", "-m", "x" }).empty() && word({ "-m" }).empty() && word({ "-m", "kr2 up2" }) == "kr2 up2" && word({ "-m", "a,b" }).empty());
         typedef std::vector<std::string> list;
         assert(cli_word_message({ "sparky", "-m", "fl2", "-p", "a fox", "-o", "f.png" }, 1) == (list { "sparky", "-o", "f.png", "-p", "fl2. a fox" }));
         assert(cli_word_message({ "sparky", "-m", "hat", "-i", "f.png" }, 1) == (list { "sparky", "--image", "f.png", "-p", "hat" }) && cli_word_message({ "sparky", "-m", "q4" }, 1).empty());
