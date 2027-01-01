@@ -613,6 +613,10 @@ const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
         { "distances of MoGe-3",         1, { "v.gen.moge." } },
         { "distances and cameras of VGGT-Omega", 1, { "v.gen.vggt." } },
         { "bones of SkinTokens",         1, { "v.gen.bones." } },
+        { "coarse network of Kandinsky3D", 2, { "v.gen.kan_flow_low." } },
+        { "finer network of Kandinsky3D",  2, { "v.gen.kan_flow." } },
+        { "coarse decoder of Kandinsky3D", 1, { "v.gen.kan_mesh_low." } },
+        { "finer decoder of Kandinsky3D",  1, { "v.gen.kan_mesh." } },
     };
     return parts;
 }
@@ -4480,6 +4484,7 @@ template void mtmd_gen_image_runner::set_lanes(mtmd_graph_flito & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_moge & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_grog3d & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_skintokens & g) const;
+template void mtmd_gen_image_runner::set_lanes(mtmd_graph_kandinsky3d & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_vecshape & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_direct3d & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_birefnet & g) const;

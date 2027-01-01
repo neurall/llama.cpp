@@ -1416,6 +1416,21 @@ static void test_direct3d(testing & t) {
     }
     const auto d = mtmd_graph_direct3d::time_waves(0.5f);
     t.assert_true("waves of its time", d.size() == 1536 && std::fabs(d[0] - std::sin(500.0f)) < 1e-6f && std::fabs(d[768] - std::cos(500.0f)) < 1e-6f);
+    { // Kandinsky3D: the places of its coarse rows, and what a corner knows of the way to a voxel: as it is, and eased where the voxel lies at the border of what it reads
+        using kan = mtmd_graph_kandinsky3d;
+        const auto at = kan::lattice();
+        t.assert_true("a lattice with two voxels a cell", at.size() == 7471 && at[0] == voxel{ -14, -14, -14 } && at[1] == voxel{ -14, -14, -12 } && at[3375] == voxel{ -15, -15, -15 } && at.back() == voxel{ 15, 15, 15 });
+        const auto ways = kan::offset_table();
+        t.assert_equal("ways from a corner", size_t(56 * kan::n_offset_values), ways.size());
+        t.assert_true("the nearest one", std::fabs(std::fabs(ways[0]) - 0.57735f) < 1e-4f && std::fabs(ways[33] - 1.0f) < 1e-4f && std::fabs(ways[34] - 1.0f) < 1e-4f && ways[35] == 0.0f && std::fabs(ways[6] - std::cos(ways[0] * 2)) < 1e-6f);
+        float most = 0.0f;
+        for (size_t i = 0; i < ways.size(); i += kan::n_offset_values) { most = std::max(most, ways[i]); }
+        t.assert_true("an eased one", std::fabs(most - 2.9307f) < 2e-3f);
+        const std::array<float, 3> p = { 0.25f, 0.0f, 0.0f };
+        const auto waves = kan::place_waves({ p }, 9, 512.0f);
+        t.assert_true("sines of an axis, then its cosines", waves.size() == kan::n_place_values && std::fabs(waves[4] - std::sin(0.5f)) < 1e-6f && std::fabs(waves[13] - std::cos(0.5f)) < 1e-6f && waves[30] == 1.0f);
+        t.assert_true("waves of the time", std::fabs(kan::time_waves(0.0f)[0] - 1.41421f) < 1e-4f && std::fabs(kan::time_waves(1.0f)[1] - (float) (std::sqrt(2.0) * std::cos(10000.0 * std::pow(10000.0, -1.0 / 256)))) < 1e-3f);
+    }
     const auto w = mtmd_graph_vecshape::time_waves(0.5f);
     t.assert_true("waves of the time", w.size() == 3072 && std::fabs(w[0] - std::sin(0.5f)) < 1e-6f && std::fabs(w[1536] - std::cos(0.5f)) < 1e-6f);
     const std::array<float, 3> point = { 0.1f, -0.2f, 0.3f };

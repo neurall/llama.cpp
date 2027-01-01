@@ -1066,6 +1066,52 @@ private:
     ggml_tensor * block(const std::string & name, ggml_tensor * x, ggml_tensor * from) const; // from: read these rows, else its own
 };
 
+// Kandinsky3D: a mesh from a picture, a coarse one and then a finer one around it. Rows that stand at places in space become voxels near the surface, and these a field that is asked at their corners
+struct mtmd_graph_kandinsky3d : mtmd_graph_trellis {
+    static constexpr int n_seen_width = 1280, n_values_low = 32, n_values_fine = 128, n_rows_fine = 32768; // of a row of the picture, of the latents, and places of the finer one
+    static constexpr int n_place_values = 57, n_corner_values = 69, n_offset_values = 39, n_near = 32; // of a place, of a corner, of the way from it to a voxel, and voxels that a corner reads
+    static constexpr int n_levels = 4, n_orders = 4; // of the voxels, and curves through them
+    static constexpr int n_blocks(int level) { return level == 0 ? 0 : level == 3 ? 2 : 4; }
+
+    using mtmd_graph_trellis::mtmd_graph_trellis;
+
+    static std::vector<float> time_waves(float t); // t: 1 noise to 0
+    static std::vector<float> place_waves(const std::vector<std::array<float, 3>> & places, int n_waves, float fastest); // [3 + 6 * n_waves, places]
+    static std::vector<std::array<int32_t, 3>> lattice(); // the places of the coarse network, in 16th parts
+    static std::vector<float> offset_table();             // [n_offset_values, corner_reach()]
+
+    // "inp_latent" [values, n_rows], "inp_seen" [n_seen_width, n_seen], time_waves() in "inp_time", the places of the rows in "inp_pos_0" to "inp_pos_2" and of the patches in "inp_at_0" and "inp_at_1" to "out".
+    // n_seen: rows of the picture for each pass. Two passes: each on its lane with inputs of its own, those of the second end in _1, and it gives "out_1". n_side: patches a side of the picture
+    ggml_cgraph * build_velocity(const std::string & top, int n_rows, const std::vector<int> & n_seen, int n_side);
+    // "inp_latent" and place_waves() of its places in "inp_waves" to "out" [width, n_rows]
+    ggml_cgraph * build_rows(const std::string & top, int n_rows);
+    // these rows in "inp_rows" and place_waves() of n voxels in "inp_waves" to "out" [1, n], above 0 where the surface is near. n_tiles: 2 on two GPUs, the second with names that end in _1
+    ggml_cgraph * build_taken(const std::string & top, int n_rows, int n, int n_tiles);
+    // the same for the voxels that are taken, their places in "inp_pos_0" to "inp_pos_2", their orders along the curves in "inp_order_0" to "inp_order_3" and the ways back in "inp_back_0" to "inp_back_3"
+    // to "out" [8 + values of level 0, n]: which halves exist, above 0, and the rows
+    ggml_cgraph * build_voxels(const std::string & top, int n_rows, int n, int n_side);
+    // "inp_rows" of n_before voxels and "inp_which" [n], 8 * row + half, to "out": the rows of these halves
+    ggml_cgraph * build_halves(const std::string & top, int level, int n_before, int n, int n_tiles);
+    // "inp_latent" [values of the level, n] and voxel_neighbours() in "inp_near" to "out" like build_voxels(), the last level without the halves
+    ggml_cgraph * build_level(const std::string & top, int level, int64_t n);
+    // "inp_rows" of n_voxels, for each of n corners corner_voxels() in "inp_near" and "inp_which", "inp_there" 0 or -1e9, offset_table() in "inp_table" and place_waves() in "inp_waves" to "out" [1, n]
+    ggml_cgraph * build_field(const std::string & top, int n_voxels, int n, int n_tiles);
+
+private:
+    ggml_tensor * part(const std::string & name, ggml_tensor * x, int64_t from, int64_t n_out) const;
+    ggml_tensor * all(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * one_plus(ggml_tensor * x) const;
+    ggml_tensor * scaled(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * added(const std::string & name, ggml_tensor * x, ggml_tensor * y) const;
+    ggml_tensor * shifted(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * heads(ggml_tensor * y, const std::string & scale, float strength) const;
+    ggml_tensor * turned(ggml_tensor * x, const std::vector<ggml_tensor *> & pos, float base, float scale = 1.0f) const;
+    ggml_tensor * mlp(const std::string & in, const std::string & out, ggml_tensor * x) const;
+    ggml_tensor * reads(const std::string & name, ggml_tensor * x, ggml_tensor * rows) const;
+    ggml_tensor * with_halves(const std::string & top, int level, ggml_tensor * x) const;
+    void          block(const std::string & name, ggml_tensor *& x, ggml_tensor *& seen, ggml_tensor * time, const std::vector<ggml_tensor *> & pos, const std::vector<ggml_tensor *> & pos_seen, float base, float scale_seen) const;
+};
+
 // BiRefNet-V2: the mask of the thing in a picture
 struct mtmd_graph_birefnet : mtmd_gen_image_graph {
     static constexpr int n_side = 1024, n_patches = 64; // of the picture that it sees, in pixels and in patches of its encoder
@@ -1279,6 +1325,7 @@ struct mtmd_gen_image_runner {
     bool is_vecshape() const;
     bool is_direct3d() const; // it begins with VecShape's mesh
     bool is_direct3d_coloured() const; // its third network is there too
+    bool is_kandinsky3d() const;
     // VecShape. patches: as mtmd_graph_vecshape::build_seen reads them
     bool make_shape(const std::vector<float> & patches, uint64_t seed, const std::function<bool(const char *)> & said, voxel_mesh & mesh);
     // looks: red, green and blue of each vertex. patches: at 1024 pixels a side
@@ -1287,6 +1334,8 @@ struct mtmd_gen_image_runner {
     bool make_finer(const std::vector<float> (& patches)[2], uint64_t seed, const std::function<bool(const char *)> & said, voxel_mesh & mesh);
     // FLiTo. patches: as mtmd_graph_flito::build_seen reads them
     // rgb: [h][w][3], 0 to 1, a panorama
+    // patches: of 768 and of 1024 pixels a side. thing: for each patch of the second one, if it shows some of the thing. The mesh lies between -1 and 1, its third axis points up
+    bool make_lattice(const std::vector<float> (& patches)[2], const std::vector<uint8_t> & thing, uint64_t seed, const std::function<bool(const char *)> & said, voxel_mesh & mesh);
     bool make_scene(const std::vector<float> & rgb, int w, int h, uint64_t seed, const std::function<bool(const char *)> & said, struct voxel_mesh & mesh, std::vector<float> & looks);
     // skin: of each bone, how much it moves each corner
     bool make_bones(struct voxel_mesh mesh, uint64_t seed, const std::function<bool(const char *)> & said, std::vector<std::array<float, 3>> & joints, std::vector<int> & parents, std::vector<std::vector<float>> & skin);
@@ -1371,7 +1420,7 @@ struct mtmd_gen_image_runner {
         std::vector<std::vector<float>> & out);
 
 private:
-    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS, WORLD_DISTANCE, SCENE_DISTANCES, BONES }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS, WORLD_DISTANCE, SCENE_DISTANCES, BONES, KAN_FLOW_LOW, KAN_FLOW, KAN_MESH_LOW, KAN_MESH }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {
@@ -1635,6 +1684,10 @@ private:
     bool object_fine(int part, const voxels & blocks, int n_grid, const std::vector<float> & seen, const object_steps & how, uint64_t seed, std::vector<float> & x, const std::vector<uint8_t> & taken = {});
     bool object_flow(int part, const voxels & at, const std::vector<float> & seen, const std::vector<float> & beside, const object_steps & how, std::vector<float> & x, const std::vector<float> & points = {});
     bool object_places(const std::vector<float> & latent, voxels & at, bool fine = false); // fine: 64 places a side, else 32
+    bool lattice_mesh(int part, const std::vector<std::array<float, 3>> & places, const std::vector<float> & x, int n_side, float level, voxel_mesh & mesh);
+    // run: over some voxels and their rows; reach: how many voxels around one it reads
+    bool object_sliced(const voxels & at, const std::vector<float> & x, int reach, const std::function<bool(const voxels & at, const std::vector<float> & x, std::vector<float> & made, bool may_cpu)> & run,
+                       std::vector<float> & made, int & n_slices, size_t & n_most);
     bool object_decode(int part, voxels & at, std::vector<float> x, std::vector<std::vector<float>> & splits, std::vector<float> * out);
     // a network over n tiles that know nothing of each other, on two GPUs two at once. network: of 1 or 2 tiles. give: the inputs of tile i, whose values stay until the next call for this
     // slot, 0 or 1. take: what it made of tile i, again when it began anew in a smaller way

@@ -118,7 +118,8 @@ ggml_tensor * mtmd_graph_trellis::around(const std::string & name, ggml_tensor *
     for (int64_t from = 0; from < n; from += n_piece) {
         const int64_t m = std::min(n_piece, n - from);
         ggml_tensor * read = ggml_get_rows(ctx0, x, ggml_view_1d(ctx0, cells, 27 * m, from * 27 * cells->nb[0]));
-        read = linear(name, ggml_reshape_2d(ctx0, read, 27 * n_in, m));
+        read = ggml_reshape_2d(ctx0, read, 27 * n_in, m);
+        read = has(name + ".bias") ? linear(name, read) : ggml_mul_mat(ctx0, weight(name + ".weight"), read);
         res = res ? ggml_concat(ctx0, res, read, 1) : read;
     }
     return res;
@@ -509,6 +510,45 @@ bool mtmd_gen_image_runner::object_places(const std::vector<float> & latent, std
     return true;
 }
 
+// where the whole has no room on the card, slices of it, each with the voxels around it that it reads: the same numbers
+bool mtmd_gen_image_runner::object_sliced(const std::vector<voxel> & at, const std::vector<float> & x, int reach,
+        const std::function<bool(const std::vector<voxel> & at, const std::vector<float> & x, std::vector<float> & made, bool may_cpu)> & run, std::vector<float> & made, int & n_slices, size_t & n_most) {
+    const size_t n = at.size(), n_in = x.size() / n;
+    bool ok = false;
+    for (int want = 1; !ok; want *= 2) {
+        const auto slices = voxel_slices(at, want, reach);
+        if (want > 1 && slices[0].rows.size() * 4 > n_most * 3) { break; } // more slices are hardly smaller
+        n_most   = slices[0].rows.size();
+        n_slices = (int) slices.size();
+        if (n_slices == 1) {
+            ok = run(at, x, made, false);
+            continue;
+        }
+        for (const auto & s : slices) {
+            std::vector<voxel> at_s(s.rows.size());
+            std::vector<float> x_s(s.rows.size() * n_in), made_s;
+            voxel_threads(s.rows.size(), [&](size_t from, size_t to) {
+                for (size_t i = from; i < to; i++) {
+                    at_s[i] = at[s.rows[i]];
+                    std::copy_n(x.data() + s.rows[i] * n_in, n_in, x_s.data() + i * n_in);
+                }
+            });
+            ok = run(at_s, x_s, made_s, false);
+            if (!ok) { break; }
+            const size_t n_out = made_s.size() / s.rows.size();
+            made.resize(n * n_out);
+            voxel_threads(s.n_own, [&](size_t from, size_t to) {
+                for (size_t i = from; i < to; i++) { std::copy_n(made_s.data() + i * n_out, n_out, made.data() + s.rows[i] * n_out); }
+            });
+        }
+    }
+    if (!ok) {
+        n_slices = 1;
+        if (!run(at, x, made, true)) { return false; }
+    }
+    return true;
+}
+
 // at: the voxels of the latent, then those of the result. splits: filled when the decoder says how the voxels divide, else read. out empty: only the voxels are asked for
 bool mtmd_gen_image_runner::object_decode(int part, std::vector<voxel> & at, std::vector<float> x, std::vector<std::vector<float>> & splits, std::vector<float> * out) {
     const std::string top = mtmd_gen_image_parts()[part].prefixes[0].substr(6);
@@ -535,40 +575,8 @@ bool mtmd_gen_image_runner::object_decode(int part, std::vector<voxel> & at, std
                 return gf;
             }, { { "inp_near", raw_of(cells) }, { "inp_latent", raw_of(x) } }, made, may_cpu);
         };
-        // where the whole has no room on the card, slices of it, each with the voxels around it that it reads: the same numbers
-        bool ok = false;
         size_t n_most = 0;
-        for (int want = 1; !ok; want *= 2) {
-            const auto slices = voxel_slices(at, want, reach);
-            if (want > 1 && slices[0].rows.size() * 4 > n_most * 3) { break; } // more slices are hardly smaller
-            n_most   = slices[0].rows.size();
-            n_slices = (int) slices.size();
-            if (n_slices == 1) {
-                ok = run(at, x, made, false);
-                continue;
-            }
-            for (const auto & s : slices) {
-                std::vector<voxel> at_s(s.rows.size());
-                std::vector<float> x_s(s.rows.size() * n_in), made_s;
-                voxel_threads(s.rows.size(), [&](size_t from, size_t to) {
-                    for (size_t i = from; i < to; i++) {
-                        at_s[i] = at[s.rows[i]];
-                        std::copy_n(x.data() + s.rows[i] * n_in, n_in, x_s.data() + i * n_in);
-                    }
-                });
-                ok = run(at_s, x_s, made_s, false);
-                if (!ok) { break; }
-                const size_t n_out = made_s.size() / s.rows.size();
-                made.resize(n * n_out);
-                voxel_threads(s.n_own, [&](size_t from, size_t to) {
-                    for (size_t i = from; i < to; i++) { std::copy_n(made_s.data() + i * n_out, n_out, made.data() + s.rows[i] * n_out); }
-                });
-            }
-        }
-        if (!ok) {
-            n_slices = 1;
-            if (!run(at, x, made, true)) { return false; }
-        }
+        if (!object_sliced(at, x, reach, run, made, n_slices, n_most)) { return false; }
         if (n_slices > 1) { LOG_INF("%s: %s level %d: %d slices, the largest of %zu voxels\n", __func__, top.c_str(), level, n_slices, n_most); }
         const double ms_run = ms_since(t0) - ms_cells;
         if (!mtmd_gen_image_numbers(top.c_str(), made)) { return false; }

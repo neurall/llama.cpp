@@ -250,6 +250,24 @@ inline object_square object_cut_centred(const unsigned char * rgba, int w, int h
     return res;
 }
 
+// the square in the middle of a larger one, `fill` of whose side it takes. The rest is `beside`
+inline object_square object_widen(const object_square & cut, float fill, float beside) {
+    object_square res;
+    res.side = std::max(cut.side, (int) std::lround(cut.side / fill));
+    res.rgb.assign((size_t) res.side * res.side * 3, beside);
+    const int from = (res.side - cut.side) / 2;
+    for (int y = 0; y < cut.side; y++) { std::copy_n(&cut.rgb[3 * (size_t) y * cut.side], 3 * (size_t) cut.side, &res.rgb[3 * ((size_t) (from + y) * res.side + from)]); }
+    return res;
+}
+
+// for each patch, if there is any of the thing in it. cut: how much of it there is in a pixel, 0 to 1
+inline std::vector<uint8_t> object_shown(const object_square & cut, int side, int p = 16) {
+    const auto x = object_resize(cut.rgb, cut.side, cut.side, 3, side, side);
+    std::vector<uint8_t> res((size_t) (side / p) * (side / p), 0);
+    for (int y = 0; y < side; y++) { for (int i = 0; i < side; i++) { if (x[3 * ((size_t) y * side + i)] >= 1.0f / 255.0f) { res[(size_t) (y / p) * (side / p) + i / p] = 1; } } }
+    return res;
+}
+
 // [(side / p)^2][n_values][p][p], as the kernel of the first layer lies. n_values: of a pixel, the fourth stays as it is
 inline std::vector<float> object_patches(const object_square & cut, int side, int p = 16, int n_values = 3) {
     static constexpr float mean[] = { 0.485f, 0.456f, 0.406f }, std[] = { 0.229f, 0.224f, 0.225f };

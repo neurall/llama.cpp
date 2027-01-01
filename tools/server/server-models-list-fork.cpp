@@ -356,6 +356,15 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         }
         res.push_back(std::move(m));
     }
+    if (const auto net = object.find("kan_flow"); net != object.end()) {
+        listed_model m { TYPES[8], "Kandinsky3D", "", net->second->path, "", net->second->size };
+        for (const char * part : { "kan_flow_low", "kan_mesh_low", "kan_mesh", "eye_large", object.count("cutter") ? "cutter" : "cutter_1" }) {
+            const auto it = object.find(part);
+            if (it != object.end()) { m.path += "," + it->second->path; m.size += it->second->size; }
+            else if (part != std::string("cutter_1")) { m.missing = "its other parts"; }
+        }
+        res.push_back(std::move(m));
+    }
     if (const auto net = object.find("bones"); net != object.end()) { res.push_back({ TYPES[8], "SkinTokens", "", net->second->path, "", net->second->size }); }
     if (const auto net = object.find("moge"); net != object.end()) { res.push_back({ TYPES[8], "Mundus", "", net->second->path, "", net->second->size }); }
     if (const auto net = object.find("scene_shape"); net != object.end()) {

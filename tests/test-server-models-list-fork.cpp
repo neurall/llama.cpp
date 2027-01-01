@@ -186,6 +186,14 @@ int main() {
         { bool there = false; for (const auto & m : models_find({ d + "/3d" })) { there |= m.name == "Mundus" && m.missing.empty(); } assert(there); }
         one("bones/net.safetensors", { { "vae.model.cond_quant.weight", "4,4" }, { "transformer.lm_head.weight", "4,4" } });
         { bool there = false; for (const auto & m : models_find({ d + "/3d" })) { there |= m.name == "SkinTokens" && m.missing.empty(); } assert(there); }
+        // Kandinsky3D: two networks with the same names and two such decoders, told apart by their widths. It takes the larger eye
+        const auto kan = [&] { for (const auto & m : models_find({ d + "/3d" })) { if (m.name == "Kandinsky3D") { return m; } } return listed_model {}; };
+        for (const auto & [name, n] : { std::pair<std::string, std::string> { "fine", "128" }, { "low", "32" } }) {
+            assert(kan().missing.empty() == (name == "fine"));
+            one("kan/" + name + ".safetensors", { { "dit.flow.blocks.0.cond_cross_kscale", "4,4" }, { "dit.latmean", n } });
+            one("kan/" + name + "-decoder.safetensors", { { "vae.occ_decoder.coarse_pos.weight", "4,4" }, { "vae.decoder.input_map.weight", "4," + n } });
+        }
+        assert(kan().missing.empty() && kan().path.find("/kan/fine.safetensors," + d + "/3d/kan/low.safetensors," + d + "/3d/kan/low-decoder.safetensors," + d + "/3d/kan/fine-decoder.safetensors," + d + "/3d/idol/an-eye.safetensors") != std::string::npos);
         // Grog3D: networks of the same shape as those of TRELLIS, whose eye and decoders it takes
         const auto grog = [&] { for (const auto & m : models_find({ d + "/3d" })) { if (m.name == "Grog3D") { return m; } } return listed_model {}; };
         for (const auto & [name, n] : { std::pair<std::string, std::string> { "shape", "4,32" }, { "places", "4,8" }, { "looks", "4,64" } }) {

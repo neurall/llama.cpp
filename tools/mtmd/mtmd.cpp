@@ -3989,6 +3989,24 @@ int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const
         splats_fork res;
         return ctx->gen_image->make_splats_lit(object_patches(cut, flito::n_side, flito::n_patch_side, flito::n_patch_values), seed, go_on, res) ? save(res) : 2;
     }
+    if (ctx->gen_image->is_kandinsky3d()) {
+        auto cut = object_cut_tight(masked.data(), width, height, 1.0f, 1.0f);
+        if (cut.side == 0) {
+            LOG_ERR("%s: there is nothing in the picture but its background\n", __func__);
+            return 2;
+        }
+        for (size_t i = 0; i < cut.rgb.size(); i += 3) { const float grey = 0.299f * cut.rgb[i] + 0.587f * cut.rgb[i + 1] + 0.114f * cut.rgb[i + 2]; std::fill_n(&cut.rgb[i], 3, grey); } // it learned from pictures without colours
+        auto white = masked;
+        for (size_t i = 0; i < white.size(); i++) { if (i % 4 != 3) { white[i] = 255; } }
+        static constexpr float fill = 0.975f; // sides of the thing in sides of the square
+        const std::vector<float> patches[2] = { object_patches(object_widen(cut, fill, 1.0f), 768), object_patches(object_widen(cut, fill, 1.0f), side) };
+        voxel_mesh mesh;
+        if (!ctx->gen_image->make_lattice(patches, object_shown(object_widen(object_cut_tight(white.data(), width, height, 0.0f, 0.0f), fill, 0.0f), side), seed, go_on, mesh)) { return 2; }
+        std::vector<float> looks;
+        for (size_t i = 0; i < mesh.vertices.size(); i++) { for (float v : { 0.75f, 0.75f, 0.75f, 0.0f, 0.7f, 1.0f }) { looks.push_back(v); } } // grey: it knows no colours
+        for (auto & v : mesh.vertices) { v = { v[1] / 2.0f, -v[0] / 2.0f, v[2] / 2.0f }; } // as its publisher turns it
+        return finish(mesh, looks);
+    }
     if (ctx->gen_image->is_vecshape()) {
         using vecshape = mtmd_graph_vecshape;
         const auto cut = object_cut_tight(masked.data(), width, height, 1.0f, 1.0f);
