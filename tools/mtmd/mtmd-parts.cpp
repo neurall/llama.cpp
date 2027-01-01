@@ -2007,7 +2007,19 @@ static mtmd_parts open_breeze(const network & net, const network & codec) {
         auto ne = sizes(t);
         if (name.find("out_proj.weight") != std::string::npos && ne.size() == 3 && ne[0] == 1) { ne.erase(ne.begin()); } // a convolution over one frame is a matrix
         const bool turns = name.find(".conv.weight") != std::string::npos && name.find("pre_conv") == std::string::npos; // transposed convolutions are read in F32
-        if (turns && t->type != GGML_TYPE_F32) {
+        const bool alpha = name.find(".alpha") != std::string::npos, beta = name.find(".beta") != std::string::npos;
+        if (alpha || beta) { // the file has their logarithms, the graph multiplies by e^alpha and 1 / e^beta
+            if (t->type != GGML_TYPE_F32) { throw std::runtime_error(codec.path + ": " + key + " is not F32"); }
+            mtmd_parts::made m;
+            m.values.resize(ggml_nelements(t));
+            m.shape = { ggml_nelements(t) };
+            std::ifstream f(std::filesystem::u8path(codec.path), std::ios::binary);
+            if (!f.seekg(codec.offsets.at(key)) || !f.read((char *) m.values.data(), m.values.size() * sizeof(float))) { throw std::runtime_error("failed to read " + codec.path); }
+            for (float & v : m.values) { v = alpha ? std::exp(v) : 1.0f / (std::exp(v) + 1e-9f); }
+            const size_t n = add(name, GGML_TYPE_F32, ne, res.size);
+            res.converted[res.size] = std::move(m);
+            res.size = GGML_PAD(res.size + n, 64);
+        } else if (turns && t->type != GGML_TYPE_F32) {
             convert(name, codec, { key }, GGML_TYPE_F32);
         } else {
             add(name, t->type, ne, second + codec.offsets.at(key));
