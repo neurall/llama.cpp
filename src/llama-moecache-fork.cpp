@@ -25722,6 +25722,12 @@ static size_t pass_ram_bytes(const moe_cache * mc) {   // the weights every pass
 // for the one price of both planners (llama_dsplit_prices_fork)
 std::vector<ppx_att_kind> llama_moe_cache_pass_att_get_fork() { return pass_att_now(); }
 double llama_moe_cache_pass_ram_us_fork() { const moe_cache * mc = g_cache; const double g = mc ? pass_link_gbs(mc) : 0.0; return g > 0.0 ? ppx_upload_us((double) pass_ram_bytes(mc), g) : 0.0; }
+// a cut pass of n tokens after c0 cells that the pool refused: cut again in smaller passes (the caller's refusal handling) rather than whole on one card
+bool llama_moe_cache_split_smaller_fork(uint32_t n, uint32_t c0) {
+    ppw_price_fn llama_dsplit_prices_fork(const std::vector<ppx_att_kind> & att, double add_us);   // llama-dsplit-fork.cpp (no header edit)
+    if (n / 2 <= KVZ_LEAST_PASS || !g_cache) { return false; }
+    return ppw_cut_in_two(llama_dsplit_prices_fork(pass_att_now(), llama_moe_cache_pass_ram_us_fork()), { (double) c0, n, (double) c0 + n }, llama_moe_live_get("split_min_win"));
+}
 uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint32_t fit, bool say, std::vector<uint32_t> * passes) {
     if (passes) { passes->clear(); }
     const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("pass-pick"); return !e || atoi(e) != 0; });
@@ -27155,7 +27161,9 @@ void llama_moe_cache_refusals_forget_fork() {   // a new request: every prompt p
 }
 uint32_t llama_moe_cache_pp_refused_fork(uint32_t n_tokens, uint64_t cells, double share, uint32_t smaller, uint64_t * tc_all) {
     const int p = g_pp_path_call.load(std::memory_order_relaxed);
-    // the dense split's refusals stay with the caller's ceiling: the split planner reads it (shortcut: the split has no ceiling of its own yet, add one when a split refusal shows)
+    // a refused cut leaves no ceiling in tokens x cells: what it lacked is room for its graph, which the pass fit now knows from the refused graph's own size (need_lay), and
+    // one card's passes, which would fit, would be held to it too
+    if (llama_dsplit_cur_fork() == 1) { *tc_all = 0; return smaller; }
     const bool fb = g_cache && llama_dsplit_cur_fork() != 1 && (p == PP_LP || p == PP_MIX || (p >= PP_K && p < PP_K + PP_KN));
     const pp_refusal r = pp_refusal_of(fb, n_tokens, cells, share, smaller);
     *tc_all = r.path_only ? 0 : r.tc;

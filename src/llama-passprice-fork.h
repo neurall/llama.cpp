@@ -106,3 +106,11 @@ static inline int ppw_pick(const ppw_times & t, double min_win) {
     const int c = ppw_cut(t);
     return c > 0 && (!(t[PPW_ONE] > 0.0) || t[c] < (1.0 - min_win) * t[PPW_ONE]) ? c : PPW_ONE;
 }
+// A cut pass the pool refused: two cut passes of half the tokens, or the whole on one card? The same margin as above. A refusal of the half asks again at its own length
+static inline bool ppw_cut_in_two(const ppw_price_fn & price, const ppw_place & q, double min_win) {
+    if (!price || q.n < 2) { return false; }
+    const uint32_t a = q.n - q.n / 2;
+    const ppw_times one = price(q, nullptr, nullptr), t1 = price({ q.c0, a, q.end }, nullptr, nullptr), t2 = price({ q.c0 + a, q.n - a, q.end }, nullptr, nullptr);
+    const int c1 = ppw_cut(t1), c2 = ppw_cut(t2);
+    return c1 > 0 && c2 > 0 && (!(one[PPW_ONE] > 0.0) || t1[c1] + t2[c2] < (1.0 - min_win) * one[PPW_ONE]);
+}

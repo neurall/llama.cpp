@@ -71,6 +71,7 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-hcq8-fork.h"   // llama_dense_threads_fork: the threads of a load-time conversion
 #include "llama-draftexp-fork.h"
 #include "llama-dsplit-fork.h"
+bool llm_arch_ranges_replay_fork(llm_arch arch);   // llama-arch.cpp: its token ranges run in the replay layout of a rollback for a draft
 #include "llama-var-fork.h"
 #include "llama-pipe-fork.h"
 #include "llama-touch-fork.h"
@@ -6849,6 +6850,7 @@ bool llama_context::set_adapter_cvec(
     return res;
 }
 
+bool llama_moe_cache_split_smaller_fork(uint32_t n, uint32_t c0);   // llama-moecache-fork.cpp
 extern void llama_dsplit_veto_fork(int n_tokens);   // llama-dsplit-fork.cpp (declared here, no shared header)
 
 // fork (llama-dsplit-fork.cpp): the balance step of the pass just run, and the helpers' experts dropped from a split pass that does not fit; declared here so
@@ -7578,7 +7580,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         { st_piece sp(5); if (cparams.moe_cache_started && !cparams.ctx_other && llama_moe_cache_alias_fork(sched.get(), (int32_t) ubatch.n_tokens)) { reuse = false; rebuild_why = "kv zone moved at the call"; } }   // the KV zone moved behind this graph: build it again
         if (!moe_alias_bufs.empty() && llama_moe_cache_pp_short_fork()) { reuse = false; rebuild_why = "prompt chain short"; }   // the lend left a layer of the prompt chain too few blocks
         if (const char * why = moe_alias_bufs.empty() ? nullptr : llama_moe_cache_alias_err_fork()) {   // fork: the graph and the KV do not fit the pool: this pass is refused (the request fails, the server lives)
-            if (!fork_resident && llama_dsplit_cur_fork() == 1) {   // a split pass: one card instead, as below
+            if (!fork_resident && llama_dsplit_cur_fork() == 1 && !llama_moe_cache_split_smaller_fork(ubatch.n_tokens, (uint32_t) std::max<llama_pos>(0, ubatch.pos[0]))) {   // a split pass: one card instead, as below
                 LLAMA_LOG_WARN("%s: a split pass of %d tokens does not fit beside the KV: one card for passes of this size\n", __func__, (int) ubatch.n_tokens);
                 llama_dsplit_veto_fork((int) ubatch.n_tokens);
                 (void) (g_decode_depth <= 1 && llama_dsplit_decide_fork(model, ubatch.n_tokens));
@@ -7672,7 +7674,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
                 if (const char * why = moe_alias_bufs.empty() ? nullptr : llama_moe_cache_alias_err_fork()) {   // the graph and the KV do not fit the pool: refuse this pass instead of aborting
                     // a split pass needs more than the planner's one-card fit (Qwen3.6 q8_0, 4.5 GiB per card: 3530 MiB for 10240 tokens, and the KV behind it did not fit): one card
                     // for passes of this size. A refusal after the first call of a prompt cannot be taken back on a recurrent hybrid (its memory refuses a partial removal).
-                    if (attempt <= 1 && !fork_resident && llama_dsplit_cur_fork() == 1) {
+                    if (attempt <= 1 && !fork_resident && llama_dsplit_cur_fork() == 1 && !llama_moe_cache_split_smaller_fork(ubatch.n_tokens, (uint32_t) std::max<llama_pos>(0, ubatch.pos[0]))) {   // (two smaller split passes are faster: decode runs them)
                         LLAMA_LOG_WARN("%s: a split pass of %d tokens does not fit beside the KV: one card for passes of this size\n", __func__, (int) ubatch.n_tokens);
                         llama_dsplit_veto_fork((int) ubatch.n_tokens);
                         (void) (g_decode_depth <= 1 && llama_dsplit_decide_fork(model, ubatch.n_tokens));
@@ -7727,7 +7729,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
                 res->reset();
                 continue;
             }
-            if (attempt <= 1 && !fork_resident && llama_dsplit_cur_fork() == 1) {
+            if (attempt <= 1 && !fork_resident && llama_dsplit_cur_fork() == 1 && !llama_moe_cache_split_smaller_fork(ubatch.n_tokens, (uint32_t) std::max<llama_pos>(0, ubatch.pos[0]))) {   // (two smaller split passes are faster: decode runs them)
                 LLAMA_LOG_WARN("%s: a split pass of %d tokens does not fit behind the dense-split copies: one card for passes of this size\n", __func__, (int) ubatch.n_tokens);
                 llama_dsplit_veto_fork((int) ubatch.n_tokens);
                 (void) (g_decode_depth <= 1 && llama_dsplit_decide_fork(model, ubatch.n_tokens));

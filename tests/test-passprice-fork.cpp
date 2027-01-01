@@ -171,6 +171,16 @@ int main() {
         printf("a pass that ran another way than decided: %d prices wrong when filed under the way it ran, %d when filed under the decision\n", wrong_ran, wrong_decided);
         report("a pass is filed under the way it ran, whatever was decided", wrong_ran == 0 && wrong_decided > 0 && ppw_ran(false, true, true) == PPW_ONE && ppw_ran(true, false, true) == PPW_DENSE);
     }
+    {   // A cut pass the pool refused. Ling 3.3, 13,163 tokens, two RTX 3090: one card 15.25 s, the cut 9.57 s and 126 MiB short of room, two cuts of half the tokens 9.87 s.
+        // Until now it ran whole on one card. Where the experts' upload is most of a pass, two cuts cost more than one card and it stays there
+        const auto at = [](double up) { return ppw_price_fn([up](const ppw_place & q, ppw_times *, std::vector<double> *) {
+            return ppw_times { 1e6 * (up + q.n * 12.0 / 13163), -1.0, q.n < 2048 ? -1.0 : 1e6 * (up / 10 + q.n * 9.27 / 13163), -1.0 }; }); };
+        const auto dear = ppw_price_fn([](const ppw_place & q, ppw_times *, std::vector<double> *) { return ppw_times { 1e6 * (8.0 + q.n * 1e-4), -1.0, 1e6 * (6.0 + q.n * 1e-4), -1.0 }; });
+        report("a refused cut runs as two cuts where they beat one card", ppw_cut_in_two(at(3.25), { 0.0, 13163, 13163.0 }, 0.03));
+        report("two cuts that take longer than one card: one card", !ppw_cut_in_two(dear, { 0.0, 13163, 13163.0 }, 0.03));
+        report("halves too short to cut: one card", !ppw_cut_in_two(at(3.25), { 0.0, 3000, 3000.0 }, 0.03));
+        report("no price known: one card, as before", !ppw_cut_in_two(ppw_price_fn(), { 0.0, 13163, 13163.0 }, 0.03));
+    }
     printf("%s\n", n_bad ? "FAILED" : "all passed");
     return n_bad != 0;
 }
