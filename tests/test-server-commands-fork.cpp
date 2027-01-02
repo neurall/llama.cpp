@@ -305,6 +305,7 @@ int main() {
         assert(line("sd.fox") == "2[sd]fox" && line("sd. a fox. It runs.") == "2[sd]a fox. It runs." && line("  Sd.fox") == "2[sd]fox" && line("35b.hi") == "2[35b]hi");
         assert(line("sd") == "1[sd]" && line("sd.") == "1[sd]" && line("sd\ncat") == "1[sd]cat" && line("sd.\r\n\r\ncat") == "1[sd]cat" && line("sd px. a fox") == "2[sd px]a fox" && line("sd px.fox") == "2[sd px]fox");
         assert(line("sd --seed 7.fox") == "2[sd --seed 7]fox" && line("sd --cfg-scale 3.5. fox") == "2[sd --cfg-scale 3.5]fox" && line("sd --mask 5%,7%,9%,9%.fox") == "2[sd --mask 5%,7%,9%,9%]fox");
+        assert(line("sd -img a.png,n:\\d\\b.jpg. a fox") == "2[sd -img a.png,n:\\d\\b.jpg]a fox"); // several pictures, one of them from a Windows drive
         assert(line("sd --image /a/b.png. a fox") == "2[sd --image /a/b.png]a fox" && line("sd --image ../b.v2.png. a fox") == "2[sd --image ../b.v2.png]a fox" && line("--image \"/a. b/c.png\". What?") == "2[--image \"/a. b/c.png\"]What?");
         assert(line("--temp 0.2. hi") == "2[--temp 0.2]hi" && line("-m /m/x-1.5.gguf. Hello") == "2[-m /m/x-1.5.gguf]Hello" && line("https://h.co/a/x.gguf. Hello") == "2[https://h.co/a/x.gguf]Hello");
         // text that only looks like one

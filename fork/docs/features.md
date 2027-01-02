@@ -62,7 +62,7 @@ Short names are no words of any language, so no sentence begins with one. `mls` 
 | `sts` | free RAM and VRAM, and which models are loaded |
 | `unl g4` | takes a model out of memory. A name is needed |
 | `--temp 0.2 -n 500` | settings of this chat: `--temp`, `--top-p`, `--top-k`, `--min-p`, `--repeat-penalty`, `--seed`, `-n`; for pictures `-W`, `-H`, `--steps`, `--cfg-scale`, `--flow-shift`, `--sampling-method`, `--scheduler`, `--negative-prompt`, `--video-frames`, `--fps` |
-| `-img /pictures/a.png. What is this?` | gives a file to a model that reads it; also `--audio` and `--video` |
+| `-img /pictures/a.png. What is this?` | gives a file to a model that reads it, several with commas between them; also `--audio` and `--video` |
 | `--mask FILE. a red hat` | changes only a part of the picture. White in the mask is drawn again. Instead of a file: a box `left,top,right,bottom` in pixels or percent, or `auto` with an editing model |
 | `xtr 3. What changed?` | the first, middle and last frame of the last clip. `25%` is every fourth frame, `100%` all |
 | `paint` or `paint. Build this page` | in the chat page: a sheet for boxes, texts and free lines, with finger, pen or mouse. The next message takes the drawing along as a picture, and `paint` opens it again |

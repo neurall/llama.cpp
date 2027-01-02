@@ -47,11 +47,13 @@ sparky -m img -p "a red fox sitting in the snow" -o fox.png                     
 sparky -m fl2 -p "a red fox sitting in the snow" -o fox.png                        # the same by a model that you name
 sparky -m "img(fl2, w=512, h=512)" -p "a red fox sitting in the snow" -o fox.png    # the same with a size, or "fl2(w=512, h=512)"
 sparky -m fl2 -img fox.png -p "make the fox white" -o white.png                    # edit a picture
+sparky -m fl2 -img fox.png,robot.png -p "both sit side by side on a green sofa" -o both.png   # several pictures in one
 sparky -m upscale -img fox.png -o big.png                                          # make a picture 2 times larger
 sparky -m removebg -img fox.png -o cut.png                                         # remove the background
 sparky -m t3d -img fox.png -o fox.glb                                              # 3D object from a picture
 sparky -m vid -p "a red fox runs through deep snow" -o run.mp4                     # clip from text
 sparky -m w22t -img fox.png -p "the fox stands up and walks away" -o walk.mp4      # clip from a picture
+sparky -m ltx25 -img snow.png,summer.png -p "the snow melts into a summer meadow" -o melt.mp4   # clip from one picture to another
 sparky -m mus -p "calm piano with soft rain" -o rain.wav                           # music
 sparky -m fx -p "a door creaks open, then footsteps" -o door.wav                   # sounds
 sparky -m tts -p "The red fox sits in the snow." -o fox.wav                        # speech
