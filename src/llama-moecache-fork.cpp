@@ -16152,7 +16152,7 @@ LLAMA_API size_t llama_pool_rest_fork(bool rest) {
     if (!g_open) { return 0; }
     if (rest) { llama_layer_pool_close_fork(); }
     size_t moved = 0;
-    std::lock_guard<llama_checked_mutex> lk2(g_open->mtx);
+    std::unique_lock<llama_checked_mutex> lk2(g_open->mtx);
     for (auto & ap : g_open->alias) {
         auto fn = (pieces_t) llama_fork_proc_dev(ap.dev, "ggml_backend_fork_pieces_fork");
         size_t piece = 0;
@@ -16178,7 +16178,9 @@ LLAMA_API size_t llama_pool_rest_fork(bool rest) {
             fn(ap.buf, want.data(), n, &piece);
             moved += take.size() * ap.B;
         } else if (!gone.empty()) {
+            lk2.unlock(); // new memory on a simulated card asks this pool for its free blocks. Nobody else takes those that are gone
             fn(ap.buf, want.data(), n, &piece);
+            lk2.lock();
             std::vector<int32_t> give, still;
             for (const int32_t b : gone) { (want[(size_t) b / per] ? give : still).push_back(b); }
             moved += poolx_zone_give(ps, give, POOLX_ROOM) * ap.B;

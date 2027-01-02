@@ -1542,18 +1542,43 @@ void server_models::place_rest_fork(const std::string & name) {
     }
 }
 
-bool server_models::place_more_fork(const std::string & name, int port, const std::function<bool()> & should_stop) {
+int server_models::place_turn_fork(const std::string & name) {
+    std::lock_guard<std::mutex> one(place_mutex);
+    return place_turns[name];
+}
+
+void server_models::place_wake_fork(const std::string & name, const std::function<bool()> & should_stop) {
+    while (true) {
+        {
+            std::lock_guard<std::mutex> one(place_mutex);
+            if (!place_rests.count(name)) { return; }
+            const auto all = get_all_meta();
+            const bool given = place_loads > 0 || std::any_of(all.begin(), all.end(), [](const server_model_meta & m) { return m.status == SERVER_MODEL_STATUS_LOADING; });
+            if (!given || (should_stop && should_stop())) {
+                place_rests.erase(name);
+                place_rest_fork(name);
+                return;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50)); // a model loads into the room that this one gave
+    }
+}
+
+bool server_models::place_more_fork(const std::string & name, int port, int turn, const std::function<bool()> & should_stop) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200)); // its log comes by another way than its answer
     {
         std::lock_guard<std::mutex> one(place_mutex);
         std::lock_guard<std::mutex> lk(mutex);
         const auto it = mapping.find(name);
-        if (it == mapping.end() || !place_said.count(name)) { return false; }
+        if (it == mapping.end()) { return false; }
+        if (place_turns[name] != turn) { return true; } // another request that failed with it has it started again
+        if (!place_said.count(name)) { return false; }
         if (port > 0 && it->second.meta.is_running() && it->second.meta.port != port) { return true; } // another request had it started again already
         const auto share = place_share.find(name);
         const bool whole = share == place_share.end() || share->second.empty();
         if (whole && std::none_of(mapping.begin(), mapping.end(), [&](const auto & m) { return m.first != name && m.second.meta.is_running(); })) { return false; } // it had all that there is
         place_said.erase(name);
+        place_turns[name]++;
         const size_t on = place_first.count(name) ? (size_t) std::atoi(place_first[name].c_str() + place_first[name].find_first_of("0123456789")) : 0; // CUDA1
         const double had = whole ? 1e3 : share->second[on < share->second.size() ? on : 0]; // whole: all that the others left, so now they go
         place_short[name] = 2 * std::max(had, place_short.count(name) ? place_short[name] / 2 : 0.0);
@@ -2916,6 +2941,7 @@ void server_models::load(const std::string & name) {
 }
 
 void server_models::load(const std::string & name, const load_options & opts) {
+    struct loads_t { std::atomic<int> * n = nullptr; ~loads_t() { if (n) { (*n)--; } } } loads; // until its state says that it loads
     // the fake load time of a model; a download worker loads none
     if (debug_fake_timing && opts.role == SERVER_ROLE_INSTANCE) {
         // do not hold the mutex here, other requests must keep making progress
@@ -2927,7 +2953,7 @@ void server_models::load(const std::string & name, const load_options & opts) {
             throw std::runtime_error("model name=" + name + " is not found");
         }
         if (opts.role == SERVER_ROLE_INSTANCE) {
-            if (common_chat_commands_fork()) { place_fork(name); } else { sched->make_room(name); }
+            if (common_chat_commands_fork()) { place_loads++; loads.n = &place_loads; place_fork(name); } else { sched->make_room(name); }
         }
     }
 
@@ -4649,8 +4675,9 @@ void server_models_routes::init_routes() {
         int tries = 0;
         const auto acquire = [this, name, autoload, should_stop, most_tries](int & tries) {
             while (true) {
+                const int turn = models.place_turn_fork(name);
                 try { return models.acquire_request(name, autoload, true, should_stop); }
-                catch (const std::runtime_error &) { if (!autoload || ++tries >= most_tries || !models.place_more_fork(name, 0, should_stop)) { throw; } }
+                catch (const std::runtime_error &) { if (!autoload || ++tries >= most_tries || !models.place_more_fork(name, 0, turn, should_stop)) { throw; } }
             }
         };
         auto guard = acquire(tries);
@@ -4669,15 +4696,13 @@ void server_models_routes::init_routes() {
         // out of memory beside other models: these go and the request is made again, also when its answer has begun
         struct again : server_http_res {
             server_http_res_ptr now;
-            int port = 0;
+            int port = 0, turn = 0;
             void on_complete() override { if (now) { now->on_complete(); } }
         };
         auto res = std::make_unique<again>();
         const auto ask = [this, req, method, detached, name](again & r, std::unique_ptr<server_models::request_guard> g) {
-            {
-                std::lock_guard<std::mutex> one(models.place_mutex);
-                if (models.place_rests.erase(name)) { models.place_rest_fork(name); } // it takes its memory back: the others that wait give theirs
-            }
+            models.place_wake_fork(name, detached ? std::function<bool()>() : req.should_stop);
+            r.turn = models.place_turn_fork(name);
             r.port = g->port;
             r.now = models.proxy_request(req, method, std::move(g), detached);
         };
@@ -4688,13 +4713,13 @@ void server_models_routes::init_routes() {
             for (bool go = res->now->is_stream(); go;) { std::string part; go = res->now->next(part); all += part; }
             res->now->data = all;
             res->now->next = nullptr;
-            const int port = res->port;
+            const int port = res->port, turn = res->turn;
             auto failed = std::move(res->now); // it holds the model
             auto plain = std::make_unique<server_http_res>();
             plain->status = failed->status; plain->data = failed->data; plain->headers = failed->headers; plain->content_type = failed->content_type;
             failed->on_complete();
             failed.reset();
-            if (++tries >= most_tries || !models.place_more_fork(name, port, stops)) { return plain; }
+            if (++tries >= most_tries || !models.place_more_fork(name, port, turn, stops)) { return plain; }
             ask(*res, acquire(tries));
         }
         res->status = res->now->status; res->data = res->now->data; res->headers = res->now->headers; res->content_type = res->now->content_type;
@@ -4702,12 +4727,12 @@ void server_models_routes::init_routes() {
             res->next = [this, r = res.get(), ask, acquire, name, stops, tries, most_tries](std::string & out) mutable {
                 const bool go = r->now->next(out);
                 if (out.compare(0, 9, "data: {\"e") != 0 || out.find("\"error\"") == std::string::npos || ++tries >= most_tries) { return go; }
-                const int port = r->port;
+                const int port = r->port, turn = r->turn;
                 r->now->on_complete();
                 auto rest = std::make_unique<server_http_res>();
                 rest->next = [](std::string &) { return false; };
                 r->now = std::move(rest); // the model is free
-                if (!models.place_more_fork(name, port, stops)) { return false; } // the error stays in out
+                if (!models.place_more_fork(name, port, turn, stops)) { return false; } // the error stays in out
                 try { ask(*r, acquire(tries)); } catch (const std::exception &) { return false; }
                 if (r->now->status != 200) {
                     std::string all;
