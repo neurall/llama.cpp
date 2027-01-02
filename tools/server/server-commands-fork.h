@@ -269,6 +269,7 @@ inline std::vector<chat_step> chat_chain_of(std::string & text, const std::funct
         chat_step step;
         for (; i < text.size() && std::isalnum((unsigned char) text[i]); i++) { step.name += (char) std::tolower((unsigned char) text[i]); }
         if (step.name.empty() || res.size() == 8 || named(step.name + ".") != 1) { return {}; }
+        step.word = step.name;
         if (i < text.size() && text[i] == '(') {
             i = chat_step_brackets(text, i, step, named);
             if (i == std::string::npos) { return {}; }
