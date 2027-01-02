@@ -119,7 +119,6 @@ audio { display: none; }
 #loads progress { flex: 1; min-width: 3rem; height: .35rem; accent-color: var(--mark); }
 #loads button { padding: 0 .5rem; }
 #mic svg { display: block; height: 1.5em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-#tongue { min-width: 2.2rem; }
 #mic[aria-pressed=true] { border-color: var(--mark); color: var(--mark); }
 #mic.talk { background: var(--mark); color: var(--back); }
 #doing progress { width: 100%; height: .35rem; accent-color: var(--mark); }
@@ -356,7 +355,6 @@ form:has(> #meadow) { position: relative; }
 <div id="typed"><textarea id="text" rows="1" placeholder="Message" aria-label="Message" aria-controls="offers" autocomplete="off" enterkeyhint="send" autofocus></textarea><div id="ghost" aria-hidden="true"></div></div>
 <button id="send">Stop</button>
 <button type="button" id="cog" title="Settings" aria-label="Settings" aria-controls="sets"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M10.4 5.0L10.6 1.9L13.4 1.9L13.6 5.0L15.8 5.9L18.1 3.9L20.1 5.9L18.1 8.2L19.0 10.4L22.1 10.6L22.1 13.4L19.0 13.6L18.1 15.8L20.1 18.1L18.1 20.1L15.8 18.1L13.6 19.0L13.4 22.1L10.6 22.1L10.4 19.0L8.2 18.1L5.9 20.1L3.9 18.1L5.9 15.8L5.0 13.6L1.9 13.4L1.9 10.6L5.0 10.4L5.9 8.2L3.9 5.9L5.9 3.9L8.2 5.9Z"/></svg></button>
-<button type="button" id="tongue" title="Language you speak" aria-label="Language you speak">en</button>
 <button type="button" id="mic" title="Speak" aria-label="Speak" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 21v-4C2.6 15.300 2 13 2 10.5C2 6 5 3 8.800 3C12.400 3 14.700 5.300 15 8.5L16.600 12L15 12.600V14L12 15L15 16.200V17.5C15 18.600 14.300 19 13.300 19H11V21"/><path d="M18.300 12.800a3.800 3.800 0 0 1 0 4.800M20.800 10.800a7 7 0 0 1 0 8.800"/></svg></button>
 </form>
 <div id="offers" role="listbox" aria-label="Commands" hidden></div>
@@ -1938,7 +1936,7 @@ new ResizeObserver(() => { if (!$('paint').hidden) redraw(); }).observe($('board
 
 // The microphone: what is said goes phrase by phrase to a model that writes speech down, the phrase so far twice a second. "Wan 2 2" or "Sparky, SD" loads a model and says so,
 // "go" as the last word sends the message
-const TONGUES = { en: 'asr', sk: 'asrsk' }, letters = s => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').replace('quen', 'qwen');
+const letters = s => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').replace('quen', 'qwen');
 // the model that the first words name, by its short name or its title, and what follows
 function called(words, list) {
     const all = words.split(/\s+/).filter(Boolean);
@@ -1991,16 +1989,11 @@ function wav(samples, rate) {
     return b.buffer;
 }
 let saying = 0;
-const VOICES = { en: 'tts', sk: 'ttssk' }, spoken = new Map(); // language and words: their sound, a promise of its address
-const IN_SLOVAK = { OK: 'Dobre', Ready: 'Hotovo', 'The picture is ready': 'Obrázok je hotový', 'The clip is ready': 'Video je hotové', 'The sound is ready': 'Zvuk je hotový', 'The object is ready': 'Objekt je hotový',
-    'The answer is ready': 'Odpoveď je hotová', 'That did not work': 'To sa nepodarilo', 'Please wait': 'Počkaj, prosím', 'That model is not downloaded': 'Ten model nie je stiahnutý', Stopped: 'Zastavené' };
-// as it is said in the language of the microphone
-const said_in = words => tongue !== 'sk' ? words : IN_SLOVAK[words] || words.replace(/^Loading/, 'Načítavam').replace(/^I know no model/, 'Nepoznám model');
+const spoken = new Map(); // words: their sound, a promise of its address
 function sound_of(words) {
-    const key = tongue + words;
-    if (!spoken.has(key)) spoken.set(key, told_by({ signal: ear?.signal, abort: () => ear?.end() }, VOICES[tongue] + '. ' + said_in(words), { save_file: false, lang: tongue })
-        .then(answer => /\((data:audio[^)]+)\)/.exec(answer)?.[1]).catch(e => { if (ear && e.name !== 'AbortError') heard('✗ the voice: ' + e.message); return null; }).then(url => { if (!url) spoken.delete(key); return url; }));
-    return spoken.get(key);
+    if (!spoken.has(words)) spoken.set(words, told_by({ signal: ear?.signal, abort: () => ear?.end() }, 'tts. ' + words, { save_file: false, lang: 'en' })
+        .then(answer => /\((data:audio[^)]+)\)/.exec(answer)?.[1]).catch(e => { if (ear && e.name !== 'AbortError') heard('✗ the voice: ' + e.message); return null; }).then(url => { if (!url) spoken.delete(words); return url; }));
+    return spoken.get(words);
 }
 const soon = words => Promise.race([sound_of(words), new Promise(end => setTimeout(end, 1500))]); // a voice that is still loaded is not waited for
 let talk = Promise.resolve();
@@ -2018,8 +2011,8 @@ const say_by_browser = words => new Promise(end => {
     let over = false;
     const done = () => { if (!over) saying--; over = true; end(); };
     saying++;
-    const u = new SpeechSynthesisUtterance(said_in(words));
-    u.lang = tongue === 'sk' ? 'sk-SK' : 'en-US';
+    const u = new SpeechSynthesisUtterance(words);
+    u.lang = 'en-US';
     u.onend = u.onerror = done;
     speechSynthesis.speak(u);
     setTimeout(done, 5000); // a browser without a voice never ends
@@ -2047,29 +2040,16 @@ async function told_by(of, content, fields = {}) {
     if (/^\u2063?Not done/.test(words)) throw new Error(words.split('\n')[0]);
     return words;
 }
-// the language that the microphone hears: each has a model of its own
-let tongue = load('sparky-tongue', 'en');
-if (!TONGUES[tongue]) tongue = 'en';
-const tongue_shown = () => { $('tongue').textContent = tongue; };
-$('tongue').onclick = () => {
-    const all = Object.keys(TONGUES);
-    keep('sparky-tongue', tongue = all[(all.indexOf(tongue) + 1) % all.length]);
-    tongue_shown();
-    if (ear) {
-        const of = { signal: ear.signal, abort: () => ear?.end() }; hear(of).catch(e => e.name === 'AbortError' || heard('✗ ' + e.message)); voices_ready(ear); } // loaded before the next words
-};
-tongue_shown();
 // what a model writes down of the samples; without samples it is only loaded
 async function hear(of, samples, rate) {
-    const content = samples ? [{ type: 'text', text: TONGUES[tongue] + '.' }, { type: 'input_audio', input_audio: { format: 'wav', data: (await as_data(new Blob([wav(samples, rate)]))).split(',')[1] } }] : TONGUES[tongue];
-    return (await told_by(of, content, { language: tongue })).replace(/^[^]*<asr_text>/, '').trim();
+    const content = samples ? [{ type: 'text', text: 'asr.' }, { type: 'input_audio', input_audio: { format: 'wav', data: (await as_data(new Blob([wav(samples, rate)]))).split(',')[1] } }] : 'asr';
+    return (await told_by(of, content, { language: 'en' })).replace(/^[^]*<asr_text>/, '').trim();
 }
 let told_wrong = 0; // when: an error stays eight seconds before the level comes back
 const heard = words => { if (words[0] === '✗') told_wrong = Date.now(); $('heard').hidden = !words; $('heard').textContent = (words[0] === '✗' ? '' : '🎙 ') + words; $('heard').scrollTop = 1e6; };
 // the confirmations, made ahead: until they are there the browser's voice speaks
 async function voices_ready(mine) {
-    const of = tongue;
-    for (const words of ['OK', 'Ready', 'The picture is ready', 'The answer is ready', 'That did not work', 'Please wait', 'Loading']) if (ear !== mine || tongue !== of || !await sound_of(words)) break;
+    for (const words of ['OK', 'Ready', 'The picture is ready', 'The answer is ready', 'That did not work', 'Please wait', 'Loading']) if (ear !== mine || !await sound_of(words)) break;
 }
 async function listen() {
     if (ear) { ear.end(); return; }
@@ -2103,7 +2083,7 @@ async function listen() {
         box.createMediaStreamSource(sound).connect(tap = new AudioWorkletNode(box, 'tap'));
     } catch (e) { return end(e.name === 'AbortError' ? '' : 'The microphone does not work: ' + e.message); }
     let at = 0, peak = 0, since = 0, silent = 0; // of the level that is shown
-    const waits = () => heard('listens · ' + tongue + ' · ' + track.label + ' ' + '▁▂▃▄▅▆▇█'[Math.max(0, Math.min(7, Math.round(7 + Math.log2(peak + 1e-9) * .8)))] +
+    const waits = () => heard('listens · ' + track.label + ' ' + '▁▂▃▄▅▆▇█'[Math.max(0, Math.min(7, Math.round(7 + Math.log2(peak + 1e-9) * .8)))] +
         (silent > 3 ? '\n✗ No sound comes from this microphone. Tap here for the next one.' : ''));
     waits();
     me.free = () => { if (sending) send_it(); }; // the answer before it is done
