@@ -107,37 +107,6 @@ img1_dog.png
 
 The switches are the same as in `llama-cli` and `llama-server`, just in one program: with `--port` or without any switch it is the server.
 
-<details>
-<summary><b>From the command line and from programs</b></summary>
-
-Pictures, clips and speech: `-m` takes all files of the model, in any order.
-
-```sh
-# picture from text
-sp -m flux-2-klein-4b-Q8_0.gguf,Qwen3-4B-Q8_0.gguf,flux2-vae.safetensors -p "a red fox sitting in the snow" -o fox.png
-
-# picture from a picture; --strength says how much may change
-sp -m stable-diffusion-xl-base-1.0-Q8_0.gguf -img fox.png --strength 0.6 -p "a red fox in a summer meadow" -o summer.png
-
-# only a part of it: left, top, right, bottom
-sp -m stable-diffusion-xl-base-1.0-Q8_0.gguf -img fox.png --mask "0%,50%,35%,100%" -p "an old wooden barrel in the snow" -o barrel.png
-
-# picture with a list of LoRAs and their strengths
-sp -m stable-diffusion-xl-base-1.0-Q8_0.gguf --lora-scaled pixel-art-xl.safetensors:1,balloon-xl.safetensors:0.8 -p "a red fox" -o pixel-fox.png
-
-# clip from text
-sp -m ltx-2.3-22b-distilled-1.1-UD-Q4_K_M.gguf,gemma-3-12b-it-Q4_K_M.gguf,ltx-2.3-22b-distilled_embeddings_connectors.safetensors,ltx-2.3-22b-distilled_video_vae.safetensors -W 768 -H 512 -f 97 -p "a red fox runs through deep snow" -o run.mp4
-
-# clip from a picture (Wan 2.2, 4 steps; the low noise file lies beside the high noise one)
-sp -m wan2.2_i2v_A14b_high_noise_lightx2v_4step_720p_260412-Q6_K.gguf,umt5-xxl-encoder-Q8_0.gguf,Wan2.1_VAE.safetensors -img fox.png --steps 4 --cfg-scale 1 -W 832 -H 480 -f 33 --fps 16 -p "the fox stands up and walks away" -o walk.mp4
-
-# clip with a list of LoRAs
-sp -m Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf,umt5-xxl-encoder-Q8_0.gguf,Wan2.1_VAE.safetensors --lora yarnwoven-wan2.2-14b_high_noise.safetensors,fisheye-wan2.2-14b_high_noise.safetensors -W 640 -H 368 -f 17 --fps 16 -p "a red fox made of yarn walks through the snow, fisheye view" -o yarn.mp4
-
-# speech from text
-sp -m Kokoro-82M-F32.gguf,mmproj-Kokoro-82M-F16.gguf -p "The red fox sits in the snow." -o fox.wav
-```
-
 Clips need ffmpeg.
 
 The server speaks the OpenAI API:
@@ -145,8 +114,6 @@ The server speaks the OpenAI API:
 ```sh
 curl http://127.0.0.1:9931/v1/chat/completions -H "Content-Type: application/json" -d '{"messages": [{"role": "user", "content": "Hello"}]}'
 ```
-
-</details>
 
 <!-- chat -->
 ## One chat, every kind of model
@@ -166,15 +133,7 @@ Draw, describe, erase, replace, make a clip and search it, in one conversation. 
 | `g4. What happens in the clip? One sentence.` | A red fox sits in a snowy forest before jumping up and running out of the frame to the right. |
 | In which frame does the fox start to run? | The fox starts to run in frame 77. |
 
-More that works in a chat ([all commands](fork/docs/features.md#commands-in-a-chat)):
-
-| message | what happens |
-|---|---|
-| `rls q4. make a picture book of three pages` | a text model learns which models are here and directs them: it draws, looks and describes, step by step |
-| `sau` | puts the last sound of the chat on its last clip; `aau` mixes it in |
-| `xtr 3. What changed?` | shows a model the first, middle and last frame of the clip |
-| `ask @olmo how much is 1+1` | one model asks another and answers with the result |
-| `rma https://api.example.com/v1 TOKEN gpt` | adds a model of another server, then `@gpt …` talks to it |
+[All commands of a chat](fork/docs/features.md#commands-in-a-chat)
 
 <!-- /chat -->
 
