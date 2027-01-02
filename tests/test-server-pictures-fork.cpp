@@ -49,6 +49,10 @@ int main() {
     assert(o.width == 640 && o.height == 368 && o.n_steps == 4 && o.seed == 7);
     assert(o.negative_given && o.negative_prompt.empty()); // an empty one is not the model's own
 
+    { // a square start picture makes a square clip of as many pixels as the usual wide one, a tall one a tall clip
+        const auto side = [](double w, double h, bool tall) { return picture_side((tall ? h : w) * picture_scale(w, h, 768, 512), 32); };
+        assert(side(1024, 1024, false) == side(1024, 1024, true) && std::abs(side(1024, 1024, false) - 627) <= 32 && side(1536, 1024, false) == 768 && side(1536, 1024, true) == 512 && side(512, 1024, true) > side(512, 1024, false));
+    }
     { // a sound may be shorter than a second
         char self[] = "x", flag[] = "--seconds", value[] = "1.5", * argv[] = { self, flag, value, nullptr };
         int argc = 3;

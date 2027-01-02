@@ -95,6 +95,9 @@ inline bool write_png(const std::string & path, int w, int h, const unsigned cha
 }
 
 // pairs of a left and a right value, 16 bits each. A sound that is too loud becomes quieter as a whole, none of its waves is cut
+// how much larger a start picture of w x h becomes, so that it keeps its shape and has as many pixels as the model makes by itself: a square one is not cut to a wide clip
+inline double picture_scale(double w, double h, int usual_w, int usual_h) { return std::sqrt((double) usual_w * usual_h / (w * h)); }
+
 // a model of sounds makes whole seconds, 1.5 of them are cut out of 2
 inline size_t sound_samples(size_t n_samples, int rate, float seconds) { return seconds > 0 ? std::min(n_samples, (size_t) std::lround(seconds * rate)) : n_samples; }
 
@@ -302,12 +305,12 @@ struct gen_image_run {
         } else if (!o.images.empty() && o.init_img.empty()) {
             o.init_img = o.images[0];
         }
-        if (!first.empty() && (edits() ? !o.images.empty() : !o.mask.empty()) && o.width <= 0 && o.height <= 0) {
+        if (!first.empty() && (!o.images.empty() || !o.mask.empty()) && o.width <= 0 && o.height <= 0) {
             const mtmd::bitmap picture(mtmd_helper_bitmap_init_from_file(ctx.get(), first.c_str(), false, mtmd_helper_init_opt_default()).bitmap);
             if (!picture.ptr) { throw std::runtime_error("the picture " + first + " cannot be read"); }
             const auto usual = mtmd_gen_image_params_default(ctx.get()); // a model that does not edit makes good pictures of about its own size alone
             const double w = mtmd_bitmap_get_nx(picture.ptr.get()), h = mtmd_bitmap_get_ny(picture.ptr.get());
-            const double scale = edits() ? std::min(1.0, 2048 / std::max(w, h)) : std::min(1.0, std::sqrt((double) usual.width * usual.height / (w * h)));
+            const double own = picture_scale(w, h, usual.width, usual.height), scale = edits() ? std::min(1.0, 2048 / std::max(w, h)) : o.mask.empty() ? own : std::min(1.0, own);
             const int step = mtmd_gen_image_size_multiple(ctx.get());
             o.width  = picture_side(w * scale, step);
             o.height = picture_side(h * scale, step);
