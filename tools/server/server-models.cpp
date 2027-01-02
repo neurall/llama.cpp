@@ -1518,6 +1518,7 @@ bool server_models::place_once_fork(const std::string & name) {
     const auto all = get_all_meta();
     place_share.erase(name);
     place_first.erase(name);
+    place_only.erase(name);
     if (std::string files; [&] { const auto meta = get_meta(name); return meta && meta->preset.get_option("LLAMA_ARG_MODEL", files) && models_on_cpu(files); }()) { return true; } // nobody has to go for it
     static const auto cards_known = chat_memory_now({}, bin_path); // while they are empty
     if (std::none_of(all.begin(), all.end(), [&](const server_model_meta & m) { return m.is_running() && m.name != name; })) { return true; }
@@ -1572,6 +1573,12 @@ bool server_models::place_once_fork(const std::string & name) {
         if (!unload_idle_fork(other)) { return false; }
         wait(other, [](const server_model_meta & m) { return !m.is_running(); });
         place_share.erase(other);
+    }
+    if (plan.only) {
+        place_only[name] = now.cards[plan.first].device;
+        place_share[name] = plan.share;
+        SRV_INF("%s takes %s alone, it fits there beside the others\n", name.c_str(), place_only[name].c_str());
+        return true;
     }
     if (plan.first > 0) {
         place_first[name] = now.cards[plan.first].device;
@@ -2949,8 +2956,11 @@ void server_models::load(const std::string & name, const load_options & opts) {
         if (opts.role == SERVER_ROLE_INSTANCE && common_chat_commands_fork() && std::any_of(mapping.begin(), mapping.end(), [&](const auto & m) { return m.first != name && m.second.meta.is_running(); })) {
             set_child_env(child_env, "SPARKY_ROOM_BESIDE", "1"); // without room it stops and says so: others can go
         }
+        const auto only = place_only.find(name);
+        const bool one_card = only != place_only.end() && opts.role == SERVER_ROLE_INSTANCE;
+        if (std::string given; one_card && !inst.meta.preset.get_option("LLAMA_ARG_DEVICE", given)) { set_child_env(child_env, "LLAMA_ARG_DEVICE", only->second); }
         if (const auto it = place_first.find(name); it != place_first.end() && opts.role == SERVER_ROLE_INSTANCE) { set_child_env(child_env, "GGML_FIRST_CARD", it->second); }
-        if (const auto it = place_share.find(name); it != place_share.end() && opts.role == SERVER_ROLE_INSTANCE && !it->second.empty()) {
+        if (const auto it = place_share.find(name); it != place_share.end() && opts.role == SERVER_ROLE_INSTANCE && !it->second.empty() && !one_card) {
             std::string mib;
             for (const double s : it->second) { mib += (mib.empty() ? "" : ",") + std::to_string((long long) (s * 1024)); }
             set_child_env(child_env, "GGML_SIM_VRAM_MB", mib);

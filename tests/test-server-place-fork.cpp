@@ -104,7 +104,19 @@ int main() {
         assert(q.first == 0 && q.unload.empty());
         assert(place_best(two, {}, place_need_of(1.4, true, 0, 0, 47.2), 182).first == 0); // alone: the first one
         clips.share = { 21, 10 };
-        assert(place_best(two, { clips }, place_need_of(5, false, 0, 0, 47.2), 182).first == 0); // text takes all cards
+        q = place_best(two, { clips }, place_need_of(5, false, 0, 0, 47.2), 182);
+        assert(q.only && q.first == 1); // text that fits there
+    }
+    // text beside makers of pictures that wait: it fits on one card and takes that alone, the one with more room; the next picture model then computes on the other
+    {
+        place_model rests { "fl2", 2, false, { 1.5, 0.8 }, { 1.5, 0.8 }, 8 };
+        q = place_best(two, { rests }, place_need_of(19.9, false, 0, 0, 47.2), 200);
+        assert(q.only && q.first == 1 && q.unload.empty() && q.share[0] == 0 && q.share[1] > 21);
+        place_model text { "q36", 3, false, { 0, 20 }, q.share };
+        q = place_best(two, { rests, text }, place_need_of(38.8, true, 0, 0, 47.2), 200);
+        assert(!q.only && q.first == 0 && q.unload.empty());
+        assert(!place_best(two, { rests }, place_need_of(30, false, 0, 0, 47.2), 200).only); // too large for one
+        assert(!place_best(two, {}, place_need_of(19.9, false, 0, 0, 47.2), 200).only);      // alone
     }
     // the one used least goes: many uses keep a model longer than one that was asked for once a little later
     place_model often { "often", 1000, false, { 10, 10 }, { 11, 11 }, 0, 20 }, once { "once", 50000, false, { 10, 10 }, { 11, 11 }, 0, 1 };

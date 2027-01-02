@@ -33,6 +33,7 @@ struct place_plan {
     std::vector<std::string> unload;
     std::vector<double> share; // of the new model on each card, empty = all there is
     size_t first = 0; // the card for its parts that compute on one
+    bool only = false; // it uses no other card than that
 };
 
 // what a model has to find, in GiB: what it took the last time, else by its files
@@ -115,6 +116,21 @@ inline place_plan place_for(const std::vector<double> & cards, std::vector<place
 inline place_plan place_best(const std::vector<double> & cards, const std::vector<place_model> & running, const place_need & need, double ram_free = 1e9, int room = -1, long long now = 0) {
     place_plan best;
     double best_room = -1;
+    // text that fits on one card beside the others takes that one, the one with the most room: the makers of pictures settle on the other. Alone it takes all cards
+    const bool settled = std::none_of(running.begin(), running.end(), [](const place_model & m) { return m.share.empty(); });
+    if (need.card <= 0 && cards.size() > 1 && !running.empty() && settled && need.ram <= ram_free && (room < 0 || (int) running.size() <= room)) {
+        for (size_t f = 0; f < cards.size(); f++) {
+            double left = cards[f];
+            for (const auto & m : running) { left -= f < m.share.size() ? m.share[f] : 0; }
+            if (left < need.vram || left <= best_room) { continue; }
+            best_room = left;
+            best.first = f;
+            best.only = true;
+            best.share.assign(cards.size(), 0.0);
+            best.share[f] = left;
+        }
+        if (best.only) { return best; }
+    }
     for (size_t f = 0; f < (need.card > 0 ? std::max<size_t>(1, cards.size()) : 1); f++) {
         const auto turn = [f](std::vector<double> v) { if (f < v.size()) { std::swap(v[0], v[f]); } return v; };
         auto others = running;
