@@ -361,6 +361,8 @@ int main() {
         const std::string about = "\nSparky is a performance-optimized llama.cpp fork that mostly added other model types, hoping to boost them too.\n\n";
         assert(chat_page_told({ "unix:///tmp/a", "http://localhost:9931" }, "", true, "10.0.0.2") == about + "Chat page: http://localhost:9931/\nTo see the log, start with -lv 3\n\n");
         assert(chat_page_told({ "http://0.0.0.0:80" }, "/a", false, "10.0.0.2") == about + "Chat page: http://localhost:80/a/\nOn your phone: http://10.0.0.2:80/a/\n\n");
+        assert(chat_page_told({ "http://0.0.0.0:80" }, "", false, "10.0.0.2", "abcd") == about + "Chat page: http://localhost:80/?apikey=abcd\nOn your phone: http://10.0.0.2:80/?apikey=abcd\n\n");
+        assert(chat_page_told({ "http://0.0.0.0:80" }, "", false, "") == about + "Chat page: http://localhost:80/\n\n");
         assert(chat_page_told({ "http://0.0.0.0:80" }, "", false, "") == about + "Chat page: http://localhost:80/\n\n" && chat_page_told({ "unix:///tmp/a" }, "", true, "").empty());
         { // the preview of a clip comes after the answer: who asks for it early gets it, not an error, and a file that nobody makes is not waited for
             const std::string gif = "test-clip-1.gif";

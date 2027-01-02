@@ -4012,7 +4012,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_RERANKING"));
     add_opt(common_arg(
         {"--api-key"}, "KEY",
-        "API key to use for authentication, multiple keys can be provided as a comma-separated list (default: none)",
+        "API key to use for authentication, multiple keys can be provided as a comma-separated list (default: none. When --host lets other computers in: the hardware address of the network card, shown at the start; -noapikey: none there too)",
         [](common_params & params, const std::string & value) {
             for (const auto & key : parse_csv_row(value)) {
                 if (!key.empty()) {
@@ -4023,9 +4023,10 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_API_KEY"));
     add_opt(common_arg( // fork
         {"-noapikey", "--no-api-key"},
-        "ask for no API key, also when LLAMA_API_KEY or a key file is set: for tests in your own network. Everybody who reaches the server can use it",
+        "ask for no API key, also when LLAMA_API_KEY or a key file is set or --host lets other computers in: for tests in your own network. Everybody who reaches the server can use it",
         [](common_params & params) {
             params.api_keys.clear();
+            llama_moe_set_opt("no-api-key", "1"); // nor the one of a server that is open to other computers (g_own_key)
             for (const char * key : { "LLAMA_API_KEY", "LLAMA_ARG_API_KEY_FILE" }) { // the processes of the models read them too
 #ifdef _WIN32
                 _putenv_s(key, "");

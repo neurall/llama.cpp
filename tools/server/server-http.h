@@ -84,6 +84,8 @@ extern server_live_status g_live_status;
 
 // the address other devices of the network reach this computer by, empty without a network
 std::string network_address_fork();
+// the hardware address of the network card with that address, else of the first one that has any: a1b2c3d4e5f6, "" = none
+std::string network_mac_fork(const std::string & address);
 
 struct server_http_context {
     class Impl;

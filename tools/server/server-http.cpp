@@ -7,6 +7,19 @@
 
 #include <cpp-httplib/httplib.h>
 
+#ifdef _WIN32
+#include <iphlpapi.h>
+#pragma comment(lib, "iphlpapi.lib")
+#else
+#include <ifaddrs.h>
+#include <net/if.h>
+#ifdef __linux__
+#include <netpacket/packet.h>
+#else
+#include <net/if_dl.h>
+#endif
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -1163,6 +1176,55 @@ void server_http_context::register_gcp_compat() const {
         res->data = safe_json_to_str({{"predictions", predictions}});
         return res;
     });
+}
+
+std::string network_mac_fork(const std::string & address) {
+    struct card { std::string name, mac; bool asked = false; };
+    std::vector<card> cards;
+    const auto of = [&](const std::string & name) -> card & {
+        for (auto & c : cards) { if (c.name == name) { return c; } }
+        cards.push_back({ name, "" });
+        return cards.back();
+    };
+    const auto text = [](const unsigned char * b, size_t n) {
+        std::string res;
+        for (size_t i = 0; i < n; i++) { char two[3]; snprintf(two, sizeof(two), "%02x", b[i]); res += two; }
+        return n == 6 && res != "000000000000" ? res : std::string();
+    };
+    const auto is = [&](const sockaddr * a) {
+        char own[INET_ADDRSTRLEN] = "";
+        return a && a->sa_family == AF_INET && inet_ntop(AF_INET, &((const sockaddr_in *) a)->sin_addr, own, sizeof(own)) && address == own;
+    };
+#ifdef _WIN32
+    ULONG size = 0;
+    GetAdaptersAddresses(AF_INET, 0, nullptr, nullptr, &size);
+    std::vector<ULONGLONG> room(size / sizeof(ULONGLONG) + 1);
+    auto * all = (IP_ADAPTER_ADDRESSES *) room.data();
+    if (size == 0 || GetAdaptersAddresses(AF_INET, 0, nullptr, all, &size) != NO_ERROR) { return ""; }
+    for (auto * a = all; a; a = a->Next) {
+        card & c = of(a->AdapterName);
+        c.mac = text(a->PhysicalAddress, a->PhysicalAddressLength);
+        for (auto * u = a->FirstUnicastAddress; u; u = u->Next) { c.asked = c.asked || is(u->Address.lpSockaddr); }
+    }
+#else
+    ifaddrs * all = nullptr;
+    if (getifaddrs(&all) != 0) { return ""; }
+    for (auto * a = all; a; a = a->ifa_next) {
+        if (!a->ifa_addr || (a->ifa_flags & IFF_LOOPBACK)) { continue; }
+        card & c = of(a->ifa_name);
+        c.asked = c.asked || is(a->ifa_addr);
+#ifdef __linux__
+        if (a->ifa_addr->sa_family == AF_PACKET) { const auto * l = (const sockaddr_ll *) a->ifa_addr; c.mac = text(l->sll_addr, l->sll_halen); }
+#else
+        if (a->ifa_addr->sa_family == AF_LINK)   { const auto * l = (const sockaddr_dl *) a->ifa_addr; c.mac = text((const unsigned char *) LLADDR(l), l->sdl_alen); }
+#endif
+    }
+    freeifaddrs(all);
+#endif
+    for (const bool asked : { true, false }) {
+        for (const auto & c : cards) { if (!c.mac.empty() && (c.asked || !asked)) { return c.mac; } }
+    }
+    return "";
 }
 
 std::string network_address_fork() {

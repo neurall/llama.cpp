@@ -70,6 +70,9 @@ struct server_run_opts {
 // satisfies -Wmissing-declarations (used by llama command)
 int llama_server(int argc, char ** argv);
 
+// fork: the key that a server open to other computers gave itself, "" = the user gave one or wants none. Others in the network can find it out, so tools stay refused with it
+static std::string g_own_key;
+
 // to be used via CLI (argc / argv are used by router mode only)
 int llama_server(common_params & params, int argc, char ** argv);
 void llama_server_terminate();
@@ -330,7 +333,7 @@ static bool server_setup_features(
     const bool loopback_only = std::all_of(params.hostnames.begin(), params.hostnames.end(), [](const std::string & h) {
         return string_ends_with(h, ".sock") || h == "localhost" || h == "::1" || h == "[::1]" || string_starts_with(h, "127.");
     });
-    if (tools_enabled && !loopback_only && params.api_keys.empty() && !params.server_tools_allow_unauth) {
+    if (tools_enabled && !loopback_only && (params.api_keys.empty() || !g_own_key.empty()) && !params.server_tools_allow_unauth) {
         SRV_ERR("%s", "security: server tools, MCP servers or MCP proxy are enabled on a non-loopback address without an API key\n");
         SRV_ERR("%s", "set --api-key, bind to 127.0.0.1, or pass --allow-unauthenticated-tools on a trusted network\n");
         return false;
@@ -365,7 +368,7 @@ static bool server_setup_features(
     }
 
     // Llama Chat's settings in ~/.config/llama/ui.json
-    ui_settings.setup(params, loopback_only || !params.api_keys.empty());
+    ui_settings.setup(params, loopback_only || (!params.api_keys.empty() && g_own_key.empty()));
     ctx_http.get ("/storage/settings", ex_wrapper(ui_settings.handle_get));
     ctx_http.post("/storage/settings", ex_wrapper(ui_settings.handle_post));
 
@@ -468,7 +471,7 @@ static bool server_on_listening(server_http_context & ctx_http, const common_par
     }
     if (params.ui && std::getenv("LLAMA_SERVER_ROUTER_PORT") == nullptr) { // fork: not for a model's own process behind the router
         LOG("\nSparky b%d\n", llama_build_number());
-        LOG("%s", chat_page_told(addresses, params.api_prefix, params.verbosity < LOG_LEVEL_INFO, network_address_fork()).c_str());
+        LOG("%s", chat_page_told(addresses, params.api_prefix, params.verbosity < LOG_LEVEL_INFO, network_address_fork(), g_own_key).c_str());
     }
 
     if (params.server_connect && !connect_proc.start(params, ctx_http.port)) {
@@ -1123,6 +1126,13 @@ int llama_server(int argc, char ** argv) {
 
     if (!server_take_picture_flags_fork(argc, argv) || !common_params_parse(argc, argv, params, LLAMA_EXAMPLE_SERVER)) {
         return 1;
+    }
+    // fork: a server that other computers reach has a key
+    if (params.api_keys.empty() && chat_reached_from_elsewhere(params.hostnames) && !llama_moe_get_opt("no-api-key")) {
+        g_own_key = network_mac_fork(network_address_fork());
+        if (g_own_key.empty()) { g_own_key = "abcd"; }
+        params.api_keys.push_back(g_own_key);
+        SRV_WRN("other computers reach this server, its API key is %s, the address of the network card, which others in the network can see. --api-key KEY sets your own, -noapikey: none\n", g_own_key.c_str());
     }
     // fork: -c is ignored. The server sizes the context itself (KV grows in the pool up to the model's maximum, or the fit picks it); a fixed -c only
     // took VRAM from the experts or refused long prompts

@@ -902,17 +902,18 @@ inline bool chat_media_allowed(const std::string & file, bool local, const std::
 }
 
 // the last words of a start: where the chat page is. Other computers reach it only when the server listens for them (--host 0.0.0.0)
-inline std::string chat_page_told(const std::vector<std::string> & addresses, const std::string & prefix, bool quiet, const std::string & network) { // network: this computer's address there
+inline std::string chat_page_told(const std::vector<std::string> & addresses, const std::string & prefix, bool quiet, const std::string & network, const std::string & own_key = "") { // network: this computer's address there. own_key: what the server chose itself
+    const std::string key = own_key.empty() ? "" : "?apikey=" + own_key;
     for (std::string a : addresses) {
         if (a.compare(0, 4, "http") == 0) {
             std::string far_line;
             for (const char * any : { "://0.0.0.0:", "://[::]:" }) { // "every address": a browser wants one
                 if (const size_t at = a.find(any); at != std::string::npos) {
-                    if (!network.empty()) { far_line = "On your phone: " + std::string(a).replace(at, std::string(any).size(), "://" + network + ":") + prefix + "/\n"; }
+                    if (!network.empty()) { far_line = "On your phone: " + std::string(a).replace(at, std::string(any).size(), "://" + network + ":") + prefix + "/" + key + "\n"; }
                     a.replace(at, std::string(any).size(), "://localhost:");
                 }
             }
-            return "\nSparky is a performance-optimized llama.cpp fork that mostly added other model types, hoping to boost them too.\n\nChat page: " + a + prefix + "/\n" + far_line + (quiet ? "To see the log, start with -lv 3\n\n" : "\n");
+            return "\nSparky is a performance-optimized llama.cpp fork that mostly added other model types, hoping to boost them too.\n\nChat page: " + a + prefix + "/" + key + "\n" + far_line + (quiet ? "To see the log, start with -lv 3\n\n" : "\n");
         }
     }
     return "";
