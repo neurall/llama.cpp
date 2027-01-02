@@ -74,6 +74,7 @@ server_http_res_ptr media_page_fork(const common_params & params, const server_h
         return res;
     }
     const std::string end = name.substr(name.size() - 4);
+    res->headers["Content-Disposition"] = "inline; filename=\"" + name + "\""; // saved under its own name, not as "media"
     res->content_type = end == ".png" ? "image/png" : end == ".jpg" ? "image/jpeg" : end == ".gif" ? "image/gif" : end == ".wav" ? "audio/wav" : end == ".glb" ? "model/gltf-binary" : end == ".ply" || end == ".spz" ? "application/octet-stream" : "video/mp4";
     return res;
 }

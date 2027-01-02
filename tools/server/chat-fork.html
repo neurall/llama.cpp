@@ -91,7 +91,10 @@ button { cursor: pointer; }
 .live { margin: .4rem auto; font-size: .85rem; color: var(--dim); }
 .live canvas[hidden] { display: none; }
 .live canvas { display: block; width: min(100%, 32rem); max-height: 60dvh; object-fit: contain; border-radius: .5rem; margin-bottom: .3rem; background: var(--box); }
+.live { position: relative; }
+.live .turns { touch-action: none; cursor: grab; }
 .live button { padding: .2rem .7rem; margin-left: .6rem; }
+.live .shut { position: absolute; top: .4rem; left: .4rem; margin: 0; }
 img, video { display: block; max-width: 100%; max-height: 70dvh; border-radius: .5rem; margin: .3rem 0; }
 audio { display: none; }
 .player { display: flex; align-items: center; gap: .5rem; box-sizing: border-box; width: 22rem; max-width: 100%; height: 1.6rem; margin: .3rem 0; padding: 0 .6rem; background: var(--box); border: 1px solid var(--line); border-radius: .6rem; font-size: .8rem; line-height: 1; }
@@ -793,6 +796,27 @@ function tell(now) {
     if (doing.share !== null) { const b = document.createElement('progress'); b.value = doing.share; $('doing').prepend(b); }
 }
 setInterval(tell, 1000);
+// turning, moving and zooming of what paint() draws. held: someone has taken it in hand, it turns no more by itself
+function hand_on(canvas, paint) {
+    const start = { turn: 0, tilt: .35, zoom: 1, x: 0, y: 0, held: false }, view = { ...start }, fingers = new Map();
+    const zoom = by => { const to = Math.min(8, Math.max(.3, view.zoom * by)); by = to / view.zoom; view.zoom = to; view.x *= by; view.y *= by; };
+    const spread = () => { const [a, b] = [...fingers.values()]; return b ? Math.hypot(a.x - b.x, a.y - b.y) : 0; };
+    canvas.oncontextmenu = e => e.preventDefault();
+    canvas.onpointerdown = e => { if (!canvas.classList.contains('turns')) return; canvas.setPointerCapture(e.pointerId); fingers.set(e.pointerId, { x: e.clientX, y: e.clientY }); view.held = true; };
+    canvas.onpointermove = e => {
+        const was = fingers.get(e.pointerId);
+        if (!was) return;
+        const wide = canvas.getBoundingClientRect().width || 1, before = spread(), dx = e.clientX - was.x, dy = e.clientY - was.y, n = fingers.size;
+        fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (n > 1 || e.buttons & 6 || e.shiftKey) { view.x += dx / wide / n; view.y += dy / wide / n; } else { view.turn += dx * .01; view.tilt = Math.min(1.57, Math.max(-1.57, view.tilt + dy * .01)); }
+        if (n > 1 && before) zoom(spread() / before);
+        paint();
+    };
+    canvas.onpointerup = canvas.onpointercancel = e => fingers.delete(e.pointerId);
+    canvas.addEventListener('wheel', e => { if (!view.held || !canvas.classList.contains('turns')) return; e.preventDefault(); zoom(Math.exp(-e.deltaY * .0015)); paint(); }, { passive: false }); // it moves the chat until the preview was touched
+    canvas.ondblclick = () => { Object.assign(view, start); paint(); };
+    return view;
+}
 // what is made, seen while its steps run. A picture, the frames of a clip one after the other, or the places of an object, which turns
 function live_view(to, enough, other, large) { // large: the size on the page of the picture whose place it takes
     const box = document.createElement('div'), canvas = add(box, 'canvas'), at = add(box, 'span'), good = add(box, 'button', 'Good enough'), take = add(box, 'button', 'Other take'), pen = canvas.getContext('2d');
@@ -801,17 +825,23 @@ function live_view(to, enough, other, large) { // large: the size on the page of
     canvas.setAttribute('role', 'img');
     canvas.setAttribute('aria-label', 'What it looks like so far');
     good.title = 'Ends the steps here and keeps what is seen, in full quality';
-    let frames = [], points = null, side = 0, turn = 0, timer = 0;
+    let frames = [], points = null, side = 0, turn = 0, timer = 0, closed = false;
+    const view = hand_on(canvas, () => points && paint()), shut = add(box, 'button', '×');
     const paint = () => {
         if (!points) { if (frames.length) pen.putImageData(frames[turn++ % frames.length], 0, 0); return; }
-        const n = canvas.width, out = pen.createImageData(n, n), px = new Uint32Array(out.data.buffer), depth = new Float32Array(n * n).fill(-9), a = turn++ * .03, c = Math.cos(a), s = Math.sin(a), size = Math.ceil(n * .62 / side) + 1;
+        const n = canvas.width, out = pen.createImageData(n, n), px = new Uint32Array(out.data.buffer), depth = new Float32Array(n * n).fill(-9), k = .62 * view.zoom, c = Math.cos(view.turn), s = Math.sin(view.turn), ct = Math.cos(view.tilt), st = Math.sin(view.tilt), size = Math.ceil(n * k / side) + 1;
         for (let i = 0; i < points.length; i += 6) {
-            const x = points[i] / 255 - .5, y = points[i + 1] / 255 - .5, z = points[i + 2] / 255 - .5, right = x * c + z * s, near = z * c - x * s, far = near * .94 + y * .34;
-            const X = Math.round(n * (.5 + right * .62) - size / 2), Y = Math.round(n * (.5 - (y * .94 - near * .34) * .62) - size / 2), colour = 0xff000000 | points[i + 5] << 16 | points[i + 4] << 8 | points[i + 3];
+            const x = points[i] / 255 - .5, y = points[i + 1] / 255 - .5, z = points[i + 2] / 255 - .5, right = x * c + z * s, near = z * c - x * s, far = near * ct + y * st;
+            const X = Math.round(n * (.5 + view.x + right * k) - size / 2), Y = Math.round(n * (.5 + view.y - (y * ct - near * st) * k) - size / 2), colour = 0xff000000 | points[i + 5] << 16 | points[i + 4] << 8 | points[i + 3];
             for (let v = Math.max(0, Y); v < Math.min(n, Y + size); v++) for (let u = Math.max(0, X); u < Math.min(n, X + size); u++) if (far > depth[v * n + u]) { depth[v * n + u] = far; px[v * n + u] = colour; }
         }
         pen.putImageData(out, 0, 0);
     };
+    shut.className = 'shut';
+    shut.type = 'button';
+    shut.title = shut.ariaLabel = 'Close this preview. The work goes on';
+    shut.onclick = () => { closed = canvas.hidden = shut.hidden = true; clearInterval(timer); };
+    shut.hidden = true;
     take.hidden = !!comparing;
     good.onclick = () => { good.disabled = true; enough(); };
     take.title = 'Drops this one and begins again with the same words and another seed';
@@ -822,12 +852,14 @@ function live_view(to, enough, other, large) { // large: the size on the page of
             at.textContent = 'step ' + now.step + ' of ' + now.steps;
             at.title = 'seed ' + now.seed;
             good.disabled = false;
-            canvas.hidden = !now.n;
-            if (!now.n) return;
+            canvas.hidden = shut.hidden = closed || !now.n;
+            if (canvas.hidden) return;
             const data = Uint8Array.from(atob(now.data), c => c.charCodeAt(0)), w = now.height ? now.width : 480, h = now.height || 480;
             if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
             points = now.height ? null : data;
             side = now.width;
+            canvas.classList.toggle('turns', !!points);
+            canvas.title = points ? 'Drag to turn, right drag or two fingers to move, wheel or two fingers to zoom, double click to start over' : '';
             frames = [];
             for (let f = 0; now.height && f < now.n; f++) {
                 const image = new ImageData(w, h);
@@ -835,8 +867,9 @@ function live_view(to, enough, other, large) { // large: the size on the page of
                 frames.push(image);
             }
             clearInterval(timer);
+            shut.style.left = canvas.offsetLeft + canvas.offsetWidth - 40 + 'px';
             paint();
-            if (points || frames.length > 1) timer = setInterval(paint, points ? 50 : 125);
+            if (points || frames.length > 1) timer = setInterval(() => { if (!points) paint(); else if (!view.held) { view.turn += .03; paint(); } }, points ? 50 : 125);
         },
         end() { clearInterval(timer); box.remove(); },
         leave() { good.disabled = take.disabled = true; box.dataset.left = true; }, // it stays as it is until the next one is seen
