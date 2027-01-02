@@ -1547,6 +1547,14 @@ int server_models::place_turn_fork(const std::string & name) {
     return place_turns[name];
 }
 
+std::unique_ptr<server_models::request_guard> server_models::acquire_fork(const std::string & name, bool autoload, int & tries, const std::function<bool()> & should_stop) {
+    while (true) {
+        const int turn = place_turn_fork(name);
+        try { return acquire_request(name, autoload, true, should_stop); }
+        catch (const std::runtime_error &) { if (!autoload || ++tries >= place_most_tries || !place_more_fork(name, 0, turn, should_stop)) { throw; } }
+    }
+}
+
 void server_models::place_wake_fork(const std::string & name, const std::function<bool()> & should_stop) {
     while (true) {
         {
@@ -2389,11 +2397,14 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                 }
             }
             name = opts.name;
+            static std::mutex first; // two requests at once for a model that never ran: one starts it
+            std::lock_guard<std::mutex> one(first);
             if (!models.get_meta(name).has_value()) { models.spawn(opts); }
         }
         body["model"] = name;
         const auto t0 = std::chrono::steady_clock::now();
-        models.acquire_request(name, true, true, req.should_stop); // waits until the model is there: only then it says what it reads. A failure is told in the chat
+        int tries = 0;
+        models.acquire_fork(name, true, tries, req.should_stop); // waits until the model is there: only then it says what it reads. A failure is told in the chat
         if (const auto meta = models.get_meta(name); meta.has_value()) {
             std::string files;
             meta->preset.get_option("LLAMA_ARG_MODEL", files);
@@ -4671,15 +4682,9 @@ void server_models_routes::init_routes() {
         uint64_t ticket = models.conv_models.remember(conv_id, name);
         // a dead socket must not cancel a session request, only a stop does (checked right below)
         auto should_stop = ticket == 0 ? req.should_stop : nullptr;
-        constexpr int most_tries = 5; // each has twice the room of the one before, from 4.5 GiB that is more than any card
+        constexpr int most_tries = server_models::place_most_tries;
         int tries = 0;
-        const auto acquire = [this, name, autoload, should_stop, most_tries](int & tries) {
-            while (true) {
-                const int turn = models.place_turn_fork(name);
-                try { return models.acquire_request(name, autoload, true, should_stop); }
-                catch (const std::runtime_error &) { if (!autoload || ++tries >= most_tries || !models.place_more_fork(name, 0, turn, should_stop)) { throw; } }
-            }
-        };
+        const auto acquire = [this, name, autoload, should_stop](int & tries) { return models.acquire_fork(name, autoload, tries, should_stop); };
         auto guard = acquire(tries);
         if (ticket != 0 && !models.conv_models.alive(conv_id, ticket)) {
             SRV_INF("request for conv_id=%s cancelled while model name=%s was loading\n",

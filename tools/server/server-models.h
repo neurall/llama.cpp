@@ -516,6 +516,9 @@ public:
     };
 
     std::unique_ptr<request_guard> acquire_request(const std::string & name, bool autoload, bool update_last_used, const std::function<bool()> & should_stop);
+    // fork: as above, and a model that found no room beside others is started again with more
+    static constexpr int place_most_tries = 5; // each has twice the room of the one before, from 4.5 GiB that is more than any card
+    std::unique_ptr<request_guard> acquire_fork(const std::string & name, bool autoload, int & tries, const std::function<bool()> & should_stop);
 
     // return false if model is ready
     // otherwise, load the model and blocking wait until it's ready, then return true (meta may need to be refreshed)
