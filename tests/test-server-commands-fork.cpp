@@ -484,7 +484,7 @@ int main() {
         assert(word({ "-p", "-m", "x" }).empty() && word({ "-m" }).empty() && word({ "-m", "kr2 up2" }) == "kr2 up2" && word({ "-m", "a,b" }).empty() && word({ "-m", "kr2 ani(aam, walk, then sit.)" }) == "kr2 ani(aam, walk, then sit.)");
         typedef std::vector<std::string> list;
         assert(cli_word_message({ "sparky", "-m", "fl2", "-p", "a fox", "-o", "f.png" }, 1) == (list { "sparky", "-o", "f.png", "-p", "fl2. a fox" }));
-        assert(cli_word_message({ "sparky", "-m", "hat", "-i", "f.png" }, 1) == (list { "sparky", "--image", "f.png", "-p", "hat" }) && cli_word_message({ "sparky", "-m", "q4" }, 1).empty());
+        assert(chat_words("-img a.png") == (list { "--image", "a.png" }) && cli_word_message({ "sparky", "-m", "hat", "-img", "f.png" }, 1) == (list { "sparky", "--image", "f.png", "-p", "hat" }) && cli_word_message({ "sparky", "-m", "q4" }, 1).empty());
     }
     {   // its options and what the terminal shows of the answer
         const auto of = [](std::vector<const char *> args) { args.insert(args.begin(), "sparky"); return cli_message_of((int) args.size(), args.data()); };

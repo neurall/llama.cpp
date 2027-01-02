@@ -23,7 +23,7 @@ inline cli_message cli_message_of(int argc, const char * const * argv) {
         const auto is = [&](std::initializer_list<const char *> names) { for (const char * n : names) { if (arg == n) { return true; } } return false; };
         if (is({ "-m", "--model", "-mh", "-ml", "-hf", "-hfr", "--hf-repo", "-mu", "--model-url", "-dr", "--docker-repo", "--server-base", "-h", "--help", "--usage" })) { return {}; }
         if (is({ "-st", "--single-turn" })) { continue; }
-        const bool prompt = is({ "-p", "--prompt" }), out = is({ "-o", "--output", "--output-file" }), media = is({ "--image", "--audio", "--video" });
+        const bool prompt = is({ "-p", "--prompt" }), out = is({ "-o", "--output", "--output-file" }), media = is({ "-img", "--image", "--audio", "--video" });
         if ((prompt || out || media) && i + 1 < argc) {
             const std::string value = argv[++i];
             if (prompt) { res.text = value; asks = true; } else if (out) { res.out = value; } else { res.media.push_back(value); }
@@ -59,7 +59,7 @@ inline std::vector<std::string> cli_word_message(const std::vector<std::string> 
     for (size_t i = 0; i < args.size(); i++) {
         if (i == at) { i++; continue; }
         if ((args[i] == "-p" || args[i] == "--prompt") && i + 1 < args.size()) { text += ". " + args[++i]; asks = true; continue; }
-        const bool picture = args[i] == "-i" || args[i] == "--init-img" || args[i] == "--image";
+        const bool picture = args[i] == "-i" || args[i] == "--init-img" || args[i] == "-img" || args[i] == "--image";
         asks = asks || picture;
         res.push_back(picture ? "--image" : args[i]);
     }

@@ -84,7 +84,7 @@ inline std::vector<std::string> chat_words(const std::string & line) {
             quote = quote ? 0 : c;
             open  = true;
         } else if (!quote && (c == ' ' || c == '\t' || c == '\n' || c == '\r')) {
-            if (open) { res.push_back(word); }
+            if (open) { res.push_back(word == "-img" ? "--image" : word); }
             word.clear();
             open = false;
         } else {
@@ -93,7 +93,7 @@ inline std::vector<std::string> chat_words(const std::string & line) {
         }
     }
     if (quote) { throw std::invalid_argument("a quote is not closed"); }
-    if (open)  { res.push_back(word); }
+    if (open)  { res.push_back(word == "-img" ? "--image" : word); }
     return res;
 }
 

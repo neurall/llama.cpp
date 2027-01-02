@@ -363,9 +363,9 @@ static void test(void) {
 
     for (const auto ex : { LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_COMPLETION }) { // the same question gives the same answer, -1 draws a seed
         common_params of;
-        argv = {"binary_name"};
+        argv = {"binary_name", "-m", "model_file.gguf"};
         assert(common_params_parse(argv.size(), list_str_to_char(argv).data(), of, ex) && of.sampling.seed == 0);
-        argv = {"binary_name", "--seed", "-1"};
+        argv = {"binary_name", "-m", "model_file.gguf", "--seed", "-1"};
         assert(common_params_parse(argv.size(), list_str_to_char(argv).data(), of, ex) && of.sampling.seed == LLAMA_DEFAULT_SEED);
     }
 

@@ -46,12 +46,12 @@ sparky -m q4 -p "write a story"                                                 
 sparky -m img -p "a red fox sitting in the snow" -o fox.png                        # picture, by the model behind img in models.ini
 sparky -m fl2 -p "a red fox sitting in the snow" -o fox.png                        # the same by a model that you name
 sparky -m "img(fl2, w=512, h=512)" -p "a red fox sitting in the snow" -o fox.png    # the same with a size, or "fl2(w=512, h=512)"
-sparky -m fl2 --image fox.png -p "make the fox white" -o white.png                 # edit a picture
-sparky -m upscale --image fox.png -o big.png                                       # make a picture 2 times larger
-sparky -m removebg --image fox.png -o cut.png                                      # remove the background
-sparky -m t3d --image fox.png -o fox.glb                                           # 3D object from a picture
+sparky -m fl2 -img fox.png -p "make the fox white" -o white.png                    # edit a picture
+sparky -m upscale -img fox.png -o big.png                                          # make a picture 2 times larger
+sparky -m removebg -img fox.png -o cut.png                                         # remove the background
+sparky -m t3d -img fox.png -o fox.glb                                              # 3D object from a picture
 sparky -m vid -p "a red fox runs through deep snow" -o run.mp4                     # clip from text
-sparky -m w22t --image fox.png -p "the fox stands up and walks away" -o walk.mp4   # clip from a picture
+sparky -m w22t -img fox.png -p "the fox stands up and walks away" -o walk.mp4      # clip from a picture
 sparky -m mus -p "calm piano with soft rain" -o rain.wav                           # music
 sparky -m fx -p "a door creaks open, then footsteps" -o door.wav                   # sounds
 sparky -m tts -p "The red fox sits in the snow." -o fox.wav                        # speech
@@ -143,10 +143,10 @@ Pictures, clips and speech: `-m` takes all files of the model, in any order.
 sparky -m flux-2-klein-4b-Q8_0.gguf,Qwen3-4B-Q8_0.gguf,flux2-vae.safetensors -p "a red fox sitting in the snow" -o fox.png
 
 # picture from a picture; --strength says how much may change
-sparky -m stable-diffusion-xl-base-1.0-Q8_0.gguf --image fox.png --strength 0.6 -p "a red fox in a summer meadow" -o summer.png
+sparky -m stable-diffusion-xl-base-1.0-Q8_0.gguf -img fox.png --strength 0.6 -p "a red fox in a summer meadow" -o summer.png
 
 # only a part of it: left, top, right, bottom
-sparky -m stable-diffusion-xl-base-1.0-Q8_0.gguf --image fox.png --mask "0%,50%,35%,100%" -p "an old wooden barrel in the snow" -o barrel.png
+sparky -m stable-diffusion-xl-base-1.0-Q8_0.gguf -img fox.png --mask "0%,50%,35%,100%" -p "an old wooden barrel in the snow" -o barrel.png
 
 # picture with a list of LoRAs and their strengths
 sparky -m stable-diffusion-xl-base-1.0-Q8_0.gguf --lora-scaled pixel-art-xl.safetensors:1,balloon-xl.safetensors:0.8 -p "a red fox" -o pixel-fox.png
@@ -155,7 +155,7 @@ sparky -m stable-diffusion-xl-base-1.0-Q8_0.gguf --lora-scaled pixel-art-xl.safe
 sparky -m ltx-2.3-22b-distilled-1.1-UD-Q4_K_M.gguf,gemma-3-12b-it-Q4_K_M.gguf,ltx-2.3-22b-distilled_embeddings_connectors.safetensors,ltx-2.3-22b-distilled_video_vae.safetensors -W 768 -H 512 -f 97 -p "a red fox runs through deep snow" -o run.mp4
 
 # clip from a picture (Wan 2.2, 4 steps; the low noise file lies beside the high noise one)
-sparky -m wan2.2_i2v_A14b_high_noise_lightx2v_4step_720p_260412-Q6_K.gguf,umt5-xxl-encoder-Q8_0.gguf,Wan2.1_VAE.safetensors --image fox.png --steps 4 --cfg-scale 1 -W 832 -H 480 -f 33 --fps 16 -p "the fox stands up and walks away" -o walk.mp4
+sparky -m wan2.2_i2v_A14b_high_noise_lightx2v_4step_720p_260412-Q6_K.gguf,umt5-xxl-encoder-Q8_0.gguf,Wan2.1_VAE.safetensors -img fox.png --steps 4 --cfg-scale 1 -W 832 -H 480 -f 33 --fps 16 -p "the fox stands up and walks away" -o walk.mp4
 
 # clip with a list of LoRAs
 sparky -m Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf,umt5-xxl-encoder-Q8_0.gguf,Wan2.1_VAE.safetensors --lora yarnwoven-wan2.2-14b_high_noise.safetensors,fisheye-wan2.2-14b_high_noise.safetensors -W 640 -H 368 -f 17 --fps 16 -p "a red fox made of yarn walks through the snow, fisheye view" -o yarn.mp4

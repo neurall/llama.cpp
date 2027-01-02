@@ -31,6 +31,7 @@ int main() {
     is({ "-p", "draw a fox" }, "cli");
     is({ "--models-dir", "/models", "-p", "sdxl.a fox" }, "cli");
     is({ "-m", "upscale", "--image", "fox.png", "--models-dir", "/models" }, "cli");
+    is({ "-m", "upscale", "-img", "fox.png", "--models-dir", "/models" }, "cli");
     is({ "serve", "-m", "model.gguf" }, "");
     is({ "cli", "--port", "1" }, "");
     is({}, ""); is({ "--help" }, ""); is({ "-h" }, ""); is({ "--version" }, "");

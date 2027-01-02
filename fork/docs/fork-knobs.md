@@ -53,7 +53,7 @@ All flags of llama.cpp are there too. Without a command, `--port`, `--host`, `--
 | `-sint`, `--chat-commands` | off; on when `sparky` starts without options | commands at the start of a chat message are carried out ([list](features.md#commands-in-a-chat)). As many models stay loaded as fit |
 | `-ssep TEXT`, `--chat-separator` | `..` | what stands before and after a command. No spaces, no quotes, not a `-` at the start |
 | `--models-dir DIR` | none | folder of models for a server that is started without `-m` |
-| `-m NAME` | | a short name of `models.ini` instead of files, when no file has that name. With `-p` or `--image` what is missing is downloaded |
+| `-m NAME` | | a short name of `models.ini` instead of files, when no file has that name. With `-p` or `-img` what is missing is downloaded |
 | `[NAME]` with `path = FOLDER, FOLDER` in `config.ini` | none | folders of a model that does not lie in the models folder; they are looked in too |
 | `--models-max N` | 4; no limit with `-sint` | most models loaded at the same time; `0` = no limit |
 | `--media-path DIR` | off | folder for pictures, clips and sounds that the server makes, and for files that requests name |
@@ -106,7 +106,7 @@ For `sparky -m FILES -p "..."` when FILES are those of a picture model. Size, st
 | `-s N`, `--seed` | random | the same seed gives the same picture |
 | `--rng cuda\|std_default` | `cuda` | random number generator |
 | `--lora A,B`, `--lora-scaled A:0.8,B:1` | | LoRAs, and LoRAs with a strength |
-| `--image FILE` | | a picture for the model: one that edits changes it, the others start from it. Can be given more than once |
+| `-img FILE`, `--image` | | a picture for the model: one that edits changes it, the others start from it. Can be given more than once |
 | `-i FILE`, `--strength F` | 0.75 | a picture to start from (for a clip its first frame), and how far it is changed, 0 to 1 |
 | `--mask M` | | the part of the picture that is drawn again: a picture (white = again), a box `left,top,right,bottom` in pixels or %, or `auto` with an editing model |
 | `-r FILE`, `--ref-image` | | a picture to edit; the model needs its vision file in `-m` |

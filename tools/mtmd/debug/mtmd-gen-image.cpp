@@ -132,7 +132,7 @@ static const std::vector<option> & all_options() {
             }
             o.std_noise = v == "std_default";
         } },
-        { "",   "--image",           "FILE",    "picture for the model: one that edits changes it as the prompt says, the others start from it (a video: its first frame). Can be given several times", [](options & o, const std::string & v) { o.images.push_back(v); } },
+        { "-img", "--image",           "FILE",    "picture for the model: one that edits changes it as the prompt says, the others start from it (a video: its first frame). Can be given several times", [](options & o, const std::string & v) { o.images.push_back(v); } },
         { "",   "--mask",            "M",       "what of the --image is drawn anew, the rest stays exactly: a picture (white = anew), a box left,top,right,bottom in pixels or %, or auto: what an edit changed", [](options & o, const std::string & v) { o.mask = v; } },
         { "-i", "--init-img",        "FILE",    "picture to start from, for a video its first frame. For an upscaler the picture or clip to make larger", [](options & o, const std::string & v) { o.init_img = v; } },
         { "",   "--strength",        "F",       "how far the picture to start from is changed, 0 to 1; default: 0.75", [](options & o, const std::string & v) { o.strength = (float) parse_number(v, 0, 1); } },
