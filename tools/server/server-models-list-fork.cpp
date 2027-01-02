@@ -754,6 +754,7 @@ static std::vector<named_model> read_ini(const fs::path & file) {
         if (key == "; url" || key == "url") { res.back().urls = values; }
         if (key == "type")  { res.back().type = value; }
         if (key == "usual") { res.back().usual = value; }
+        if (key == "reads") { res.back().reads = value; }
         if (key == "cpu") { res.back().cpu = value == "1"; }
         if (key == "licence") { res.back().licence = value; }
         if (key == "also" || key == "needs") { // short names have no spaces: both that and a comma stand between them

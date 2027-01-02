@@ -39,6 +39,9 @@ int main() {
         for (const char * f : { "fl2_1_cat.png", "fl2_2_dog.png", "fl2_2_dog.mp4", "fl2_2_dog.txt" }) { std::ofstream(folder / f) << "x"; }
         const auto found = [&](const char * said) { return std::filesystem::u8path(media_on_disk((folder / said).u8string())).filename().u8string(); };
         assert(found("fl2_2") == "fl2_2_dog.png" && found("cat") == "fl2_1_cat.png" && found("dog.mp4") == "fl2_2_dog.mp4" && found("bird") == "bird");
+        std::ofstream(folder / "fl2_2_dog.glb") << "x";
+        const auto kind = [&](const char * said, const char * reads) { return std::filesystem::u8path(media_on_disk((folder / said).u8string(), reads)).filename().u8string(); };
+        assert(kind("dog", "glb") == "fl2_2_dog.glb" && kind("fl2_2", "mp4 glb") == "fl2_2_dog.mp4" && kind("cat", "glb") == "cat" && kind("fl2_2_dog", "") == "fl2_2_dog.png" && kind("dog.mp4", "glb") == "fl2_2_dog.mp4");
         std::filesystem::remove_all(folder);
         const json none = json::parse(R"({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:model/gltf-binary;base64,Z2xURg=="}},{"type":"text","text":"a kick"}]}]})");
         assert(picture_options_of(none, {}).seed == 0 && picture_inputs_of(none, true).empty());

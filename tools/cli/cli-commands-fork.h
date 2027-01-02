@@ -185,15 +185,19 @@ inline std::vector<cli_message> cli_messages_of(const std::vector<std::string> &
 }
 
 // a file as a job names it: one that a job before it made, by its name of -o, by its prompt or by its file, fl2_2, else one on the disk
-inline std::string cli_made_of(const std::vector<std::pair<std::string, std::string>> & made, const std::string & name) {
-    for (size_t i = made.size(); i-- > 0;) { if (made[i].first == name) { return made[i].second; } }
-    const std::string there = media_on_disk(name, true);
+inline std::string cli_made_of(const std::vector<std::pair<std::string, std::string>> & made, const std::string & name, const std::string & reads = "") {
+    const auto path = [&](size_t i) { return std::filesystem::u8path(made[i].second); };
+    const auto rank = [&](size_t i) { return media_kind_rank(path(i).extension().u8string(), reads); };
+    for (size_t i = made.size(); i-- > 0;) { if (made[i].first == name && rank(i) >= 0) { return made[i].second; } }
+    const std::string there = media_on_disk(name, reads, true);
     std::error_code ec;
-    for (const int least : { 2, 1 }) {
-        for (size_t i = made.size(); i-- > 0;) { if (media_named(std::filesystem::u8path(made[i].second).stem().u8string(), name) >= least) { return made[i].second; } }
-        if (std::filesystem::exists(std::filesystem::u8path(there), ec)) { return there; }
+    for (const int fits : { 3, 2, 1 }) {
+        size_t best = made.size();
+        for (size_t i = made.size(); i-- > 0;) { if (rank(i) >= 0 && media_named(path(i).stem().u8string(), name) == fits && (best == made.size() || rank(i) < rank(best))) { best = i; } }
+        if (best < made.size()) { return made[best].second; }
+        if (fits == 2 && std::filesystem::exists(std::filesystem::u8path(there), ec)) { return there; }
     }
-    return media_on_disk(name);
+    return media_on_disk(name, reads);
 }
 
 // What the server made gets a short name here: the command, which one of its files in this line it is and the words of the prompt, fl2_2_red-fox.png. What a later step makes of it only adds to that:

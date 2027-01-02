@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <functional>
 #include <regex>
+#include <sstream>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -46,27 +47,37 @@ inline int media_named(const std::string & stem, const std::string & said) {
     return has(all, word, '-');
 }
 
-// -img fox: fox.png or fox.jpg, whichever is there, else the file of the folder that the word names best, pictures before all others and then the newest. A name that is there as it stands, or nowhere,
-// stays as it is
-inline std::string media_on_disk(const std::string & file, bool as_named = false) {
+// which kind of file a model reads: reads = "glb", "mp4 glb", what it likes best first. 0 is the first kind, -1 none of them. Nothing said: every kind, pictures first
+inline int media_kind_rank(const std::string & end, const std::string & reads) {
+    static const std::vector<std::vector<std::string>> kinds = { { ".png", ".jpg", ".jpeg", ".webp" }, { ".mp4", ".webm", ".mov" }, { ".glb" }, { ".wav", ".mp3" } };
+    std::istringstream each(reads.empty() ? "png mp4 glb wav" : reads);
+    int rank = 0;
+    for (std::string kind; each >> kind; rank++) {
+        for (const auto & k : kinds) { if (k[0] == "." + kind && std::find(k.begin(), k.end(), end) != k.end()) { return rank; } }
+    }
+    return -1;
+}
+
+// -img fox: fox.png or fox.jpg, whichever is there, else the file of the folder that the word names best, of the kinds that the model reads, and then the newest. A name that is there as it stands, or
+// nowhere, stays as it is
+inline std::string media_on_disk(const std::string & file, const std::string & reads = "", bool as_named = false) {
     namespace fs = std::filesystem;
-    static const std::vector<std::string> ends = { ".png", ".jpg", ".jpeg", ".webp", ".mp4", ".webm", ".mov", ".glb", ".wav", ".mp3" };
     std::error_code ec;
     const fs::path path = fs::u8path(file);
-    if (file.empty() || fs::exists(path, ec)) { return file; }
-    for (const auto & end : ends) { if (fs::exists(fs::u8path(file + end), ec)) { return file + end; } }
+    if (file.empty() || fs::is_regular_file(path, ec)) { return file; }
     const std::string asked = path.extension().u8string();
-    const bool has_end = std::find(ends.begin(), ends.end(), asked) != ends.end();
+    const bool has_end = media_kind_rank(asked, "") >= 0;
     const std::string word = has_end ? path.stem().u8string() : path.filename().u8string();
     std::string res = file;
-    std::tuple<int, int, fs::file_time_type> best = { 0, 0, {} };
-    for (fs::directory_iterator it(path.has_parent_path() ? path.parent_path() : fs::path("."), ec), last; !as_named && !ec && it != last; it.increment(ec)) {
-        const auto end = std::find(ends.begin(), ends.end(), it->path().extension().u8string());
-        if (end == ends.end() || (has_end && *end != asked)) { continue; }
+    std::tuple<int, int, fs::file_time_type> best = { as_named ? 2 : 0, -99, {} };
+    for (fs::directory_iterator it(path.has_parent_path() ? path.parent_path() : fs::path("."), ec), last; !ec && it != last; it.increment(ec)) {
+        const std::string end = it->path().extension().u8string();
+        const int rank = media_kind_rank(end, has_end ? "" : reads);
+        if (rank < 0 || (has_end && end != asked)) { continue; }
         std::error_code none;
         const int fits = media_named(it->path().stem().u8string(), word);
-        const std::tuple<int, int, fs::file_time_type> of = { fits, end - ends.begin() < 4, it->last_write_time(none) };
-        if (fits > 0 && of > best) { best = of; res = (path.has_parent_path() ? it->path() : it->path().filename()).u8string(); }
+        const std::tuple<int, int, fs::file_time_type> of = { fits, -rank, it->last_write_time(none) };
+        if (fits > (as_named ? 2 : 0) && of > best) { best = of; res = (path.has_parent_path() ? it->path() : it->path().filename()).u8string(); }
     }
     return res;
 }

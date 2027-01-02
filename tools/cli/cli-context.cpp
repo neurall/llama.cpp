@@ -457,6 +457,8 @@ bool cli_context::generate_completion(generated_content & content_out, cli_timin
     return !stream_error;
 }
 
+std::string chat_reads_of_word(const std::string & word); // tools/server/server-models.cpp
+
 // the short name of a file that the server made
 std::string cli_context::name_of(const std::string & file) {
     return names.of(file, command, [&](const std::string & start) {
@@ -476,13 +478,13 @@ int cli_context::run_job(const cli_message & job) {
     params.prompt   = job.text;
     params.out_file = job.out;
     params.image.clear();
-    for (const auto & files : job.media) { for (const auto & file : string_split<std::string>(files, ',')) { params.image.push_back(cli_made_of(made, file)); } }
+    command = job.text.substr(0, job.text.find_first_of(" .("));
+    for (const auto & files : job.media) { for (const auto & file : string_split<std::string>(files, ',')) { params.image.push_back(cli_made_of(made, file, chat_reads_of_word(command))); } }
     media.files.clear();
     before_job.clear();
     if (!job.goes_on && params.image.empty() && !pictures.empty() && pictures.back().first != job.command) {
         for (const auto & [by, file] : pictures) { if (by == pictures.back().first) { before_job.push_back(file); } }
     }
-    command = job.text.substr(0, job.text.find_first_of(" .("));
     const int res = run_message();
     for (const auto & f : media.files) { made.emplace_back("", params.media_path + name_of(f)); }
     if (!media.files.empty()) {
@@ -500,7 +502,7 @@ int cli_context::run_job(const cli_message & job) {
 int cli_context::run_message() {
     if (impl->messages.empty()) { add_system_prompt(); }
     for (const auto & given : params.image) {
-        const std::string file = media_on_disk(given);
+        const std::string file = media_on_disk(given, chat_reads_of_word(params.prompt.substr(0, params.prompt.find_first_of(" .("))));
         if (file.rfind(given, 0) != 0) { ui::show_message(given + " is " + file); }
         if (!stage_media_file(file, media_type_from_ext(file))) {
             ui::show_error(string_format("file does not exist or cannot be opened: '%s'", file.c_str()));

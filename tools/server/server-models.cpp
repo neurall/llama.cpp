@@ -1607,6 +1607,24 @@ std::string chat_files_of_word(const std::string & word) {
     return "";
 }
 
+// the kinds of files that the model of a short name is given, for media_on_disk()
+static const std::vector<named_model> & chat_known_models();
+std::string chat_reads_of_word(const std::string & word);
+std::string chat_reads_of_word(const std::string & word) {
+    static const bool lists = []() {
+        common_params params;
+        models_alias_use(chat_lists(params));
+        models_known_use(chat_known_models());
+        return true;
+    }();
+    (void) lists;
+    const std::string name = models_known_name(models_alias(word));
+    for (const auto & k : chat_known_models()) {
+        if (k.acronym == name) { return !k.reads.empty() ? k.reads : k.type == "Listening" ? "wav mp4" : k.type == "Larger pictures and clips" ? "png mp4" : k.type.rfind("Text", 0) == 0 ? "" : "png"; }
+    }
+    return "";
+}
+
 // where models.ini lies: in the folders of the models, or beside what a chat downloaded when none was given
 static std::vector<std::string> chat_ini_folders(const common_params & params) {
     auto res = model_folders(chat_models_dir(params));
@@ -2183,7 +2201,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             }
             if (sound.empty() && !c.only) {
                 const auto [file, made_here] = media_last(body, "audio");
-                sound = made_here ? media_read(params.media_path + file) : chat_media_allowed(media_on_disk(file), local, readable) ? media_read(media_on_disk(file)) : "";
+                sound = made_here ? media_read(params.media_path + file) : chat_media_allowed(media_on_disk(file, "wav mp4"), local, readable) ? media_read(media_on_disk(file, "wav mp4")) : "";
                 if (sound.empty()) { throw std::invalid_argument("there is no sound in this chat to write down"); }
             }
             if (sound.empty()) { return say(string_format("Ready in %.1f s: ", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()) + ear); }
@@ -2235,7 +2253,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                     }
                     if (!file.empty() && !made_here && file.compare(0, 5, "data:") != 0) {
                         // shortcut: the whole file goes to the model in the request, a clip of some GB would need its path there
-                        const std::string data = chat_media_allowed(media_on_disk(file), local, readable) ? media_read(media_on_disk(file)) : "";
+                        const std::string there = media_on_disk(file, bones ? "glb" : "png mp4"), data = chat_media_allowed(there, local, readable) ? media_read(there) : "";
                         if (data.empty()) { throw std::invalid_argument("there is no file " + file); }
                         file = (bones ? "data:model/gltf-binary;base64," : "data:image/any;base64,") + base64::encode(data);
                     }

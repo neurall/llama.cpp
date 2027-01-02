@@ -531,6 +531,8 @@ int main() {
         assert(media_named("fl2_2_red-dog", "fl2_2") == 2 && media_named("fl2_2_red-dog", "Red dog") == 2 && media_named("fl2_2_red-dog", "dog") == 1 && media_named("fl2_12_cat", "fl2_1") == 0 && media_named("fl2_1_cat_2", "fl2_2") == 0);
         assert(media_named("fl2_1_hot-dogs", "dog") == 0 && media_named("fox", "fox") == 3);
         const std::vector<std::pair<std::string, std::string>> line_made = { { "", "fl2_1_cat.png" }, { "cat", "fl2_1_cat.png" }, { "", "fl2_2_red-dog.png" }, { "red dog", "fl2_2_red-dog.png" } };
+        const std::vector<std::pair<std::string, std::string>> chain_made = { { "", "fl2_1_toy-robot.png" }, { "", "fl2_1_toy-robot_nobg.png" }, { "", "fl2_1_toy-robot_nobg_t3d_rig.glb" } };
+        assert(cli_made_of(chain_made, "fl2_1_toy-robot") == "fl2_1_toy-robot.png" && cli_made_of(chain_made, "robot") == "fl2_1_toy-robot_nobg.png" && cli_made_of(chain_made, "robot", "glb") == "fl2_1_toy-robot_nobg_t3d_rig.glb" && cli_made_of(chain_made, "rig") == "fl2_1_toy-robot_nobg_t3d_rig.glb");
         assert(cli_made_of(line_made, "fl2_2") == "fl2_2_red-dog.png" && cli_made_of(line_made, "fl2_1") == "fl2_1_cat.png" && cli_made_of(line_made, "dog") == "fl2_2_red-dog.png");
         assert(cli_made_of({ { "cat", "1.png" }, { "cat", "2.png" } }, "cat") == "2.png" && cli_made_of({}, "cat") == "cat");
     }

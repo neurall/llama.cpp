@@ -70,6 +70,7 @@ struct named_model {
     std::string type;                     // what it is, as in listed_model: only in the list of known models
     std::vector<std::string> also;        // more names for it: fl3 for flux3
     std::string oai, token, model;        // or a model of another server that speaks as OpenAI's: its address up to /v1, what it lets in, its name there
+    std::string reads;                    // the kinds of files that it is given, the usual one first: "mp4 glb"; "" = as its type says
     std::vector<std::string> needs;       // other entries of the list whose files it needs too
     bool cpu = false;                     // small enough for the CPU: it takes nothing of the cards, and leaves the RAM a few seconds after its last answer
     std::string usual;                    // what it does by itself, as GET /moe/defaults answers, for the time before its files are here
