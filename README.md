@@ -16,10 +16,21 @@ The first milestones: Kimi K3.1 Pro reads its prompt **52 times faster** than in
 2. Run `sp`. **No switches needed, everything is set automatically.**
 3. **Ctrl+click the link** it prints: `Chat page: http://localhost:9931/`. The chat page opens in your browser. The log is hidden, `-lv 3` shows it. Pick a model beside Enter and write; the page remembers your pick.
 
+## Short names stand for models
+
+`img` is a task, and a line in `models.ini` beside the program says which model does it:
+
+```ini
+[alias]
+llm=q36g2; img=fl2; ed=fl2; vid=ltx25; mus=as15; fx=sa3; tts=kkr; upscale=up2; removebg=brn2; t3d=trl2; gs=mnd; rig=bone; ani=gem
+```
+
+Change the line to let another model do the task. The examples here have `img=fl2`; the list comes with `img=kr2`, a model whose licence does not allow an automatic download. One exact model works everywhere too: `fl2. red toy robot`.
+
 <!-- chat -->
 ## One chat, every kind of model
 
-The figures, moves and the place for a robot fighting game, from nothing but sentences. Every model gets what the others made. `img` is a short name for a picture model, here `img=fl2` in `models.ini`; the exact model, `fl2. red toy robot`, works the same.
+The figures, moves and the place for a robot fighting game, from nothing but sentences. Every model gets what the others made.
 
 | you | Sparky |
 |---|---|
