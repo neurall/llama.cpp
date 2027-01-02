@@ -615,6 +615,12 @@ static void test(void) {
     assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), params, LLAMA_EXAMPLE_SERVER));
     assert(params.model.path == "vae.st,h.st,l.st" && params.lora_adapters.size() == 3 && params.lora_adapters[0].path == "C:\\x\\a.st" && params.lora_adapters[0].scale == 0.5f && params.lora_adapters[1].scale == 1.0f);
 
+    {   // the text encoder that the same process reads next has a -m of its own
+        common_params encoder;
+        argv = {"binary_name", "-m", "umt5.gguf"};
+        assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), encoder, LLAMA_EXAMPLE_MTMD));
+        assert(encoder.model.path == "umt5.gguf");
+    }
     for (const char * key : { "model-high", "model-low", "lora-high", "lora-low" }) { llama_moe_set_opt(key, ""); } // they are of the whole process
 
     setenv("LLAMA_API_KEY", "secret", true);

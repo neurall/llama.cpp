@@ -1561,7 +1561,9 @@ __attribute__((optnone))
 __attribute__((optimize("O0")))
 #endif
 // fork: -mh and -ml: files of the model like the others of -m, and which of the two networks each one is (mtmd_noise_of)
+static const common_params * g_noise_files_fork = nullptr; // whose -mh and -ml these are: the text encoder of a clip model is read with a -m of its own
 static void noise_files_join_fork(common_params & params) {
+    if (g_noise_files_fork != &params) { return; }
     const auto base = [](const std::string & p) { return p.substr(p.find_last_of("/\\") + 1); };
     for (const char * key : { "model-high", "model-low" }) {
         const char * v = llama_moe_get_opt(key);
@@ -3477,8 +3479,8 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             {high ? "-mh" : "-ml"}, "FNAME",
             high ? "the network for high noise of a clip model that has two (Wan 2.2 14B), whatever its name says; -ml is the other one, -m has the rest"
                  : "the network for low noise of a clip model that has two (Wan 2.2 14B), whatever its name says; -mh is the other one, -m has the rest",
-            high ? [](common_params & params, const std::string & value) { llama_moe_set_opt("model-high", value.c_str()); noise_files_join_fork(params); }
-                 : [](common_params & params, const std::string & value) { llama_moe_set_opt("model-low",  value.c_str()); noise_files_join_fork(params); }
+            high ? [](common_params & params, const std::string & value) { llama_moe_set_opt("model-high", value.c_str()); g_noise_files_fork = &params; noise_files_join_fork(params); }
+                 : [](common_params & params, const std::string & value) { llama_moe_set_opt("model-low",  value.c_str()); g_noise_files_fork = &params; noise_files_join_fork(params); }
         ));
         add_opt(common_arg(
             {high ? "-lorah" : "-loral"}, "FNAME[:SCALE],...",
