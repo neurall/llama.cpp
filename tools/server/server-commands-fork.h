@@ -734,9 +734,9 @@ inline chat_fault chat_wrong(const std::string & text, const std::function<int(c
         if (i < line && text[i] == '.' && i + 1 < line && !strchr(space, text[i + 1])) { return {}; } // a file, an address
         for (char & c : name) { c = (char) std::tolower((unsigned char) c); }
         if (!named(name + ".") && !(only_names && named(name))) {
-            const std::string near = chat_near(name, names);
-            if (!only_names && (first || near.empty())) { return {}; }
-            if (unknown.what.empty()) { unknown = { "no model is called " + name + (near.empty() ? "" : ", is it " + near + "?"), text.substr(from, i - from), from }; }
+            const std::string close = chat_near(name, names);
+            if (!only_names && (first || close.empty())) { return {}; }
+            if (unknown.what.empty()) { unknown = { "no model is called " + name + (close.empty() ? "" : ", is it " + close + "?"), text.substr(from, i - from), from }; }
         }
         if (i < line && text[i] == '(' && i > from) {
             chat_step step;

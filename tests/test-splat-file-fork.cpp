@@ -152,9 +152,9 @@ int main() {
             return splats_of_ply(ply_of(40000, 0, [aside](size_t i, const std::string & what) {
                 const double up = 1 - 2 * (i + 0.5) / 40000, round = i * 2.399963, flat = std::sqrt(1 - up * up);
                 const double d[3] = { flat * std::cos(round), up, flat * std::sin(round) };
-                double far = std::min({ 3 / std::max(1e-9, std::fabs(d[0])), 3 / std::max(1e-9, std::fabs(d[2])), d[1] > 0 ? 2 / std::max(1e-9, d[1]) : 1.5 / std::max(1e-9, -d[1]) });
-                if (far * flat > 1 && far * d[1] < -0.75) { far = std::min(far, std::max(1 / flat, 0.75 / -d[1])); } // tables all around, one away
-                return (float) (what == "x" ? far * d[0] + aside : what == "y" ? far * d[1] : what == "z" ? far * d[2] : 1.0);
+                double reach = std::min({ 3 / std::max(1e-9, std::fabs(d[0])), 3 / std::max(1e-9, std::fabs(d[2])), d[1] > 0 ? 2 / std::max(1e-9, d[1]) : 1.5 / std::max(1e-9, -d[1]) });
+                if (reach * flat > 1 && reach * d[1] < -0.75) { reach = std::min(reach, std::max(1 / flat, 0.75 / -d[1])); } // tables all around, one away
+                return (float) (what == "x" ? reach * d[0] + aside : what == "y" ? reach * d[1] : what == "z" ? reach * d[2] : 1.0);
             }));
         };
         const auto told = splats_told(room(0));
