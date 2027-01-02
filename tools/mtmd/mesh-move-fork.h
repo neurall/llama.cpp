@@ -346,15 +346,8 @@ inline moves joined(const std::vector<moves> & all, const std::vector<float> & s
     return res;
 }
 
-// figure: a .glb with bones, motions: some with bones that move, all of one skeleton, and how long each goes on. out: the figure with these one after the other, in place of those it had
-inline bool write(const std::vector<std::string> & motions, const std::vector<float> & seconds, const std::string & figure_file, const std::string & out) {
-    const glb_file target(figure_file);
-    const auto from = skeleton_of(glb_file(motions.at(0))), to = skeleton_of(target);
-    const auto who = figure_of(from);
-    std::vector<moves> all;
-    for (const auto & motion : motions) { all.push_back(moves_of(glb_file(motion), from, who.hips)); }
-    const auto m = carried(from, joined(all, seconds, who.hips, who.ahead), to);
-    const int hips = figure_of(to).hips;
+// the object with this motion in place of those it had. hips: the joint that m.hips belongs to
+inline bool write_moves(const glb_file & target, const skeleton & to, const moves & m, int hips, const std::string & out) {
     const size_t n = m.times.size();
     return target.write_changed(out, [&](nlohmann::json & about, const glb_file::adder & add) {
         using json = nlohmann::json;
@@ -403,6 +396,16 @@ inline bool write(const std::vector<std::string> & motions, const std::vector<fl
         }
         about["animations"] = json::array({ { { "name", "motion" }, { "samplers", samplers }, { "channels", channels } } });
     });
+}
+
+// figure: a .glb with bones, motions: some with bones that move, all of one skeleton, and how long each goes on. out: the figure with these one after the other, in place of those it had
+inline bool write(const std::vector<std::string> & motions, const std::vector<float> & seconds, const std::string & figure_file, const std::string & out) {
+    const glb_file target(figure_file);
+    const auto from = skeleton_of(glb_file(motions.at(0))), to = skeleton_of(target);
+    const auto who = figure_of(from);
+    std::vector<moves> all;
+    for (const auto & motion : motions) { all.push_back(moves_of(glb_file(motion), from, who.hips)); }
+    return write_moves(target, to, carried(from, joined(all, seconds, who.hips, who.ahead), to), figure_of(to).hips, out);
 }
 
 } // namespace mesh_move

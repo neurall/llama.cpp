@@ -516,6 +516,8 @@ static std::string object_part(const safetensors & file) {
     if (size("decoder.conv_in.weight", 0) == 1024 && size("decoder.conv_in.weight", 1) == 16 && file.tensors.contains("decoder.up_blocks.0.resnets.3.conv1.weight")) { return "kan_vae"; }
     if (file.tensors.contains("model.transformer.model.decoder.embed_positions.weight") && file.tensors.contains("model.mesh_encoder.encoder.input_proj.weight")) { return "rig_bones"; } // UniRig
     if (file.tensors.contains("model.voxel_skin_embed.weight") && file.tensors.contains("model.skinweight_pred.net.0.weight")) { return "rig_skin"; }
+    if (file.tensors.contains("neighbor_layers.0.fn.to_q.weight") && file.tensors.contains("decoder_final_ca.fn.to_q.weight")) { return "aam_mesh"; } // AnimateAnyMesh
+    if (file.tensors.contains("backbone.resblocks.0.adaln_text.linear.weight") && file.tensors.contains("clip_token_mlp.weight")) { return "aam_flow"; }
     if (file.tensors.contains("vae.model.cond_quant.weight") && file.tensors.contains("transformer.lm_head.weight")) { return "bones"; }
     if (file.tensors.contains("aggregator.camera_token") && file.tensors.contains("dense_head.proj_conf.weight")) { return "vggt"; }
     if (file.tensors.contains("voxel_decoder.net.init_query")) { return "flito_coarse"; }
@@ -692,7 +694,7 @@ std::string mtmd_object_part(const std::string & path) {
 
 bool mtmd_models_bones(const std::string & list) {
     const auto paths = split_list(list);
-    return std::any_of(paths.begin(), paths.end(), [](const std::string & path) { const std::string part = mtmd_object_part(path); return part == "bones" || part.rfind("rig_", 0) == 0; });
+    return std::any_of(paths.begin(), paths.end(), [](const std::string & path) { const std::string part = mtmd_object_part(path); return part == "bones" || part.rfind("rig_", 0) == 0 || part.rfind("aam_", 0) == 0; });
 }
 
 bool mtmd_models_motion(const std::string & list) {
@@ -3161,6 +3163,56 @@ static mtmd_parts open_body(const std::vector<std::string> & paths, const std::s
 
 // MOSS-TTS: the tables of its codes, the text embeddings a frame can have, which are the backbone's, and the decoder of its codec.
 // The encoder, which reads a voice to copy, stays in the file
+// AnimateAnyMesh: what reads and moves the points, and its network, which has the text encoder CLIP L with it
+static mtmd_parts open_aam(const std::vector<std::string> & paths, const std::string & list) {
+    std::map<std::string, safetensors> files;
+    for (const auto & path : paths) {
+        const std::string part = mtmd_object_part(path);
+        if (part.rfind("aam_", 0) != 0 || !files.emplace(part, safetensors(path)).second) { throw std::runtime_error("AnimateAnyMesh is two files, dvae_f.pth and rf_epoch_f.pth: " + list); }
+    }
+    if (files.size() != 2) { throw std::runtime_error("AnimateAnyMesh is two files, dvae_f.pth and rf_epoch_f.pth: " + list); }
+    mtmd_parts res;
+    res.gguf.reset(gguf_init_empty());
+    gguf_context * g = res.gguf.get();
+    const safetensors & net = files.at("aam_flow");
+    const auto q = net.tensors.at("backbone.resblocks.0.mlp.c_fc.weight").at("shape").get<std::vector<int64_t>>();
+    gguf_set_val_str (g, "general.architecture", "clip");
+    gguf_set_val_str (g, "general.type", "mmproj");
+    gguf_set_val_str (g, "general.name", "AnimateAnyMesh");
+    gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", "trellis_2");
+    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-5f);
+    gguf_set_val_u32 (g, "clip.gen.image.embedding_length",     (uint32_t) q.at(1));
+    gguf_set_val_u32 (g, "clip.gen.image.feed_forward_length",  (uint32_t) q.at(0));
+    gguf_set_val_u32 (g, "clip.gen.image.block_count",          12);
+    gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", 8);
+    gguf_set_val_u32 (g, "clip.gen.image.projection_dim",       (uint32_t) q.at(1));
+    gguf_set_val_f32 (g, "clip.gen.image.sampling.cfg_scale",   3.0f);
+    res.files = { { net.path, 0, file_size(net.path) } }; // the loader opens the first file, though every tensor is converted
+    res.size  = GGML_PAD(res.files[0].size, GRID);
+    size_t n_tensors = 0;
+    for (const auto & [part, file] : files) { n_tensors += file.tensors.size(); }
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * n_tensors, nullptr, true }));
+    for (const auto & [part, file] : files) {
+        for (const auto & [key, info] : file.tensors.items()) {
+            static const std::regex unread("^(traj_embed\\.|logvar_fc_xt\\.|mean_fc_xt\\.|enc_blocks\\.\\d+\\.(0\\.(norm_v2|attn\\.to_(v2|out2))|1\\.(norm2|ffn\\.ffn2))\\.)"); // what it makes of a motion that is given
+            if (info.at("dtype") == "I64" || std::regex_search(key, unread)) { continue; }
+            static const std::string clip = "clip_text_model.text_model.";
+            mtmd_parts::made m = file.at(key);
+            m.to = m.shape.size() > 1 && key != "point_embed.basis" ? GGML_TYPE_F16 : GGML_TYPE_F32;
+            const std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
+            const std::string name = mtmd_tensor_name(key.rfind(clip, 0) == 0 ? "v.gen.text.0." + key.substr(clip.size()) : "v.gen." + part + "." + key);
+            ggml_tensor * t = ggml_new_tensor(res.meta.get(), m.to, (int) ne.size(), ne.data());
+            ggml_set_name(t, name.c_str());
+            gguf_add_tensor(g, t);
+            res.offsets[name] = res.size;
+            res.converted[res.size] = std::move(m);
+            res.size = GGML_PAD(res.size + ggml_nbytes(t), 64);
+        }
+    }
+    return res;
+}
+
 // UniRig: what writes the bones and what makes the skin
 static mtmd_parts open_rig(const std::vector<std::string> & paths, const std::string & list) {
     std::map<std::string, safetensors> files;
@@ -3472,6 +3524,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     mtmd_parts res;
     if (mtmd_models_motion(list)) { return open_body(paths, list); }
     if (mtmd_models_told(list)) { return open_told(paths, list); }
+    if (std::any_of(paths.begin(), paths.end(), [](const std::string & path) { return mtmd_object_part(path).rfind("aam_", 0) == 0; })) { return open_aam(paths, list); }
     if (mtmd_models_bones(list) && mtmd_object_part(paths[0]) != "bones") { return open_rig(paths, list); }
     if (mtmd_models_object(list)) { return open_object(paths); }
     if (mtmd_models_upscale(list)) {

@@ -49,7 +49,8 @@ inline bool cut_in_boxes(int w, int h, const unsigned char * rgba, const std::ve
 }
 
 // a 3D object from a picture, as .png only the picture without its background, of what stands in the boxes when there are any. "": done, else what went wrong
-inline std::string object_file(mtmd_context * ctx, const std::string & in, const std::string & out, uint32_t seed, const std::function<bool(const std::string &)> & said, const std::vector<picture_box> & boxes = {}) {
+inline std::string object_file(mtmd_context * ctx, const std::string & in, const std::string & out, uint32_t seed, const std::function<bool(const std::string &)> & said, const std::vector<picture_box> & boxes = {},
+        const std::string & words = "", const mtmd_gen_image_params * params = nullptr) { // for one that moves as it is told
     bool stopped = false;
     struct told { const std::function<bool(const std::string &)> & said; bool & stopped; } user { said, stopped };
     const auto say = [](const char * part, void * p) {
@@ -61,6 +62,11 @@ inline std::string object_file(mtmd_context * ctx, const std::string & in, const
     if (mtmd_gen_object_bones_only(ctx)) {
         if (upscale_ending(in) != ".glb") { return "this model gives a mesh bones, it needs a .glb file"; }
         return end(mtmd_gen_object_bones(ctx, in.c_str(), seed, out.c_str(), say, &user), "the mesh got no bones");
+    }
+    if (mtmd_gen_object_moves(ctx)) {
+        if (upscale_ending(in) != ".glb") { return "this model moves a 3D object, it needs a .glb file"; }
+        if (words.empty() || !params) { return "say how the object shall move, as walk or 1walk 3stop"; }
+        return end(mtmd_gen_object_move(ctx, params, words.c_str(), in.c_str(), out.c_str(), say, &user), "the object does not move");
     }
     if (mtmd_gen_object_motion_only(ctx)) {
         mtmd_helper_init_opt opt = mtmd_helper_init_opt_default();

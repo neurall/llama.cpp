@@ -352,7 +352,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
     std::condition_variable changed;
     std::deque<std::shared_ptr<work>> queue;
     std::shared_ptr<work> made_now;
-    std::atomic<bool> stopping { false }, changes { false }, upscales { false }, moves { false };
+    std::atomic<bool> stopping { false }, changes { false }, upscales { false }, moves { false }, asks { false }; // asks: a mesh and a sentence
 
     shutdown_handler = [&](int) {
         stopping.store(true);
@@ -375,6 +375,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             job->larger = body.contains("larger") ? body.at("larger").get<std::string>() : media_to_enlarge(body).first;
             if (job->larger.empty()) { job->larger = media_last(body, "object").first; } // a mesh for bones
             if (job->larger.compare(0, 5, "data:") != 0 && !media_kind(job->larger)) { throw std::invalid_argument("this model needs a picture (one that makes it larger, also a clip), as data: or by the name it got here"); }
+            if (asks.load()) { job->prompt = picture_prompt_of(body); }
         } else {
             job->prompt = picture_prompt_of(body);
             if (moves.load()) { job->larger = json_value(body, "larger", media_last(body, "object").first); } // what moves as the sentence says
@@ -501,6 +502,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             changes  = run.edits();
             upscales = mtmd_gen_image_upscale_factor(run.ctx.get()) > 1 || (mtmd_support_gen_object(run.ctx.get()) && !mtmd_gen_object_told(run.ctx.get()));
             moves = mtmd_gen_object_told(run.ctx.get());
+            asks  = mtmd_gen_object_moves(run.ctx.get());
             http.is_ready.store(true);
             install_signals();
             for (const auto & address : http.listening_addresses) {
@@ -636,6 +638,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                     if (error.empty() && preview && !one_message()) { beside = write_beside(params.media_path + file, n_frames); }
                 };
                 const auto build = [&]() {
+                    const auto gp = run.make_params();
                     const bool cut = mtmd_gen_object_cuts_only(run.ctx.get());
                     file  = made_of(cut ? "_nobg" : job->by, cut ? ".png" : mtmd_gen_object_ending(run.ctx.get()));
                     if (file.empty()) { file = media_new_name(cut ? "picture-" : "object-", ((cut ? "_nobg" : job->by) + mtmd_gen_object_ending(run.ctx.get())).c_str()); }
@@ -645,7 +648,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                         job->told += part + "\n";
                         changed.notify_all();
                         return !job->stop && !stopping.load();
-                    }, job->boxes);
+                    }, job->boxes, job->prompt, &gp);
                 };
                 if (job->larger.empty() || mtmd_gen_object_told(run.ctx.get())) { draw(); } else if (mtmd_support_gen_object(run.ctx.get())) { build(); } else { enlarge(); }
             } catch (const std::exception & e) {

@@ -1251,6 +1251,22 @@ static void test_separate_files_object(testing & t) {
         for (size_t i = n_before; i < files.size(); i++) { std::filesystem::remove(files[i]); }
         files.resize(n_before);
     }
+    {   // AnimateAnyMesh: two files, the text encoder lies in one of them, and what reads a motion stays out
+        const size_t n_before = files.size();
+        one("aam-mesh", { { "neighbor_layers.0.fn.to_q.weight", { 4, 4 } }, { "decoder_final_ca.fn.to_q.weight", { 4, 4 } }, { "point_embed.basis", { 3, 24 } }, { "enc_blocks.0.0.attn.to_v1.weight", { 4, 4 } }, { "enc_blocks.0.0.attn.to_v2.weight", { 4, 4 } },
+            { "enc_blocks.0.1.ffn.ffn2.0.weight", { 4, 4 } }, { "dec_blocks.0.1.ffn.ffn2.0.weight", { 4, 4 } } });
+        one("aam-flow", { { "backbone.resblocks.0.adaln_text.linear.weight", { 24, 4 } }, { "backbone.resblocks.0.mlp.c_fc.weight", { 16, 4 } }, { "clip_token_mlp.weight", { 4, 8 } }, { "clip_text_model.text_model.final_layer_norm.weight", { 8 } } });
+        const std::string aam = files[n_before] + "," + files[n_before + 1];
+        t.assert_true("AnimateAnyMesh is two files and takes an object", mtmd_models_object(aam) && mtmd_models_bones(aam) && !mtmd_models_told(aam) && parts_refused(files[n_before]) && parts_refused(files[n_before + 1]));
+        {
+            const mtmd_parts parts = mtmd_parts_open(aam);
+            auto has = [&](const char * name) { return ggml_get_tensor(parts.meta.get(), name) != nullptr; };
+            t.assert_true("its parts have their names", has("v.gen.aam_mesh.enc_blocks.0.0.attn.to_v1.weight") && has("v.gen.aam_flow.clip_token_mlp.weight") && has("v.gen.text.0.final_layer_norm.weight") && has("v.gen.aam_mesh.dec_blocks.0.1.ffn.ffn2.0.weight"));
+            t.assert_true("what reads a motion stays out", !has("v.gen.aam_mesh.enc_blocks.0.0.attn.to_v2.weight") && !has("v.gen.aam_mesh.enc_blocks.0.1.ffn.ffn2.0.weight"));
+        }
+        for (size_t i = n_before; i < files.size(); i++) { std::filesystem::remove(files[i]); }
+        files.resize(n_before);
+    }
     {   // UniRig: two files, a kernel over space becomes a matrix
         const size_t n_before = files.size();
         one("rig-bones", { { "model.transformer.model.decoder.embed_positions.weight", { 6, 128 } }, { "model.transformer.model.decoder.embed_tokens.weight", { 4, 128 } }, { "model.mesh_encoder.encoder.input_proj.weight", { 8, 54 } } });

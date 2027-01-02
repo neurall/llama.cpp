@@ -8,7 +8,7 @@
 #include "mtmd-gen-image.h"
 #include "mtmd-parts.h"
 #include "object-picture-fork.h"
-#include "mesh-bones-fork.h"
+#include "mesh-follow-fork.h"
 #include "voxel-mesh-fork.h"
 #include "panorama-fork.h"
 #include "../../common/splat-file-fork.h"
@@ -3983,6 +3983,37 @@ int32_t mtmd_gen_object_tell(mtmd_context * ctx, const mtmd_gen_image_params * p
     return 2;
 }
 
+bool mtmd_gen_object_moves(const mtmd_context * ctx) { return mtmd_support_gen_object(ctx) && ctx->gen_image->moves_meshes(); }
+
+int32_t mtmd_gen_object_move(mtmd_context * ctx, const mtmd_gen_image_params * params, const char * prompt, const char * mesh, const char * path, bool (*said)(const char *, void *), void * user) try {
+    namespace mf = mesh_follow;
+    if (!mtmd_gen_object_moves(ctx)) { return 1; }
+    const glb_file file(mesh);
+    const auto rough     = mf::rough_of(file.mesh);
+    const auto strangers = mf::strangers_of(rough);
+    std::lock_guard<std::mutex> lock(ctx->compute_mutex);
+    const gen_image_end end { *ctx->gen_image };
+    std::vector<std::vector<mf::vec>> all = { rough.points };
+    bool stopped = false;
+    for (const auto & part : mesh_move::parts_of(prompt)) {
+        // it makes 16 frames at once: a longer part is several of them, each goes on from where the one before it ended
+        const size_t n = all.size() + (part.seconds > 0 ? std::max<size_t>(1, std::lround(part.seconds * mf::fps)) : mf::n_frames - 1);
+        for (uint32_t i = 0; all.size() < n; i++) {
+            const auto step = [&](int k, int n_steps) {
+                if (k % 8 == 1 && said) { stopped = !said((part.text + ", step " + std::to_string(k) + " of " + std::to_string(n_steps)).c_str(), user); }
+                return !stopped;
+            };
+            std::vector<std::vector<mf::vec>> frames;
+            if (!ctx->gen_image->make_moves(part.text, all.back(), strangers, params->n_steps > 0 ? params->n_steps : 63, mtmd_gen_image_cfg_scale(ctx, params), params->seed + i, step, frames)) { return 2; }
+            for (size_t f = 1; f < frames.size() && all.size() < n; f++) { all.push_back(std::move(frames[f])); }
+        }
+    }
+    return mf::write(file, rough, all, path) ? 0 : 3;
+} catch (const std::exception & e) {
+    LOG_ERR("%s: %s\n", "mtmd_gen_object_move", e.what());
+    return 2;
+}
+
 bool mtmd_gen_object_bones_only(const mtmd_context * ctx) { return mtmd_support_gen_object(ctx) && ctx->gen_image->gives_bones(); }
 
 int32_t mtmd_gen_object_bones(mtmd_context * ctx, const char * mesh, uint32_t seed, const char * path, bool (*said)(const char *, void *), void * user) try {
@@ -4001,7 +4032,7 @@ int32_t mtmd_gen_object_bones(mtmd_context * ctx, const char * mesh, uint32_t se
 }
 
 int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const unsigned char * rgba, uint32_t seed, const char * path, bool (*said)(const char *, void *), void * user) try {
-    if (!mtmd_support_gen_object(ctx) || mtmd_gen_object_cuts_only(ctx) || mtmd_gen_object_bones_only(ctx) || mtmd_gen_object_motion_only(ctx) || mtmd_gen_object_told(ctx) || width <= 0 || height <= 0 || std::max(width, height) > 16384) {
+    if (!mtmd_support_gen_object(ctx) || mtmd_gen_object_cuts_only(ctx) || mtmd_gen_object_bones_only(ctx) || mtmd_gen_object_motion_only(ctx) || mtmd_gen_object_told(ctx) || mtmd_gen_object_moves(ctx) || width <= 0 || height <= 0 || std::max(width, height) > 16384) {
         return 1;
     }
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);

@@ -1104,6 +1104,23 @@ private:
     ggml_tensor * two(const std::string & name, ggml_tensor * x, int how) const; // two matrices, between them how: 0 gelu, 1 silu
 };
 
+// AnimateAnyMesh: where the points of a mesh go as a sentence says
+struct mtmd_graph_aam : mtmd_graph_trellis {
+    static constexpr int n_width = 256; // values of a point
+
+    using mtmd_graph_trellis::mtmd_graph_trellis;
+
+    ggml_cgraph * build_points(int n);            // waves of the places in "inp_points", who is no neighbour in "inp_mask" [n, n] to "out" [n_width, n]
+    ggml_cgraph * build_still(int n, int n_some); // these in "inp_points", which of them in "inp_some" to "out" [32, n_some]: what the mesh looks like
+    ggml_cgraph * build_flow(int n_some);         // this, evenly spread, in "inp_still", "inp_moving" [32, n_some], "inp_time", "inp_text" [width, 77] to "out" [32, n_some, 2]: with the sentence, without it
+    ggml_cgraph * build_ways(int n, int n_some);  // "inp_still", "inp_moving" and "inp_points" to "out" [3 * 16, n]: how far each point is from its place in each frame
+
+private:
+    ggml_tensor * matrix(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * gated(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * ask(const std::string & name, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_tensor * mask) const;
+};
+
 // HY-Motion: the motion of a person from a sentence
 struct mtmd_graph_hymotion : mtmd_graph_trellis {
     using mtmd_graph_trellis::mtmd_graph_trellis;
@@ -1445,6 +1462,9 @@ struct mtmd_gen_image_runner {
     bool gives_motion() const; // GEM-X: a clip of a person becomes a body that moves
     // next: the next frame, 3 bytes a pixel, false = there is none. path: the .glb
     bool make_motion(int width, int height, float fps, const std::function<bool(unsigned char *)> & next, const std::function<bool(const char *)> & said, const std::string & path);
+    bool moves_meshes() const; // AnimateAnyMesh: a mesh moves as a sentence says
+    bool make_moves(const std::string & prompt, const std::vector<std::array<float, 3>> & given, const std::vector<uint8_t> & strangers, int n_steps, float guidance, uint64_t seed, const std::function<bool(int, int)> & step,
+                    std::vector<std::vector<std::array<float, 3>>> & frames);
     bool moves_as_told() const; // HY-Motion: a sentence becomes a figure that moves
     // rows: of the text model. step: of how many, false ends it. path: the .glb
     bool make_told(const std::string & prompt, const float * rows, int n_rows, int n_frames, int n_steps, float guidance, uint64_t seed, const std::function<bool(int, int)> & step, const std::string & path);
@@ -1559,7 +1579,7 @@ struct mtmd_gen_image_runner {
         std::vector<std::vector<float>> & out);
 
 private:
-    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS, WORLD_DISTANCE, SCENE_DISTANCES, BONES, KAN_FLOW_LOW, KAN_FLOW, KAN_MESH_LOW, KAN_MESH, KAN_PAINT, HY_EYE, HY_SEEN, HY_PAINT, BODY_FINDER, BODY_POINTS, BODY_MOTION, MOTION_TOLD, RIG_BONES, RIG_SKIN }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS, WORLD_DISTANCE, SCENE_DISTANCES, BONES, KAN_FLOW_LOW, KAN_FLOW, KAN_MESH_LOW, KAN_MESH, KAN_PAINT, HY_EYE, HY_SEEN, HY_PAINT, BODY_FINDER, BODY_POINTS, BODY_MOTION, MOTION_TOLD, RIG_BONES, RIG_SKIN, AAM_POINTS, AAM_NETWORK }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {

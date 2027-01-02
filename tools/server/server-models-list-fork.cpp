@@ -543,6 +543,10 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         const bool both = skin != object.end();
         res.push_back({ TYPES[8], "UniRig", "", net->second->path + (both ? "," + skin->second->path : ""), both ? "" : "its other parts", net->second->size + (both ? skin->second->size : 0) });
     }
+    if (const auto net = object.find("aam_flow"), points = object.find("aam_mesh"); net != object.end()) {
+        const bool both = points != object.end();
+        res.push_back({ TYPES[8], "AnimateAnyMesh", "", net->second->path + (both ? "," + points->second->path : ""), both ? "" : "its other parts", net->second->size + (both ? points->second->size : 0) });
+    }
     if (const auto net = object.find("told"); net != object.end()) {
         listed_model m { TYPES[8], "HY-Motion", "", net->second->path, "", net->second->size };
         const auto take = [&](const found_file * f) { if (f) { m.path += "," + f->path; m.size += f->size; } else { m.missing = "its other parts"; } };

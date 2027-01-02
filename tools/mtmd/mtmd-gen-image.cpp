@@ -627,6 +627,8 @@ const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
         { "network of HY-Motion",        1, { "v.gen.told." } },
         { "bones of UniRig",             1, { "v.gen.rig_bones." } },
         { "skin of UniRig",              1, { "v.gen.rig_skin." } },
+        { "points of AnimateAnyMesh",    1, { "v.gen.aam_mesh." } },
+        { "network of AnimateAnyMesh",   1, { "v.gen.aam_flow." } },
     };
     return parts;
 }
@@ -4500,6 +4502,7 @@ template void mtmd_gen_image_runner::set_lanes(mtmd_graph_skintokens & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_gemx & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_hymotion & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_unirig & g) const;
+template void mtmd_gen_image_runner::set_lanes(mtmd_graph_aam & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_clip & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_kandinsky3d & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_kandinsky3d_colours & g) const;
