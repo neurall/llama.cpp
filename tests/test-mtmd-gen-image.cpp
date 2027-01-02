@@ -1943,13 +1943,13 @@ static void test_separate_files(testing & t) {
         t.assert_equal("the other safetensors came by its name", low8, st.files.at(0).path);
         t.assert_equal("the boundary of two networks", 0.9f, gguf_get_val_f32(st.gguf.get(), gguf_find_key(st.gguf.get(), "clip.gen.image.sampling.boundary")));
         t.assert_true("patches of one frame", values_of(st, "v.gen.dit.patch_embedding.weight") == patch);
-        const auto near = [](const std::vector<float> & v, size_t i, float want) { return i < v.size() && std::fabs(v[i] - want) < 0.01f * want; };
+        const auto close_to = [](const std::vector<float> & v, size_t i, float want) { return i < v.size() && std::fabs(v[i] - want) < 0.01f * want; };
         const auto l = values_of(st, "v.gen.dit.blocks.1.ffn.0.weight"), h = values_of(st, "v.gen.dit_high.blocks.1.ffn.0.weight"), e = values_of(st, "v.gen.dit.text_embedding.0.weight");
-        t.assert_true("one scale", near(l, 0, 3.0f) && near(l, 1, 6.0f) && near(l, 128 * 255 + 1, 6.0f));
-        t.assert_true("a scale for each row", near(h, 0, 1.0f) && near(h, 128 * 255 + 1, 512.0f));
-        t.assert_true("what embeds the text", near(e, 8 * 127, 3.0f));
+        t.assert_true("one scale", close_to(l, 0, 3.0f) && close_to(l, 1, 6.0f) && close_to(l, 128 * 255 + 1, 6.0f));
+        t.assert_true("a scale for each row", close_to(h, 0, 1.0f) && close_to(h, 128 * 255 + 1, 512.0f));
+        t.assert_true("what embeds the text", close_to(e, 8 * 127, 3.0f));
         t.assert_true("no scale is a tensor of the model", !ggml_get_tensor(st.meta.get(), "v.gen.dit.blocks.0.ffn.0.scale_weight") && !ggml_get_tensor(st.meta.get(), "v.gen.dit.scaled_fp8"));
-        t.assert_true("int8 with a scale for each row", write(high8, "", true, "I8") && near(values_of(mtmd_parts_open(high8 + "," + vae), "v.gen.dit_high.blocks.0.ffn.0.weight"), 128 * 9 + 1, 20.0f));
+        t.assert_true("int8 with a scale for each row", write(high8, "", true, "I8") && close_to(values_of(mtmd_parts_open(high8 + "," + vae), "v.gen.dit_high.blocks.0.ffn.0.weight"), 128 * 9 + 1, 20.0f));
         t.assert_true("a network of its own, without the other", std::remove(low8.c_str()) == 0 && parts_refused(high8 + "," + vae));
         std::remove(high8.c_str());
     }
