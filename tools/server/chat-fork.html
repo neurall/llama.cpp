@@ -733,8 +733,8 @@ async function ask(url, body, signal) {
 // a name that is typed goes before the one that is picked, and is picked from then on. The server keeps the model of a chat, so a name is sent when it changes
 function command(words) {
     const dot = /^\.(?=[a-z])/i.test(words); // ".sd a fox", ".models": a command follows
-    const [typed, ...more] = dot && names.includes(words.slice(1).toLowerCase().split(/[\s.]/)[0]) ? [words.slice(1).toLowerCase().split(/[\s.]/)[0]] : words.toLowerCase().split('\n')[0].split(/\.| -/)[0].trim().split(/ +/);
-    if (names.includes(typed) && more.every(w => loras.includes(w))) {
+    const [typed, ...more] = dot && names.includes(words.slice(1).toLowerCase().split(/[\s.]/)[0]) ? [words.slice(1).toLowerCase().split(/[\s.]/)[0]] : words.toLowerCase().split('\n')[0].replace(/\([^)]*\)/g, '').split(/\.| -/)[0].trim().split(/ +/); // fl2(w=512, a fox. in snow)
+    if (names.includes(typed) && more.every(w => loras.includes(w) || names.includes(w))) { // one, or several one after the other
         told = typed;
         // one that only works on the last picture is not picked: the next words are for the model before it
         if (!/^(Larger|3D|Pictures without)/.test(models.find(m => m.name === typed)?.type)) { pick.value = typed; keep('sparky-name', typed); }
