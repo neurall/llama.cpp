@@ -1594,6 +1594,7 @@ static void noise_loras_add_fork(common_params & params, const char * key, const
 common_params_context common_params_parser_init(common_params & params, llama_example ex, void(*print_usage)(int, char **)) {
     // per-example default params
     // we define here to make sure it's included in llama-gen-docs
+    params.sampling.seed = 0; // fork: the same question gives the same answer, picture and voice. --seed -1 draws one
     if (ex == LLAMA_EXAMPLE_COMPLETION) {
         params.use_jinja = false;   // disable jinja by default
     } else if (ex == LLAMA_EXAMPLE_MTMD) {

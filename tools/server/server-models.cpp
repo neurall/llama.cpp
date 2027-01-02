@@ -4333,10 +4333,6 @@ void server_models_routes::init_routes() {
                 chain = chat_chain_of(rest, [&](const std::string & w) { return chat_named(w, there, {}); });
                 if (chain.empty()) { continue; }
                 chain[0].text = rest;
-                chain = chat_chain_by_clip(chain, [&](const std::string & w) {
-                    const std::string name = models_alias(w);
-                    return std::any_of(there.begin(), there.end(), [&](const listed_model & e) { return e.acronym == name && e.clips; });
-                });
                 *t = chain[0].message();
                 m = one["messages"][0];
             }

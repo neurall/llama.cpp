@@ -3233,7 +3233,7 @@ mtmd_gen_image_params mtmd_gen_image_params_default(const mtmd_context * ctx) {
     res.n_batch    = 1;
     res.n_steps    = 0;
     res.cfg_scale  = -1.0f;
-    res.seed       = UINT32_MAX;
+    res.seed       = 0;
     res.noise      = MTMD_GEN_IMAGE_NOISE_PHILOX;
     res.sampler    = nullptr;
     res.schedule   = nullptr;
@@ -4867,7 +4867,7 @@ struct mtmd_gen_state {
 
 mtmd_gen_state_params mtmd_gen_state_params_default(void) {
     mtmd_gen_state_params params{};
-    params.seed = UINT32_MAX;
+    params.seed = 0;
     return params;
 }
 

@@ -4620,6 +4620,10 @@ int main(int argc, char ** argv) {
         t.set_filter(argv[1]);
     }
     ggml_backend_load_all();
+    t.test("the seed is 0 when none is given", [](testing & t) {
+        t.assert_true("pictures, clips, music and objects", mtmd_gen_image_params_default().seed == 0);
+        t.assert_true("speech", mtmd_helper_gen_audio_inp_default().seed == 0);
+    });
     t.test("separate files", test_separate_files);
     t.test("separate files of FLUX.2", test_separate_files_flux);
     t.test("separate files of LTX", test_separate_files_ltx);

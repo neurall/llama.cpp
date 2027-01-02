@@ -463,7 +463,7 @@ int cli_context::run_message() {
     push_user_message(params.prompt);
     cli_timings timings;
     generated_content content;
-    if (!generate_completion(content, timings) || content.content.rfind("\xe2\x81\xa3Not done: ", 0) == 0) { return 1; } // CHAT_OWN and CHAT_NOT_DONE of the server
+    if (!generate_completion(content, timings) || content.content.rfind("\xe2\x81\xa3Not done: ", 0) == 0 || content.content.find("`\n\nNot done: ") != std::string::npos) { return 1; } // CHAT_OWN and CHAT_NOT_DONE of the server, and a step of a chain
     if (!params.out_file.empty()) {
         const std::string made = cli_file_for(media.files, params.out_file);
         std::error_code ec;

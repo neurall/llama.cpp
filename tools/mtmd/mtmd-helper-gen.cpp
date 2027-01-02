@@ -7473,7 +7473,7 @@ struct mtmd_helper_gen_audio_inp mtmd_helper_gen_audio_inp_default(void) {
     inp.top_k    = 50;
     inp.top_p    = 1.0f;
     inp.temp     = -1.0f; // model default
-    inp.seed     = UINT32_MAX; // random
+    inp.seed     = 0;
     inp.speed    = 1.0f;
     inp.loudness = 0.0f;
     inp.cfg_scale  = 0.0f; // model default

@@ -181,7 +181,7 @@ struct gen_image_options {
     float flow_shift = 0.0f;
     float eta        = -1.0f;
     float strength   = -1.0f;
-    uint32_t    seed      = UINT32_MAX;
+    uint32_t    seed      = 0; // UINT32_MAX (-1): a random one
     bool        std_noise = false;
     std::string prompt, out; // of the program
     std::string sampler, schedule, init_img, end_img, pool, models, loras; // loras: a comma before each one

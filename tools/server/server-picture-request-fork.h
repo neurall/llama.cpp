@@ -463,7 +463,7 @@ inline std::vector<std::string> picture_inputs_of(const json & body, bool change
         if (!content.is_array()) { continue; }
         for (const auto & part : content) {
             const std::string url = json_value(json_value(part, "image_url", json::object()), "url", std::string());
-            if (url.empty()) { continue; }
+            if (url.empty() || media_is_mesh(url)) { continue; } // no picture: an object that waits for its motion, media_last
             if (i + 1 == messages.size() && !json_value(part, "of_chat", false)) { given.push_back(url); } else { before = url; }
         }
     }

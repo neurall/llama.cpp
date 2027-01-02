@@ -125,7 +125,7 @@ static const std::vector<option> & all_options() {
         } },
         { "-S", "--flow-shift",      "F",       "above 1 more steps work on the large structures; default: from the model file", [](options & o, const std::string & v) { o.flow_shift = (float) parse_number(v, 1e-3, 1000); } },
         { "",   "--eta",             "F",       "share of new noise in each step, for the sampling methods that add noise", [](options & o, const std::string & v) { o.eta = (float) parse_number(v, 0, 100); } },
-        { "-s", "--seed",            "N",       "default: random",                                           [](options & o, const std::string & v) { o.seed = (uint32_t) parse_number(v, 0, UINT32_MAX - 1.0); } },
+        { "-s", "--seed",            "N",       "default: 0, -1 = random",                                           [](options & o, const std::string & v) { o.seed = (uint32_t) parse_number(v, 0, UINT32_MAX - 1.0); } },
         { "",   "--rng",             "NAME",    "cuda, std_default; default: cuda",                          [](options & o, const std::string & v) {
             if (v != "cuda" && v != "std_default") {
                 throw std::runtime_error("unknown generator '" + v + "', known are: cuda, std_default");

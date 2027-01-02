@@ -377,7 +377,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             if (job->larger.empty()) { job->larger = media_last(body, "object").first; } // a mesh for bones
             if (job->larger.compare(0, 5, "data:") != 0 && !media_kind(job->larger)) { throw std::invalid_argument("this model needs a picture (one that makes it larger, also a clip), as data: or by the name it got here"); }
             if (asks.load()) { job->prompt = picture_prompt_of(body); }
-            if (const std::string figure = media_last(body, "object").first; figure.compare(0, 5, "data:") != 0 && !figure.empty()) { job->figure = params.media_path + figure; }
+            job->figure = media_last(body, "object").first;
         } else {
             job->prompt = picture_prompt_of(body);
             if (moves.load()) { job->larger = json_value(body, "larger", media_last(body, "object").first); } // what moves as the sentence says
@@ -412,6 +412,12 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             std::unique_lock<std::mutex> lock(mutex);
             queue.push_back(job);
             changed.notify_all();
+        }
+        if (job->figure.compare(0, 5, "data:") == 0) {
+            job->pictures.push_back(keep(job->figure));
+            job->figure = job->pictures.back();
+        } else if (!job->figure.empty()) {
+            job->figure = params.media_path + job->figure;
         }
         // what was told since the last call; false when it is done
         const auto wait = [&mutex, &changed, &stopping, job, gone = req.should_stop](std::string & told, json & live) {
@@ -544,12 +550,13 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 mtmd_gen_live(run.ctx.get(), job->looks_on ? look : nullptr, (void *) &looker);
                 if (job->stop) { throw std::runtime_error("stopped"); }
                 if (run.o.seed == UINT32_MAX) { run.o.seed = std::random_device{}(); } // told below the picture: the same one can be made again
-                const auto made_of = [&](const std::string & done, const std::string & end) {
+                const auto made_from = [&](const std::string & what, const std::string & done, const std::string & end) {
                     namespace fs = std::filesystem;
-                    const fs::path source = fs::u8path(job->larger);
+                    const fs::path source = fs::u8path(what);
                     return source.parent_path() != fs::u8path(params.media_path + "x").parent_path() ? "" :
                         media_made_of(source.filename().u8string(), done, end, [&](const std::string & n) { return fs::exists(fs::u8path(params.media_path + n)); });
                 };
+                const auto made_of = [&](const std::string & done, const std::string & end) { return made_from(job->larger, done, end); };
                 const auto draw = [&]() {
                 run.o.images = job->pictures;
                 run.o.mask   = job->mask;
@@ -646,7 +653,10 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                     if (file.empty()) { file = media_new_name(cut ? "picture-" : "object-", ((cut ? "_nobg" : job->by) + mtmd_gen_object_ending(run.ctx.get())).c_str()); }
                     about = cut ? "without its background" : mtmd_gen_object_bones_only(run.ctx.get()) ? "with bones" : mtmd_gen_object_motion_only(run.ctx.get()) ? "moves as in the clip" : "seed " + std::to_string(run.o.seed);
                     const bool onto = mtmd_gen_object_motion_only(run.ctx.get()) && !job->figure.empty() && glb_file(job->figure).about.contains("skins");
-                    if (onto) { mesh_move::figure_of(mesh_move::skeleton_of(glb_file(job->figure))); } // says now what would not go
+                    if (onto) {
+                        mesh_move::figure_of(mesh_move::skeleton_of(glb_file(job->figure))); // says now what would not go
+                        if (const std::string name = made_from(job->figure, job->by, ".glb"); !name.empty()) { file = name; }
+                    }
                     const std::string motion = params.media_path + file + (onto ? ".motion" : "");
                     error = object_file(run.ctx.get(), job->larger, motion, run.o.seed, [&](const std::string & part) {
                         std::lock_guard<std::mutex> lock(mutex);

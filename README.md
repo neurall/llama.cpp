@@ -55,8 +55,8 @@ sparky -m w22t --image fox.png -p "the fox stands up and walks away" -o walk.mp4
 sparky -m mus -p "calm piano with soft rain" -o rain.wav                           # music
 sparky -m fx -p "a door creaks open, then footsteps" -o door.wav                   # sounds
 sparky -m tts -p "The red fox sits in the snow." -o fox.wav                        # speech
-sparky -m "fl2 upscale removebg t3d rig" -p "toy robot"              # one after the other: picture, larger, background off, 3D object, bones
-sparky -m "fl2 upscale removebg t3d rig ani(1walk 3stop 1turnheadleft45deg 3wavehandleft 2sit 5dance)" -p "toy robot"   # and it moves: walks 1 second, stops for 3, ...
+sparky -m "fl2 upscale removebg t3d rig" -p "red toy robot"              # one after the other: picture, larger, background off, 3D object, bones
+sparky -m "fl2 upscale removebg t3d rig vid(a man does a kung fu kick, full body) ani" -p "red toy robot"   # a clip of a man, and the robot does the same
 ```
 
 `-m` takes files, as it always did in llama.cpp, or a short name. A file comes first. When there is no file of that name, Sparky looks the name up in `models.ini` and finds its files in your models folder. What is missing is downloaded when its licence allows that. `sparky -p mls` lists the names.
@@ -72,17 +72,21 @@ path = /disk2/flux, /disk3/text-encoders
 
 `img`, `vid`, `mus`, `fx`, `tts`, `upscale`, `removebg`, `t3d`, `rig` and `ani` are tasks. Which model does each of them stands under `[alias]` in `models.ini`, and you can change it there.
 
-Brackets give a step another model, its switches and a text of its own: `img(fl2, w=512, h=512)`, `fl2(seed=3, a red fox)`, `ani(hym, walk)`. In a terminal the whole of it stands in quotes.
+Brackets give a step another model, its switches and a text of its own: `img(fl2, w=512, h=512)`, `fl2(seed=3, a red fox)`, `vid(a cat jumps, seconds=3)`. In a terminal the whole of it stands in quotes.
 
-Several names work one after the other, each on what the one before it made, in the chat too: `fl2 upscale removebg t3d rig. toy robot`. Every step stays as a file of its own in the folder you are in, named by what was done:
+Several names work one after the other, each on what the one before it made, in the chat too: `fl2 upscale removebg t3d rig. red toy robot`. Every step stays as a file of its own in the folder you are in, named by what was done:
 
 ```
-picture-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2.png
-picture-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2_x2_up2.png
-picture-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2_x2_up2_nobg.png
-picture-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2_x2_up2_nobg_t3d.glb
-picture-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2_x2_up2_nobg_t3d_rig.glb
+picture-red-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2.png
+picture-red-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2_x2_up2.png
+picture-red-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2_x2_up2_nobg.png
+picture-red-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2_x2_up2_nobg_t3d.glb
+picture-red-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2_x2_up2_nobg_t3d_rig.glb
+clip-man-does-kung-fu-kick-full-body-768x512-20270102-001700-1b2c3d4e_ltx25.mp4
+picture-red-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2_x2_up2_nobg_t3d_rig_ani.glb
 ```
+
+`ani` takes a figure with bones and a clip of a person, and the figure does what the person does (NVIDIA GEM-X). The clip comes from `vid`, or it is one of your own.
 
 The switches are the same as in `llama-cli` and `llama-server`, just in one program: with `--port` or without any switch it is the server.
 
