@@ -532,6 +532,7 @@ inline void media_feed(json & body, const std::vector<std::string> & takes, cons
     std::string clip;       // the last one of the chat
     bool clip_here = false;
     size_t clip_from = 0, clip_to = 0; // its place in waiting
+    json fields = json::object(); // for the body, written at the end: a new field moves the messages
     auto extract = [&](const std::string & spec, bool must) {
         const bool can = std::find(takes.begin(), takes.end(), "image") != takes.end();
         const auto pictures = can && frames && !clip.empty() ? frames(clip, clip_here, spec) : std::vector<clip_frame>();
@@ -584,14 +585,14 @@ inline void media_feed(json & body, const std::vector<std::string> & takes, cons
         m.erase("media_fork");
         for (const auto & given : own) {
             const std::string kind = given.at(0).get<std::string>(), file = given.at(1).get<std::string>();
-            if (kind == "edit") { if (last) { body["edit"] = file; } continue; } // the words of -edit
+            if (kind == "edit") { if (last) { fields["edit"] = file; } continue; } // the words of -edit
             if (kind == "mask") { // a file, a box or a word: of this message alone
                 if (!last) { continue; }
                 if (std::find(takes.begin(), takes.end(), "image") == takes.end()) { throw std::invalid_argument("--mask is for a model that makes pictures"); }
                 const bool here = media_kind(file) != nullptr, name = here || file.find_first_of("./\\") != std::string::npos;
                 const std::string data = !name || file.find('%') != std::string::npos || file.find(',') != std::string::npos ? "" : read(file, here);
                 if (data.empty() && name && file.find(',') == std::string::npos) { throw std::invalid_argument("there is no file " + file); }
-                body["mask"] = data.empty() ? file : "data:image/any;base64," + base64::encode(data);
+                fields["mask"] = data.empty() ? file : "data:image/any;base64," + base64::encode(data);
                 continue;
             }
             if (kind != "extract") {
@@ -631,4 +632,5 @@ inline void media_feed(json & body, const std::vector<std::string> & takes, cons
             clip_from = clip_to = 0;
         }
     }
+    for (const auto & [key, value] : fields.items()) { body[key] = value; }
 }

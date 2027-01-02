@@ -300,6 +300,15 @@ int main() {
         json b = { {"messages", json::array({ { {"role", "user"}, {"content", ""}, {"media_fork", json::array({ json::array({ "edit", "make it white, please" }) })} } })} }, later = b;
         later["messages"].push_back({ {"role", "user"}, {"content", "a cat"} });
         for (json * one : { &b, &later }) { media_feed(*one, { "text", "image" }, [](const std::string & file, bool) { return file; }); }
+        json chat = { {"messages", json::array({ { {"role", "user"}, {"content", "a fox"} }, { {"role", "assistant"}, {"content", media_answer("http://h/media?file=", "picture-1-a.png")} }, b["messages"][0] })} };
+        chat["messages"][2] = { {"role", "user"}, {"content", ""}, {"media_fork", json::array({ json::array({ "edit", "make it green" }) })} };
+        media_feed(chat, { "text", "image" }, [](const std::string & file, bool) { return file; });
+        assert(picture_before(chat) == "data:image/any;base64," + base64::encode(std::string("picture-1-a.png")) && picture_prompt_asked(chat) == "make it green");
+        chat["messages"][2] = { {"role", "user"}, {"content", "a hat"}, {"media_fork", json::array({ json::array({ "mask", "ball" }) })} };
+        chat["messages"][1] = { {"role", "assistant"}, {"content", media_answer("http://h/media?file=", "picture-1-a.png")} };
+        chat.erase("edit");
+        media_feed(chat, { "text", "image" }, [](const std::string & file, bool) { return file; });
+        assert(!picture_before(chat).empty() && chat.at("mask") == "ball" && picture_prompt_of(chat) == "a hat");
         assert(picture_prompt_asked(b) == "make it white, please" && !later.contains("edit") && picture_prompt_asked(later) == "a cat");
     }
     {   // a clip starts from the last picture of the chat and not from a frame of the clip behind it
