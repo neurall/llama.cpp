@@ -1063,8 +1063,28 @@ struct mtmd_graph_skintokens : mtmd_graph_trellis {
     // "inp_code" [5, 4], "inp_beside" [n_latent, n_beside] and point_waves() with phases of "inp_corners" to "out" [n_corners]: from 0 to 1
     ggml_cgraph * build_skin(int n_corners);
 
-private:
+protected:
     ggml_tensor * block(const std::string & name, ggml_tensor * x, ggml_tensor * from) const; // from: read these rows, else its own
+};
+
+// UniRig: the same with an older text model, and the skin made by a network of its own
+struct mtmd_graph_unirig : mtmd_graph_skintokens {
+    static constexpr int n_ask = 1024, n_points = 32768, n_piece = 1024, n_bone_wave = 39, n_skin = 768; // rows of the mesh, points for the skin, those that read each other, values of a joint and of a row for the skin
+
+    using mtmd_graph_skintokens::mtmd_graph_skintokens;
+
+    // point_waves() of n_ask points in "inp_ask", of n_points in "inp_points" to "out": the rows in front of the words
+    ggml_cgraph * build_front(int n_points);
+    ggml_cgraph * build_words(mtmd_gen_image_history & history, int n_rows_front, int n_words, int n_out, int n_cells); // as build_text
+    // the same of other points, where each joint is in "inp_bones" [n_bone_wave, n_bones], the points as they are in "inp_values" [9, n_points], who lies around them in "inp_cubes_3" and "inp_cubes_5",
+    // four curves through them in "inp_order_0" and the way back in "inp_back_0" to "out" [n_skin, n_points + n_bones]
+    ggml_cgraph * build_skin_rows(int n_points, int n_bones);
+    // some of these rows in "inp_rows", "inp_bones", and a first guess [1, n_bones * n_points] in "inp_guess" to "out" [n_bones, n_points]
+    ggml_cgraph * build_skin(int n_points, int n_bones);
+
+private:
+    ggml_tensor * read_mesh(const std::string & top, int n_points) const;
+    ggml_tensor * ask(const std::string & name, ggml_tensor * x, ggml_tensor * rows) const;
 };
 
 // GEM-X: how a person in a clip moves. One network finds them in a frame, one their points, one makes of the points of many frames a motion of the whole body
@@ -1420,7 +1440,8 @@ struct mtmd_gen_image_runner {
     bool make_object(const std::vector<float> patches[2], uint64_t seed, const std::function<bool(const char *)> & said, struct voxel_mesh & mesh, std::vector<float> & looks);
     bool is_idol() const;
     bool is_flito() const;
-    bool gives_bones() const; // SkinTokens: a mesh gets bones
+    bool gives_bones() const; // SkinTokens or UniRig: a mesh gets bones
+    bool is_unirig() const;
     bool gives_motion() const; // GEM-X: a clip of a person becomes a body that moves
     // next: the next frame, 3 bytes a pixel, false = there is none. path: the .glb
     bool make_motion(int width, int height, float fps, const std::function<bool(unsigned char *)> & next, const std::function<bool(const char *)> & said, const std::string & path);
@@ -1452,6 +1473,9 @@ struct mtmd_gen_image_runner {
     bool make_scene(const std::vector<float> & rgb, int w, int h, uint64_t seed, const std::function<bool(const char *)> & said, struct voxel_mesh & mesh, std::vector<float> & looks);
     // skin: of each bone, how much it moves each corner
     bool make_bones(struct voxel_mesh mesh, uint64_t seed, const std::function<bool(const char *)> & said, std::vector<std::array<float, 3>> & joints, std::vector<int> & parents, std::vector<std::vector<float>> & skin);
+    // the text model writes bones behind the rows of a mesh. start: how it searches; build: rows in front, words, rows that are answered, rows that are kept
+    bool write_bones(int part, const std::vector<float> & front, int n_front, const struct bone_search & start, const std::function<ggml_cgraph * (int, int, int, int)> & build, struct mesh_bones & made);
+    bool make_rig(const struct voxel_mesh & mesh, uint64_t seed, const std::function<bool(const char *)> & said, struct mesh_bones & made, std::vector<std::vector<float>> & skin);
     bool make_world(std::vector<float> rgb, int w, int h, const std::function<bool(const char *)> & said, struct splats_fork & splats);
     bool make_splats_lit(const std::vector<float> & patches, uint64_t seed, const std::function<bool(const char *)> & said, struct splats_fork & splats);
     // the same with a model that makes Gaussians. patches: with 1024 pixels a side; pixels: [3][1024][1024], -1 to 1
@@ -1535,7 +1559,7 @@ struct mtmd_gen_image_runner {
         std::vector<std::vector<float>> & out);
 
 private:
-    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS, WORLD_DISTANCE, SCENE_DISTANCES, BONES, KAN_FLOW_LOW, KAN_FLOW, KAN_MESH_LOW, KAN_MESH, KAN_PAINT, HY_EYE, HY_SEEN, HY_PAINT, BODY_FINDER, BODY_POINTS, BODY_MOTION, MOTION_TOLD }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS, WORLD_DISTANCE, SCENE_DISTANCES, BONES, KAN_FLOW_LOW, KAN_FLOW, KAN_MESH_LOW, KAN_MESH, KAN_PAINT, HY_EYE, HY_SEEN, HY_PAINT, BODY_FINDER, BODY_POINTS, BODY_MOTION, MOTION_TOLD, RIG_BONES, RIG_SKIN }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {

@@ -514,6 +514,8 @@ static std::string object_part(const safetensors & file) {
         if (size(key.c_str(), 0) == 12 * 4096 && size(key.c_str(), 1) == 512) { return "kan_paint." + std::to_string(i); }
     }
     if (size("decoder.conv_in.weight", 0) == 1024 && size("decoder.conv_in.weight", 1) == 16 && file.tensors.contains("decoder.up_blocks.0.resnets.3.conv1.weight")) { return "kan_vae"; }
+    if (file.tensors.contains("model.transformer.model.decoder.embed_positions.weight") && file.tensors.contains("model.mesh_encoder.encoder.input_proj.weight")) { return "rig_bones"; } // UniRig
+    if (file.tensors.contains("model.voxel_skin_embed.weight") && file.tensors.contains("model.skinweight_pred.net.0.weight")) { return "rig_skin"; }
     if (file.tensors.contains("vae.model.cond_quant.weight") && file.tensors.contains("transformer.lm_head.weight")) { return "bones"; }
     if (file.tensors.contains("aggregator.camera_token") && file.tensors.contains("dense_head.proj_conf.weight")) { return "vggt"; }
     if (file.tensors.contains("voxel_decoder.net.init_query")) { return "flito_coarse"; }
@@ -3154,6 +3156,58 @@ static mtmd_parts open_body(const std::vector<std::string> & paths, const std::s
 
 // MOSS-TTS: the tables of its codes, the text embeddings a frame can have, which are the backbone's, and the decoder of its codec.
 // The encoder, which reads a voice to copy, stays in the file
+// UniRig: what writes the bones and what makes the skin
+static mtmd_parts open_rig(const std::vector<std::string> & paths, const std::string & list) {
+    std::map<std::string, safetensors> files;
+    for (const auto & path : paths) {
+        const std::string part = mtmd_object_part(path);
+        if (part.rfind("rig_", 0) != 0 || !files.emplace(part, safetensors(path)).second) { throw std::runtime_error("UniRig is two files, skeleton and skin: " + list); }
+    }
+    if (files.size() != 2) { throw std::runtime_error("UniRig is two files, skeleton and skin: " + list); }
+    mtmd_parts res;
+    res.gguf.reset(gguf_init_empty());
+    gguf_context * g = res.gguf.get();
+    const auto q = files.at("rig_bones").tensors.at("model.transformer.model.decoder.embed_tokens.weight").at("shape").get<std::vector<int64_t>>();
+    gguf_set_val_str (g, "general.architecture", "clip");
+    gguf_set_val_str (g, "general.type", "mmproj");
+    gguf_set_val_str (g, "general.name", "UniRig");
+    gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", "trellis_2");
+    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-5f);
+    gguf_set_val_u32 (g, "clip.gen.image.embedding_length",     (uint32_t) q.at(1));
+    gguf_set_val_u32 (g, "clip.gen.image.feed_forward_length",  (uint32_t) q.at(1) * 4);
+    gguf_set_val_u32 (g, "clip.gen.image.block_count",          24);
+    gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", (uint32_t) q.at(1) / 64);
+    gguf_set_val_u32 (g, "clip.gen.image.projection_dim",       (uint32_t) q.at(1));
+    const auto & first = files.begin()->second;
+    res.files = { { first.path, 0, file_size(first.path) } }; // the loader opens the first file, though every tensor is converted
+    res.size  = GGML_PAD(res.files[0].size, GRID);
+    size_t n_tensors = 0;
+    for (const auto & [part, file] : files) { n_tensors += file.tensors.size(); }
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * n_tensors, nullptr, true }));
+    for (const auto & [part, file] : files) {
+        for (const auto & [key, info] : file.tensors.items()) {
+            if (key.rfind("model.", 0) != 0 || info.at("dtype") == "I64") { continue; }
+            mtmd_parts::made m = file.at(key);
+            m.to = m.shape.size() > 1 ? GGML_TYPE_F16 : GGML_TYPE_F32;
+            std::vector<int64_t> ne = m.shape;
+            if (ne.size() > 1) { // a kernel over space becomes a matrix over what a point reads
+                int64_t n_in = 1;
+                for (size_t i = 1; i < ne.size(); i++) { n_in *= ne[i]; }
+                ne = { n_in, m.shape[0] };
+            }
+            const std::string name = mtmd_tensor_name("v.gen." + part + "." + key.substr(6));
+            ggml_tensor * t = ggml_new_tensor(res.meta.get(), m.to, (int) ne.size(), ne.data());
+            ggml_set_name(t, name.c_str());
+            gguf_add_tensor(g, t);
+            res.offsets[name] = res.size;
+            res.converted[res.size] = std::move(m);
+            res.size = GGML_PAD(res.size + ggml_nbytes(t), 64);
+        }
+    }
+    return res;
+}
+
 // HY-Motion: its network, the text encoder CLIP L, and the wooden figure that lies as plain numbers in files beside the network, as it is published
 static mtmd_parts open_told(const std::vector<std::string> & paths, const std::string & list) {
     std::map<std::string, safetensors> files;
@@ -3413,6 +3467,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     mtmd_parts res;
     if (mtmd_models_motion(list)) { return open_body(paths, list); }
     if (mtmd_models_told(list)) { return open_told(paths, list); }
+    if (std::any_of(paths.begin(), paths.end(), [](const std::string & path) { return mtmd_object_part(path).rfind("rig_", 0) == 0; })) { return open_rig(paths, list); }
     if (mtmd_models_object(list)) { return open_object(paths); }
     if (mtmd_models_upscale(list)) {
         if (paths.size() == 1) {

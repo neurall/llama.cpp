@@ -402,6 +402,8 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
 
     llama_build_and_test(test-body-motion-fork.cpp      LABEL behavior) # GEM-X
     target_include_directories(test-body-motion-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/mtmd ${PROJECT_SOURCE_DIR}/vendor)
+    llama_build_and_test(test-mesh-skin-fork.cpp        LABEL behavior) # UniRig
+    target_include_directories(test-mesh-skin-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/mtmd ${PROJECT_SOURCE_DIR}/vendor)
     llama_build_and_test(test-sentence-motion-fork.cpp  LABEL behavior) # HY-Motion
     target_include_directories(test-sentence-motion-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/mtmd ${PROJECT_SOURCE_DIR}/vendor)
 

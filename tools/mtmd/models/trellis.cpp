@@ -109,16 +109,16 @@ ggml_tensor * mtmd_graph_trellis::attention_of(ggml_context * ctx0, ggml_tensor 
     return ggml_scale(ctx0, ggml_reshape_2d(ctx0, out, out->ne[0] * out->ne[1], q->ne[2]), 1.0f / T3_SMALL_V);
 }
 
-// what each voxel reads of the 27 around it is put behind each other, then it is a matrix
+// what each voxel reads of those around it, 27 for a kernel of 3, is put behind each other, then it is a matrix
 ggml_tensor * mtmd_graph_trellis::around(const std::string & name, ggml_tensor * x, ggml_tensor * cells) const {
-    const int64_t n_in = x->ne[0], n = x->ne[1];
-    const int64_t n_piece = std::max<int64_t>(1, (int64_t(512) << 20) / (27 * n_in * (int64_t) sizeof(float))); // suspect: a piece of 512 MiB, more of them take less memory and more copies
+    const int64_t n_in = x->ne[0], n = x->ne[1], n_reads = cells->ne[0] / n;
+    const int64_t n_piece = std::max<int64_t>(1, (int64_t(512) << 20) / (n_reads * n_in * (int64_t) sizeof(float))); // suspect: a piece of 512 MiB, more of them take less memory and more copies
     x = ggml_pad(ctx0, x, 0, 1, 0, 0); // the row of zeros
     ggml_tensor * res = nullptr;
     for (int64_t from = 0; from < n; from += n_piece) {
         const int64_t m = std::min(n_piece, n - from);
-        ggml_tensor * read = ggml_get_rows(ctx0, x, ggml_view_1d(ctx0, cells, 27 * m, from * 27 * cells->nb[0]));
-        read = ggml_reshape_2d(ctx0, read, 27 * n_in, m);
+        ggml_tensor * read = ggml_get_rows(ctx0, x, ggml_view_1d(ctx0, cells, n_reads * m, from * n_reads * cells->nb[0]));
+        read = ggml_reshape_2d(ctx0, read, n_reads * n_in, m);
         read = has(name + ".bias") ? linear(name, read) : ggml_mul_mat(ctx0, weight(name + ".weight"), read);
         res = res ? ggml_concat(ctx0, res, read, 1) : read;
     }

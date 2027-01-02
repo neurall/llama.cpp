@@ -126,18 +126,100 @@ ggml_cgraph * mtmd_graph_skintokens::build_skin(int n_corners) {
 
 using skintokens = mtmd_graph_skintokens;
 
-bool mtmd_gen_image_runner::gives_bones() const { return model.cbx_tensors.count("v.gen.bones.output_proj.0.weight") > 0; }
+bool mtmd_gen_image_runner::gives_bones() const { return model.cbx_tensors.count("v.gen.bones.output_proj.0.weight") > 0 || is_unirig(); }
 
 template <typename T> static std::pair<const void *, size_t> bones_raw(const std::vector<T> & v) { return { v.data(), v.size() * sizeof(T) }; }
 
+bool mtmd_gen_image_runner::write_bones(int part, const std::vector<float> & front, int n_front, const bone_search & start, const std::function<ggml_cgraph * (int, int, int, int)> & build, mesh_bones & made) {
+    static constexpr int n_words = 2040; // that a text may have
+    const char * o = llama_moe_get_opt("bone-texts");
+    const int n_texts = std::clamp(o ? atoi(o) : (int) start.texts.size(), 1, 64), n_first = n_front + 2, n_cells = n_first + n_texts * n_words;
+    const std::function<ggml_cgraph * ()> first = [=, &build] { return build(n_front, 2, 1, n_cells); }, next = [=, &build] { return build(0, n_texts, n_texts, n_cells); };
+    bool ok = false;
+    const auto t0 = std::chrono::steady_clock::now();
+    auto write = [&](bool & no_room) {
+        const float never = -std::numeric_limits<float>::infinity();
+        bone_search search = start;
+        search.texts.resize(n_texts, start.texts[0]);
+        std::vector<float> logits, mask((size_t) n_cells * n_first, never);
+        std::vector<int32_t> words = { bone_words::begin, bone_words::last_class }, pos(n_first), cells(n_first); // the class is the one of all kinds of things
+        for (int i = 0; i < n_first; i++) { pos[i] = cells[i] = i; std::fill_n(&mask[(size_t) i * n_cells], i + 1, 0.0f); }
+        if (!compute(first, { { "inp_front", bones_raw(front) }, { "inp_words", bones_raw(words) }, { "inp_pos", bones_raw(pos) }, { "inp_cells", bones_raw(cells) }, { "inp_mask", bones_raw(mask) } }, logits, no_room, "front")
+            || !mtmd_gen_image_numbers("the first word", logits)) { return false; }
+        const size_t n_all = logits.size();
+        GGML_ASSERT(n_all == (size_t) start.n_all);
+        for (int i = 1; i < n_texts; i++) { logits.insert(logits.end(), logits.begin(), logits.begin() + n_all); }
+        // each row that was computed stays where it is; which of them a text consists of, its mask says
+        std::vector<std::vector<int32_t>> lies(n_texts);
+        words.resize(n_texts); pos.resize(n_texts); cells.resize(n_texts);
+        for (int step = 0; ; step++) {
+            const auto from = search.step(logits.data());
+            if (search.over() || step + 1 >= n_words) { break; }
+            std::vector<std::vector<int32_t>> to(n_texts);
+            mask.assign((size_t) n_cells * n_texts, never);
+            for (int i = 0; i < n_texts; i++) {
+                const bool there = i < (int) from.size(); // fewer go on when many have ended: the rows of the others are of no use
+                cells[i] = n_first + step * n_texts + i;
+                pos[i]   = n_first + step;
+                words[i] = there ? search.texts[i].words.back() : 0;
+                if (there) { to[i] = lies[from[i]]; }
+                to[i].push_back(cells[i]);
+                float * row = &mask[(size_t) i * n_cells];
+                std::fill_n(row, n_first, 0.0f);
+                for (int32_t c : to[i]) { row[c] = 0.0f; }
+            }
+            lies = std::move(to);
+            if (!compute(next, { { "inp_words", bones_raw(words) }, { "inp_pos", bones_raw(pos) }, { "inp_cells", bones_raw(cells) }, { "inp_mask", bones_raw(mask) } }, logits, no_room, "words")) { return false; }
+        }
+        if (search.done.empty()) { LOG_ERR("%s: the model found no end in %d words\n", "make_bones", n_words); return false; }
+        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        made = bones_of_words(search.done[0].words, start.texts[0].grammar.bones_alone);
+        LOG_INF("%s: %zu bones in %zu words, the best of %zu texts, %.1f s, %.1f words/s each\n", "make_bones", made.joints.size(), search.done[0].words.size(), search.done.size(), t, search.done[0].words.size() / t);
+        return true;
+    };
+    for (bool cpu : { false, true }) {
+        running stage_next;
+        stage_next.part      = part;
+        stage_next.shape     = std::to_string(n_texts) + " texts";
+        stage_next.graphs    = { first, next };
+        stage_next.choices   = { { true, true }, { false, true } };
+        if (cpu) { stage_next.choices = { { false, true, 1, true } }; }
+        stage_next.make_kept = [&](ggml_context * ctx) {
+            history.ctx = { ctx };
+            for (const auto & g : { first, next }) { g(); }
+            history.ctx.clear();
+        };
+        bool no_room = false;
+        for (bool there = enter(std::move(stage_next)); there; there = enter_smaller()) {
+            no_room = false;
+            ok = write(no_room);
+            if (!no_room) { break; }
+        }
+        leave();
+        history.frames.clear();
+        if (ok || !no_room) { break; }
+    }
+    return ok;
+}
+
 bool mtmd_gen_image_runner::make_bones(voxel_mesh mesh, uint64_t seed, const std::function<bool(const char *)> & said, std::vector<std::array<float, 3>> & joints, std::vector<int> & parents, std::vector<std::vector<float>> & skin) {
     static constexpr int n_points = 54000, n_corners = 65536; // as it learned it; suspect: so many corners at once
-    static constexpr int n_words = 2040;                      // that a text may have
     std::array<float, 3> least = mesh.vertices.at(0), most = least;
     for (const auto & v : mesh.vertices) { for (int c = 0; c < 3; c++) { least[c] = std::min(least[c], v[c]); most[c] = std::max(most[c], v[c]); } }
     const float size = std::max({ most[0] - least[0], most[1] - least[1], most[2] - least[2] }) / 2;
     if (!(size > 0.0f) || !std::isfinite(size)) { LOG_ERR("%s: the mesh has no size\n", __func__); return false; }
     for (auto & v : mesh.vertices) { for (int c = 0; c < 3; c++) { v[c] = (v[c] - (least[c] + most[c]) / 2) / size; } }
+
+    const auto back = [&](const mesh_bones & made) {
+        joints  = made.joints;
+        parents = made.parents;
+        for (auto & j : joints) { for (int c = 0; c < 3; c++) { j[c] = j[c] * size + (least[c] + most[c]) / 2; } }
+        return true;
+    };
+    if (is_unirig()) {
+        mesh_bones made;
+        return make_rig(mesh, seed, said, made, skin) && back(made);
+    }
 
     auto of = [&](const std::function<ggml_cgraph * (skintokens &)> & build) {
         return [this, build]() {
@@ -163,75 +245,14 @@ bool mtmd_gen_image_runner::make_bones(voxel_mesh mesh, uint64_t seed, const std
     }
 
     if (!said("bones")) { return false; }
-    const char * o = llama_moe_get_opt("bone-texts");
-    const int n_texts = std::clamp(o ? atoi(o) : 10, 1, 64), n_first = skintokens::n_front + 2, n_cells = n_first + n_texts * n_words;
-    const auto first = of([=, this](skintokens & g) { return g.build_text(history, skintokens::n_front, 2, 1, n_cells); }), next = of([=, this](skintokens & g) { return g.build_text(history, 0, n_texts, n_texts, n_cells); });
     mesh_bones made;
-    bool ok = false;
-    const auto t0 = std::chrono::steady_clock::now();
-    auto write = [&](bool & no_room) {
-        const float never = -std::numeric_limits<float>::infinity();
-        bone_search search(n_texts, seed);
-        std::vector<float> logits, mask((size_t) n_cells * n_first, never);
-        std::vector<int32_t> words = { bone_words::begin, bone_words::last_class }, pos(n_first), cells(n_first); // the class is the one of all kinds of things
-        for (int i = 0; i < n_first; i++) { pos[i] = cells[i] = i; std::fill_n(&mask[(size_t) i * n_cells], i + 1, 0.0f); }
-        if (!compute(first, { { "inp_front", bones_raw(front) }, { "inp_words", bones_raw(words) }, { "inp_pos", bones_raw(pos) }, { "inp_cells", bones_raw(cells) }, { "inp_mask", bones_raw(mask) } }, logits, no_room, "front")
-            || !mtmd_gen_image_numbers("the first word", logits)) { return false; }
-        const size_t n_all = logits.size();
-        GGML_ASSERT(n_all == bone_words::n_all);
-        for (int i = 1; i < n_texts; i++) { logits.insert(logits.end(), logits.begin(), logits.begin() + n_all); }
-        // each row that was computed stays where it is; which of them a text consists of, its mask says
-        std::vector<std::vector<int32_t>> lies(n_texts);
-        words.resize(n_texts); pos.resize(n_texts); cells.resize(n_texts);
-        for (int step = 0; ; step++) {
-            const auto from = search.step(logits.data());
-            if (search.over() || step + 1 >= n_words) { break; }
-            std::vector<std::vector<int32_t>> to(n_texts);
-            mask.assign((size_t) n_cells * n_texts, never);
-            for (int i = 0; i < n_texts; i++) {
-                const bool there = i < (int) from.size(); // fewer go on when many have ended: the rows of the others are of no use
-                cells[i] = n_first + step * n_texts + i;
-                pos[i]   = n_first + step;
-                words[i] = there ? search.texts[i].words.back() : 0;
-                if (there) { to[i] = lies[from[i]]; }
-                to[i].push_back(cells[i]);
-                float * row = &mask[(size_t) i * n_cells];
-                std::fill_n(row, n_first, 0.0f);
-                for (int32_t c : to[i]) { row[c] = 0.0f; }
-            }
-            lies = std::move(to);
-            if (!compute(next, { { "inp_words", bones_raw(words) }, { "inp_pos", bones_raw(pos) }, { "inp_cells", bones_raw(cells) }, { "inp_mask", bones_raw(mask) } }, logits, no_room, "words")) { return false; }
-            if (step % 64 == 63 && !said("bones")) { return false; }
-        }
-        if (search.done.empty()) { LOG_ERR("%s: the model found no end in %d words\n", "make_bones", n_words); return false; }
-        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        made = bones_of_words(search.done[0].words);
-        LOG_INF("%s: %zu bones in %zu words, the best of %zu texts, %.1f s, %.1f words/s each\n", "make_bones", made.joints.size(), search.done[0].words.size(), search.done.size(), t, search.done[0].words.size() / t);
-        return true;
-    };
-    for (bool cpu : { false, true }) {
-        running stage_next;
-        stage_next.part      = BONES;
-        stage_next.shape     = std::to_string(n_texts) + " texts";
-        stage_next.graphs    = { first, next };
-        stage_next.choices   = { { true, true }, { false, true } };
-        if (cpu) { stage_next.choices = { { false, true, 1, true } }; }
-        stage_next.make_kept = [&](ggml_context * ctx) {
-            history.ctx = { ctx };
-            for (const auto & g : { first, next }) { g(); }
-            history.ctx.clear();
-        };
-        bool no_room = false;
-        for (bool there = enter(std::move(stage_next)); there; there = enter_smaller()) {
-            no_room = false;
-            ok = write(no_room);
-            if (!no_room) { break; }
-        }
-        leave();
-        history.frames.clear();
-        if (ok || !no_room) { break; }
-    }
-    if (!ok) { return false; }
+    if (!write_bones(BONES, front, skintokens::n_front, bone_search(10, seed), [this](int n_rows_front, int n_words, int n_out, int n_cells) {
+        auto g = std::make_unique<skintokens>(weights);
+        set_lanes(*g);
+        ggml_cgraph * gf = g->build_text(history, n_rows_front, n_words, n_out, n_cells);
+        graph = std::move(g);
+        return gf;
+    }, made)) { return false; }
 
     if (!said("skin")) { return false; }
     const size_t n = mesh.vertices.size();
@@ -249,8 +270,5 @@ bool mtmd_gen_image_runner::make_bones(voxel_mesh mesh, uint64_t seed, const std
         }
         if (!mtmd_gen_image_numbers("the skin of a bone", skin[b])) { return false; }
     }
-    joints  = made.joints;
-    parents = made.parents;
-    for (auto & j : joints) { for (int c = 0; c < 3; c++) { j[c] = j[c] * size + (least[c] + most[c]) / 2; } }
-    return true;
+    return back(made);
 }

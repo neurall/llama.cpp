@@ -1251,6 +1251,20 @@ static void test_separate_files_object(testing & t) {
         for (size_t i = n_before; i < files.size(); i++) { std::filesystem::remove(files[i]); }
         files.resize(n_before);
     }
+    {   // UniRig: two files, a kernel over space becomes a matrix
+        const size_t n_before = files.size();
+        one("rig-bones", { { "model.transformer.model.decoder.embed_positions.weight", { 6, 128 } }, { "model.transformer.model.decoder.embed_tokens.weight", { 4, 128 } }, { "model.mesh_encoder.encoder.input_proj.weight", { 8, 54 } } });
+        one("rig-skin", { { "model.voxel_skin_embed.weight", { 16, 1 } }, { "model.skinweight_pred.net.0.weight", { 8, 16 } }, { "model.mesh_encoder.embedding.stem.conv.weight", { 2, 5, 5, 5, 9 } } });
+        const std::string rig = files[n_before] + "," + files[n_before + 1];
+        t.assert_true("UniRig is two files", mtmd_models_object(rig) && parts_refused(files[n_before]) && parts_refused(files[n_before + 1]));
+        {
+            const mtmd_parts parts = mtmd_parts_open(rig);
+            const ggml_tensor * k = ggml_get_tensor(parts.meta.get(), "v.gen.rig_skin.mesh_encoder.embedding.stem.conv.weight");
+            t.assert_true("its kernel is a matrix", k && k->ne[0] == 125 * 9 && k->ne[1] == 2 && ggml_get_tensor(parts.meta.get(), "v.gen.rig_bones.mesh_encoder.encoder.input_proj.weight"));
+        }
+        for (size_t i = n_before; i < files.size(); i++) { std::filesystem::remove(files[i]); }
+        files.resize(n_before);
+    }
     net("ss-flow", 8); net("shape-512", 32); net("shape-1024", 32); net("tex-512", 64); net("tex-1024", 64);
     one("ss-dec", { { "middle_block.0.conv1.weight", { 2, 3, 3, 3, 3 } }, { "input_layer.weight", { 2, 8, 3, 3, 3 } }, { "out_layer.2.weight", { 1, 2, 3, 3, 3 } } });
     one("shape-dec", { { "from_latent.weight", { 4, 32 } }, { "blocks.0.0.conv.weight", { 2, 3, 3, 3, 2 } }, { "output_layer.weight", { 7, 4 } } });

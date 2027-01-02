@@ -19,21 +19,27 @@ int main(int argc, char ** argv) {
     assert(refused(fewer) && refused({ 1, 2 }) && refused({ 1, 2, 300 }) && refused({ w::end_of_bones }) && refused({ 1, 2, 3, w::branch, 4, 5, 6, w::end_of_bones }));
     assert(skin_values(0)[0] == -1.0f && skin_values(7 + 8 * 4)[0] == 0.75f && skin_values(7 + 8 * 4)[1] == 0.0f && skin_values(w::n_skin - 1)[4] == 0.75f);
 
+    // UniRig's text ends behind the bones
+    const std::vector<int> alone(words.begin(), words.begin() + 15);
+    assert(bones_of_words(alone, true).parents == b.parents && bones_of_words(alone, true).skin.empty() && refused(alone));
+
     // the search ends and keeps to the order of the words, whatever the model says, and finds what the model wants
-    for (int n : { 1, 4 }) {
+    for (auto [n, bones_alone] : { std::pair<int, bool> { 1, false }, { 4, false }, { 4, true } }) {
         bone_search s(n, 7);
-        std::vector<float> logits((size_t) n * w::n_all);
+        if (bones_alone) { s.n_all = w::skin; s.heat = 1.5f; for (auto & t : s.texts) { t.grammar.bones_alone = true; } }
+        const int n_all = s.n_all;
+        std::vector<float> logits((size_t) n * n_all);
         std::mt19937 draw(3);
         int steps = 0;
         for (; !s.over() && steps < 400; steps++) {
             for (auto & x : logits) { x = (draw() % 1000) * 0.001f; }
-            for (int i = 0; i < n; i++) { logits[(size_t) i * w::n_all + w::end_of_bones] = steps > 20 ? 20.0f : -20.0f; }
+            for (int i = 0; i < n; i++) { logits[(size_t) i * n_all + w::end_of_bones] = steps > 20 ? 20.0f : -20.0f; }
             const auto from = s.step(logits.data());
             assert(from.size() == s.texts.size());
             for (const auto & t : s.texts) { assert((int) t.words.size() == steps + 1); }
         }
         assert(steps < 400 && !s.done.empty());
-        for (size_t i = 0; i < s.done.size(); i++) { bones_of_words(s.done[i].words); assert(i == 0 || s.done[i - 1].score >= s.done[i].score); }
+        for (size_t i = 0; i < s.done.size(); i++) { bones_of_words(s.done[i].words, bones_alone); assert(i == 0 || s.done[i - 1].score >= s.done[i].score); }
     }
 
     // a box: points on it, far from each other

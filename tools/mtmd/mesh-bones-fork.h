@@ -23,6 +23,7 @@ struct bone_words {
 // what may come next. The first two words, the begin and the class, are given
 struct bone_grammar {
     enum { FREE, SECOND, THIRD, FIRST, BEHIND, SKIN, DONE } state = FREE;
+    bool bones_alone = false; // the text ends behind the bones
     bool of_parent = false; // the three places belong to the parent of a new branch
     int  n_bones = 0, n_skin = 0;
 
@@ -49,7 +50,7 @@ struct bone_grammar {
             return;
         }
         if (word < w::n_places) { state = SECOND; return; }
-        if (word == w::end_of_bones) { state = SKIN; return; }
+        if (word == w::end_of_bones) { state = bones_alone ? DONE : SKIN; return; }
         of_parent = word == w::branch;
         state     = of_parent || state == BEHIND ? FIRST : FREE;
     }
@@ -62,10 +63,11 @@ struct mesh_bones {
 };
 
 // words: behind the first two, up to the end
-inline mesh_bones bones_of_words(const std::vector<int> & words) {
+inline mesh_bones bones_of_words(const std::vector<int> & words, bool bones_alone = false) {
     using w = bone_words;
     mesh_bones res;
     bone_grammar g;
+    g.bones_alone = bones_alone;
     std::vector<float> places;
     int from = -1; // the parent of the next joint
     for (int word : words) {
@@ -108,7 +110,9 @@ struct bone_search {
     struct text { std::vector<int> words; double score = 0.0; bone_grammar grammar; };
     static constexpr int   n_likely = 5;       // words that a text may go on with, at most
     static constexpr float most = 0.95f;       // or as many as have this share together
-    static constexpr float again = 2.0f;       // a word that is there already counts as so many times less likely (its logarithm)
+    float again = 2.0f;                        // a word that is there already counts as so many times less likely (its logarithm)
+    float heat  = 1.0f;                        // above 1: less likely words come more often
+    int   n_all = bone_words::n_all;           // that the text model knows
 
     std::vector<text> texts;
     std::vector<text> done; // the best first, the score is that of a word
@@ -123,17 +127,17 @@ struct bone_search {
         std::vector<next> all;
         std::uniform_real_distribution<double> any(1e-300, 1.0);
         for (int i = 0; i < (int) texts.size(); i++) {
-            const float * x = logits + (size_t) i * w::n_all;
-            const double top = *std::max_element(x, x + w::n_all);
+            const float * x = logits + (size_t) i * n_all;
+            const double top = *std::max_element(x, x + n_all);
             double sum = 0.0;
-            for (int j = 0; j < w::n_all; j++) { sum += std::exp(x[j] - top); }
+            for (int j = 0; j < n_all; j++) { sum += std::exp(x[j] - top); }
             const double less = top + std::log(sum);
             const auto range = texts[i].grammar.range();
             std::vector<std::pair<double, int>> may;
             std::vector<bool> there(range[1] - range[0], false);
             for (int word : texts[i].words) { if (word >= range[0] && word < range[1]) { there[word - range[0]] = true; } }
             for (int j = range[0]; j < range[1]; j++) {
-                if (texts[i].grammar.may(j)) { may.push_back({ (x[j] - less) * (there[j - range[0]] ? again : 1.0), j }); }
+                if (texts[i].grammar.may(j)) { may.push_back({ (x[j] - less) * (there[j - range[0]] ? again : 1.0) / heat, j }); }
             }
             const size_t n = std::min<size_t>(n_likely, may.size());
             std::partial_sort(may.begin(), may.begin() + n, may.end(), [](const auto & a, const auto & b) { return a.first > b.first; });
@@ -156,7 +160,7 @@ struct bone_search {
             t.words.push_back(a.word);
             t.score = a.score;
             t.grammar.add(a.word);
-            if (a.word == w::end) {
+            if (t.grammar.state == bone_grammar::DONE) {
                 t.score /= t.words.size();
                 done.insert(std::upper_bound(done.begin(), done.end(), t, [](const text & l, const text & r) { return l.score > r.score; }), std::move(t));
             } else if (to.size() < texts.size()) {

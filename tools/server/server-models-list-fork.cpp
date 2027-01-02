@@ -532,6 +532,10 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         }
         res.push_back(std::move(m));
     }
+    if (const auto net = object.find("rig_bones"), skin = object.find("rig_skin"); net != object.end()) {
+        const bool both = skin != object.end();
+        res.push_back({ TYPES[8], "UniRig", "", net->second->path + (both ? "," + skin->second->path : ""), both ? "" : "its other parts", net->second->size + (both ? skin->second->size : 0) });
+    }
     if (const auto net = object.find("told"); net != object.end()) {
         listed_model m { TYPES[8], "HY-Motion", "", net->second->path, "", net->second->size };
         const auto take = [&](const found_file * f) { if (f) { m.path += "," + f->path; m.size += f->size; } else { m.missing = "its other parts"; } };
@@ -1331,7 +1335,7 @@ shown_at models_shown_at(const std::string & type, const std::string & name) {
     const std::string plain = plainly(name);
     const auto known = std::find_if(g_popular.begin(), g_popular.end(), [&](const std::string & p) { return plain.find(p) != std::string::npos; });
     static const std::regex listens("[- ]asr\\b|transcribe|whisper"); // no file says that it only writes down what it hears
-    static const std::regex bones("skintokens|grpo-1400"), moves("gem-x|animateanymesh|hy-motion"), encodes("encoder|\\bu?m?t5"); // 3D models that give a mesh its bones, and those that make it move
+    static const std::regex bones("skintokens|grpo-1400|unirig"), moves("gem-x|animateanymesh|hy-motion"), encodes("encoder|\\bu?m?t5"); // 3D models that give a mesh its bones, and those that make it move
     const std::string kind = type == TYPES[1] && std::regex_search(plain, listens) ? "Listening" : type == TYPES[7] && std::regex_search(plain, encodes) ? "Text encoders" : type != TYPES[8] ? type : std::regex_search(plain, bones) ? "Rig" : std::regex_search(plain, moves) ? "Animate" : type;
     const auto it = std::find_if(groups.begin(), groups.end(), [&](const auto & g) { return g.first == kind; });
     return { std::max<size_t>(2, it - groups.begin()), (size_t) (known - g_popular.begin()), it == groups.end() ? type : it->second }; // all kinds of text are one group

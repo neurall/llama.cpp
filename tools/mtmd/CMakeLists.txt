@@ -132,6 +132,7 @@ add_library(mtmd
             models/skintokens.cpp
             models/gemx.cpp
             models/hymotion.cpp
+            models/unirig.cpp
             models/kandinsky3d.cpp
             models/kandinsky3d-colours.cpp
             models/hunyuan3d-colours.cpp
