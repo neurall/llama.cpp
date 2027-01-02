@@ -390,6 +390,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         gen_image_options o;
         std::string file, error;
         std::string figure; // the last object of the chat: what was read from a clip moves it when it has bones
+        std::string named; // what the motion is called in the figure
         std::string told; // how far it is, since it was last read
         std::atomic<bool> stop { false }; // nobody waits for it any more
         std::atomic<bool> enough { false }; // what there is now is good
@@ -427,6 +428,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             if (job->larger.compare(0, 5, "data:") != 0 && !media_kind(job->larger)) { throw std::invalid_argument("this model needs a picture (one that makes it larger, also a clip), as data: or by the name it got here"); }
             if (asks.load()) { job->prompt = picture_prompt_of(body); }
             job->figure = media_last(body, "object").first;
+            if (!job->figure.empty()) { try { job->named = string_strip(picture_prompt_of(body)); } catch (const std::invalid_argument &) {} } // ani(kick): this model reads no text, it is the name of the motion
         } else {
             job->prompt = picture_prompt_of(body);
             if (moves.load()) { job->larger = json_value(body, "larger", media_last(body, "object").first); } // what moves as the sentence says
@@ -720,7 +722,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                     if (onto) {
                         std::error_code ec;
                         try {
-                            if (error.empty() && !mesh_move::write({ motion }, { 0.0f }, job->figure, params.media_path + file, /*clip=*/ true, job->prompt.empty() ? "motion" : job->prompt)) { error = "failed to write " + params.media_path + file; }
+                            if (error.empty() && !mesh_move::write({ motion }, { 0.0f }, job->figure, params.media_path + file, /*clip=*/ true, job->named.empty() ? "motion" : job->named)) { error = "failed to write " + params.media_path + file; }
                         } catch (...) { std::filesystem::remove(std::filesystem::u8path(motion), ec); throw; }
                         std::filesystem::remove(std::filesystem::u8path(motion), ec);
                         about += ", on the bones of the last object";
