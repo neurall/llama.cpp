@@ -1,3 +1,4 @@
+#include "common.h"
 #include "http.h"
 #include "log.h"
 
@@ -13,6 +14,7 @@ namespace fs = std::filesystem;
 // without any program: what this one can do itself
 static bool fetch(const std::string & url, const fs::path & to, std::string & why) {
     if (!cli_is_url(url)) { why = url + " is no address"; return false; }
+    common_init(); // finds the certificates; the program itself does it later than this
     int status = 0;
     try {
         auto [client, parts] = common_http_client(url);
@@ -21,7 +23,7 @@ static bool fetch(const std::string & url, const fs::path & to, std::string & wh
         const auto got = client.Get(parts.path, httplib::Headers(), [&](const httplib::Response & r) { status = r.status; return status == 200 && out; }, [&](const char * data, size_t n) { return (bool) out.write(data, (std::streamsize) n); });
         out.close();
         if (got && out) { return true; }
-        why = url + ": " + (status && status != 200 ? "the server answers " + std::to_string(status) : !out ? "cannot write " + to.u8string() : "the download broke off");
+        why = url + ": " + (status && status != 200 ? "the server answers " + std::to_string(status) : !out ? "cannot write " + to.u8string() : "the download broke off (" + httplib::to_string(got.error()) + ")");
     } catch (const std::exception & e) { why = url + ": " + e.what(); }
     return false;
 }
