@@ -335,6 +335,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-sched-views-fork.cpp)      # what every layer reads crosses to a card once, though each layer cuts its own view of it, no GPU
     llama_build_and_test(test-bw-probe-fork.cpp LINK llama)   # the bandwidth probes (PCIe upload, VRAM, RAM read) against the machine's maximum on the same path
     llama_build_and_test(test-fuse-miss-fork.cpp)        # kernels for several nodes that were not used are found (ggml/src/ggml-cuda/fuse-miss-fork.h), no GPU
+add_test(NAME test-kernel-stamp-fork COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DTMP=${CMAKE_CURRENT_BINARY_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/test-kernel-stamp-fork.cmake)   # kernel files of other device code have another stamp
     llama_build_and_test(test-gpu-shape-fork.cpp)        # the processor in the order of the card (--moe gpu-shape=1): equal bits in every format the switch knows
     llama_build_and_test(test-card-refuses-fork.cpp)     # every quantization and every weight operation: does the card compute it (needs a GPU, else it passes)
     llama_build_and_test(test-slowkernel-fork.cpp)       # when a prompt pass on a slow kernel is worth a line in the log (ggml/src/ggml-cuda/slow-kernel-fork.h), no GPU
