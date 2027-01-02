@@ -19,20 +19,45 @@ The first milestones: Kimi K3.1 Pro reads its prompt **52 times faster** than in
 <!-- chat -->
 ## One chat, every kind of model
 
-The figures, moves and the place for a robot fighting game, from nothing but sentences. Every model gets what the others made.
+The figures, moves and the place for a robot fighting game, from nothing but sentences. Every model gets what the others made. `img` is the picture model that you set in `models.ini`, here `img=fl2`.
 
 | you | Sparky |
 |---|---|
-| `fl2. red toy robot` | <img src="fork/docs/img/game-robot.jpg" width="130"> |
+| `img. red toy robot` | <img src="fork/docs/img/game-robot.jpg" width="130"> |
 | `ltx25 --seconds 3. the toy robot walks forward on the spot, step by step, full body, feet visible, the camera stands still` | <img src="fork/docs/img/game-robot-walk.webp" width="130"> |
-| `fl2 upscale removebg t3d rig. red toy robot` | <img src="fork/docs/img/game-robot-bones.jpg" width="130"><br>a 3D object with bones |
-| `fl2 -wh 640x640. man in grey tracksuit and white shoes stands upright, arms at his sides, full body, front view, empty grey studio` | the start picture for his moves |
+| `removebg` | <img src="fork/docs/img/game-robot-cut.png" width="130"> |
+| `t3d` | <img src="fork/docs/img/game-robot-3d-preview.webp" width="130"> <img src="fork/docs/img/game-robot-mesh.jpg" width="130"><br>the picture becomes a 3D mesh: first the live preview, then the result |
+| `rig` | <img src="fork/docs/img/game-robot-bones.jpg" width="130"><br>the mesh gets bones |
+| `img -wh 640x640. man in grey tracksuit and white shoes stands upright, arms at his sides, full body, front view, empty grey studio` | <img src="fork/docs/img/game-man.jpg" width="130"> |
 | `ltx25 --seconds 3. the man does a high kung fu kick with his right leg, full body in view, fixed camera` | <img src="fork/docs/img/game-man-kick.webp" width="130"> |
 | `ani(kick)` | <img src="fork/docs/img/game-robot-kick.webp" width="130"><br>the robot does what the man did |
-| `ltx25 --seconds 3. the man punches forward with his right fist, then his left fist, kung fu, full body in view, fixed camera` | the next clip of him |
+| `ltx25 --seconds 3. the man punches forward with his right fist, then his left fist, kung fu, full body in view, fixed camera` | <img src="fork/docs/img/game-man-punch.webp" width="130"> |
 | `ani(punch)` | <img src="fork/docs/img/game-robot-punch.webp" width="130"><br>one more motion in the same object |
-| `fl2 -wh 2048x1024. 360 degree equirectangular panorama of an asian restaurant interior, red lanterns, wooden tables along the walls, free wooden floor in the middle` | <img src="fork/docs/img/game-restaurant.jpg" width="200"> |
-| `gs` | the place as a 3D scene to look around in |
+| `img -wh 2048x1024. 360 degree equirectangular panorama of an asian restaurant interior, red lanterns, wooden tables along the walls, free wooden floor in the middle` | <img src="fork/docs/img/game-restaurant.jpg" width="265"> |
+| `gs` | <img src="fork/docs/img/game-restaurant-3d.jpg" width="265"><br>the place as a 3D scene of 2 million points to walk around in |
+
+Every step shows itself while it is made. Here the robot takes shape in 3D; turn it with the mouse, take it as it is with "Good enough", or ask for another take:
+
+<p align="center"><img src="fork/docs/img/chat-3d-preview.jpg" alt="The chat page while the 3D robot is made: step 7 of 12, with the buttons Good enough and Other take" width="520"></p>
+
+**No words needed:** pick a 3D model beside Enter, drag a picture onto the page and press Enter with the input empty. The picture becomes a 3D object. Text files, pictures, clips and sounds can all be dragged onto the page.
+
+### Change a picture, search a clip
+
+Draw, describe, erase, replace, make a clip and find a moment in it, in one conversation:
+
+| you | Sparky |
+|---|---|
+| `sdxl --seed 7. a red fox sitting in the snow, a big blue ball beside it on the left, forest behind` | <img src="fork/docs/img/chat-1.jpg" width="200"> |
+| `g4. Describe the picture in one sentence.` | A red fox sits in a snowy forest with a large blue ball beside it on the right. |
+| Where is the ball? Answer with one box only: left%,top%,right%,bottom% of the picture. | [602, 625, 902, 854] |
+| `sdxl --mask 58%,58%,94%,90%. smooth snow, forest behind` | <img src="fork/docs/img/chat-2.jpg" width="200"> |
+| `g4. Is there still a ball in the picture? Yes or no.` | No |
+| `sdxl --mask 58%,58%,94%,90%. an old wooden barrel standing in the snow` | <img src="fork/docs/img/chat-3.jpg" width="200"> |
+| `g4. Describe the picture in one sentence.` | A red fox stands in a snowy forest next to an old wooden barrel. |
+| `ltx23 --video-frames 97. A red fox sits in the snow. Then it jumps up and runs out of the picture to the right.` | <img src="fork/docs/img/chat-4.webp" width="200"> |
+| `g4. What happens in the clip? One sentence.` | A red fox sits in a snowy forest before jumping up and running out of the frame to the right. |
+| In which frame does the fox start to run? | The fox starts to run in frame 77. |
 
 [All commands of a chat](fork/docs/features.md#commands-in-a-chat)
 
@@ -41,9 +66,9 @@ The figures, moves and the place for a robot fighting game, from nothing but sen
 ## Command line examples
 
 ```sh
-sp -m "fl2 upscale removebg t3d rig" -p "red toy robot"        # picture, larger, no background, 3D, bones
+sp -m "img upscale removebg t3d rig" -p "red toy robot"        # picture, larger, no background, 3D, bones
 # the same, then a clip of a man, and the robot does what he does:
-sp -m "fl2 upscale removebg t3d rig vid(a man does a kung fu kick, full body) ani" -p "red toy robot"
+sp -m "img upscale removebg t3d rig vid(a man does a kung fu kick, full body) ani" -p "red toy robot"
 sp                                                             # server with a chat page
 sp -m model.gguf                                               # chat in the terminal, as in llama.cpp
 sp -m model.gguf -p "write a story"                            # one answer
@@ -52,7 +77,7 @@ sp -m q4 -p "write a story"                                    # a short name in
 sp -m img -p "a red fox sitting in the snow" -o fox            # picture, by the model set for img
 sp -m fl2 -p "a red fox sitting in the snow" -o fox            # the same by a model that you name
 # the same with a size:
-sp -m fl2 -wh 512x512 -p "a red fox sitting in the snow" -o fox
+sp -m img -wh 512x512 -p "a red fox sitting in the snow" -o fox
 sp -m ed -img fox -p "make the fox white" -o white             # edit a picture
 # several pictures in one:
 sp -m ed -img family,man -p "add the man in the red jacket to the family, five people" -o all
@@ -67,8 +92,8 @@ sp -m ltx25 -fromto fox,summer -p "the fox stands up and walks, the snow melts"
 sp -m mus -p "calm piano with soft rain" -o rain               # music
 sp -m fx -p "a door creaks open, then footsteps" -o door       # sounds
 sp -m tts -p "The red fox sits in the snow." -o fox            # speech
-sp -m fl2 -p "a red fox sitting in the snow" -opn              # opens what it made, -opn1 only the last
-sp -m fl2 -p cat,dog -img cat,dog -p "the cat chases the dog"  # each uses what came before
+sp -m img -p "a red fox sitting in the snow" -opn              # opens what it made, -opn1 only the last
+sp -m img -p cat,dog -img cat,dog -p "the cat chases the dog"  # each uses what came before
 ```
 
 ## Chat examples
@@ -79,8 +104,8 @@ Name the model in the message, or pick it beside Enter. This works in every Open
 mls                                                   what is here
 q4. write a story                                     a model by its short name, a dot, then what you want
 and now a shorter one                                 the next message goes to the same model
-fl2. a red fox sitting in the snow                    picture
-fl2 -wh 512x512. a red fox sitting in the snow        the same with a size
+img. a red fox sitting in the snow                    picture
+img -wh 512x512. a red fox sitting in the snow        the same with a size
 ed. make the fox white                                changes the last picture, or one that you drop on the page
 ed. add the man in the red jacket to the family, five people  puts several pictures together: drop them on the page
 fl3 -edit "make the fox white"                        the same by a model that you name
@@ -93,7 +118,7 @@ ani                                                   the object does what the p
 mus. calm piano with soft rain                        music
 fx. a door creaks open, then footsteps                sounds
 tts. The red fox sits in the snow.                    speech
-fl2 upscale removebg t3d rig. red toy robot           one after the other, each on what the one before it made
+img upscale removebg t3d rig. red toy robot           one after the other, each on what the one before it made
 -m /models/model.gguf. Hello                          a model by its file
 https://huggingface.co/….gguf. Hello                  downloads it, then answers
 ```
@@ -101,7 +126,7 @@ https://huggingface.co/….gguf. Hello                  downloads it, then answe
 A line of the command line examples with short names can be pasted here as it is. Each of its commands becomes a cell that waits with a circle. They run from the top, and × takes one out:
 
 ```text
-sp -m fl2 -p cat,dog -img cat,dog -p "the cat chases the dog"
+sp -m img -p cat,dog -img cat,dog -p "the cat chases the dog"
 ```
 
 ## Short names, steps and files
@@ -126,9 +151,9 @@ path = /disk3/text-encoders
 
 Switches go to the model in front of them: `-wh 512x768` or `-w 512 -h 768`, `-steps 8`, `-seed 3`, `-seconds 5`, `-scale 4`, `-cfg 3.5`. `-up 2x` makes the result larger, and may name the model for it: `-up up2,4x`. With a g they go to every model of the line: `-gwh 512x768`, `-gseed 3`, `-gup 2x`. `-dl https://site/dance.mp4 dance` fetches a file first, and the line uses it by its name; `-dlv` does it for clips. Both start the program that `config.ini` names, as `PROGRAM ADDRESS -o FILE`. Without one they take `curl` or `wget`, and where neither is installed Sparky fetches the file itself. When something is written wrong, the line says what and where, and nothing runs.
 
-Brackets give a step another model, its switches and a text of its own: `img(fl2, w=512, h=512)`, `fl2(seed=3, a red fox)`, `vid(a cat jumps, seconds=3)`. In a terminal the whole of it stands in quotes.
+Brackets give a step another model, its switches and a text of its own: `img(fl2, w=512, h=512)`, `img(seed=3, a red fox)`, `vid(a cat jumps, seconds=3)`. In a terminal the whole of it stands in quotes.
 
-Several names work one after the other, each on what the one before it made, in the chat too: `fl2 upscale removebg t3d rig. red toy robot`. Every step stays as a file of its own in the folder you are in, with a short name:
+Several names work one after the other, each on what the one before it made, in the chat too: `img upscale removebg t3d rig. red toy robot`. Every step stays as a file of its own in the folder you are in, with a short name:
 
 ```text
 img1_dog.png
