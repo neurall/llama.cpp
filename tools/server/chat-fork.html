@@ -361,6 +361,10 @@ const $ = id => document.getElementById(id), chat = $('chat'), text = $('text'),
 let wrote = null; // see written()
 const load = (key, or) => { try { return JSON.parse(localStorage.getItem(key)) ?? or; } catch { return or; } };
 const keep = (key, value) => { wrote = null; try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; } };
+{   // http://HOST:PORT/?apikey=KEY: kept as if it was typed, and taken out of the address, which ends up in bookmarks and pictures of the screen
+    const at = new URL(location.href), key = at.searchParams.get('apikey');
+    if (key) { keep('sparky-key', key); at.searchParams.delete('apikey'); history.replaceState(history.state, '', at); }
+}
 const PHONE = matchMedia('(pointer: coarse), (max-width: 40rem)');
 let id = '', said = [], told = '', names = [], models = [], loras = [], stop = null, given = [];
 

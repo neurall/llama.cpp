@@ -49,6 +49,13 @@ def test_incorrect_api_key(api_key: str):
     assert res.body["error"]["type"] == "authentication_error"
 
 
+def test_api_key_in_the_address():
+    global server
+    server.start()
+    assert server.make_request("GET", f"/props?apikey={TEST_API_KEY}").status_code == 200
+    assert server.make_request("GET", "/props?apikey=wrong").status_code == 401
+
+
 def test_correct_api_key():
     global server
     server.start()

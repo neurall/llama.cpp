@@ -374,6 +374,9 @@ bool server_http_context::init_listener(const common_params & params) {
         if (req_api_key.substr(0, prefix.size()) == prefix) {
             req_api_key = req_api_key.substr(prefix.size());
         }
+        if (req_api_key.empty()) {
+            req_api_key = req.get_param_value("apikey"); // fork: a link that has the key in it, http://HOST:PORT/?apikey=KEY
+        }
 
         // validate the API key
         if (std::find(api_keys.begin(), api_keys.end(), req_api_key) != api_keys.end()) {
