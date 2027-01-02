@@ -90,8 +90,8 @@ inline std::string picture_flag_wrong(const std::vector<std::string> & args) {
     for (const auto & [flag, field] : picture_flag_fields()) { if (flag.rfind("--", 0) == 0) { names.push_back(flag.substr(2)); } }
     for (size_t i = 1; i + 1 < args.size(); i++) {
         if (args[i].size() < 3 || args[i][0] != '-' || picture_flag_at(args, i)) { continue; }
-        const std::string near = chat_near(args[i].substr(args[i].find_first_not_of('-') == std::string::npos ? 0 : args[i].find_first_not_of('-')), names);
-        if (!near.empty()) { return args[i] + " is no switch here, is it -" + near + "?"; }
+        const std::string meant = chat_near(args[i].substr(args[i].find_first_not_of('-') == std::string::npos ? 0 : args[i].find_first_not_of('-')), names);
+        if (!meant.empty()) { return args[i] + " is no switch here, is it -" + meant + "?"; }
     }
     return "";
 }
