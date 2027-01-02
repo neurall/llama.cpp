@@ -339,14 +339,8 @@ inline std::string media_page_rules(const json & body, const std::function<std::
         res += "\nA picture: const texture = new THREE.TextureLoader().load(NAME); texture.colorSpace = THREE.SRGBColorSpace; A sound: const sound = new Audio(NAME); music with sound.loop = true; "
             "A clip on a screen in the scene: const video = document.createElement('video'); video.src = NAME; video.loop = video.muted = video.playsInline = true; video.play(); const film = new THREE.VideoTexture(video); film.colorSpace = THREE.SRGBColorSpace; "
             "An object: new GLTFLoader().load(NAME, o => scene.add(o.scene));";
-        if (mesh) {
-            res += " An object with motions: const mixer = new THREE.AnimationMixer(model); const kick = mixer.clipAction(THREE.AnimationClip.findByName(o.animations, 'kick')); kick.reset().play(); and mixer.update(seconds) in each frame; "
-                "a motion that runs once: kick.setLoop(THREE.LoopOnce); kick.clampWhenFinished = true; the mixer tells its end with the event 'finished'; from one to the next: next.reset().play(); before.crossFadeTo(next, 0.15). "
-                "The same object twice: import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'; const second = SkeletonUtils.clone(o.scene); with a mixer of its own; clone its materials before you colour it. Put a model into a THREE.Group and move and turn the group.";
-        }
-        if (splats) {
-            res += " A scene of Gaussians (.spz, .ply): import { SplatMesh, SparkRenderer } from '@sparkjsdev/spark'; scene.add(new SparkRenderer({ renderer })); const place = new SplatMesh({ url: NAME }); scene.add(place); it has its own light.";
-        }
+        if (mesh)   { res += " For objects there is also 'three/addons/utils/SkeletonUtils.js'."; }
+        if (splats) { res += " For scenes of Gaussians (.spz, .ply) there is '@sparkjsdev/spark' with SplatMesh and SparkRenderer."; }
     }
     return res;
 }

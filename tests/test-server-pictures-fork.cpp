@@ -60,12 +60,12 @@ int main() {
         assert(told.find("clip-1-a") == std::string::npos && told.find("key.png") == std::string::npos);
         chat["messages"].push_back({ {"role", "user"}, {"content", "What is the capital of France?"} });
         assert(media_page_rules(chat).empty());
-        // an object comes with what it can do, and only then with how a motion is played
+        // an object comes with what it can do; a library is named only when there is a file for it
         const std::string robot = "object-robot-20261231-145300-0a1b2c3d.glb", room = "picture-room-20261231-145300-0a1b2c3d_gs.spz";
-        assert(media_kind(robot) && media_kind(room) && told.find("AnimationMixer") == std::string::npos && told.find("SplatMesh") == std::string::npos);
+        assert(media_kind(robot) && media_kind(room) && told.find("SkeletonUtils") == std::string::npos && told.find("SplatMesh") == std::string::npos);
         chat["messages"].push_back({ {"role", "user"}, {"content", "Write a game with " + robot + " in " + room} });
         const std::string more = media_page_rules(chat, [&](const std::string & file) { return file == robot ? std::string("motions: 'kick'") : ""; });
-        assert(more.find("\n" + robot + ": motions: 'kick'\n") != std::string::npos && more.find("\n" + room + "\n") != std::string::npos && more.find("AnimationMixer") != std::string::npos && more.find("SplatMesh") != std::string::npos);
+        assert(more.find("\n" + robot + ": motions: 'kick'\n") != std::string::npos && more.find("\n" + room + "\n") != std::string::npos && more.find("SkeletonUtils") != std::string::npos && more.find("SplatMesh") != std::string::npos);
     }
     { // what is dropped on the page is known by how it begins, not by its name
         const auto box = [](const char * brand) { return std::string("\0\0\0\x20", 4) + "ftyp" + brand + std::string(8, '\0'); };
