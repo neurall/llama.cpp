@@ -140,7 +140,7 @@ inline figure figure_of(const skeleton & s) {
             const float top = at[path[a]][1] - low;
             if (top < 0.25f * tall || at[path.back()][1] - low > 0.15f * tall || a + 2 >= path.size()) { continue; }
             size_t knee = a + 1, foot;
-            for (size_t i = knee; i < path.size(); i++) { if (std::fabs(at[path[i]][1] - low - 0.5f * top) < std::fabs(at[path[knee]][1] - low - 0.5f * top)) { knee = i; } }
+            for (size_t i = knee; i + 1 < path.size(); i++) { if (std::fabs(at[path[i]][1] - low - 0.5f * top) < std::fabs(at[path[knee]][1] - low - 0.5f * top)) { knee = i; } }
             for (foot = knee + 1; foot + 1 < path.size(); foot++) { const vec next = at[path[foot + 1]] - at[path[foot]]; if (length(flat(next)) > 0.6f * length(next)) { break; } } // from the ankle on it goes to the front
             if (foot >= path.size() || at[path[knee]][1] - low > 0.8f * top || at[path[knee]][1] - low < 0.2f * top) { continue; }
             legs.push_back({ path[a], path[knee], path[foot] });

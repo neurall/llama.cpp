@@ -109,6 +109,17 @@ int main() {
         }
     }
 
+    { // the bones that a toy robot got: its shins end high above the floor, so that the ankle lies nearer to half of the leg than the knee does
+        skeleton s;
+        s.parents = { -1, 0, 1, 2, 3, 1, 5, 6, 1, 0, 9, 10, 0, 12, 13 };
+        s.at = { { 0.006f, -0.107f, -0.065f }, { 0.006f, 0.029f, -0.065f }, { 0.228f, 0.225f, -0.065f }, { 0.291f, 0.092f, -0.045f }, { 0.326f, 0.025f, 0.060f }, { -0.221f, 0.225f, -0.065f },
+            { -0.283f, 0.092f, -0.045f }, { -0.318f, 0.025f, 0.060f }, { 0.006f, 0.287f, -0.065f }, { 0.111f, -0.088f, -0.065f }, { 0.139f, -0.201f, -0.065f }, { 0.139f, -0.377f, -0.065f },
+            { -0.103f, -0.088f, -0.065f }, { -0.131f, -0.201f, -0.065f }, { -0.131f, -0.377f, -0.065f } };
+        s.corners = { { 0.14f, -0.5f, 0.1f }, { -0.13f, -0.5f, 0.1f }, { 0.0f, 0.5f, 0.0f } };
+        const auto f = figure_of(s);
+        assert(f.legs[0].upper == 9 && f.legs[0].lower == 10 && f.legs[0].end == 11 && f.legs[1].lower == 13 && f.legs[1].end == 14 && f.has_arms && f.ahead[2] > 0.99f);
+    }
+
     const auto refused = [&](const std::string & motion, const std::string & figure) { try { write({ motion }, { 0 }, figure, d); return std::string(); } catch (const std::exception & e) { return std::string(e.what()); } };
     figure_file(c, true, 1, 0, false, /*legs=*/ false);
     assert(refused(b, c).find("two legs") != std::string::npos && refused(a, a).find("no motion") != std::string::npos);
