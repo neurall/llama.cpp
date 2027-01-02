@@ -156,6 +156,18 @@ int main() {
         const vec arm = s.at[f.arms[1].lower] - s.at[f.arms[1].upper];
         m.turns[0][f.arms[1].upper] = m.turns[0][f.arms[1].lower] = turn_about({ 0, 0, 1 }, arm[0] * arm[1] < 0 ? 1.6f : -1.6f);
         assert(!begins_as(s, m, s));
+        m.first = s.at; // the picture shows it as it stands: what was read from it is a guess
+        for (auto & p : m.first) { p[2] = 0.95f; }
+        assert(begins_as(s, m, s));
+        auto knee = m, raised = m;
+        knee.first[f.legs[0].lower] = m.first[f.legs[0].upper] + vec{ 0.3f, 0.1f, 0 }; // found beside the leg
+        knee.first[f.legs[0].lower][2] = 0.95f;
+        assert(!begins_as(s, knee, s));
+        knee.first[f.legs[0].lower][2] = 0.5f; // and nobody is sure of it
+        assert(begins_as(s, knee, s));
+        raised.first[f.arms[1].lower] = m.first[f.arms[1].upper] + vec{ 0, 0.3f, 0 }; // an arm up: somebody else
+        raised.first[f.arms[1].lower][2] = 0.95f;
+        assert(!begins_as(s, raised, s));
     }
 
     const auto refused = [&](const std::string & motion, const std::string & figure) { try { write({ motion }, { 0 }, figure, d); return std::string(); } catch (const std::exception & e) { return std::string(e.what()); } };

@@ -230,23 +230,28 @@ inline moves moves_of(const glb_file & f, const skeleton & s, int hips) {
     return res;
 }
 
-// from: whose motion it is. Each limb of `to` points where that of `from` does, the hips go as far as its legs are long
-// does a clip begin with this object as it stands? Seen from the front each arm and leg of its first frame points about where the object's own does, less than 45 degrees away.
-// A clip of the object itself was at most 27 degrees off, one of somebody else had an arm at least 61 off. How far to the front a limb points is left out: that is what is read wrong
+// does the clip begin with this very object as it stands? Seen from the front, each part of its arms and legs points as its own does. The picture tells it where the clip left its points; the body that was read
+// from it is a guess for what the picture does not show: a robot with short legs has no knee that is found, and its legs are read as bent, in each clip another way. There hip and foot tell it alone.
+// Less than 45 degrees off counts as the same. How far to the front a limb points is left out: that is what is read wrong
 inline bool begins_as(const skeleton & from, const moves & m, const skeleton & to) {
     const figure a = figure_of(from), b = figure_of(to);
     const mat face = turn_about({ 0, 1, 0 }, std::atan2(cross(b.ahead, a.ahead)[1], dot(b.ahead, a.ahead)));
+    constexpr float sure = 0.7f; // of a point: a person's have 0.94 and more, the knees of a toy robot 0.5, its arms 0.8
     const auto same = [&](int a0, int a1, int b0, int b1) {
-        vec is = m.turns[0][a0] * (from.at[a1] - from.at[a0]), own = face * (to.at[b1] - to.at[b0]);
+        vec is = m.first.empty() ? m.turns[0][a0] * (from.at[a1] - from.at[a0]) : m.first[a1] - m.first[a0], own = face * (to.at[b1] - to.at[b0]);
         is[2] = own[2] = 0; // both look along z
         return a1 < 0 || b1 < 0 || dot(unit(is), unit(own)) > std::sqrt(0.5f);
     };
-    const auto limbs = [&](const limb & x, const limb & y) { return same(x.upper, x.lower, y.upper, y.lower) && same(x.lower, x.end, y.lower, y.end); };
+    const auto limbs = [&](const limb & x, const limb & y) {
+        if (!m.first.empty() && x.end >= 0 && y.end >= 0 && m.first[x.lower][2] < sure) { return same(x.upper, x.end, y.upper, y.end); }
+        return same(x.upper, x.lower, y.upper, y.lower) && same(x.lower, x.end, y.lower, y.end);
+    };
     bool res = std::fabs(a.ahead[2]) > 0.9f && limbs(a.legs[0], b.legs[0]) && limbs(a.legs[1], b.legs[1]);
     if (a.has_arms && b.has_arms) { res = res && limbs(a.arms[0], b.arms[0]) && limbs(a.arms[1], b.arms[1]); }
     return res;
 }
 
+// from: whose motion it is. Each limb of `to` points where that of `from` does, the hips go as far as its legs are long
 // since_first: the clip began with this very object as it stands, so only what changed since then counts. A body that is not built as a person, with short legs, is read as one that crouches: that goes away
 inline moves carried(const skeleton & from, const moves & m, const skeleton & to, bool since_first = false) {
     const figure a = figure_of(from), b = figure_of(to);
