@@ -3435,7 +3435,12 @@ int32_t mtmd_gen_video_frames(const mtmd_context * ctx, double seconds, double f
     return n;
 }
 
-double mtmd_gen_video_fps(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->is_magi() ? mtmd_graph_magi::fps : 24.0; }
+double mtmd_gen_video_fps(const mtmd_context * ctx) {
+    if (!ctx->gen_image) { return 24.0; }
+    const auto & tensors = ctx->gen_image->model.cbx_tensors;
+    const auto it = ctx->gen_image->model.proj_type == PROJECTOR_TYPE_WAN ? tensors.find("v.gen.dit.patch_embedding.weight") : tensors.end();
+    return mtmd_model_fps(ctx->gen_image->is_magi(), it == tensors.end() ? nullptr : it->second);
+}
 
 bool mtmd_gen_image_is_magi(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->is_magi(); }
 

@@ -116,6 +116,8 @@ bool mtmd_wan_new_noise(const std::string & list);
 // models with two networks have a file for high and one for low noise levels, the names differ in that word alone.
 // 1 = high, -1 = low, 0 = the name says nothing
 int mtmd_noise_level(const std::string & path);
+// frames a second of the clips that a model learned from. wan_patches: the first matrix of a Wan network, null for another model
+double mtmd_model_fps(bool magi, const ggml_tensor * wan_patches);
 // the tensors of a safetensors file by name, each with the length of its rows. Throws for another file
 std::map<std::string, int64_t> mtmd_safetensors_rows(const std::string & path);
 // the name of the other file

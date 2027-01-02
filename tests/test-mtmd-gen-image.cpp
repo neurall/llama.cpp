@@ -2018,6 +2018,12 @@ static void test_separate_files(testing & t) {
         t.assert_true("a scale for each row", close_to(h, 0, 1.0f) && close_to(h, 128 * 255 + 1, 512.0f));
         t.assert_true("what embeds the text", close_to(e, 8 * 127, 3.0f));
         t.assert_true("RAM holds what is converted once", pieces_right(st, 1 << 16));
+        {   // Wan for 16 frames a second, but the 5B of Wan 2.2, whose latent has 48 values
+            ggml_context_ptr small(ggml_init({ 2 * ggml_tensor_overhead(), nullptr, true }));
+            t.assert_equal("frames a second", 16.0, mtmd_model_fps(false, ggml_get_tensor(st.meta.get(), "v.gen.dit.patch_embedding.weight")));
+            t.assert_equal("of the 5B", 24.0, mtmd_model_fps(false, ggml_new_tensor_2d(small.get(), GGML_TYPE_F16, 192, 8)));
+            t.assert_equal("of a model that is no Wan", 24.0, mtmd_model_fps(false, nullptr));
+        }
         t.assert_true("no scale is a tensor of the model", !ggml_get_tensor(st.meta.get(), "v.gen.dit.blocks.0.ffn.0.scale_weight") && !ggml_get_tensor(st.meta.get(), "v.gen.dit.scaled_fp8"));
         t.assert_true("int8 with a scale for each row", write(high8, "", true, "I8") && close_to(values_of(mtmd_parts_open(high8 + "," + vae), "v.gen.dit_high.blocks.0.ffn.0.weight"), 128 * 9 + 1, 20.0f));
         {   // all in fp8 without a scale, the small tensors too

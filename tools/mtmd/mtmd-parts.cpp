@@ -1680,6 +1680,10 @@ void mtmd_model_size_default(const std::string & kind, bool one_frame, int own, 
     n_frames = one_frame ? 1 : magi ? 61 : h3 ? 56 : ltx ? 121 : wan ? 33 : 1;
 }
 
+double mtmd_model_fps(bool magi, const ggml_tensor * wan_patches) {
+    return magi ? mtmd_graph_magi::fps : wan_patches && wan_patches->ne[0] != 48 * 2 * 2 ? 16.0 : 24.0; // 48 values of a latent: Wan 2.2 5B, the only Wan for 24
+}
+
 mtmd_model_defaults mtmd_models_defaults(const std::string & list) {
     mtmd_model_defaults res;
     if (mtmd_models_object(list)) { res.makes = "object"; return res; }
@@ -1706,7 +1710,7 @@ mtmd_model_defaults mtmd_models_defaults(const std::string & list) {
     mtmd_model_size_default(kind, kind == "minimax_h3" && ggml_get_tensor(parts.meta.get(), "v.gen.dit.adaln_t_table"), whole("sampling.size"), res.width, res.height, res.n_frames);
     res.makes      = song ? "song" : res.n_frames > 1 ? "clip" : "picture";
     if (song) { res.width = res.height = 0; }
-    if (res.n_frames > 1) { res.fps = kind == "magi_2" ? mtmd_graph_magi::fps : 24.0; }
+    if (res.n_frames > 1) { res.fps = mtmd_model_fps(kind == "magi_2", kind == "wan" ? ggml_get_tensor(parts.meta.get(), "v.gen.dit.patch_embedding.weight") : nullptr); }
     res.n_steps    = whole("sampling.steps");
     if (res.n_steps == 0) { res.n_steps = 20; }
     res.cfg_scale  = real("sampling.cfg_scale");
