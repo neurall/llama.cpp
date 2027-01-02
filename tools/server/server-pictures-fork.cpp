@@ -419,6 +419,12 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             for (const auto & url : picture_inputs_of(body, changes.load() || !job->mask.empty())) { job->pictures.push_back(keep(url)); }
             for (const auto & url : json_value(body, "before_fork", std::vector<std::string>())) { job->before.push_back(keep(url)); }
         }
+        if (job->figure.compare(0, 5, "data:") == 0) {
+            job->pictures.push_back(keep(job->figure));
+            job->figure = job->pictures.back();
+        } else if (!job->figure.empty()) {
+            job->figure = params.media_path + job->figure;
+        }
         if (job->mask.compare(0, 5, "data:") == 0) { job->mask = job->mask_file = keep(job->mask); }
         else if (job->mask.find_first_not_of("0123456789.,%") != std::string::npos && job->mask != "auto") { throw std::invalid_argument("--mask takes a picture, a box left,top,right,bottom or auto"); }
         job->by     = media_by(body);
@@ -429,12 +435,6 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             std::unique_lock<std::mutex> lock(mutex);
             queue.push_back(job);
             changed.notify_all();
-        }
-        if (job->figure.compare(0, 5, "data:") == 0) {
-            job->pictures.push_back(keep(job->figure));
-            job->figure = job->pictures.back();
-        } else if (!job->figure.empty()) {
-            job->figure = params.media_path + job->figure;
         }
         // what was told since the last call; false when it is done
         const auto wait = [&mutex, &changed, &stopping, job, gone = req.should_stop](std::string & told, json & live) {
