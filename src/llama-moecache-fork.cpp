@@ -16173,6 +16173,7 @@ LLAMA_API size_t llama_pool_rest_fork(bool rest) {
                 for (size_t b = i * per; b < (i + 1) * per; ++b) { take.push_back((int32_t) b); }
             }
             poolx_zone_take(ps, take, nullptr, [](int32_t, int32_t) {}, [](int32_t) {}, POOLX_ROOM);
+            for (size_t i = 0; i < take.size(); i += per) { pool_hand_over(ap, (size_t) take[i] * ap.B, ((size_t) take[i] + per) * ap.B, nullptr, "rest"); } // copies to RAM that still read them
             gone.insert(gone.end(), take.begin(), take.end());
             fn(ap.buf, want.data(), n, &piece);
             moved += take.size() * ap.B;
