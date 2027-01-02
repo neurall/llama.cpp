@@ -6,7 +6,7 @@
 
 **Run large AI models on the hardware you already have.** Sparky keeps the busy parts of a model on your graphics cards, computes the rest on the processor at the same time, and decides by itself what goes where. Text, pictures, video clips, speech and 3D objects, in one program.
 
-[Download](https://github.com/neurall/Sparky/releases/latest) · [Start](#start) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
+[Download](https://github.com/neurall/Sparky/releases/latest) · [Start](#start) · [Command line examples](#command-line-examples) · [Chat examples](#chat-examples) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
 
 ![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp, and how long text, pictures, video, music, speech, 3D objects, upscaling, background removal and skeletons take](fork/docs/img/sparky-times-faster-input-output.svg)
 
@@ -37,6 +37,12 @@ Same machine for both, stock with its default settings. Speeds in tokens per sec
 
 ## Start
 
+1. Download `sparky-b….zip` from the [latest release](https://github.com/neurall/Sparky/releases/latest) and unpack it. The same zip serves Linux and Windows. NVIDIA cards need only their driver, the CUDA files are inside.
+2. Run `sp`. **No switches needed, everything is set automatically.**
+3. **Ctrl+click the link** it prints: `Chat page: http://localhost:9931/`. The chat page opens in your browser. The log is hidden, `-lv 3` shows it. Pick a model beside Enter and write; the page remembers your pick.
+
+## Command line examples
+
 ```sh
 sp                                                                             # server with all your models and a chat page
 sp -m model.gguf                                                               # chat in the terminal, with a file as in llama.cpp
@@ -62,8 +68,6 @@ sp -m fl2 -p cat,dog -img cat,dog -p "the cat chases the dog"                  #
 sp -m "fl2 upscale removebg t3d rig" -p "red toy robot"                        # one after the other: picture, larger, background off, 3D object, bones
 sp -m "fl2 upscale removebg t3d rig vid(a man does a kung fu kick, full body) ani" -p "red toy robot"  # a clip of a man, and the robot does the same
 ```
-
-A line with short names can be pasted into the chat page too. Each of its commands becomes a cell. They run from the top, and × takes one out.
 
 `-m` takes files, as it always did in llama.cpp, or a short name. A file comes first. When there is no file of that name, Sparky looks the name up in `models.ini` and finds its files in your models folder. What is missing is downloaded when its licence allows that. `sp -p mls` lists the names.
 
@@ -96,49 +100,6 @@ fl2_1_red-toy-robot_x2_up2_nobg_t3d_rig_ani.glb
 
 The switches are the same as in `llama-cli` and `llama-server`, just in one program: with `--port` or without any switch it is the server.
 
-1. Download `sparky-b….zip` from the [latest release](https://github.com/neurall/Sparky/releases/latest) and unpack it. The same zip serves Linux and Windows. NVIDIA cards need only their driver, the CUDA files are inside.
-2. Run `sp`. **No switches needed, everything is set automatically.**
-3. **Ctrl+click the link** it prints: `Chat page: http://localhost:9931/`. The chat page opens in your browser. The log is hidden, `-lv 3` shows it. Pick a model beside Enter and write; the page remembers your pick.
-4. Or name the model in the message. This works in every OpenAI-compatible chat program too. Sparky finds models in the folder it was started from, loads a file you name, or downloads one:
-
-```text
-mls                                                  what is here
-sd.fox                                               a model by its short name, a dot, then what you want
-cat                                                  the next message goes to the same model
-g4. Hello                                            another model
--m /models/model.gguf. Hello                         a model by its file
-https://huggingface.co/….gguf. Hello                 downloads it, then answers
-```
-
-<!-- chat -->
-## One chat, every kind of model
-
-Draw, describe, erase, replace, make a clip and search it, in one conversation. Every model gets what the others made.
-
-| you | Sparky |
-|---|---|
-| `sdxl --seed 7. a red fox sitting in the snow, a big blue ball beside it on the left, forest behind` | <img src="fork/docs/img/chat-1.jpg" width="240"> |
-| `g4. Describe the picture in one sentence.` | A red fox sits in a snowy forest with a large blue ball beside it on the right. |
-| Where is the ball? Answer with one box only: left%,top%,right%,bottom% of the picture. | [602, 625, 902, 854] |
-| `sdxl --mask 58%,58%,94%,90%. smooth snow, forest behind` | <img src="fork/docs/img/chat-2.jpg" width="240"> |
-| `g4. Is there still a ball in the picture? Yes or no.` | No |
-| `sdxl --mask 58%,58%,94%,90%. an old wooden barrel standing in the snow` | <img src="fork/docs/img/chat-3.jpg" width="240"> |
-| `g4. Describe the picture in one sentence.` | A red fox stands in a snowy forest next to an old wooden barrel. |
-| `ltx23 --video-frames 97. A red fox sits in the snow. Then it jumps up and runs out of the picture to the right.` | <img src="fork/docs/img/chat-4.webp" width="240"> |
-| `g4. What happens in the clip? One sentence.` | A red fox sits in a snowy forest before jumping up and running out of the frame to the right. |
-| In which frame does the fox start to run? | The fox starts to run in frame 77. |
-
-More that works in a chat ([all commands](fork/docs/features.md#commands-in-a-chat)):
-
-| message | what happens |
-|---|---|
-| `rls q4. make a picture book of three pages` | a text model learns which models are here and directs them: it draws, looks and describes, step by step |
-| `sau` | puts the last sound of the chat on its last clip; `aau` mixes it in |
-| `xtr 3. What changed?` | shows a model the first, middle and last frame of the clip |
-| `ask @olmo how much is 1+1` | one model asks another and answers with the result |
-| `rma https://api.example.com/v1 TOKEN gpt` | adds a model of another server, then `@gpt …` talks to it |
-
-<!-- /chat -->
 <details>
 <summary><b>From the command line and from programs</b></summary>
 
@@ -179,6 +140,67 @@ curl http://127.0.0.1:9931/v1/chat/completions -H "Content-Type: application/jso
 ```
 
 </details>
+
+## Chat examples
+
+Name the model in the message, or pick it beside Enter. This works in every OpenAI-compatible chat program too. Sparky finds models in the folder it was started from, loads a file you name, or downloads one.
+
+```text
+mls                                                   what is here
+q4. write a story                                     a model by its short name, a dot, then what you want
+and now a shorter one                                 the next message goes to the same model
+fl2. a red fox sitting in the snow                    picture
+fl2(w=512, h=512). a red fox sitting in the snow      the same with a size
+fl2. make the fox white                               changes the last picture, or one that you drop on the page
+upscale                                               makes the last picture 2 times larger
+removebg                                              takes its background off
+t3d                                                   3D object from it
+rig                                                   bones for the object
+vid. the fox stands up and walks away                 clip from the last picture
+ani                                                   the object does what the person in the clip does
+mus. calm piano with soft rain                        music
+fx. a door creaks open, then footsteps                sounds
+tts. The red fox sits in the snow.                    speech
+fl2 upscale removebg t3d rig. red toy robot           one after the other, each on what the one before it made
+-m /models/model.gguf. Hello                          a model by its file
+https://huggingface.co/….gguf. Hello                  downloads it, then answers
+```
+
+A line of the command line examples with short names can be pasted here as it is. Each of its commands becomes a cell that waits with a circle. They run from the top, and × takes one out:
+
+```text
+sp -m fl2 -p cat,dog -img cat,dog -p "the cat chases the dog"
+```
+
+<!-- chat -->
+## One chat, every kind of model
+
+Draw, describe, erase, replace, make a clip and search it, in one conversation. Every model gets what the others made.
+
+| you | Sparky |
+|---|---|
+| `sdxl --seed 7. a red fox sitting in the snow, a big blue ball beside it on the left, forest behind` | <img src="fork/docs/img/chat-1.jpg" width="240"> |
+| `g4. Describe the picture in one sentence.` | A red fox sits in a snowy forest with a large blue ball beside it on the right. |
+| Where is the ball? Answer with one box only: left%,top%,right%,bottom% of the picture. | [602, 625, 902, 854] |
+| `sdxl --mask 58%,58%,94%,90%. smooth snow, forest behind` | <img src="fork/docs/img/chat-2.jpg" width="240"> |
+| `g4. Is there still a ball in the picture? Yes or no.` | No |
+| `sdxl --mask 58%,58%,94%,90%. an old wooden barrel standing in the snow` | <img src="fork/docs/img/chat-3.jpg" width="240"> |
+| `g4. Describe the picture in one sentence.` | A red fox stands in a snowy forest next to an old wooden barrel. |
+| `ltx23 --video-frames 97. A red fox sits in the snow. Then it jumps up and runs out of the picture to the right.` | <img src="fork/docs/img/chat-4.webp" width="240"> |
+| `g4. What happens in the clip? One sentence.` | A red fox sits in a snowy forest before jumping up and running out of the frame to the right. |
+| In which frame does the fox start to run? | The fox starts to run in frame 77. |
+
+More that works in a chat ([all commands](fork/docs/features.md#commands-in-a-chat)):
+
+| message | what happens |
+|---|---|
+| `rls q4. make a picture book of three pages` | a text model learns which models are here and directs them: it draws, looks and describes, step by step |
+| `sau` | puts the last sound of the chat on its last clip; `aau` mixes it in |
+| `xtr 3. What changed?` | shows a model the first, middle and last frame of the clip |
+| `ask @olmo how much is 1+1` | one model asks another and answers with the result |
+| `rma https://api.example.com/v1 TOKEN gpt` | adds a model of another server, then `@gpt …` talks to it |
+
+<!-- /chat -->
 
 ## Requirements
 
