@@ -563,11 +563,12 @@ int main() {
         assert(draft() == std::filesystem::file_size(d + "/drafts/mtp-big.gguf"));
         std::filesystem::remove_all(d + "/drafts");
         size_t sized = 0;
-        for (const auto & e : models_ini_file(KNOWN_MODELS_FILE)) { sized += e.size > 100000000; if (e.acronym == "qi21") { assert(e.urls.size() == 4 && e.size == 13300000000ull); } }
+        for (const auto & e : models_ini_file(KNOWN_MODELS_FILE)) { sized += e.size > 100000000; if (e.acronym == "qi21") { assert(e.urls.size() == 3 && e.size == 13300000000ull); } }
         assert(sized > 70);
-        for (const char * wan : { "wan22", "w22i", "w22t" }) { // each Wan model brings the text encoder that it needs
-            const auto urls = models_needed(KNOWN_MODELS_FILE, wan);
-            assert(std::count_if(urls.begin(), urls.end(), [](const std::string & u) { return u.find("umt5-xxl-encoder") != std::string::npos; }) == 1);
+        for (const auto & [model, encoder] : { std::pair<const char *, const char *> { "wan22", "umt5" }, { "w22i", "umt5" }, { "w22t", "umt5" }, { "fl2", "qw34" }, { "zi", "qw34" }, { "fl3", "qv34" }, { "kr2", "qv34" }, { "idg", "qv38" }, { "qi21", "qv38" } }) {
+            const auto urls = models_needed(KNOWN_MODELS_FILE, model), own = models_needed(KNOWN_MODELS_FILE, encoder); // each brings the text encoder that it needs, which has one entry and one folder
+            assert(own.size() == 1 && std::count(urls.begin(), urls.end(), own[0]) == 1);
+            for (const auto & e : models_ini_file(KNOWN_MODELS_FILE)) { assert(e.acronym == encoder || std::count(e.urls.begin(), e.urls.end(), own[0]) == 0); }
         }
         for (const auto & e : models_ini_file(KNOWN_MODELS_FILE)) { assert(e.cpu == (e.acronym == "kkr" || e.acronym == "omni")); }
     }

@@ -79,13 +79,16 @@ sp -m fl2 -p cat,dog -img cat,dog -p "the cat chases the dog"
 
 `-m` takes files, as it always did in llama.cpp, or a short name. A file comes first. When there is no file of that name, Sparky looks the name up in `models.ini` and finds its files in your models folder. What is missing is downloaded when its licence allows that. `sp -p mls` lists the names.
 
-Short names are made for people with many models in many folders: nobody has to remember paths or which files belong together. A model that lies somewhere else gets its folders in `config.ini` beside the program:
+Short names are made for people with many models in many folders: nobody has to remember paths or which files belong together. A model that lies somewhere else gets its folder in `config.ini` beside the program, and so does a model that others need: `models.ini` says `needs = qw34` for `fl2`, its text encoder.
 
 ```ini
 models-dir = /models
 
 [fl2]
-path = /disk2/flux, /disk3/text-encoders
+path = /disk2/flux
+
+[qw34]
+path = /disk3/text-encoders
 ```
 
 `img`, `vid`, `mus`, `fx`, `tts`, `upscale`, `removebg`, `t3d`, `gs`, `rig` and `ani` are tasks. Which model does each of them stands under `[alias]` in `models.ini`, and you can change it there.
