@@ -3,8 +3,11 @@
 #include "log.h"
 
 #include "cli-context.h"
+#include "cli-ui.h"
 #include "mtmd-parts.h"
 
+#include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <signal.h>
 
@@ -14,7 +17,34 @@
 #   define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>
+#else
+#include <fcntl.h>
+#include <spawn.h>
+extern char ** environ;
 #endif
+
+void cli_open(const std::string & file) {
+    const auto path = std::filesystem::absolute(std::filesystem::u8path(file));
+#ifdef _WIN32
+    const bool well = (INT_PTR) ShellExecuteW(nullptr, L"open", path.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32;
+#else
+#ifdef __APPLE__
+    const char * program = "open";
+#else
+    const char * program = "xdg-open";
+#endif
+    const std::string name = path.string();
+    char * argv[] = { const_cast<char *>(program), const_cast<char *>(name.c_str()), nullptr };
+    posix_spawn_file_actions_t quiet;
+    posix_spawn_file_actions_init(&quiet);
+    for (const int to : { 0, 1, 2 }) { posix_spawn_file_actions_addopen(&quiet, to, "/dev/null", to ? O_WRONLY : O_RDONLY, 0); }
+    pid_t pid = 0;
+    const bool well = posix_spawnp(&pid, program, &quiet, nullptr, argv, environ) == 0;
+    posix_spawn_file_actions_destroy(&quiet);
+#endif
+    if (!well) { ui::show_message("-opn: nothing here opens " + file); }
+}
 
 #if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__)) || defined (_WIN32)
 static void signal_handler(int) {
@@ -57,7 +87,15 @@ static bool cli_message_params(const cli_message & message, const char * program
 int llama_cli(int argc, char ** argv) {
     // fork: the model says what it makes. Pictures, clips and speech have options of their own
     // shortcut: a model named by -m only; one of -hf is not on the drive yet
-    std::string why;
+    std::string why, out;
+    std::vector<char *> given(argv, argv + argc); // without -opn
+    const auto opens_at = std::find_if(given.begin() + 1, given.end(), [](const char * a) { return !strcmp(a, "-opn"); });
+    const bool opens = opens_at != given.end();
+    if (opens) { given.erase(opens_at); }
+    argc = (int) given.size();
+    given.push_back(nullptr);
+    argv = given.data();
+    for (int i = 1; i + 1 < argc; i++) { if (!strcmp(argv[i], "-o") || !strcmp(argv[i], "--output")) { out = argv[i + 1]; } }
     std::vector<cli_message> jobs = cli_messages_of(std::vector<std::string>(argv, argv + argc), why);
     if (!why.empty()) { fprintf(stderr, "error: %s\n", why.c_str()); return 1; }
     const cli_message message = jobs.empty() ? cli_message_of(argc, argv) : jobs[0];
@@ -65,7 +103,9 @@ int llama_cli(int argc, char ** argv) {
         if (const std::string arg = argv[i]; arg == "-m" || arg == "--model" || arg == "-mh" || arg == "-ml") {
             const auto makes = mtmd_models_make(argv[i + 1]);
             if (makes != MTMD_MAKES_TEXT) {
-                return makes == MTMD_MAKES_PICTURES ? llama_pictures(argc, argv) : llama_speech(argc, argv);
+                const int res = makes == MTMD_MAKES_PICTURES ? llama_pictures(argc, argv) : llama_speech(argc, argv);
+                if (!res && opens && !out.empty()) { cli_open(out); }
+                return res;
             }
         }
     }
@@ -105,6 +145,7 @@ int llama_cli(int argc, char ** argv) {
     cli_context ctx_cli(params);
     ctx_cli.server_args = server_args;
     ctx_cli.jobs = jobs;
+    ctx_cli.opens = opens;
 
     if (!ctx_cli.init()) {
         return 1;

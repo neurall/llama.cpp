@@ -57,10 +57,13 @@ sp -m ltx25 -fromto fox,summer -p "the fox stands up and walks, the snow melts" 
 sp -m mus -p "calm piano with soft rain" -o rain                               # music
 sp -m fx -p "a door creaks open, then footsteps" -o door                       # sounds
 sp -m tts -p "The red fox sits in the snow." -o fox                            # speech
+sp -m fl2 -p "a red fox sitting in the snow" -opn                              # -opn opens each file that is made in the program your system has for it
 sp -m fl2 -p cat,dog -img cat,dog -p "the cat chases the dog"                  # several commands in one line, each can use what the ones before it made
 sp -m "fl2 upscale removebg t3d rig" -p "red toy robot"                        # one after the other: picture, larger, background off, 3D object, bones
 sp -m "fl2 upscale removebg t3d rig vid(a man does a kung fu kick, full body) ani" -p "red toy robot"  # a clip of a man, and the robot does the same
 ```
+
+A line with short names can be pasted into the chat page too. Each of its commands becomes a cell. They run from the top, and × takes one out.
 
 `-m` takes files, as it always did in llama.cpp, or a short name. A file comes first. When there is no file of that name, Sparky looks the name up in `models.ini` and finds its files in your models folder. What is missing is downloaded when its licence allows that. `sp -p mls` lists the names.
 

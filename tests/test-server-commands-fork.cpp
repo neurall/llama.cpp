@@ -508,6 +508,19 @@ int main() {
         assert(m.size() == 4 && m[0].out == "x" && m[0].media.empty() && m[1].media == (list { "x", "y" }) && m[2].goes_on && m[2].text == "up2" && m[3].goes_on && m[3].out == "z");
         m = of({ "-m", "up2", "-img", "a", "-m", "vid", "-img", "b", "-p", "runs" });
         assert(m.size() == 2 && m[0].text == "up2" && m[0].media == (list { "a" }) && !m[0].goes_on && m[1].text == "vid. runs" && m[1].media == (list { "b" }));
+        { // a line for the terminal in the chat: a message for each job
+            auto c = cli_cells("sp -m fl2 -p cat,dog -img cat,dog -p \"the cat chases the dog\"   # a remark, with -m\n", why);
+            assert(c.size() == 3 && c[0].text == "fl2. cat" && c[1].text == "fl2. dog" && c[1].media.empty() && c[2].text == "fl2. the cat chases the dog" && c[2].media == (list { "cat,dog" }) && c[0].command == c[2].command);
+            c = cli_cells("-m fl2 cat,dog -opn", why);
+            assert(c.size() == 2 && c[1].text == "fl2. dog");
+            c = cli_cells("$ ./sparky -m kr2 -p \"a castle\" \\\n  -o castle -m fl2 -img castle -p \"a # of it\"\n\nN:\\dev\\latest\\sp.exe -m up2 -img castle\nsp -m \"fl2 up2 t3d\" -p \"red toy robot\"", why);
+            assert(c.size() == 4 && c[0].out == "castle" && c[1].text == "fl2. a # of it" && c[2].text == "up2" && !c[2].goes_on && c[3].text == "fl2 up2 t3d. red toy robot" && c[3].command > c[2].command && c[2].command > c[1].command);
+            c = cli_cells("sp -m \"vid(seconds=3)\" -img robot.png -p \"it kicks\" -m \"ani(kick)\" -img robot.glb", why);
+            assert(c.size() == 2 && c[1].goes_on && c[1].text == "ani(kick)" && c[1].media == (list { "robot.glb" }) && why.empty());
+            for (const char * words : { "a fox", "sp is what?", "fl2. a fox", "what does sp -m fl2 do?", "sp -m fl2 -p \"a fox", "", "sp -m fl2 -p a\nand more", "-m fl2 --w 512. a fox", "-m fl2. a fox", "-m a.gguf -p x" }) { assert(cli_cells(words, why).empty() && why.empty()); }
+            assert(cli_cells("sp -m model.gguf -p x", why).empty() && !why.empty());
+            why.clear();
+        }
         const auto bare = [](list a) { a.insert(a.begin(), "sparky"); a = cli_bare_prompts(a); a.erase(a.begin()); return a; };
         assert(bare({ "-m", "fl2", "cat,dog", "-m", "ltx25", "-img", "x", "a b" }) == (list { "-m", "fl2", "-p", "cat,dog", "-m", "ltx25", "-img", "x", "-p", "a b" }));
         for (const list & same : { list { "-m", "q4", "--port", "80" }, list { "-m", "a.gguf", "x" }, list { "-m", "q4", "-p", "x" }, list { "--models-dir", "/m" }, list { "-m" } }) { assert(bare(same) == same); }

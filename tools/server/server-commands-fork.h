@@ -73,30 +73,6 @@ inline const std::map<std::string, std::string> & chat_number_options() {
     return res;
 }
 
-// "..." and '...' hold spaces; a backslash is a backslash, for the paths of Windows
-inline std::vector<std::string> chat_words(const std::string & line) {
-    std::vector<std::string> res;
-    std::string word;
-    char quote = 0;
-    bool open = false;
-    for (const char c : line) {
-        if (quote ? c == quote : c == '"' || c == '\'') {
-            quote = quote ? 0 : c;
-            open  = true;
-        } else if (!quote && (c == ' ' || c == '\t' || c == '\n' || c == '\r')) {
-            if (open) { res.push_back(chat_short_option(word)); }
-            word.clear();
-            open = false;
-        } else {
-            word += c;
-            open = true;
-        }
-    }
-    if (quote) { throw std::invalid_argument("a quote is not closed"); }
-    if (open)  { res.push_back(chat_short_option(word)); }
-    return res;
-}
-
 inline void chat_apply(chat_state & state, std::vector<std::string> words) {
     words.insert(words.begin(), "chat");
     std::vector<char *> argv;

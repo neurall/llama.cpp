@@ -139,6 +139,13 @@ td, th { border: 1px solid var(--line); padding: .15rem .5rem; text-align: left;
 .grid .page iframe { height: min(60dvh, 26rem); }
 .grid > div { border: 1px solid var(--line); border-radius: .5rem; padding: .4rem .6rem; min-width: 0; overflow-wrap: anywhere; }
 .assistant, .user { position: relative; }
+.cells { display: flex; flex-direction: column; gap: .5rem; }
+.cells > div { display: flex; align-items: center; gap: .7rem; background: var(--box); border-radius: .75rem; padding: .3rem .3rem .3rem .9rem; }
+.cells span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cells i { flex: none; width: 1rem; height: 1rem; box-sizing: border-box; border: 2px solid var(--line); border-top-color: currentColor; border-radius: 50%; animation: turn 1.2s linear infinite; }
+.cells.held i { animation: none; border-top-color: var(--line); }
+.cells > div > button { flex: none; min-width: 2.75rem; min-height: 2.75rem; padding: 0; margin: 0; }
+.cells .go { align-self: start; min-height: 2.75rem; }
 .leave { position: absolute; min-width: 2rem; height: 2rem; padding: 0; margin: 0; z-index: 1; }
 .user > .file { width: fit-content; box-sizing: border-box; min-height: 2.75rem; margin-top: .4rem; }
 .leave.inside { position: static; flex: none; }
@@ -1023,10 +1030,69 @@ async function compare(words, { all: ups, options, prompt }, added) {
     down();
     save();
 }
+// A line for the terminal, sp -m fl2 cat,dog -m kr2 -img cat,dog -p "both on a sofa": each job of it is a cell that waits with a circle. They run from the top, × takes one out. One that fails or is stopped
+// holds those behind it. As in the terminal a job sees what the line gives it, one without a prompt goes on with the chat
+let cells = null;
+const is_line = words => /^\s*(\$\s+)?(([^\s"]*[/\\])?(sp|sparky)(\.exe)?\s+-|-m\s)/i.test(words);
+async function run_line(words) {
+    const got = await ask('moe/line', JSON.stringify({ line: words })), { cells: all = [], why, error } = await got.json().catch(() => ({}));
+    if (why || error) { text.value = words; offer(); return heard('✗ ' + (why || error.message)); }
+    if (!all.length) return ask_for(words, [], pick.value, {});
+    const box = document.createElement('div'), as = id, made = [], list = said;
+    box.className = 'cells';
+    for (const c of all) {
+        const e = c.row = add(box, 'div'), x = (add(e, 'i'), add(e, 'span', c.shown), add(e, 'button', '×'));
+        x.type = 'button';
+        x.title = x.ariaLabel = 'Take this one out';
+        x.onclick = () => { e.remove(); if (!box.querySelector('i')) box.remove(); };
+    }
+    const go = async () => {
+        cells = box;
+        box.classList.remove('held');
+        box.querySelector('.go')?.remove();
+        let well = true;
+        for (const c of all) {
+            if (!c.row.isConnected) continue;
+            const added = [], left = [], from = [];
+            const data = async file => await taken('media?file=' + file);
+            const named = c.media.flatMap(m => m.split(',')), files = named.length ? (await (await ask('moe/line', JSON.stringify({ find: named, name: c.name, made }))).json()).files : [];
+            for (const [i, name] of named.entries()) { if (files[i]) added.push(await data(files[i])); else left.push(name); }
+            for (const m of made) { if (files.includes(m.file)) m.used = true; }
+            const before = made.filter(m => /^picture-.*\.(png|jpe?g)$/.test(m.file) && !m.used);
+            if (!c.goes_on && !named.length && before.length && before.at(-1).command !== c.command) { for (const m of before) { if (m.command === before.at(-1).command) from.push(await data(m.file)); } }
+            if (id !== as || cells !== box) return; // another chat was opened
+            if (!c.row.isConnected) continue; // taken out meanwhile
+            c.row.remove();
+            box.remove();
+            const at = list.length, asked = c.name + c.options + left.map(f => ' -img ' + (/\s/.test(f) ? '"' + f + '"' : f)).join('') + (c.text ? '. ' + c.text : '.');
+            told = ''; // each names its model
+            const now = running = run(asked, added, names.includes(c.name.split(/[\s(]/)[0]) ? c.name.split(/[\s(]/)[0] : pick.value, from.length ? { before_fork: from } : {}, c.goes_on ? at : 0, chat.children.length, c.shown);
+            if (box.querySelector('i')) { chat.append(box); down(); }
+            const halt = stop;
+            await now;
+            if (id !== as) { cells = null; return; }
+            const answer = list.length === at + 2 ? list.at(-1).content : '';
+            for (const [, file] of answer.matchAll(/\]\([^()\s]*media\?file=([^()\s&]+)/g)) { if (!made.some(m => m.file === file)) made.push({ file, name: c.name, text: c.text, out: c.out, command: c.command }); }
+            well = answer && !halt.signal.aborted && !/(^\u2063?|\n\n)Not done: /.test(answer);
+            if (!well) break;
+        }
+        cells = null;
+        if (well || !box.isConnected) { box.remove(); return; }
+        box.classList.add('held');
+        const b = add(box, 'button', 'Go on with the rest');
+        b.type = 'button';
+        b.className = 'go';
+        b.onclick = () => { if (!stop) go(); };
+        down();
+    };
+    chat.append(box);
+    down();
+    return go();
+}
 // since: what was said from there on is not sent
 // first: the last take of the same picture begins there on the page, it goes when this one is seen
-async function run(words, added = [], name = pick.value, fields = {}, since = said.length, first = chat.children.length) {
-    const all = said, as = id, asked = command(words), who = told, mine = { role: 'user', shown: words,
+async function run(words, added = [], name = pick.value, fields = {}, since = said.length, first = chat.children.length, shown = words) {
+    const all = said, as = id, asked = command(words), who = told, mine = { role: 'user', shown,
         content: added.length ? [{ type: 'text', text: asked }, ...added.map(part_of)] : asked };
     const last = comparing ? [] : [...chat.children].slice(first), last_said = comparing ? 0 : all.length - since, large = last.filter(e => !e.hidden).map(e => e.querySelector('img, video, canvas')).findLast(Boolean)?.getBoundingClientRect();
     const older = last.some(e => !('left' in e.dataset)); // a whole one, not only one that was dropped while it was made
@@ -1041,7 +1107,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     if ($('heard').textContent[0] === '✗') heard('');
     busy(true);
     let answer = '', thought = '', wrong = '', phase = '', made = '', times = null;
-    if (!comparing && (draws_for(name) || (/^Text/.test(type_of(name)) && !fixing && !ear && (!text.value || text.value.trim() === words)))) { drawing = { words, added, name, chat: all, since, first, picked: pick.value }; text.value ||= words; }
+    if (!comparing && !cells && (draws_for(name) || (/^Text/.test(type_of(name)) && !fixing && !ear && (!text.value || text.value.trim() === words)))) { drawing = { words, added, name, chat: all, since, first, picked: pick.value }; text.value ||= words; }
     const own = drawing;
     const seen = live_view(place, () => ask('moe/enough', JSON.stringify({ id: made })), () => retake(true), large?.width && large);
     const fix = fixing ? 'Fix ' + fixing.size + ' · ' + [...fixing].at(-1).slice(0, 80) + ' · ' : '', bad = [];
@@ -1168,6 +1234,7 @@ $('form').onsubmit = e => {
         if (shapes.length) given.push(drawn());
         paint(false);
     }
+    if (!given.length && is_line(words)) { text.value = ''; used(words); offer(); settings(); if (PHONE.matches) { text.blur(); settings_shown(false); } return void run_line(words); }
     if (words || given.length) { const name = meant(), added = /^Text/.test(type_of(name)) ? given.filter(g => g !== last_given) : given; text.value = ''; given = []; last_given = null; preview(); used(words); offer(); settings(); if (PHONE.matches) { text.blur(); settings_shown(false); } const ups = compared(words, added); if (ups) compare(words, ups, added); else ask_for(words, added, name, {}); }
 };
 

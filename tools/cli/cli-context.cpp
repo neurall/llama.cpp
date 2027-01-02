@@ -525,6 +525,7 @@ int cli_context::run_message() {
         std::filesystem::copy_file(from, to, std::filesystem::copy_options::overwrite_existing, ec); // a job behind it may go on with it by the name it had
         if (!ec) { copied.push_back(params.media_path + file); }
     }
+    if (opens) { for (const auto & file : media.files) { if (file != asked) { cli_open(params.media_path + name_of(file)); } } }
     if (!answered || content.content.rfind("\xe2\x81\xa3Not done: ", 0) == 0 || content.content.find("`\n\nNot done: ") != std::string::npos) { return 1; } // CHAT_OWN and CHAT_NOT_DONE of the server, and a step of a chain
     if (!params.out_file.empty()) {
         const std::string made = asked;
@@ -538,6 +539,7 @@ int cli_context::run_message() {
             return 1;
         }
         ui::show_message("\n" + name_of(made) + " is now " + params.out_file);
+        if (opens) { cli_open(params.out_file); }
     }
     impl->messages.push_back({ {"role", "assistant"}, {"content", content.content} });
     ui::show_message("");

@@ -231,6 +231,47 @@ private:
     std::map<std::string, std::string> commands;
 };
 
+// A line for the terminal that was put into the chat: sp -m fl2 cat,dog -m kr2 -img cat,dog -p "both on a sofa". One job for each message of it, in the order they run. Several lines are one after the other,
+// a backslash at the end goes on, what follows a # is a remark. Empty: these are words for a model and no such line
+inline std::vector<cli_message> cli_cells(const std::string & text, std::string & why) {
+    std::vector<std::string> lines = { "" };
+    char quote = 0;
+    for (size_t i = 0; i < text.size(); i++) {
+        const char c = text[i];
+        if (quote ? c == quote : c == '"' || c == '\'') { quote = quote ? 0 : c; }
+        const size_t behind = c == '\\' ? text.find_first_not_of(" \t\r", i + 1) : std::string::npos;
+        if (!quote && behind != std::string::npos && text[behind] == '\n') { lines.back() += ' '; i = behind; continue; }
+        if (!quote && c == '#' && (i == 0 || std::strchr(" \t\n", text[i - 1]))) { i = text.find('\n', i); if (i == std::string::npos) { break; } i--; continue; }
+        if (!quote && c == '\n') { lines.emplace_back(); } else { lines.back() += c; }
+    }
+    static const std::regex start(R"(^\s*(?:\$\s+)?(?:(?:[^\s"]*[/\\])?(?:sp|sparky)(?:\.exe)?\s+(?=-)|(?=-m\s)))", std::regex::icase);
+    std::vector<cli_message> res;
+    if (quote) { return res; }
+    for (const auto & line : lines) {
+        if (line.find_first_not_of(" \t\r") == std::string::npos) { continue; }
+        std::smatch m;
+        if (!std::regex_search(line, m, start)) { return {}; }
+        std::vector<std::string> args = chat_words(m.suffix().str());
+        args.insert(args.begin(), "sp");
+        args.erase(std::remove(args.begin(), args.end(), "-opn"), args.end()); // the chat shows what is made
+        args = cli_bare_prompts(args);
+        size_t at = 0;
+        std::vector<cli_message> jobs = cli_messages_of(args, why);
+        const bool program = m.length() > m.position() && m.str().find_first_not_of(" \t$") != std::string::npos; // without it "-m fl2 --w 512. a fox" is a message of the chat
+        if (!why.empty()) { if (!program) { why.clear(); } return {}; }
+        if (jobs.empty()) { // one job
+            const auto one = cli_model_word(args, at).empty() ? std::vector<std::string>() : cli_word_message(args, at);
+            std::vector<const char *> argv;
+            for (const auto & a : one) { argv.push_back(a.c_str()); }
+            jobs.push_back(cli_message_of((int) argv.size(), argv.data()));
+            if (!jobs[0].on) { why = !program ? "" : "a line in the chat names its models by short names and says what to do: sp -m fl2 -p \"a fox\""; return {}; }
+        }
+        const int before = res.empty() ? 0 : res.back().command;
+        for (auto & job : jobs) { job.command += before + 1; res.push_back(job); }
+    }
+    return res;
+}
+
 // a streamed answer for the terminal: a link to a file that was made becomes the name of the file, the picture above it goes
 struct cli_media_text {
     std::vector<std::string> files; // named so far

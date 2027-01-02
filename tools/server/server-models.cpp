@@ -2,6 +2,7 @@
 #include "http.h"
 #include "server-teach-rules-fork.h"
 #include "server-commands-fork.h"
+#include "../cli/cli-commands-fork.h"
 #include "splat-file-fork.h"
 #include "own-folder-fork.h"
 #include "server-read-fork.h"
@@ -4219,6 +4220,46 @@ void server_models_routes::init_routes() {
         return res;
     };
 
+    this->line_fork = [](const server_http_req & req) {
+        const json sent = json::parse(req.body);
+        json answer = json::object();
+        if (sent.contains("line")) {
+            std::string why;
+            json cells = json::array();
+            for (const auto & c : cli_cells(sent.at("line").get<std::string>(), why)) {
+                // as it is written in a chat: what a program takes stands behind the name of the model
+                const size_t end = c.text.find(". ");
+                const std::string name = c.text.substr(0, end), text = end == std::string::npos ? "" : c.text.substr(end + 2);
+                const auto quoted = [](const std::string & a) { return a.find_first_of(" \t") == std::string::npos ? a : "\"" + a + "\""; };
+                std::string options, files;
+                for (const auto & a : c.server) { options += " " + quoted(a); }
+                for (const auto & f : c.media) { files += " -img " + quoted(f); }
+                cells.push_back({ {"name", name}, {"options", options}, {"text", text}, {"shown", name + options + files + (text.empty() ? "." : ". " + text)}, {"media", c.media}, {"out", c.out}, {"goes_on", c.goes_on}, {"command", c.command} });
+            }
+            answer["cells"] = cells;
+            if (!why.empty()) { answer["why"] = why; }
+        } else { // made: what the cells before it made, { file, name, text, out } each, in this order
+            cli_names names;
+            std::vector<std::pair<std::string, std::string>> made; // as the terminal keeps them, run_job()
+            std::map<std::string, std::string> file_of;
+            for (const auto & m : sent.at("made")) {
+                const std::string file = m.at("file"), name = m.at("name"), text = json_value(m, "text", std::string()), out = json_value(m, "out", std::string());
+                const std::string as = names.of(file, name.substr(0, name.find_first_of(" .(")), [](const std::string &) { return false; });
+                file_of[as] = file;
+                made.emplace_back("", as);
+                if (!out.empty()) { made.emplace_back(out, as); made.emplace_back(std::filesystem::u8path(out).stem().u8string(), as); }
+                if (!text.empty()) { made.emplace_back(text, as); }
+            }
+            const std::string word = sent.at("name"), reads = chat_reads_of_word(word.substr(0, word.find_first_of(" .(")));
+            for (const auto & given : sent.at("find")) {
+                const auto it = file_of.find(cli_made_of(made, given.get<std::string>(), reads)); // one of the disk is left to the message itself, which asks who may read it
+                answer["files"].push_back(it == file_of.end() ? json() : json(it->second));
+            }
+        }
+        auto res = std::make_unique<server_http_res>();
+        res->data = safe_json_to_str(answer);
+        return res;
+    };
     this->rename_fork = [this](const server_http_req & req) {
         if (!chat_from_own_page(req.headers)) { throw std::invalid_argument("names are taken from the page of this server only"); }
         const json sent = json::parse(req.body);

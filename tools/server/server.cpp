@@ -694,6 +694,7 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
         }));
         ctx.get ("/moe/settings",         ex_wrapper(models_routes->settings_fork));
         ctx.post("/moe/settings",         ex_wrapper(models_routes->settings_fork));
+        ctx.post("/moe/line",             ex_wrapper(models_routes->line_fork));
         ctx.post("/moe/rename",           ex_wrapper(models_routes->rename_fork));
         ctx.post("/moe/speed",            ex_wrapper(models_routes->speed_fork));
         ctx.post("/moe/given",            ex_wrapper(models_routes->post_given_fork));

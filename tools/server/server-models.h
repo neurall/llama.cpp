@@ -560,6 +560,7 @@ struct server_models_routes {
     server_http_context::handler_t post_chat_fork; // proxy_post behind the commands of the chat, -sint
     server_http_context::handler_t post_enough_fork; // the picture whose answer has this id is good as it is now
     server_http_context::handler_t get_defaults_fork; // ?name=sd: its size, steps and so on when nothing else is asked for
+    server_http_context::handler_t line_fork;     // a line for the terminal as messages of the chat, and which of their results a name means
     server_http_context::handler_t rename_fork;   // another short name for a model, written into models.ini
     server_http_context::handler_t speed_fork;    // the page tells how fast a model was, models.ini keeps it
     server_http_context::handler_t settings_fork; // settings.ini: sent sections are written, all of them come back

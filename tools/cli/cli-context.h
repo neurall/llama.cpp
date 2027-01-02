@@ -6,6 +6,8 @@
 #include "cli-server.h"
 #include "cli-commands-fork.h"
 
+void cli_open(const std::string & file); // fork: in the program that the system has for such a file, and does not wait for it
+
 #include <atomic>
 #include <memory>
 #include <optional>
@@ -37,6 +39,7 @@ struct cli_context {
 
     std::optional<std::ofstream> output_file;
 
+    bool opens = false; // fork: -opn, each file that is made opens in the program the system has for it
     std::vector<cli_message> jobs; // fork: several commands in one line, one after the other
     std::vector<std::string> server_args; // fork: not empty: one message with chat commands, the server starts with these
 
