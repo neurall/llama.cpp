@@ -230,6 +230,10 @@ struct ggml_backend_registry {
             return true;
         });
         std::stable_partition(devices.begin(), devices.end(), [](ggml_backend_dev_t d) { return ggml_backend_dev_type(d) != GGML_BACKEND_DEVICE_TYPE_CPU; });
+        // GGML_FIRST_CARD=CUDA1: this card stands first, for a program that computes on one card beside others that have the first one
+        if (const char * first = std::getenv("GGML_FIRST_CARD")) {
+            std::stable_partition(devices.begin(), devices.end(), [first](ggml_backend_dev_t d) { return std::string(ggml_backend_dev_name(d)) == first; });
+        }
     }
 
     void register_device(ggml_backend_dev_t device) {

@@ -1469,8 +1469,10 @@ bool server_models::place_more_fork(const std::string & name, int port, const st
         const auto share = place_share.find(name);
         if (share == place_share.end() || share->second.empty()) { return false; } // it had all that there is
         place_said.erase(name);
-        place_short[name] = 2 * std::max(share->second[0], place_short.count(name) ? place_short[name] / 2 : 0.0);
-        SRV_WRN("%s: %.1f GiB of the first card were not enough, it gets %.1f or more and its request is made again: the models used least go\n", name.c_str(), share->second[0], place_short[name]);
+        const size_t on = place_first.count(name) ? (size_t) std::atoi(place_first[name].c_str() + place_first[name].find_first_of("0123456789")) : 0; // CUDA1
+        const double had = share->second[on < share->second.size() ? on : 0];
+        place_short[name] = 2 * std::max(had, place_short.count(name) ? place_short[name] / 2 : 0.0);
+        SRV_WRN("%s: %.1f GiB of its card were not enough, it gets %.1f or more and its request is made again: the models used least go\n", name.c_str(), had, place_short[name]);
     }
     while (!unload_idle_fork(name)) {
         if (should_stop && should_stop()) { return false; }
@@ -1494,6 +1496,7 @@ bool server_models::unload_idle_fork(const std::string & name) {
 bool server_models::place_once_fork(const std::string & name) {
     const auto all = get_all_meta();
     place_share.erase(name);
+    place_first.erase(name);
     if (std::string files; [&] { const auto meta = get_meta(name); return meta && meta->preset.get_option("LLAMA_ARG_MODEL", files) && models_on_cpu(files); }()) { return true; } // nobody has to go for it
     static const auto cards_known = chat_memory_now({}, bin_path); // while they are empty
     if (std::none_of(all.begin(), all.end(), [&](const server_model_meta & m) { return m.is_running() && m.name != name; })) { return true; }
@@ -1540,12 +1543,16 @@ bool server_models::place_once_fork(const std::string & name) {
     const bool ran = took != place_took.end();
     auto need = place_need_of(size, mtmd_models_make(files) == MTMD_MAKES_PICTURES, ran ? took->second.first : 0, ran ? took->second.second : 0, all_cards);
     if (const auto it = place_short.find(name); it != place_short.end()) { for (double * n : { &need.vram, &need.most, &need.card }) { *n = std::max(*n, it->second); } }
-    const auto plan = place_for(cards, running, need, now.ram_free, base_params.models_max > 0 ? base_params.models_max - 1 : -1, ggml_time_ms());
+    const auto plan = place_best(cards, running, need, now.ram_free, base_params.models_max > 0 ? base_params.models_max - 1 : -1, ggml_time_ms());
     for (const auto & other : plan.unload) {
         SRV_INF("%s goes, %s needs %.1f GiB of the cards and %.1f GiB of RAM, %.1f GiB of RAM are free\n", other.c_str(), name.c_str(), need.vram, need.ram, now.ram_free);
         if (!unload_idle_fork(other)) { return false; }
         wait(other, [](const server_model_meta & m) { return !m.is_running(); });
         place_share.erase(other);
+    }
+    if (plan.first > 0) {
+        place_first[name] = now.cards[plan.first].device;
+        SRV_INF("%s: %s is its first card, there is more room\n", name.c_str(), place_first[name].c_str());
     }
     if (!plan.share.empty()) {
         std::string told;
@@ -2916,6 +2923,7 @@ void server_models::load(const std::string & name, const load_options & opts) {
             set_child_env(child_env, "LLAMA_ARG_DEVICE", "none");
             set_child_env(child_env, "LLAMA_ARG_MMPROJ_OFFLOAD", "0");
         }
+        if (const auto it = place_first.find(name); it != place_first.end() && opts.role == SERVER_ROLE_INSTANCE) { set_child_env(child_env, "GGML_FIRST_CARD", it->second); }
         if (const auto it = place_share.find(name); it != place_share.end() && opts.role == SERVER_ROLE_INSTANCE && !it->second.empty()) {
             std::string mib;
             for (const double s : it->second) { mib += (mib.empty() ? "" : ",") + std::to_string((long long) (s * 1024)); }

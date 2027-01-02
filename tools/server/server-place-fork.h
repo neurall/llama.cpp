@@ -32,6 +32,7 @@ inline bool place_no_room(const std::string & line) {
 struct place_plan {
     std::vector<std::string> unload;
     std::vector<double> share; // of the new model on each card, empty = all there is
+    size_t first = 0; // the card for its parts that compute on one
 };
 
 // what a model has to find, in GiB: what it took the last time, else by its files
@@ -39,7 +40,7 @@ struct place_need {
     double vram = 0; // on all cards, to be as fast as alone
     double most = 0; // that it can make use of, for the share of what is free
     double ram  = 0;
-    double card = 0; // of vram on the first card: pictures and clips are computed there, what another card has free does not help them
+    double card = 0; // of vram on one card: large networks compute on all of them, but their small parts on one, and what another has free does not help these
 };
 
 // Pictures and clips: the network's layers come from RAM ahead of their use. Wan 2.2 14B has the same step time with 3 GB as with all layers on the card, 11 % more
@@ -108,4 +109,30 @@ inline place_plan place_for(const std::vector<double> & cards, std::vector<place
     plan.share[0] = std::max(plan.share[0], std::min(need.card, place[0]));
     for (size_t i = 0; i < running.size(); i++) { if (goes[i]) { plan.unload.push_back(running[i].name); } }
     return plan;
+}
+
+// The small parts of pictures and clips compute on one card (large networks on all): the one where the fewest others have to go, then the one with the most room that it can use. Text models take all cards as they are
+inline place_plan place_best(const std::vector<double> & cards, const std::vector<place_model> & running, const place_need & need, double ram_free = 1e9, int room = -1, long long now = 0) {
+    place_plan best;
+    double best_room = -1;
+    for (size_t f = 0; f < (need.card > 0 ? std::max<size_t>(1, cards.size()) : 1); f++) {
+        const auto turn = [f](std::vector<double> v) { if (f < v.size()) { std::swap(v[0], v[f]); } return v; };
+        auto others = running;
+        for (auto & m : others) { m.need.resize(cards.size()); m.need = turn(m.need); m.share = turn(m.share); }
+        place_plan plan = place_for(turn(cards), others, need, ram_free, room, now);
+        double here = plan.share.empty() && !cards.empty() ? cards[f] : plan.share.empty() ? 0 : plan.share[0];
+        if (plan.share.empty()) {
+            for (const auto & m : others) {
+                if (std::find(plan.unload.begin(), plan.unload.end(), m.name) == plan.unload.end() && !m.need.empty()) { here -= m.share.empty() ? m.need[0] : m.share[0]; }
+            }
+        }
+        here = std::min(here, need.most);
+        if (best_room < 0 || plan.unload.size() < best.unload.size() || (plan.unload.size() == best.unload.size() && here > best_room)) {
+            plan.share = turn(plan.share);
+            plan.first = f;
+            best = plan;
+            best_room = std::max(0.0, here);
+        }
+    }
+    return best;
 }

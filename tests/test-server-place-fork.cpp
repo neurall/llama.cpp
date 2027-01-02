@@ -94,6 +94,18 @@ int main() {
         q = place_for(two, { draws, moves, clips }, place_need_of(files, true, 0, 0, 47.2), 182);
         assert(!q.unload.empty() && !q.share.empty() && q.share[0] >= PLACE_STREAMED + PLACE_BESIDE - 0.1);
     }
+    // the first card is full of models that wait, the second has room: it computes there and nobody goes
+    {
+        place_model clips { "ltx", 2, false, { 1.5, 1.5 }, { 21, 10 }, 38 };
+        q = place_best(two, { clips }, place_need_of(1.4, true, 0, 0, 47.2), 182);
+        assert(q.first == 1 && q.unload.empty());
+        clips.share = { 10, 21 };
+        q = place_best(two, { clips }, place_need_of(1.4, true, 0, 0, 47.2), 182);
+        assert(q.first == 0 && q.unload.empty());
+        assert(place_best(two, {}, place_need_of(1.4, true, 0, 0, 47.2), 182).first == 0); // alone: the first one
+        clips.share = { 21, 10 };
+        assert(place_best(two, { clips }, place_need_of(5, false, 0, 0, 47.2), 182).first == 0); // text takes all cards
+    }
     // the one used least goes: many uses keep a model longer than one that was asked for once a little later
     place_model often { "often", 1000, false, { 10, 10 }, { 11, 11 }, 0, 20 }, once { "once", 50000, false, { 10, 10 }, { 11, 11 }, 0, 1 };
     q = place_for(two, { often, once }, { 20, 20, 0 }, 200, -1, 60000);
