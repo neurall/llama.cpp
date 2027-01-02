@@ -17,43 +17,48 @@
 #include <cstdio>
 #include <filesystem>
 
-// another short name for a model: in its list, in [alias], in what needs it, in its speeds, and in the list of the user, where no update reaches it
+// another short name for a model: in its list, in [alias], in what needs it, in its speeds; a shipped one in [alias] of the user, where no update reaches it
 static void test_rename() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("rename-" + std::to_string((long long) std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(dir / "models");
     const auto write = [](const fs::path & f, const std::string & t) { std::ofstream(f, std::ios::binary) << t; };
     const auto read  = [](const fs::path & f) { std::ifstream in(f, std::ios::binary); return std::string(std::istreambuf_iterator<char>(in), {}); };
-    const std::string shipped = "; brn2 stays in a comment = brn2\n[licence]\nbrn2 = MIT | https://a\n\n[alias]\nrmb = brn2\nups = up2\n\n; Remover, 1 GB, mit\n[brn2]\nalso = bg2 birefnet\nurl = https://h/brn2.gguf\ntype = Pictures without background\n\n[t3]\nurl = https://h/t.gguf\nneeds = dino brn2\ntype = 3D objects\n\n[speed PC]\nbrn2 = 2s\nbrn20 = 3s\n";
-    const std::string renamed = "; brn2 stays in a comment = brn2\n[licence]\nbrn2 = MIT | https://a\n\n[alias]\nrmb = cut\nups = up2\n\n; Remover, 1 GB, mit\n[cut]\nalso = bg2 birefnet\nurl = https://h/brn2.gguf\ntype = Pictures without background\n\n[t3]\nurl = https://h/t.gguf\nneeds = dino cut\ntype = 3D objects\n\n[speed PC]\ncut = 2s\nbrn20 = 3s\n";
+    const std::string shipped = "; brn2 stays in a comment = brn2\n[licence]\nbrn2 = MIT | https://a\n\n[alias]\nrmb=brn2; ups=up2\n\n; Remover, 1 GB, mit\n[brn2]\nalso = bg2 birefnet\nurl = https://h/brn2.gguf\ntype = Pictures without background\n\n[t3]\nurl = https://h/t.gguf\nneeds = dino brn2\ntype = 3D objects\n\n[speed PC]\nbrn2 = 2s\nbrn20 = 3s\n";
+    const std::string renamed = "; brn2 stays in a comment = brn2\n[licence]\nbrn2 = MIT | https://a\n\n[alias]\nrmb=cut; ups=up2\n\n; Remover, 1 GB, mit\n[cut]\nalso = bg2 birefnet\nurl = https://h/brn2.gguf\ntype = Pictures without background\n\n[t3]\nurl = https://h/t.gguf\nneeds = dino cut\ntype = 3D objects\n\n[speed PC]\ncut = 2s\nbrn20 = 3s\n";
     assert(models_ini_renamed(shipped, "brn2", "cut") == renamed);
     assert(models_ini_renamed(renamed, "cut", "brn2") == shipped);                                   // and back, letter by letter
-    assert(models_ini_renamed("[a1]\r\nalso = b1 c1\r\n", "a1", "b1") == "[b1]\r\nalso = c1\r\n"); // a further name becomes the first, Windows' line ends stay
+    assert(models_ini_renamed("[a1]\r\nmodel = b\r\n", "a1", "b1") == "[b1]\r\nmodel = b\r\n"); // Windows' line ends stay
     const fs::path all = dir / "shipped.ini", own = dir / "models" / "models.ini";
+    const std::string mine = "; mine\n[q4]\nmodel = /m/q4.gguf\n";
     write(all, shipped);
-    write(own, "; mine\n[q4]\nmodel = /m/q4.gguf\n");
+    write(own, mine);
     const std::vector<std::string> lists = { own.u8string(), all.u8string() };
-    models_alias_use(lists);
-    models_rename(lists, (dir / "models").u8string(), "brn2", "cut", "/m/brn2.gguf"); // it is here: the user's list names its file
-    assert(read(all) == renamed);
-    const std::string mine = "; mine\n[q4]\nmodel = /m/q4.gguf\n", note = "\n; short names of the shipped list and what they are here, so that they stay after an update\n[renamed]\n";
-    assert(read(own) == mine + note + "brn2 = cut\n");
-    write(all, shipped); // an update of the program
-    models_renamed_again(lists);
-    assert(read(all) == renamed);
-    models_alias_use(lists);
-    models_rename(lists, (dir / "models").u8string(), "cut", "rem", "");  // again another
-    models_rename(lists, (dir / "models").u8string(), "rmb", "bg", "");   // a task
-    assert(read(own) == mine + note + "brn2 = rem\nrmb = bg\n");
+    const auto rename = [&](const char * old, const char * now, const char * file = "") { models_alias_use(lists); models_rename(lists, (dir / "models").u8string(), old, now, file); models_alias_use(lists); };
+    rename("brn2", "cut", "/m/brn2.gguf"); // a shipped one: a line in the user's [alias], the shipped list stays
+    assert(read(all) == shipped && read(own) == mine + "\n[alias]\ncut=brn2\n");
+    assert(models_alias("cut") == "brn2" && models_alias("rmb") == "brn2");
+    assert((models_own_names(lists) == std::map<std::string, std::string> { { "cut", "brn2" } }));
+    rename("cut", "rem");
+    assert(read(all) == shipped && read(own) == mine + "\n[alias]\nrem=brn2\n");
+    rename("rem", "brn2"); // back
+    assert(read(own) == mine + "\n[alias]\n" && models_own_names(lists).empty());
+    rename("rmb", "bg");   // a task, in the shipped [alias] and in the user's, where it stays after an update
+    assert(read(all).find("[alias]\nbg=brn2; ups=up2\n") != std::string::npos && read(own) == mine + "\n[alias]\nbg=brn2\n");
     write(all, shipped);
-    models_renamed_again(lists);
     models_alias_use(lists);
-    assert(models_alias("bg") == "rem" && models_alias("rmb") == "rmb" && models_alias("ups") == "up2");
-    models_rename(lists, (dir / "models").u8string(), "rem", "brn2", ""); // back to its own name
-    assert(read(own) == mine + note + "rmb = bg\n");
-    models_rename(lists, (dir / "models").u8string(), "q4", "qw", "/m/q4.gguf"); // the user's list names it
-    models_rename(lists, (dir / "models").u8string(), "x1", "nn", "/m/n.gguf");  // no list names it
-    assert(read(own) == "; mine\n[qw]\nmodel = /m/q4.gguf\n" + note + "rmb = bg\n\n[nn]\nmodel = /m/n.gguf\n");
+    assert(models_alias("bg") == "brn2");
+    rename("up2", "big"); // a second one into the same line
+    assert(read(own) == mine + "\n[alias]\nbg=brn2\n"); // no list has a heading up2: nothing is written for it
+    rename("t3", "obj");
+    assert(read(own) == mine + "\n[alias]\nbg=brn2; obj=t3\n");
+    write(own, mine + "\n[alias]\n; old lines\nbg = brn2\nobj = t3\n\n[z]\nmodel = /z\n"); // with spaces, one in a line: read as before
+    rename("obj", "thing");
+    assert(read(own) == mine + "\n[alias]\n; old lines\nbg = brn2\nthing=t3\n\n[z]\nmodel = /z\n" && models_alias("bg") == "brn2" && models_alias("thing") == "t3");
+    write(own, mine + "\n[alias]\nbg=brn2\n");
+    rename("q4", "qw", "/m/q4.gguf"); // the user's list names it
+    rename("x1", "nn", "/m/n.gguf");  // no list names it
+    assert(read(own) == "; mine\n[qw]\nmodel = /m/q4.gguf\n\n[alias]\nbg=brn2\n\n[nn]\nmodel = /m/n.gguf\n");
     models_alias_use({});
     fs::remove_all(dir);
 }

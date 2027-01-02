@@ -2279,7 +2279,7 @@ function tell_held() {
         if (!all) return;
         const g = n => (n < 9.95 ? n.toFixed(1).replace('.0', '') : Math.round(n)) + 'g';
         for (const m of models) {
-            const now = all.find(l => l.name === m.name), held = now ? [now.ram >= .05 && 'RAM ' + g(now.ram), now.vram >= .05 && 'GPU ' + g(now.vram)].filter(Boolean).join(' ') || 'loaded' : '';
+            const now = all.find(l => l.name === (m.of || m.name)), held = now ? [now.ram >= .05 && 'RAM ' + g(now.ram), now.vram >= .05 && 'GPU ' + g(now.vram)].filter(Boolean).join(' ') || 'loaded' : '';
             m.held = held;
         }
         tell();

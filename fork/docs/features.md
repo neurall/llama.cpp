@@ -76,7 +76,7 @@ Short names are no words of any language, so no sentence begins with one. `mls` 
 | `sd` alone, then `a red fox` | the chat stays with this model until the next command |
 | `frm 45`, `frm` | shows one frame (the first is 1), or the frame that the last answer named |
 | `rmb`, `rmb. the red fox` | removes the background of the last picture (with BiRefNet-V2, 0.6 GB). It finds the main thing by itself; with words that thing stays, and a model that sees pictures finds it |
-| `[alias]` in `models.ini` | which model stands behind a task: `rmb = brn2`, `t3d = trl2`, `getmask = samb`, `asr = q3asr`, `llm = q36g2`. Your own `[alias]` in the `models.ini` of your model folder wins and stays when the program is updated |
+| `[alias]` in `models.ini` | which model stands behind a task: `rmb=brn2; t3d=trl2; getmask=samb; asr=q3asr; llm=q36g2`. Your own `[alias]` in the `models.ini` of your model folder wins and stays when the program is updated |
 | `getmask red fox`, `setmask red fox` | makes a mask of what is named in the last picture, and cuts it out: the rest gets transparent. A model that sees finds it; a box instead of a name (`getmask 10%,20%,60%,90%`) needs none. The cutting runs on the CPU in seconds; its model (0.4 GB) is loaded once |
 | `sau`, `aau` | puts the last sound of the chat on its last clip, or mixes it in. Makes a new clip; needs ffmpeg |
 | `@olmo how much is 1+1` | this message goes to another model |

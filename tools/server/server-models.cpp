@@ -604,7 +604,6 @@ server_models::server_models(
 
     const std::string shipped = (get_server_exec_path().parent_path() / "models.ini").u8string();
     models_config_use(beside_program("config.ini"));
-    models_renamed_again(chat_lists(params));
     models_alias_use(chat_lists(params));
     models_known_use(models_known(shipped));
     unfinished_downloads.load();
@@ -1602,7 +1601,6 @@ std::string chat_files_of_word(const std::string & word) {
     models_config_use(beside_program("config.ini"));
     const auto folders = model_folders_looked(chat_models_dir(params), chat_download_folders());
     const auto lists = chat_lists(params);
-    models_renamed_again(lists);
     models_alias_use(lists);
     models_known_use(models_known(lists.back()));
     for (const auto & m : models_meant(models_find(folders), models_alias(word), /*loras=*/ false)) { if (m.missing.empty()) { return m.path; } }
@@ -1624,11 +1622,9 @@ static std::vector<named_model> chat_remotes(const common_params & params) {
     return res;
 }
 
-// read again after a rename; the one before stays for who still reads it
-static const std::vector<named_model> & chat_known_models(bool again = false) {
-    static std::atomic<const std::vector<named_model> *> known { new std::vector<named_model>(models_known(beside_program("models.ini"))) };
-    if (again) { known = new std::vector<named_model>(models_known(beside_program("models.ini"))); }
-    return *known.load();
+static const std::vector<named_model> & chat_known_models() {
+    static const auto known = models_known(beside_program("models.ini"));
+    return known;
 }
 
 static const std::vector<model_licence> & chat_licences() {
@@ -4207,7 +4203,7 @@ void server_models_routes::init_routes() {
         if (now.size() < 2 || now.size() > 16 || now.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos || !isalnum((unsigned char) now[0])) {
             throw std::invalid_argument("A short name has 2 to 16 small letters or digits, - and _ between them.");
         }
-        static const std::set<std::string> fixed = { "llm", "asr", "asrsk", "tts", "ttssk", "getmask" }, tables = { "alias", "profiles", "popular", "licence", "global", "renamed" };
+        static const std::set<std::string> fixed = { "llm", "asr", "asrsk", "tts", "ttssk", "getmask" }, tables = { "alias", "profiles", "popular", "licence", "global" };
         if (fixed.count(old)) { throw std::invalid_argument("The chat page itself asks for " + old + ", so this name stays."); }
         static std::mutex one;
         std::lock_guard<std::mutex> lock(one);
@@ -4224,11 +4220,12 @@ void server_models_routes::init_routes() {
             taken = taken || e.acronym == now || (e.acronym != old && std::find(e.also.begin(), e.also.end(), now) != e.also.end());
         }
         if (!found || folders.empty()) { throw std::invalid_argument("There is no model " + old + "."); }
+        const auto own = models_own_names(chat_lists(params));
+        if (own.count(old) && own.at(old) == now) { taken = false; } // back to the name it had
         if (taken && now != old) { throw std::invalid_argument("The name " + now + " is taken."); }
         if (now != old) {
             models_rename(chat_lists(params), folders[0], old, now, file);
             models_alias_use(chat_lists(params));
-            models_known_use(chat_known_models(true));
         }
         auto res = std::make_unique<server_http_res>();
         res->data = safe_json_to_str(json { {"name", now} });
@@ -4271,6 +4268,10 @@ void server_models_routes::init_routes() {
             for (const auto & e : chat_known_models()) { put(e.acronym, e.type, false, licence(e.urls), e.title + " " + file(e.urls[0]), e.title, e.size); }
             for (const auto & [task, model] : models_aliases()) { // by the name of the task too
                 for (const auto & m : json(list)) { if (m.at("name") == model) { put(task, m.at("type").get<std::string>(), m.at("here").get<bool>(), m.at("licence").get<std::string>(), names_of.at(model), m.at("title").get<std::string>(), m.at("size").get<unsigned long long>()); } }
+            }
+            for (const auto & [name, model] : models_own_names(chat_lists(params))) { // the user's name for it stands in its place
+                if (!here.count(name)) { continue; }
+                for (size_t i = list.size(); i-- > 0;) { if (list[i].at("name") == model) { list.erase(i); } else if (list[i].at("name") == name) { list[i]["of"] = model; } }
             }
             const auto place = [&](const json & m) { const auto & at = places.at(m.at("name").get<std::string>()); return std::make_tuple(at.group, !m.at("here").get<bool>(), at.known); };
             std::vector<json> all(list.begin(), list.end());

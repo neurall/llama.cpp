@@ -113,9 +113,9 @@ void models_ini_add(const std::string & folder, const named_model & entry);
 bool models_ini_drop(const std::string & folder, const std::string & acronym); // the entry of a remote model, false: there is none
 // a list with another name for a model or a task: its heading, [alias], needs and its speeds. Everything else stays letter by letter
 std::string models_ini_renamed(const std::string & text, const std::string & old, const std::string & now);
-// the same in all these files, the shipped one last. file: of a model that is here. One that no list names gets its entry in models.ini of that folder; a new name for a shipped one is noted there under [renamed]
+// lists: the user's own, the shipped one last. A shipped model keeps its heading there and gets "now = old" in [alias] of models.ini in the folder; any other its new heading, or an entry when no list names it: then file is its file
 void models_rename(std::vector<std::string> lists, const std::string & folder, const std::string & old, const std::string & now, const std::string & file);
-void models_renamed_again(const std::vector<std::string> & lists); // the names under [renamed] into the shipped list, when an update has brought its own back. Before the lists are read
+std::map<std::string, std::string> models_own_names(const std::vector<std::string> & lists); // [alias] of the user's lists without the tasks of the shipped one: cut = brn2, the list shows cut alone
 // [speed HARDWARE] in models.ini: how fast a model was the last time on such a computer, and the rates of its memory and links, ram = 144 GB/s. sd = 2s for one output, q36 = 3100 i/s 80 o/s for a text model.
 // People share these files, so each computer has a table of its own and reads no other
 // "2x RTX 3090 24 GB 4x16, Ryzen Threadripper PRO 3975WX 4 CCD, 256 GB 8ch DDR4 3200, Linux". 4x16: PCIe 4.0 with 16 lanes. memory: memory_line() of server-hardware-fork.h, "" = from ram, the GiB that the system sees, a little less than is installed
