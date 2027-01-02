@@ -7,4 +7,9 @@ t('Wan 2 2','w22');t('Wan 2.2.','w22');t('wan two two','w22');t('One 2 2.','w22'
 t('One two things are missing','');t('a red fox');t('One red fox');t('When 2 people meet');t('Flux 2');t('Stable horses run');t('Two foxes');t('SD cards on a table');
 const g=(w,go,words)=>{const p=phrase(w);if(p.go!==go||(words!==undefined&&p.words!==words)){bad++;console.log('WRONG go',w,p)}};
 g('Go!',true,'');g('A red fox in the snow go.',true,'A red fox in the snow');g('A red fox in the snow, go!',true,'A red fox in the snow');g('I want to go.',false);g("Let's go!",true,'');g('A house by the sea, let\'s go',true,'A house by the sea');g('pošli',true,'');g('Líška v snehu pošli.',true,'Líška v snehu');g('Van Gogh',false);g('ego',false);g('A house. Go.',true,'A house.');
+// who a typed message is for: the picked q4 stands in front of what names no model
+const from=s.indexOf('function command(words)'),to=new Function("const names=['q4','fl2','img','removebg','rig'],loras=['pixel'],models=[],keep=()=>{};let told='',pick={value:'q4'};"+s.slice(from,s.indexOf('\n}\n',from)+2)+"return command;");
+const c=(w,own)=>{const r=to()(w);if(r!==(own?w:'q4.\n'+w)){bad++;console.log('WRONG for',w,r)}};
+for(const w of ['fl2. a fox','fl2(w=512, h=512). a fox','img(fl2, w=512). a fox','fl2(seed=3, a fox. in snow)','fl2 removebg rig. red robot','fl2 pixel. a fox','fl2 --width 512. a fox','removebg'])c(w,true);
+for(const w of ['a fox (small). in snow','hello','fl2 is a model. why','what does f(x, y) give'])c(w,false);
 console.log(bad ? bad + ' wrong' : 'all right'); process.exit(bad ? 1 : 0);
