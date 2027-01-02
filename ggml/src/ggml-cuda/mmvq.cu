@@ -461,7 +461,7 @@ static void ggml_cuda_mul_mat_vec_q_impl(
             fusion_local.x_bias = fusion->x_bias->data;
         }
         if (fusion->gate) {
-            GGML_ASSERT(fusion->gate->type == src0->type && ggml_are_same_stride(fusion->gate, src0));
+            GGML_ASSERT(fusion->gate->type != src0->type || ggml_are_same_stride(fusion->gate, src0));   // another type: mmvq-pair-fork.cu
             fusion_local.gate = fusion->gate->data;
         }
         if (fusion->gate_bias) {
@@ -609,6 +609,15 @@ static void ggml_cuda_mul_mat_vec_q_impl(
             int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, cudaStream_t);
         ggml_cuda_mmvq_moe_mix_fork(src0->type, src0->data, src1_q8, ids_d, fusion_local, dst_d, ne00, ne01, s01, stride_col_y, stride_col_dst,
             nchannels_y, nchannels_dst, s02, stride_channel_y, stride_channel_dst, ncols_dst, ids_stride, stream);
+        return;
+    }
+
+    if (fusion && fusion->gate && fusion->gate->type != src0->type) {   // fork: gate and up in two quantizations (mmvq-pair-fork.cu)
+        extern void ggml_cuda_mmvq_moe_pair_fork(const ggml_tensor *, const ggml_tensor *, const void *, const int32_t *, const ggml_cuda_mm_fusion_args_device &, float *,
+            int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, cudaStream_t);
+        GGML_ASSERT(ids && !fusion->shared_up && !fusion->x_bias && !fusion->gate_bias && !fusion->x_scale && !fusion->gate_scale);
+        ggml_cuda_mmvq_moe_pair_fork(src0, fusion->gate, src1_q8, ids_d, fusion_local, dst_d, stride_col_y, stride_col_dst,
+            nchannels_y, nchannels_dst, stride_channel_y, stride_channel_dst, ncols_dst, ids_stride, stream);
         return;
     }
 

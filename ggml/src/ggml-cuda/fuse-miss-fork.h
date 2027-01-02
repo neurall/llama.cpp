@@ -151,14 +151,14 @@ struct ggml_cuda_fuse_miss_fork {
         }
         return res;
     }
-    // what ran apart because no kernel is made for it, each pattern and reason once
+    // what ran apart because no kernel is made for it, each pattern and reason once: a speedup to be had, unless it is so by choice (the fused way is slower or unsafe)
     std::vector<std::string> lines_sized(int device) const {
         static std::mutex mutex;
         static std::set<std::string> said;
         std::lock_guard<std::mutex> lock(mutex);
         std::vector<std::string> res;
         for (const auto & [what, m] : sized) {
-            if (said.insert(std::to_string(device) + what).second) { res.push_back("no fused kernel: CUDA" + std::to_string(device) + ": " + std::to_string(m.n) + " x " + what + ". First:" + m.first); }
+            if (said.insert(std::to_string(device) + what).second) { res.push_back(std::string(what.find("by choice: ") == std::string::npos ? "MISSED SPEEDUP" : "no fused kernel") + ": CUDA" + std::to_string(device) + ": " + std::to_string(m.n) + " x " + what + ". First:" + m.first); }
         }
         return res;
     }

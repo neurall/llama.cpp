@@ -3088,8 +3088,10 @@ struct test_moe_glu_down : public test_case {
     const int64_t n;      // tokens
     const int64_t n_ff;   // expert hidden size
     const bool skip;      // some ids negative
-    test_moe_glu_down(ggml_type type, int64_t n, int64_t n_ff, bool skip = false) : type(type), n(n), n_ff(n_ff), skip(skip) {}
-    std::string vars() override { return VARS_TO_STR4(type, n, n_ff, skip); }
+    const ggml_type type_gate;   // COUNT: as the others
+    test_moe_glu_down(ggml_type type, int64_t n, int64_t n_ff, bool skip = false, ggml_type type_gate = GGML_TYPE_COUNT)
+        : type(type), n(n), n_ff(n_ff), skip(skip), type_gate(type_gate == GGML_TYPE_COUNT ? type : type_gate) {}
+    std::string vars() override { return type_gate == type ? VARS_TO_STR4(type, n, n_ff, skip) : VARS_TO_STR5(type, n, n_ff, skip, type_gate); }
     std::string op_desc(ggml_tensor *) override { return "MOE_GLU_DOWN"; }
     bool run_whole_graph() override { return true; }
     double max_nmse_err() override { return 5e-4; }
@@ -3100,7 +3102,7 @@ struct test_moe_glu_down : public test_case {
         ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, n);
         ggml_set_name(ids, "ids");
         ggml_tensor * up   = ggml_new_tensor_3d(ctx, type, n_embd, n_ff, n_exp);
-        ggml_tensor * gate = ggml_new_tensor_3d(ctx, type, n_embd, n_ff, n_exp);
+        ggml_tensor * gate = ggml_new_tensor_3d(ctx, type_gate, n_embd, n_ff, n_exp);
         ggml_tensor * down = ggml_new_tensor_3d(ctx, type, n_ff, n_embd, n_exp);
         ggml_tensor * glu  = ggml_swiglu_split(ctx, ggml_mul_mat_id(ctx, gate, input_ids, ids), ggml_mul_mat_id(ctx, up, input_ids, ids));
         return ggml_mul_mat_id(ctx, down, glu, ids);
@@ -5575,6 +5577,15 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
         test_cases.emplace_back(new test_moe_glu_down(t, 2, 1024));
         test_cases.emplace_back(new test_moe_glu_down(t, 1, 768));   // a hidden size off the 512 padding: no q8 tail
     }
+    // fork: gate and up in two quantizations, every pair of the 256-weight types
+    const ggml_type pair_types[] = { GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ4_XS };
+    for (ggml_type up : pair_types) {
+        for (ggml_type gate : pair_types) {
+            if (up == gate) { continue; }
+            for (int64_t n : { 1, 4 }) { test_cases.emplace_back(new test_moe_glu_down(up, n, 512, n == 4, gate)); }
+            test_cases.emplace_back(new test_moe_glu_down(up, 1, 768, true, gate));
+        }
+    }
 
     for (float eps : { 0.0f, 1e-6f, 1e-4f, 1e-1f, 10.f }) {
         for (uint32_t n : { 64, 1025 }) {
@@ -6528,6 +6539,7 @@ void add_perf_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
         for (bool pst : { false, true }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, true, true, pst)); }
         test_cases.emplace_back(new test_gated_add_fork(2048, 2048, nt));
         for (ggml_type t : { GGML_TYPE_IQ4_XS, GGML_TYPE_Q4_K }) { test_cases.emplace_back(new test_moe_glu_down(t, nt, 512)); }
+        test_cases.emplace_back(new test_moe_glu_down(GGML_TYPE_Q2_K, nt, 512, false, GGML_TYPE_Q3_K));
     }
     for (int64_t nt : { 1, 2 }) { test_cases.emplace_back(new test_hc_mix_fork(640, 4, nt)); }
 

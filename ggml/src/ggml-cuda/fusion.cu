@@ -407,6 +407,17 @@ static bool ggml_cuda_mm_weight_scale_fusable(const ggml_tensor * mm) {
         (mm->src[0]->type == GGML_TYPE_NVFP4 || mm->src[0]->type == GGML_TYPE_F8_E4M3);
 }
 
+// fork: the routed gate and up in two quantizations (mmvq-pair-fork.cu): a short pass of the experts. --moe fuse-off=gate-up-pair runs them apart
+static bool ggml_cuda_gate_up_pair_fork(const ggml_tensor * up, const ggml_tensor * gate) {
+    extern bool ggml_cuda_moe_pair_supported_fork(ggml_type up, ggml_type gate);
+    const ggml_tensor * u = up->src[0];
+    const ggml_tensor * g = gate->src[0];
+    return up->op == GGML_OP_MUL_MAT_ID && gate->op == GGML_OP_MUL_MAT_ID && ggml_cuda_moe_pair_supported_fork(u->type, g->type) && ggml_cuda_fuse_on_fork("gate-up-pair") &&
+           ggml_are_same_shape(u, g) && u->ne[3] == 1 && !up->src[GGML_FORK_MMID_SRC_AUX] && !gate->src[GGML_FORK_MMID_SRC_AUX] &&
+           !up->src[GGML_FORK_MMID_SRC_TABLE] && !gate->src[GGML_FORK_MMID_SRC_TABLE] &&
+           up->ne[2] <= get_mmvq_mmid_max_batch(u->type, ggml_cuda_info().devices[ggml_cuda_get_device()].cc);
+}
+
 static bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
                                           const ggml_tensor * ffn_gate,
                                           const ggml_tensor * glu,
@@ -462,8 +473,8 @@ static bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
         }
     }
 
-    if (ffn_up->src[0]->type != ffn_gate->src[0]->type || !ggml_are_same_shape(ffn_up->src[0], ffn_gate->src[0]) ||
-        !ggml_are_same_stride(ffn_up->src[0], ffn_gate->src[0])) {
+    if ((ffn_up->src[0]->type != ffn_gate->src[0]->type || !ggml_are_same_shape(ffn_up->src[0], ffn_gate->src[0]) ||
+         !ggml_are_same_stride(ffn_up->src[0], ffn_gate->src[0])) && (has_bias || !ggml_cuda_gate_up_pair_fork(ffn_up, ffn_gate))) {
         return false;
     }
 
@@ -634,6 +645,7 @@ static bool ggml_cuda_match_shared_expert(const ggml_cgraph * graph, int routed_
     // size, otherwise ggml-alloc has to re-reserve (and the scheduler to synchronize) at runtime.
     // the MMVQ batch size check is done in ggml_cuda_try_fuse
     if (!is_pair(gate, up, routed_idx) || !is_pair(shared_gate, shared_up, shared_idx) ||
+            up->src[0]->type != gate->src[0]->type ||   // the kernel with a shared expert reads one type
             !ggml_cuda_should_fuse_mul_mat(up, gate, routed) ||
             !ggml_cuda_should_fuse_mul_mat(shared_up, shared_gate, shared) ||
             ggml_get_src_scale(up, 0) || ggml_get_src_scale(shared_up, 0) ||
@@ -688,7 +700,7 @@ static bool ggml_cuda_mul_mat_q_fusion_matches(const ggml_tensor * up, const ggm
         return false;
     }
 
-    if (!ggml_cuda_should_fuse_mul_mat(up, gate, glu)) {
+    if (up->src[0]->type != gate->src[0]->type || !ggml_cuda_should_fuse_mul_mat(up, gate, glu)) {
         return false;
     }
 
@@ -1609,11 +1621,11 @@ static bool ggml_cuda_match_moe_weighted_reduction(
 
 const char * ggml_cuda_fuse_no_kernel_fork(const ggml_tensor * a, const ggml_tensor * b, const ggml_tensor * out) {
     if (out->op == GGML_OP_SET_ROWS) {
-        return a->ne[2] >= 128 ? "a pass of 128 or more tokens keeps its order, which was measured to be faster" : nullptr;
+        return a->ne[2] >= 128 ? "by choice: a pass of 128 or more tokens keeps its order, which was measured to be faster" : nullptr;
     }
     if (a->op == GGML_OP_SSM_SCAN) {   // as in ggml_cuda_try_ssm_scan_cache_fusion
         if (a->src[3]->nb[1] != sizeof(float)) { return "Mamba 1: its kernel does not write the state"; }
-        return a->src[1]->ne[3] != 1 ? "several sequences: one may read a state that another writes" : nullptr;
+        return a->src[1]->ne[3] != 1 ? "by choice: several sequences, one may read a state that another writes" : nullptr;
     }
     if (a->op == GGML_OP_NORM) {
         const ggml_tensor * w = out->src[0] == a ? out->src[1] : out->src[0];
@@ -1625,7 +1637,8 @@ const char * ggml_cuda_fuse_no_kernel_fork(const ggml_tensor * a, const ggml_ten
     if (out->op == GGML_OP_GLU) {
         const ggml_glu_op op = ggml_get_glu_op(out);
         if (op != GGML_GLU_OP_SWIGLU && op != GGML_GLU_OP_GEGLU && op != GGML_GLU_OP_SWIGLU_OAI && op != GGML_GLU_OP_SWIGLU_CLAMP) { return "a gate function that no kernel has"; }
-        if (b && (b->op == GGML_OP_MUL_MAT || b->op == GGML_OP_MUL_MAT_ID) && b->src[0]->type != a->src[0]->type) { return "gate and up in different quantizations"; }
+        if (b && (b->op == GGML_OP_MUL_MAT || b->op == GGML_OP_MUL_MAT_ID) && b->src[0]->type != a->src[0]->type &&
+            !ggml_cuda_gate_up_pair_fork(b, a)) { return "gate and up in different quantizations"; }
     }
     const int           device = ggml_cuda_get_device();
     const int           cc     = ggml_cuda_info().devices[device].cc;
@@ -1647,13 +1660,13 @@ const char * ggml_cuda_fuse_no_kernel_fork(const ggml_tensor * a, const ggml_ten
         return !is_id && ncols > ggml_cuda_mmvq_gate_max_cols_fork() ? "more rows than the fused vector kernel takes, fewer than the matrix kernel needs" : nullptr;
     }
     if (!is_id && ggml_cuda_should_use_mmq_few(w, b->src[1], nullptr, b, cc)) {
-        return "the kernel for few rows is faster";
+        return "by choice: the kernel for few rows is faster";
     }
     if (ggml_cuda_mmq_needs_fallback(w->ne[1])) {
         return "the rows of the weight do not fill whole tiles";
     }
     const int64_t nch = is_id ? (b->src[GGML_FORK_MMID_SRC_AUX] ? b->src[GGML_FORK_MMID_SRC_AUX]->ne[1] : w->ne[2]) : b->src[1]->ne[2]*b->src[1]->ne[3];
-    return !ggml_cuda_mmq_fusion_is_efficient(w->type, ggml_prec_get_src(b, 1), w->ne[1], ncols, nch, device) ? "the tiles of this pass would stay half empty" : nullptr;
+    return !ggml_cuda_mmq_fusion_is_efficient(w->type, ggml_prec_get_src(b, 1), w->ne[1], ncols, nch, device) ? "by choice: the tiles of this pass would stay half empty" : nullptr;
 }
 
 // fork: out is written over s other than number for number at the same place: one kernel would read what it has written

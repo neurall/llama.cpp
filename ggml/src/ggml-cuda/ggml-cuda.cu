@@ -6608,7 +6608,9 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
             if (fuse_miss) {   // fork: kernels that were not used say so; in a run of ours (LLAMA_STRICT_FORK=1) the program ends here
                 const std::vector<std::string> lines = fuse_miss->lines(cuda_ctx->device);
                 for (const std::string & l : lines) { GGML_LOG_ERROR("%s\n", l.c_str()); }
-                for (const std::string & l : fuse_miss->lines_sized(cuda_ctx->device)) { GGML_LOG_INFO("%s\n", l.c_str()); }
+                for (const std::string & l : fuse_miss->lines_sized(cuda_ctx->device)) {
+                    if (l.rfind("MISSED SPEEDUP", 0) == 0) { GGML_LOG_WARN("%s\n", l.c_str()); } else { GGML_LOG_INFO("%s\n", l.c_str()); }
+                }
                 static const bool strict = getenv("LLAMA_STRICT_FORK") && atoi(getenv("LLAMA_STRICT_FORK")) != 0;
                 if (strict && !lines.empty()) { GGML_ABORT("%s", lines[0].c_str()); }
             }
