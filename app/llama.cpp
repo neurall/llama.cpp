@@ -217,6 +217,9 @@ int main(int argc, char ** argv) {
             llama_moe_set_opt("model-word", word.c_str());
         } else if (const std::string files = chat_files_of_word(word); !files.empty()) {
             words[at + 1] = files;
+        } else if (const std::string wrong = picture_flag_wrong(words); !wrong.empty()) {
+            fprintf(stderr, "error: %s\nNothing was run.\n", wrong.c_str());
+            return 1;
         } else {
             fprintf(stderr, "error: no model '%s' is here. %s -p \"%s. hello\" downloads it when it is in the list, %s -p mls shows the list\n", word.c_str(), progname, word.c_str(), progname);
             return 1;

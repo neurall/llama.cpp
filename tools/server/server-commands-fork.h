@@ -706,22 +706,6 @@ struct chat_fault {
     std::string what, word;
     size_t at = 0; // where the word begins
 };
-// the name that was meant: "" = none is near enough
-inline std::string chat_near(const std::string & word, const std::vector<std::string> & names) {
-    std::string res;
-    size_t best = word.size() < 4 ? 0 : word.size() < 7 ? 1 : 2; // letters that differ
-    for (const auto & name : names) {
-        std::vector<size_t> row(name.size() + 1);
-        for (size_t k = 0; k <= name.size(); k++) { row[k] = k; }
-        for (size_t i = 1; i <= word.size(); i++) {
-            size_t before = row[0];
-            row[0] = i;
-            for (size_t k = 1; k <= name.size(); k++) { const size_t up = row[k]; row[k] = std::min({ row[k] + 1, row[k - 1] + 1, before + (word[i - 1] != name[k - 1]) }); before = up; }
-        }
-        if (row.back() > 0 && row.back() <= best) { best = row.back() - 1; res = name; }
-    }
-    return res;
-}
 // names: all short names, for the one that was meant. only_names: what stands in front of the dot can be nothing but names (-m WORD), else a word that is near none of them makes it a sentence
 inline chat_fault chat_wrong(const std::string & text, const std::function<int(const std::string &)> & named, const std::vector<std::string> & names, bool only_names = false) {
     const char * space = " \t\r";

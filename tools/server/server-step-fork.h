@@ -36,6 +36,25 @@ inline std::string chat_short_option(const std::string & word) {
     return it != shorts.end() ? it->second : word.size() > 2 && word[0] == '-' && word[1] != '-' && picture_flag_fields().count("-" + word) ? "-" + word : word;
 }
 
+// the name that was meant: "" = none is near enough
+inline std::string chat_near(const std::string & word, const std::vector<std::string> & names) {
+    std::string res;
+    size_t best = word.size() < 4 ? 0 : word.size() < 7 ? 1 : 2; // letters that differ
+    for (const auto & name : names) {
+        std::vector<size_t> row(name.size() + 1), above, two;
+        for (size_t k = 0; k <= name.size(); k++) { row[k] = k; }
+        for (size_t i = 1; i <= word.size(); i++) {
+            two = above; above = row;
+            row[0] = i;
+            for (size_t k = 1; k <= name.size(); k++) {
+                row[k] = std::min({ above[k] + 1, row[k - 1] + 1, above[k - 1] + (word[i - 1] != name[k - 1]) });
+                if (i > 1 && k > 1 && word[i - 1] == name[k - 2] && word[i - 2] == name[k - 1]) { row[k] = std::min(row[k], two[k - 2] + 1); } // two that changed places
+            }
+        }
+        if (row.back() > 0 && row.back() <= best) { best = row.back() - 1; res = name; }
+    }
+    return res;
+}
 // 300x500 or 300,500: both sizes in one
 inline bool picture_sizes(const std::string & value, std::string & w, std::string & h) {
     static const std::regex two("^([0-9]+)[x,]([0-9]+)$");
@@ -63,6 +82,18 @@ inline std::vector<std::string> picture_sizes_apart(const std::vector<std::strin
 // is this a switch of such a model in a line of a terminal? -h is the height before a number, else the help
 inline bool picture_flag_at(const std::vector<std::string> & args, size_t i) {
     return i + 1 < args.size() && (picture_flag_fields().count(chat_short_option(args[i])) || args[i] == "-seed") && (args[i] != "-h" || (!args[i + 1].empty() && std::isdigit((unsigned char) args[i + 1][0])));
+}
+
+// -widht 512: a switch that is none of them, but near to one. "": there is none
+inline std::string picture_flag_wrong(const std::vector<std::string> & args) {
+    std::vector<std::string> names;
+    for (const auto & [flag, field] : picture_flag_fields()) { if (flag.rfind("--", 0) == 0) { names.push_back(flag.substr(2)); } }
+    for (size_t i = 1; i + 1 < args.size(); i++) {
+        if (args[i].size() < 3 || args[i][0] != '-' || picture_flag_at(args, i)) { continue; }
+        const std::string near = chat_near(args[i].substr(args[i].find_first_not_of('-') == std::string::npos ? 0 : args[i].find_first_not_of('-')), names);
+        if (!near.empty()) { return args[i] + " is no switch here, is it -" + near + "?"; }
+    }
+    return "";
 }
 
 // -gw 512, -gsteps 8: the switch for all models of the line. "": it is none. -gseed is the --seed of the whole program
