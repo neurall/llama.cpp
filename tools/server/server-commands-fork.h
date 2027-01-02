@@ -256,8 +256,8 @@ inline int chat_line_command(std::string & text, std::string & command, const st
 }
 
 // "kr2 up2 rmb t3d rig. a cyborg": several short names and nothing else in front of the dot (or alone on the line) work one after the other, each on what the one before it made.
-// The first one gets the text. NAME("text") gives a text to any of them, in these quotes, single ones or none, and one alone may have it too. NAME(h="x", seed=3, "text"): values for it, h is the
-// model that does it, the others are its switches
+// The first one gets the text. NAME(text) gives a text to any of them, and one alone may have it too. img(fl2, w=512, h=512, seed=3, text): the model that does it, when it is not the usual
+// one, and its switches
 inline std::vector<chat_step> chat_chain_of(std::string & text, const std::function<int(const std::string &)> & named) {
     const size_t start = text.find_first_not_of(" .\t\r\n");
     if (start == std::string::npos || !named) { return {}; }
@@ -270,8 +270,8 @@ inline std::vector<chat_step> chat_chain_of(std::string & text, const std::funct
         for (; i < text.size() && std::isalnum((unsigned char) text[i]); i++) { step.name += (char) std::tolower((unsigned char) text[i]); }
         if (step.name.empty() || res.size() == 8 || named(step.name + ".") != 1) { return {}; }
         if (i < text.size() && text[i] == '(') {
-            i = chat_step_brackets(text, i, step);
-            if (i == std::string::npos || named(step.name + ".") != 1) { return {}; }
+            i = chat_step_brackets(text, i, step, named);
+            if (i == std::string::npos) { return {}; }
             brackets = true;
         }
         if (i < text.size() && !strchr(" \t\r\n.", text[i])) { return {}; }
@@ -720,7 +720,7 @@ inline std::string chat_word_unknown(const std::string & words, const std::funct
         for (const bool brackets = i < words.size() && words[i] == '(';;) { // its name, then the one that h= gives
             if (!step.name.empty() && !named(step.name + ".") && !named(step.name)) { return step.name; }
             if (!brackets || words[i] != '(') { break; }
-            const size_t end = chat_step_brackets(words, i, step);
+            const size_t end = chat_step_brackets(words, i, step, named);
             if (end == std::string::npos) { return words.substr(i); }
             i = end;
             if (i == words.size()) { if (!named(step.name + ".") && !named(step.name)) { return step.name; } break; }

@@ -469,8 +469,9 @@ int main() {
         assert(chain("kr2 up2 t3d(\"walk, then sit. Slowly (twice)\"). a cyborg") == "kr2+up2+t3d(walk, then sit. Slowly (twice))|a cyborg" && chain("kr2 t3d(walk)") == "kr2+t3d(walk)|" && chain("kr2 t3d('a b') up2\nx") == "kr2+t3d(a b)+up2|x");
         assert(chain("kr2(\"a fox\")") == "kr2|a fox" && chain("kr2(\"a fox\") up2. in snow") == "kr2+up2|a fox in snow" && chain("kr2 t3d()") == "kr2+t3d|");
         assert(chat_word_unknown("kr2 t3d(\"walk fast\")", named).empty() && chat_word_unknown("kr2 foo(\"walk fast\")", named) == "foo" && chat_word_unknown("kr2 foo", named) == "foo");
-        assert(chain("kr2 up2(h='t3d','1walk 3stop 1turnheadleft45deg')") == "kr2+t3d(1walk 3stop 1turnheadleft45deg)|" && chain("kr2 up2('don't walk, run', h=t3d, seed=3)") == "kr2+t3d(don't walk, run) seed=3|");
-        assert(chain("kr2 up2(seed=3, steps=\"8\", walk, then sit)") == "kr2+up2(walk, then sit) seed=3 steps=8|" && chain("kr2 up2(h=nobody, 'x')") == "|kr2 up2(h=nobody, 'x')" && chat_word_unknown("kr2 up2(h=nobody, 'x')", named) == "nobody");
+        assert(chain("kr2 up2(t3d, 1walk 3stop 1turnheadleft45deg)") == "kr2+t3d(1walk 3stop 1turnheadleft45deg)|" && chain("kr2 up2('don't walk, run', seed=3)") == "kr2+up2(don't walk, run) seed=3|" && chain("kr2 up2(T3D)") == "kr2+t3d|");
+        assert(chain("kr2(up2, w=512,h=256). a fox") == "up2 width=512 height=256|a fox" && chain("up2(w=512, h=512, a fox, in snow)") == "up2 width=512 height=512|a fox, in snow" && chain("kr2('up2')") == "kr2|up2" && chain("kr2(a fox, up2)") == "kr2|a fox, up2");
+        assert(chain("kr2 up2(seed=3, steps=\"8\", walk, then sit)") == "kr2+up2(walk, then sit) seed=3 steps=8|" && chain("kr2 up2(nobody, x)") == "kr2+up2(nobody, x)|");
         { std::string t = "kr2 up2(seed=3, 'walk')"; const auto c = chat_chain_of(t, named); assert(c[0].message() == "kr2." && c[1].message() == std::string(common_chat_separator_fork()) + "-m up2 --seed 3" + common_chat_separator_fork() + " walk"); }
         for (const char * none : { "kr2 t3d(\"walk", "kr2 (walk)", "kr2 t3d(walk)x", "foo(\"x\")", "kr2 t3d(\"a\nb\")" }) { assert(chain(none) == std::string("|") + none); }
         assert(chain("kr2 up2 t3d. a cyborg. Blue.") == "kr2+up2+t3d|a cyborg. Blue." && chain(".Kr2  up2\na cyborg") == "kr2+up2|a cyborg" && chain("up2 t3d") == "up2+t3d|");
@@ -480,7 +481,7 @@ int main() {
         size_t at = 0;
         const auto word = [&](std::vector<std::string> a) { a.insert(a.begin(), "sparky"); return cli_model_word(a, at); };
         assert(word({ "-m", "q4" }) == "q4" && word({ "--port", "8080", "-m", "q4" }) == "q4" && at == 3 && word({ "-m", "q4.gguf" }).empty() && word({ "-m", "/m/q4" }).empty());
-        assert(word({ "-p", "-m", "x" }).empty() && word({ "-m" }).empty() && word({ "-m", "kr2 up2" }) == "kr2 up2" && word({ "-m", "a,b" }).empty() && word({ "-m", "kr2 ani(h='aam','walk, then sit.')" }) == "kr2 ani(h='aam','walk, then sit.')");
+        assert(word({ "-p", "-m", "x" }).empty() && word({ "-m" }).empty() && word({ "-m", "kr2 up2" }) == "kr2 up2" && word({ "-m", "a,b" }).empty() && word({ "-m", "kr2 ani(aam, walk, then sit.)" }) == "kr2 ani(aam, walk, then sit.)");
         typedef std::vector<std::string> list;
         assert(cli_word_message({ "sparky", "-m", "fl2", "-p", "a fox", "-o", "f.png" }, 1) == (list { "sparky", "-o", "f.png", "-p", "fl2. a fox" }));
         assert(cli_word_message({ "sparky", "-m", "hat", "-i", "f.png" }, 1) == (list { "sparky", "--image", "f.png", "-p", "hat" }) && cli_word_message({ "sparky", "-m", "q4" }, 1).empty());

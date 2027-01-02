@@ -45,6 +45,7 @@ sparky -m model.gguf --port 8080                                                
 sparky -m q4 -p "write a story"                                                    # the same with a short name instead of files
 sparky -m img -p "a red fox sitting in the snow" -o fox.png                        # picture, by the model behind img in models.ini
 sparky -m fl2 -p "a red fox sitting in the snow" -o fox.png                        # the same by a model that you name
+sparky -m "img(fl2, w=512, h=512)" -p "a red fox sitting in the snow" -o fox.png    # the same with a size, or "fl2(w=512, h=512)"
 sparky -m fl2 --image fox.png -p "make the fox white" -o white.png                 # edit a picture
 sparky -m upscale --image fox.png -o big.png                                       # make a picture 2 times larger
 sparky -m removebg --image fox.png -o cut.png                                      # remove the background
@@ -55,7 +56,7 @@ sparky -m mus -p "calm piano with soft rain" -o rain.wav                        
 sparky -m fx -p "a door creaks open, then footsteps" -o door.wav                   # sounds
 sparky -m tts -p "The red fox sits in the snow." -o fox.wav                        # speech
 sparky -m "img upscale removebg t3d rig" -p "cyborg robot front view"              # one after the other: picture, larger, background off, 3D object, bones
-sparky -m "img upscale removebg t3d rig ani('1walk 3stop 1turnheadleft45deg 3wavehandleft 2sit 3dance')" -p "cyborg robot front view"   # and it moves: walks 1 second, stops for 3, ...
+sparky -m "img upscale removebg t3d rig ani(1walk 3stop 1turnheadleft45deg 3wavehandleft 2sit 3dance)" -p "cyborg robot front view"   # and it moves: walks 1 second, stops for 3, ...
 ```
 
 `-m` takes files, as it always did in llama.cpp, or a short name. A file comes first. When there is no file of that name, Sparky looks the name up in `models.ini` and finds its files in your models folder. What is missing is downloaded when its licence allows that. `sparky -p mls` lists the names.
@@ -71,7 +72,7 @@ path = /disk2/flux, /disk3/text-encoders
 
 `img`, `vid`, `mus`, `fx`, `tts`, `upscale`, `removebg`, `t3d`, `rig` and `ani` are tasks. Which model does each of them stands under `[alias]` in `models.ini`, and you can change it there.
 
-Brackets give a step its own text and switches, and `h` picks another model for it: `img(h="fl2", seed=3, "a red fox")`, `ani(h="hym", "walk")`.
+Brackets give a step another model, its switches and a text of its own: `img(fl2, w=512, h=512)`, `fl2(seed=3, a red fox)`, `ani(hym, walk)`. In a terminal the whole of it stands in quotes.
 
 Several names work one after the other, each on what the one before it made, in the chat too: `img upscale removebg t3d rig. cyborg robot front view`. Every step stays as a file of its own in the folder you are in, named by what was done:
 

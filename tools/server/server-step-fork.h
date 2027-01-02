@@ -2,7 +2,9 @@
 
 #include "common.h"
 
+#include <cctype>
 #include <cstring>
+#include <functional>
 #include <regex>
 #include <string>
 #include <utility>
@@ -20,12 +22,12 @@ struct chat_step {
         return !res.empty() ? std::string(common_chat_separator_fork()) + "-m " + name + res + common_chat_separator_fork() + " " + text : text.empty() ? name + "." : name + ". " + text;
     }
 };
-// what stands in the brackets at i, and where it ends, behind them. npos: they do not close in this line
-inline size_t chat_step_brackets(const std::string & text, size_t i, chat_step & step) {
-    static const std::regex value(R"(^\s*([a-z][a-z0-9-]*)\s*=\s*("[^"]*"|'[^']*'|[^\s,"')]+)\s*(,|$))");
-    const auto bare = [](std::string s) { s = string_strip(s); return s.size() > 1 && (s[0] == '"' || s[0] == '\'') && s.back() == s[0] ? string_strip(s.substr(1, s.size() - 2)) : s; };
+// What stands in the brackets at i, by commas: the model that does it when the first is the name of one, w=512 is a switch of it, all else is its text. Quotes are for a text with brackets, or one that is
+// the name of a model. Returns where they end, behind them, npos: they do not close in this line
+inline size_t chat_step_brackets(const std::string & text, size_t i, chat_step & step, const std::function<int(const std::string &)> & named = nullptr) {
+    static const std::regex value(R"(^([a-z][a-z0-9-]*)\s*=\s*("[^"]*"|'[^']*'|[^\s"']+)$)"), word("^[A-Za-z0-9]+$");
+    std::vector<std::string> parts(1);
     size_t end = i + 1;
-    std::string inside, last;
     bool closed = false;
     for (char quote = 0, before = '('; end < text.size() && text[end] != '\n' && !closed; end++) {
         const char c = text[end];
@@ -33,21 +35,20 @@ inline size_t chat_step_brackets(const std::string & text, size_t i, chat_step &
         if (!quote && (c == '"' || c == '\'') && (before == '(' || before == ',' || before == '=')) { quote = c; } // "don't" begins none
         else if (quote && c == quote) { const size_t next = text.find_first_not_of(" \t", end + 1); if (next != std::string::npos && (text[next] == ')' || text[next] == ',')) { quote = 0; } }
         if (c != ' ' && c != '\t') { before = c; }
-        inside += c;
+        if (!quote && c == ',') { parts.emplace_back(); } else { parts.back() += c; }
     }
     if (!closed) { return std::string::npos; }
-    const auto take = [&](const std::smatch & m) { if (m[1] == "h") { step.name = bare(m[2]); } else { step.values.push_back({ m[1], bare(m[2]) }); } };
-    std::smatch m;
-    while (std::regex_search(inside, m, value)) { take(m); inside = m.suffix(); }
-    // behind the text too: 'walk', h=aam
-    static const std::regex behind(R"(^(".*?"|'.*?')\s*,((?:\s*[a-z][a-z0-9-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s,"')]+)\s*(?:,|$))+)$)");
-    inside = string_strip(inside);
-    if (std::regex_match(inside, m, behind)) {
-        std::string words = m[1], rest = m[2];
-        std::smatch v;
-        while (std::regex_search(rest, v, value)) { take(v); rest = v.suffix(); }
-        inside = words;
+    const auto bare = [](const std::string & s) { return s.size() > 1 && (s[0] == '"' || s[0] == '\'') && s.back() == s[0] ? string_strip(s.substr(1, s.size() - 2)) : s; };
+    for (size_t k = 0; k < parts.size(); k++) {
+        const std::string part = string_strip(parts[k]);
+        std::smatch m;
+        if (k == 0 && named && std::regex_match(part, word)) {
+            std::string name = part;
+            for (char & c : name) { c = (char) std::tolower((unsigned char) c); }
+            if (named(name + ".") == 1) { step.name = name; continue; }
+        }
+        if (std::regex_match(part, m, value)) { step.values.push_back({ m[1] == "w" ? "width" : m[1] == "h" ? "height" : m[1].str(), bare(m[2]) }); continue; }
+        if (!part.empty()) { step.text += (step.text.empty() ? "" : ", ") + bare(part); }
     }
-    step.text = bare(inside);
     return end;
 }
