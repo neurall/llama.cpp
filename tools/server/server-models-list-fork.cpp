@@ -1299,15 +1299,15 @@ std::string models_profiles(const std::string & name) {
 }
 
 shown_at models_shown_at(const std::string & type, const std::string & name) {
-    static const std::vector<std::pair<std::string, std::string>> groups = { { "Text", "💬 Text" }, { "Text, reads pictures or sound", "💬 Text" }, { "Pictures and clips", "🎨 Pictures" }, { "Clips", "🎬 Clips" },
-        { "Listening", "🎤 Listening" }, { "Speech", "🔊 Speech" }, { "Music", "🎵 Music" }, { "3D objects", "🧊 3D objects" }, { "Larger pictures and clips", "🔍 Larger pictures and clips" },
-        { "Pictures without background", "🪄 Pictures without background" }, { "Text, no chat", "📄 Text, no chat" } };
+    static const std::vector<std::pair<std::string, std::string>> groups = { { "Text", "💬 Text" }, { "Text, reads pictures or sound", "💬 Text" }, { "Text, no chat", "💬 Text" }, { "Pictures and clips", "🎨 Pictures" }, { "Clips", "🎬 Clips" },
+        { "Listening", "🎤 Listening" }, { "Speech", "🔊 Speech" }, { "Music", "🎵 Music" }, { "3D objects", "🧊 3D objects" }, { "Larger pictures and clips", "🔍 Upscalers" },
+        { "Pictures without background", "🪄 Pictures without background" } };
     const std::string plain = plainly(name);
     const auto known = std::find_if(g_popular.begin(), g_popular.end(), [&](const std::string & p) { return plain.find(p) != std::string::npos; });
     static const std::regex listens("[- ]asr\\b|transcribe|whisper"); // no file says that it only writes down what it hears
     const std::string kind = type == TYPES[1] && std::regex_search(plain, listens) ? "Listening" : type;
     const auto it = std::find_if(groups.begin(), groups.end(), [&](const auto & g) { return g.first == kind; });
-    return { std::max<size_t>(1, it - groups.begin()), (size_t) (known - g_popular.begin()), it == groups.end() ? type : it->second }; // both kinds of text are one group
+    return { std::max<size_t>(2, it - groups.begin()), (size_t) (known - g_popular.begin()), it == groups.end() ? type : it->second }; // all kinds of text are one group
 }
 
 std::string models_table(std::vector<listed_model> models) {
@@ -1317,7 +1317,7 @@ std::string models_table(std::vector<listed_model> models) {
     std::string res, type;
     for (const auto & m : models) {
         const std::string of = at(m).title;
-        const bool text = m.type == TYPES[0] || m.type == TYPES[1];
+        const bool text = m.type == TYPES[0] || m.type == TYPES[1] || m.type == TYPES[7];
         if (of != type) {
             res += (type.empty() ? "**" : "\n**") + of + "**\n\n" + (text ? "| size | model | short name | reads | path |\n|---:|---|---|---|---|\n" : "| size | model | short name | path |\n|---:|---|---|---|\n");
             type = of;
