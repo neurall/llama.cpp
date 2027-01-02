@@ -1035,9 +1035,25 @@ async function compare(words, { all: ups, options, prompt }, added) {
 // holds those behind it. As in the terminal a job sees what the line gives it, one without a prompt goes on with the chat
 let cells = null;
 const is_line = words => /^\s*(\$\s+)?(([^\s"]*[/\\])?(sp|sparky)(\.exe)?\s+-|-m\s)/i.test(words);
+// what is wrong stands in the status line, the words are in the field again with the place marked, and nothing ran
+function put_back(words, why, word, at = 0) {
+    text.value = words; offer(); settings();
+    const from = word ? words.indexOf(word, Math.min(at, words.indexOf(word))) : -1;
+    if (from >= 0) { text.focus(); text.setSelectionRange(from, from + word.length); }
+    heard('✗ ' + why + (word && !why.includes(word) ? ': ' + word : ''));
+}
+// does it begin as a command? Then it is checked before it goes
+let right = ''; // these words were looked at
+const may_be_wrong = words => /^\s*-\S/.test(words) || (names.includes(/^\s*\.?([\w-]+)/.exec(words)?.[1].toLowerCase()) && !/^\s*\.?[\w-]+\.\s/.test(words) && !/^\s*\.?[\w-]+\s*$/.test(words));
+async function wrong_in(words) {
+    if (!may_be_wrong(words)) return false;
+    const { why, word } = await (await ask('moe/line', JSON.stringify({ check: [{ text: words }] }))).json().catch(() => ({}));
+    if (why) put_back(words, why, word);
+    return !!why;
+}
 async function run_line(words) {
-    const got = await ask('moe/line', JSON.stringify({ line: words })), { cells: all = [], why, error } = await got.json().catch(() => ({}));
-    if (why || error) { text.value = words; offer(); return heard('✗ ' + (why || error.message)); }
+    const got = await ask('moe/line', JSON.stringify({ line: words })), { cells: all = [], why, word, error } = await got.json().catch(() => ({}));
+    if (why || error) return put_back(words, why || error.message, word);
     if (!all.length) return ask_for(words, [], pick.value, {});
     const box = document.createElement('div'), as = id, made = [], list = said;
     box.className = 'cells';
@@ -1236,6 +1252,7 @@ $('form').onsubmit = e => {
         paint(false);
     }
     if (!given.length && is_line(words)) { text.value = ''; used(words); offer(); settings(); if (PHONE.matches) { text.blur(); settings_shown(false); } return void run_line(words); }
+    if (right !== words && may_be_wrong(words)) return void wrong_in(words).then(bad => { if (!bad) { right = words; $('form').requestSubmit(); right = ''; } });
     if (words || given.length) { const name = meant(), added = /^Text/.test(type_of(name)) ? given.filter(g => g !== last_given) : given; text.value = ''; given = []; last_given = null; preview(); used(words); offer(); settings(); if (PHONE.matches) { text.blur(); settings_shown(false); } const ups = compared(words, added); if (ups) compare(words, ups, added); else ask_for(words, added, name, {}); }
 };
 

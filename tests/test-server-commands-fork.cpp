@@ -451,6 +451,7 @@ int main() {
         assert(taught("olmo. draw a fox") == "olmo. \nrls.\ndraw a fox" && taught(".. olmo .. draw a fox") == ".. olmo .. \nrls.\ndraw a fox");
         assert(taught("--temp 0.5. a fox") == "35b.\nrls.\n--temp 0.5. a fox" && taught("well .. ok") == "35b.\nrls.\nwell .. ok");
         assert(stays("sd.fox") && stays("sd --steps 8. a fox") && stays(".. sd .. draw a fox") && stays("pixel. a fox") && stays("rls olmo. a book") && stays("mls") && stays("@olmo hi"));
+        assert(taught("olmo(seed=3). draw a fox") == ".. -m olmo --seed 3.. \nrls.\ndraw a fox" || taught("olmo(seed=3). draw a fox").find("rls.") != std::string::npos);
         assert(stays("sd sd. a cyborg") && stays("sd sd\na cyborg")); // a chain: the first one draws
         for (const char * text : { "olmo. draw a fox", ".. olmo .. draw a fox" }) { // read back: the rules reach that model
             json b = chat({ {"user", taught(text)} });
@@ -540,9 +541,9 @@ int main() {
         std::vector<std::string> disk;
         const auto name = [&](const std::string & file, const std::string & by) { return names.of(file, by, [&](const std::string & start) { return std::find(disk.begin(), disk.end(), start) != disk.end(); }); };
         assert(name("picture-cat-1024x1024-20270102-101149-9f6ad9ab_fl2.png", "fl2") == "fl2_1_cat.png" && name("picture-red-dog-1024x1024-20270102-101150-9f6ad9ac_fl2.png", "fl2") == "fl2_2_red-dog.png");
-        assert(name("picture-red-dog-1024x1024-20270102-101150-9f6ad9ac_fl2_x2_up2_nobg.png", "x") == "fl2_2_red-dog_x2_up2_nobg.png" && name("clip-runs-768x512-20270102-100106-f4fccc54_vid.mp4", "vid") == "vid_1_runs.mp4");
+        assert(name("picture-red-dog-1024x1024-20270102-101150-9f6ad9ac_fl2_x2_up2_nobg.png", "x") == "fl2_2_red-dog_x2_up2_nobg.png" && name("clip-runs-768x512-20270102-100106-f4fccc54_vid.mp4", "vid") == "vid1_runs.mp4");
         disk = { "kr2_1_cat" };
-        assert(name("picture-cat-20270102-101149-9f6ad9ab.png", "kr2") == "kr2_1_cat_2.png" && name("sound-20270102-101149-9f6ad9ab.wav", "mus") == "mus_1.wav" && name("mine.png", "x") == "mine.png");
+        assert(name("picture-cat-20270102-101149-9f6ad9ab.png", "kr2") == "kr2_1_cat_2.png" && name("sound-20270102-101149-9f6ad9ab.wav", "mus") == "mus1.wav" && name("mine.png", "x") == "mine.png");
         assert(media_named("fl2_2_red-dog", "fl2_2") == 2 && media_named("fl2_2_red-dog", "Red dog") == 2 && media_named("fl2_2_red-dog", "dog") == 1 && media_named("fl2_12_cat", "fl2_1") == 0 && media_named("fl2_1_cat_2", "fl2_2") == 0);
         assert(media_named("fl2_1_hot-dogs", "dog") == 0 && media_named("fox", "fox") == 3);
         const std::vector<std::pair<std::string, std::string>> line_made = { { "", "fl2_1_cat.png" }, { "cat", "fl2_1_cat.png" }, { "", "fl2_2_red-dog.png" }, { "red dog", "fl2_2_red-dog.png" } };

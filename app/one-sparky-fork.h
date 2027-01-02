@@ -27,9 +27,9 @@ inline bool sparky_takes_turn(const std::string & command, const std::vector<std
     bool loads = false;
     for (const char * c : { "serve", "serve-child", "cli", "completion", "bench", "batched-bench", "perplexity" }) { loads = loads || command == c; }
     for (const std::string & a : args) {
-        for (const char * o : { "-h", "--help", "--usage", "--version", "--list-devices", "--completion-bash" }) { loads = loads && a != o; }
+        for (const char * o : { "-hold", "--help", "--usage", "--version", "--list-devices", "--completion-bash" }) { loads = loads && a != o; }
     }
-    return loads;
+    return loads && (args.empty() || args.back() != "-h"); // -h 512 is a height
 }
 
 // the address the first one wrote: only one of this computer is opened, and nothing a shell could read as more than an address

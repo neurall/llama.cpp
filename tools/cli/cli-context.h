@@ -62,6 +62,7 @@ struct cli_context {
 private:
     int run_message();
     int run_job(const cli_message & job);
+    bool written_right();
     std::string last_file; // what was made last
     std::vector<std::pair<std::string, std::string>> made; // name in the line, file
     std::vector<std::pair<int, std::string>> pictures; // the last one of each job, and of which command: a clip starts from them when it is given none

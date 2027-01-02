@@ -1,3 +1,4 @@
+#include "../../server/server-step-fork.h"
 #include "../gen-image-run-fork.h"
 #include "../upscale-file-fork.h"
 
@@ -178,7 +179,7 @@ int llama_pictures(int argc, char ** argv) {
     bool is_vae = false, is_up = false, is_gen = false;
     try {
         for (int i = 1; i < argc; i++) {
-            const std::string arg = argv[i];
+            const std::string said = argv[i], full = said == "-seed" ? "--seed" : chat_short_option(said), arg = picture_flag_fields().count(full) || said == "-seed" ? full : said; // -w 512, -gscale 3
             if (!args.empty() || arg.empty() || arg[0] != '-') {
                 args.push_back(arg); // no options behind the command: a prompt may begin with a minus
                 continue;

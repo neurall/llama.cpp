@@ -4223,15 +4223,27 @@ void server_models_routes::init_routes() {
     this->line_fork = [this](const server_http_req & req) {
         const json sent = json::parse(req.body);
         json answer = json::object();
-        if (sent.contains("line")) {
+        const auto wrong = [&](const std::string & text, bool only_names) {
+            const auto there = models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()));
+            const auto remotes = chat_remotes(params);
+            std::vector<std::string> names;
+            for (const auto & m : there) { names.push_back(m.acronym); }
+            for (const auto & e : chat_known_models()) { names.push_back(e.acronym); }
+            for (const auto & [task, model] : models_aliases()) { names.push_back(task); }
+            return chat_wrong(text, [&](const std::string & w) { return chat_named(w, there, remotes); }, names, only_names);
+        };
+        if (sent.contains("check")) { // what a person wrote, before anything of it runs: { text, names: -m WORD } each
+            for (const auto & one : sent.at("check")) {
+                const auto bad = wrong(one.at("text").get<std::string>(), json_value(one, "names", false));
+                if (!bad.what.empty()) { answer = { {"why", bad.what}, {"word", bad.word}, {"at", bad.at}, {"text", one.at("text")} }; break; }
+            }
+        } else if (sent.contains("line")) {
             std::string why;
             json cells = json::array();
             const auto all = cli_cells(sent.at("line").get<std::string>(), why);
-            const auto there = models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()));
-            for (const auto & c : all) { // before the first one starts: a name that no model has would be read as words for another model
-                const std::string w = chat_word_unknown(c.text.substr(0, c.text.find(". ")), [&](const std::string & x) { return chat_named(x, there, chat_remotes(params)); });
-                if (!w.empty()) { why = "No model is called " + w + "."; break; }
-            }
+            chat_fault bad; // before the first one starts
+            for (const auto & c : all) { if (bad.what.empty()) { bad = wrong(c.text, true); } }
+            if (!bad.what.empty()) { why = bad.what; answer["word"] = bad.word; }
             for (const auto & c : why.empty() ? all : std::vector<cli_message>()) {
                 // as it is written in a chat: what a program takes stands behind the name of the model
                 const size_t end = c.text.find(". ");

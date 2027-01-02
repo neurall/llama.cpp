@@ -68,7 +68,7 @@ inline bool chat_media_option(const std::string & arg) {
 inline const std::map<std::string, std::string> & chat_number_options() {
     static const std::map<std::string, std::string> res = {
         { "--temp", "temperature" }, { "--temperature", "temperature" }, { "--top-p", "top_p" }, { "--min-p", "min_p" }, { "--repeat-penalty", "repeat_penalty" },
-        { "--top-k", "top_k" }, { "-s", "seed" }, { "--seed", "seed" }, { "-n", "max_tokens" }, { "--predict", "max_tokens" }, { "--n-predict", "max_tokens" },
+        { "--top-k", "top_k" }, { "-s", "seed" }, { "--seed", "seed" }, { "-seed", "seed" }, { "-gseed", "seed" }, { "-n", "max_tokens" }, { "--predict", "max_tokens" }, { "--n-predict", "max_tokens" },
     };
     return res;
 }
@@ -687,6 +687,100 @@ inline bool chat_teach_far(std::string & text, const std::string & sep, const st
     return true;
 }
 
+// What is wrong in a command that a person wrote, and at which word of it, so nothing runs before it is right. Empty: it is right, or these are words for a model
+struct chat_fault {
+    std::string what, word;
+    size_t at = 0; // where the word begins
+};
+// the name that was meant: "" = none is near enough
+inline std::string chat_near(const std::string & word, const std::vector<std::string> & names) {
+    std::string res;
+    size_t best = word.size() < 4 ? 0 : word.size() < 7 ? 1 : 2; // letters that differ
+    for (const auto & name : names) {
+        std::vector<size_t> row(name.size() + 1);
+        for (size_t k = 0; k <= name.size(); k++) { row[k] = k; }
+        for (size_t i = 1; i <= word.size(); i++) {
+            size_t before = row[0];
+            row[0] = i;
+            for (size_t k = 1; k <= name.size(); k++) { const size_t up = row[k]; row[k] = std::min({ row[k] + 1, row[k - 1] + 1, before + (word[i - 1] != name[k - 1]) }); before = up; }
+        }
+        if (row.back() > 0 && row.back() <= best) { best = row.back() - 1; res = name; }
+    }
+    return res;
+}
+// names: all short names, for the one that was meant. only_names: what stands in front of the dot can be nothing but names (-m WORD), else a word that is near none of them makes it a sentence
+inline chat_fault chat_wrong(const std::string & text, const std::function<int(const std::string &)> & named, const std::vector<std::string> & names, bool only_names = false) {
+    const char * space = " \t\r";
+    size_t i = std::min(text.find_first_not_of(" \t\r\n"), text.size());
+    if (i + 1 < text.size() && text[i] == '.' && std::isalpha((unsigned char) text[i + 1])) { i++; }
+    const size_t line = std::min(text.find('\n', i), text.size());
+    const auto pair_wrong = [](const std::string & option, const std::string & value) -> std::string {
+        if (!chat_option_known(option)) { return option + " is no switch here"; }
+        chat_state none;
+        try { chat_apply(none, { option, value }); } catch (const std::exception & e) { return e.what(); }
+        return "";
+    };
+    chat_fault unknown;
+    bool first = true;
+    while (i < line && text[i] != '.' && text[i] != '-') {
+        const size_t from = i;
+        while (i < line && !strchr(" \t\r(.", text[i])) { i++; }
+        std::string name = text.substr(from, i - from);
+        if (i < line && text[i] == '.' && i + 1 < line && !strchr(space, text[i + 1])) { return {}; } // a file, an address
+        for (char & c : name) { c = (char) std::tolower((unsigned char) c); }
+        if (!named(name + ".") && !(only_names && named(name))) {
+            const std::string near = chat_near(name, names);
+            if (!only_names && (first || near.empty())) { return {}; }
+            if (unknown.what.empty()) { unknown = { "no model is called " + name + (near.empty() ? "" : ", is it " + near + "?"), text.substr(from, i - from), from }; }
+        }
+        if (i < line && text[i] == '(' && i > from) {
+            chat_step step;
+            const size_t end = chat_step_brackets(text, i, step, named);
+            if (end == std::string::npos) { return { "the bracket ( is not closed", text.substr(from, line - from), from }; }
+            if (end < line && !strchr(" \t\r.", text[end])) { return { "a space or a dot has to follow the bracket )", text.substr(from, std::min(text.find_first_of(" \t", end), line) - from), from }; }
+            for (auto [key, value] : step.values) {
+                if (key == "img" || key == "image" || key == "fromto") { std::replace(value.begin(), value.end(), ';', ','); }
+                const std::string why = key == "fromto" && std::count(value.begin(), value.end(), ',') != 1 ? "fromto takes two pictures, A;B" : pair_wrong(chat_short_option("--" + key), value);
+                if (!why.empty()) { return { why, text.substr(from, end - from), from }; }
+            }
+            i = end;
+        }
+        first = false;
+        i = std::min(text.find_first_not_of(space, i), line);
+    }
+    if (!unknown.what.empty()) { return unknown; }
+    if (i >= line || text[i] != '-' || (first && !only_names && !chat_option_known(chat_short_option(text.substr(i, std::min(text.find_first_of(" \t\r\n", i), line) - i))))) { return {}; } // "- a list", no command
+    // the switches, each with its value, up to the dot
+    while (i < line && text[i] == '-') {
+        const size_t from = i;
+        i = std::min(text.find_first_of(space, i), line);
+        const std::string option = text.substr(from, i - from);
+        if (option.size() > 1 && option.back() == '.') { const std::string bare = option.substr(0, option.size() - 1); return { chat_option_known(chat_short_option(bare)) ? bare + " needs a value" : bare + " is no switch here", bare, from }; }
+        if (!chat_option_known(chat_short_option(option))) { return { option + " is no switch here", option, from }; }
+        i = std::min(text.find_first_not_of(space, i), line);
+        if (i == line) { return { option + " needs a value", option, from }; }
+        const size_t value = i;
+        bool dot = false;
+        if (text[i] == '"' || text[i] == '\'') {
+            i = text.find(text[i], i + 1);
+            if (i == std::string::npos || i >= line) { return { "the quote is not closed", text.substr(value, line - value), value }; }
+            i++;
+            dot = i < line && text[i] == '.';
+        } else {
+            i = std::min(text.find_first_of(space, i), line);
+            if (text[i - 1] == '.') { i--; dot = true; }
+        }
+        std::string said = text.substr(value, i - value);
+        if (said.size() > 1 && (said[0] == '"' || said[0] == '\'')) { said = said.substr(1, said.size() - 2); }
+        const bool two = option == "-fromto" || option == "--fromto";
+        const std::string why = two && std::count(said.begin(), said.end(), ',') != 1 ? option + " takes two pictures, A,B" : pair_wrong(chat_short_option(option), said);
+        if (!why.empty()) { return { why, text.substr(from, i - from), from }; }
+        if (dot) { break; }
+        i = std::min(text.find_first_not_of(space, i), line);
+    }
+    return {};
+}
+
 // -m WORD on the command line, or several words with spaces: the first one that names no model, "" when all do. Such a message must not go to a text model
 inline std::string chat_word_unknown(const std::string & words, const std::function<int(const std::string &)> & named) {
     if (std::string text = words; !chat_chain_of(text, named).empty()) { return ""; }
@@ -710,7 +804,11 @@ inline std::string chat_word_unknown(const std::string & words, const std::funct
 // `name`. is_text: this name or file is a text model. One that names a picture model, asks for a list or teaches by itself stays as it is
 inline std::string chat_taught(const std::string & text, const std::string & sep, const std::function<int(const std::string &)> & named, const std::function<bool(const std::string &)> & is_text, const std::string & name) {
     std::string rest = text, command, model;
-    if (!chat_chain_of(rest, named).empty()) { return text; } // models one after the other: the first makes a picture
+    if (auto chain = chat_chain_of(rest, named); !chain.empty()) {
+        if (chain.size() > 1 || !is_text(chain[0].name)) { return text; } // models one after the other: the first makes a picture
+        chain[0].text = rest; // q4(seed=3). text
+        return chat_taught(chain[0].message(), sep, named, is_text, name);
+    }
     rest = text;
     bool prompt = false;
     while (chat_command_of(rest, command, sep, named, &prompt)) {

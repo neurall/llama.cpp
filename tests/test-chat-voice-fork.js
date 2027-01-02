@@ -12,7 +12,7 @@ const part=(a,b)=>s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a))+b.length),page=
 const names=['q4','fl2','img','upscale','removebg','t3d','rig','vid','ani','mus','fx','tts'];
 const to=w=>new Function('names','text',"const loras=['pixel'],models=[],keep=()=>{};let told='',pick={value:'q4'};"+page+"const of=meant();return [command(text.value),of];")(names,{value:w});
 const c=(w,own)=>{const [r,of]=to(w);if(r!==(own?w:'q4.\n'+w)||of!==(own||'q4')){bad++;console.log('WRONG for',w,r,of)}};
-for(const w of ['fl2(w=512, h=512). a fox','fl2(seed=3, a fox. in snow)','fl2("a fox (small)", seed=3). x','fl2 removebg rig. red robot','fl2 vid(it runs) ani. red robot','fl2 pixel. a fox','fl2 --width 512. a fox','Fl2. a fox','fl2\na fox'])c(w,'fl2');
+for(const w of ['fl2(w=512, h=512). a fox','fl2(seed=3, a fox. in snow)','fl2("a fox (small)", seed=3). x','fl2 removebg rig. red robot','fl2 vid(it runs) ani. red robot','fl2 pixel. a fox','fl2 --width 512. a fox','fl2 -w 512 -h 512. a fox','Fl2. a fox','fl2\na fox'])c(w,'fl2');
 c('img(fl2, w=512). a fox','img');c('removebg','removebg');
 for(const w of ['a fox (small). in snow','hello','fl2 is a model, why','what does f(x, y) give','-m /m/a.gguf. hi','mls'])c(w,'');
 const shown=require('fs').readFileSync(__dirname+'/../README.md','utf8').split('## Chat examples')[1].split('```')[1].split('\n').slice(1,-1).map(l=>l.split(/ {2,}/)[0]);

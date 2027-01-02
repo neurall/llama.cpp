@@ -26,7 +26,7 @@ inline const char * sparky_command(int argc, const char * const * argv) {
     if (const char * link = argc > 0 ? sparky_command_of_link(argv[0]) : nullptr) {
         return link;
     }
-    if (argc < 2 || argv[1][0] != '-' || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h") || !strcmp(argv[1], "--version") || !strcmp(argv[1], "--licenses") || !strcmp(argv[1], "--credits")) {
+    if (argc < 2 || argv[1][0] != '-' || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h") || !strcmp(argv[1], "-hold") || !strcmp(argv[1], "--version") || !strcmp(argv[1], "--licenses") || !strcmp(argv[1], "--credits")) {
         return nullptr;
     }
     bool asks = false; // -p TEXT or a picture: one answer from the command line, also with folders of models

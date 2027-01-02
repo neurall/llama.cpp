@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
@@ -17,8 +18,34 @@
 
 const std::string & common_chat_separator_fork(); // -ssep, in common/arg.cpp
 
+// the switches of a model that makes pictures, clips or sounds, and the field of a request that each means
+inline const std::map<std::string, std::string> & picture_flag_fields() {
+    static const std::map<std::string, std::string> fields = {
+        { "-W", "width" }, { "--width", "width" }, { "-H", "height" }, { "--height", "height" }, { "--steps", "steps" }, { "-g", "cfg_scale" }, { "--cfg-scale", "cfg_scale" },
+        { "-S", "flow_shift" }, { "--flow-shift", "flow_shift" }, { "--sampling-method", "sampling_method" }, { "--scheduler", "scheduler" },
+        { "--negative-prompt", "negative_prompt" }, { "--video-frames", "video_frames" }, { "--fps", "fps" }, { "--seconds", "seconds" }, { "--scale", "scale" }, { "--strength", "strength" },
+    };
+    return fields;
+}
+
+// the short forms: -img, -w, -h, -cfg, and one dash for two in all of the table
 inline std::string chat_short_option(const std::string & word) {
-    return word == "-img" || word == "--img" || word == "-fromto" || word == "--fromto" ? "--image" : word;
+    static const std::map<std::string, std::string> shorts = { { "-img", "--image" }, { "--img", "--image" }, { "-fromto", "--image" }, { "--fromto", "--image" }, { "-w", "--width" }, { "-h", "--height" },
+        { "-cfg", "--cfg-scale" }, { "--cfg", "--cfg-scale" }, { "--w", "--width" }, { "--h", "--height" } }; // -seed stays: --seed is for the whole program
+    const auto it = shorts.find(word);
+    return it != shorts.end() ? it->second : word.size() > 2 && word[0] == '-' && word[1] != '-' && picture_flag_fields().count("-" + word) ? "-" + word : word;
+}
+
+// is this a switch of such a model in a line of a terminal? -h is the height before a number, else the help
+inline bool picture_flag_at(const std::vector<std::string> & args, size_t i) {
+    return i + 1 < args.size() && (picture_flag_fields().count(chat_short_option(args[i])) || args[i] == "-seed") && (args[i] != "-h" || (!args[i + 1].empty() && std::isdigit((unsigned char) args[i + 1][0])));
+}
+
+// -gw 512, -gsteps 8: the switch for all models of the line. "": it is none. -gseed is the --seed of the whole program
+inline std::string picture_flag_of_all(const std::vector<std::string> & args, size_t i) {
+    if (i + 1 >= args.size() || args[i].size() < 3 || args[i].compare(0, 2, "-g") != 0) { return ""; }
+    const std::string one = "-" + args[i].substr(2);
+    return picture_flag_at({ one, args[i + 1] }, 0) ? one : "";
 }
 
 // "..." and '...' hold spaces; a backslash is a backslash, for the paths of Windows
@@ -145,7 +172,7 @@ inline size_t chat_step_brackets(const std::string & text, size_t i, chat_step &
             for (char & c : name) { c = (char) std::tolower((unsigned char) c); }
             if (named(name + ".") == 1) { step.name = name; continue; }
         }
-        if (std::regex_match(part, m, value)) { step.values.push_back({ m[1] == "w" ? "width" : m[1] == "h" ? "height" : m[1].str(), bare(m[2]) }); continue; }
+        if (std::regex_match(part, m, value)) { step.values.push_back({ m[1] == "w" ? "width" : m[1] == "h" ? "height" : m[1] == "cfg" ? "cfg-scale" : m[1].str(), bare(m[2]) }); continue; }
         if (!part.empty()) { step.text += (step.text.empty() ? "" : ", ") + bare(part); }
     }
     return end;

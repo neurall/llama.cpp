@@ -1646,7 +1646,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     };
 
     add_opt(common_arg(
-        {"-h", "--help", "--usage"},
+        {"-hold", "-h", "--help", "--usage"}, // fork: -h 512 is the height of a picture, -hold always asks for this
         "print usage and exit",
         [](common_params & params) {
             params.usage = true;

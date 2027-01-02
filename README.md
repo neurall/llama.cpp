@@ -26,7 +26,7 @@ sp -m model.gguf --port 8080                                                   #
 sp -m q4 -p "write a story"                                                    # the same with a short name instead of files
 sp -m img -p "a red fox sitting in the snow" -o fox                            # picture, by the model behind img in models.ini
 sp -m fl2 -p "a red fox sitting in the snow" -o fox                            # the same by a model that you name
-sp -m "img(fl2, w=512, h=512)" -p "a red fox sitting in the snow" -o fox       # the same with a size, or "fl2(w=512, h=512)"
+sp -m fl2 -w 512 -h 512 -p "a red fox sitting in the snow" -o fox              # the same with a size
 sp -m fl2 -img fox -p "make the fox white" -o white                            # edit a picture
 sp -m fl2 -img fox,robot -p "both sit side by side on a green sofa" -o both    # several pictures in one
 sp -m upscale -img fox -o big                                                  # make a picture 2 times larger
@@ -53,7 +53,7 @@ mls                                                   what is here
 q4. write a story                                     a model by its short name, a dot, then what you want
 and now a shorter one                                 the next message goes to the same model
 fl2. a red fox sitting in the snow                    picture
-fl2(w=512, h=512). a red fox sitting in the snow      the same with a size
+fl2 -w 512 -h 512. a red fox sitting in the snow      the same with a size
 fl2. make the fox white                               changes the last picture, or one that you drop on the page
 upscale                                               makes the last picture 2 times larger
 removebg                                              takes its background off
@@ -93,18 +93,14 @@ path = /disk3/text-encoders
 
 `img`, `vid`, `mus`, `fx`, `tts`, `upscale`, `removebg`, `t3d`, `gs`, `rig` and `ani` are tasks. Which model does each of them stands under `[alias]` in `models.ini`, and you can change it there.
 
+Switches go to the model in front of them: `-w 512 -h 512`, `-steps 8`, `-seed 3`, `-seconds 5`, `-scale 4`, `-cfg 3.5`. With a g they go to every model of the line: `-gw 512`, `-gseed 3`. When something is written wrong, the line says what and where, and nothing runs.
+
 Brackets give a step another model, its switches and a text of its own: `img(fl2, w=512, h=512)`, `fl2(seed=3, a red fox)`, `vid(a cat jumps, seconds=3)`. In a terminal the whole of it stands in quotes.
 
-Several names work one after the other, each on what the one before it made, in the chat too: `fl2 upscale removebg t3d rig. red toy robot`. Every step stays as a file of its own in the folder you are in, named by what was done:
+Several names work one after the other, each on what the one before it made, in the chat too: `fl2 upscale removebg t3d rig. red toy robot`. Every step stays as a file of its own in the folder you are in, with a short name:
 
-```
-fl2_1_red-toy-robot.png
-fl2_1_red-toy-robot_x2_up2.png
-fl2_1_red-toy-robot_x2_up2_nobg.png
-fl2_1_red-toy-robot_x2_up2_nobg_t3d.glb
-fl2_1_red-toy-robot_x2_up2_nobg_t3d_rig.glb
-vid_1_man-does-kung-fu-kick-full-body.mp4
-fl2_1_red-toy-robot_x2_up2_nobg_t3d_rig_ani.glb
+```text
+img1_dog.png
 ```
 
 `ani` takes a figure with bones and a clip of a person, and the figure does what the person does (NVIDIA GEM-X). The clip comes from `vid`, or it is one of your own.

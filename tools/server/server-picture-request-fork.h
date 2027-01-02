@@ -81,11 +81,7 @@ inline std::string voice_of(const json & body) {
 
 // takes the picture options out of the arguments of the server, as the request fields they mean: they are what a request without that field gets
 inline json picture_flags_of(int & argc, char ** argv) {
-    static const std::map<std::string, std::string> fields = {
-        { "-W", "width" }, { "--width", "width" }, { "-H", "height" }, { "--height", "height" }, { "--steps", "steps" }, { "-g", "cfg_scale" }, { "--cfg-scale", "cfg_scale" },
-        { "-S", "flow_shift" }, { "--flow-shift", "flow_shift" }, { "--sampling-method", "sampling_method" }, { "--scheduler", "scheduler" },
-        { "--negative-prompt", "negative_prompt" }, { "--video-frames", "video_frames" }, { "--fps", "fps" }, { "--seconds", "seconds" }, { "--scale", "scale" }, { "--strength", "strength" },
-    };
+    const auto & fields = picture_flag_fields();
     json res = json::object();
     int n = 1;
     for (int i = 1; i < argc; i++) {

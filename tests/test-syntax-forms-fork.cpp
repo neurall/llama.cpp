@@ -53,6 +53,17 @@ static std::string chat(const std::string & message) {
     return res + "| " + (left.empty() || !left.back()["content"].is_string() ? "" : left.back()["content"].get<std::string>());
 }
 
+// WHAT @ WORD, "" = nothing is wrong
+static std::string wrong(const std::string & text, bool only_names) {
+    static const std::set<std::string> known = words();
+    const auto named = [](std::string w) { if (!w.empty() && w.back() == '.') { w.pop_back(); } return w == "pixel" ? 2 : known.count(w) ? 1 : 0; };
+    const auto f = chat_wrong(text, named, { known.begin(), known.end() }, only_names);
+    assert(f.what.empty() ? f.word.empty() : text.compare(f.at, f.word.size(), f.word) == 0);
+    return f.what.empty() ? "" : f.what + " @ " + f.word;
+}
+static std::string wrong_in_chat(const std::string & text) { return wrong(text, false); }
+static std::string wrong_behind_m(const std::string & text) { return wrong(text, true); }
+
 typedef std::vector<std::pair<std::string, std::string>> forms;
 
 // "": the line is as in llama.cpp, no words for a model. refused: a file, which the terminal takes and the chat does not take from a pasted line
@@ -96,10 +107,24 @@ static const forms TERMINAL = {
     { "sp -m ani -img robot,kick", "ani [robot,kick]" },
     { "sp -m \"ani(walk)\" -img robot", "ani(walk) [robot]" },
     { "sp -m \"ani(hym, 1walk 3stop)\" -img robot", "ani(hym, 1walk 3stop) [robot]" },
-    { "sp -m fx -p hit --seconds 1.5 -o hit", "fx. hit {--seconds 1.5} > hit" },
-    { "sp -m fl2 -p fox --seed 3 --steps 8 --width 512", "fl2. fox {--seed 3 --steps 8 --width 512}" },
+    { "sp -m fx -p hit --seconds 1.5 -o hit", "fx(seconds=1.5). hit > hit" },
+    { "sp -m fl2 -p fox --seed 3 --steps 8 --width 512", "fl2(steps=8, width=512). fox {--seed 3}" },
     { "sp -m fl2 -p fox -m removebg -m t3d -o fox -m rig", "fl2. fox ; +removebg ; +t3d > fox ; +rig" },
     { "sp -m fl2 -p fox -opn1", "fl2. fox" },
+    { "sp -m \"img(fl2, seed=3)\" -W 512 -p fox", "img(fl2, seed=3, width=512). fox" },
+    { "sp -m \"fl2 removebg\" --width 512 -p fox", "fl2(width=512) removebg. fox" },
+    { "sp -m fl2 fox -m upscale --scale 4 -m t3d", "fl2. fox ; +upscale(scale=4) ; +t3d" },
+    { "sp -m fl2 cat --width 512 -p dog -m upscale", "fl2(width=512). cat ; fl2(width=512). dog ; +upscale" },
+    { "sp -m fl2 --width 512 cat", "fl2(width=512). cat" },
+    { "sp -m fl2 -w 512 -h 512 -p \"a red fox sitting in the snow\" -o fox", "fl2(width=512, height=512). a red fox sitting in the snow > fox" },
+    { "sp -m fl2 -cfg 3.5 -steps 20 -seed 7 cat", "fl2(cfg-scale=3.5, steps=20, seed=7). cat" },
+    { "-m fl2 -w 512. a fox", "" },
+    { "sp -m fl2 cat -m kr2 -seed 5 dog -m fl2 fox -gseed 3", "fl2. cat {--seed 3} ; kr2(seed=5). dog {--seed 3} ; fl2. fox {--seed 3}" },
+    { "sp -gw 512 -gh 512 -m fl2 cat -m kr2 -w 768 dog", "fl2(width=512, height=512). cat ; kr2(width=768, height=512). dog" },
+    { "sp -m \"fl2 upscale(scale=4) removebg\" -gscale 2 -steps 8 -p robot", "fl2(steps=8, scale=2) upscale(scale=4) removebg(scale=2). robot" },
+    { "sp -m q4 -seed 3 -p hi", "q4(seed=3). hi" },
+    { "sp -m upscale -img fox -scale 4", "upscale(scale=4) [fox]" },
+    { "sp -m fl2 --negative-prompt \"grey, dull\" -p fox", "fl2(negative-prompt=\"grey, dull\"). fox" },
     { "sparky.exe -m fl2 -p fox", "fl2. fox" },
     { "./sp -m fl2 -p fox", "fl2. fox" },
     { "sp -m fl2 -p 'a fox' # remark", "fl2. a fox" },
@@ -130,6 +155,10 @@ static const forms CHAT = {
     { "fl2 upscale removebg t3d rig. red toy robot", "fl2 + upscale + removebg + t3d + rig | red toy robot" },
     { "-m /models/model.gguf. Hello", "/models/model.gguf | Hello" },
     { "https://huggingface.co/….gguf. Hello", "https://huggingface.co/….gguf | Hello" },
+    { "fl2 -w 512 -h 512. a red fox sitting in the snow", "fl2 width=512 height=512 | a red fox sitting in the snow" },
+    { "fl2 -cfg 3.5 -steps 20 -seed 7. a fox", "fl2 cfg_scale=3.5 steps=20 seed=7 | a fox" },
+    { "upscale -scale 4", "upscale scale=4 | " },
+    { "fl2(cfg=3, scale=2). a fox", "fl2 cfg-scale=3 scale=2 | a fox" },
     { ".fl2 a fox", "fl2 | a fox" },
     { "fl2\na fox", "fl2 | a fox" },
     { "Fl2. a fox", "fl2 | a fox" },
@@ -158,6 +187,28 @@ static const forms CHAT = {
     { "hello", "| hello" },
 };
 
+static const forms WRONG = {
+    { "fl2(w=512. a fox", "the bracket ( is not closed @ fl2(w=512. a fox" },
+    { "fl2 upscale(a. x", "the bracket ( is not closed @ upscale(a. x" },
+    { "fl2(w=512)x. a fox", "a space or a dot has to follow the bracket ) @ fl2(w=512)x." },
+    { "fl2(widht=512). a fox", "--widht is no switch here @ fl2(widht=512)" },
+    { "fl2(w=big). a fox", "--width needs a whole number, got 'big' @ fl2(w=big)" },
+    { "fl2 vid(a man kicks, seconds=x) ani. robot", "--seconds needs a number, got 'x' @ vid(a man kicks, seconds=x)" },
+    { "vid(fromto=a). it melts", "fromto takes two pictures, A;B @ vid(fromto=a)" },
+    { "fl2 upscal removebg. robot", "no model is called upscal, is it upscale? @ upscal" },
+    { "fl2 upscale remvebg\nrobot", "no model is called remvebg, is it removebg? @ remvebg" },
+    { "fl2 --widht 512. a fox", "--widht is no switch here @ --widht" },
+    { "fl2 --width big. a fox", "--width needs a whole number, got 'big' @ --width big" },
+    { "fl2 --width. a fox", "--width needs a value @ --width" },
+    { "fl2 -h big. a fox", "--height needs a whole number, got 'big' @ -h big" },
+    { "fl2 --width", "--width needs a value @ --width" },
+    { "fl2 -img \"a b.png. make it white", "the quote is not closed @ \"a b.png. make it white" },
+    { "ltx25 -fromto a. it melts", "-fromto takes two pictures, A,B @ -fromto a" },
+    { "-m fl2 --widht 512. a fox", "--widht is no switch here @ --widht" },
+};
+// a sentence is none, whatever stands in it
+static const char * SENTENCES[] = { "a fox (small", "fl2 is a model. why", "what does f(x, y) give", "- a list\n- of things", "-5 degrees. cold", "img(", "hello", "", "the quote \"is open", "fox upscal. x", "music and fx. what is that", "q4. f(x) = \"2", "fl2. a (b", "see a.txt (new" };
+
 int main() {
     int bad = 0;
     std::set<std::string> tested;
@@ -169,6 +220,14 @@ int main() {
     };
     check(TERMINAL, terminal);
     check(CHAT, chat);
+    for (const auto & [form, means] : WRONG) { if (const std::string got = wrong_in_chat(form); got != means) { printf("WRONG %s\n   is  %s\n   not %s\n", form.c_str(), got.c_str(), means.c_str()); bad++; } }
+    for (const std::string words : SENTENCES) { if (const std::string got = wrong_in_chat(words); words != "img(" && !got.empty()) { printf("WRONG %s is a sentence, not: %s\n", words.c_str(), got.c_str()); bad++; } }
+    for (const auto & [form, means] : CHAT) { if (const std::string got = wrong_in_chat(form); form != "fl2(w=512" && !got.empty()) { printf("WRONG %s is right, not: %s\n", form.c_str(), got.c_str()); bad++; } }
+    for (const auto & [form, means] : TERMINAL) {
+        std::string why;
+        for (const auto & j : cli_cells(form, why)) { if (const std::string got = wrong_behind_m(j.text); !got.empty() && form.find("dog1") == std::string::npos) { printf("WRONG %s is right, not: %s\n", form.c_str(), got.c_str()); bad++; } }
+    }
+    assert(wrong_behind_m("nosuchmodel. x") == "no model is called nosuchmodel @ nosuchmodel" && wrong_behind_m("fl2 is. x") == "no model is called is @ is");
     const std::string readme = all_of(README_FILE);
     size_t shown = 0;
     for (const char * part : { "## Command line examples", "## Chat examples" }) { // the blocks up to the next part

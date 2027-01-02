@@ -208,7 +208,7 @@ int main(int argc, char ** argv) {
         argv = word_argv.data();
     }
     const char * deduced = argc == 2 && argv == alone ? "serve-child" : sparky_command(argc, argv);   // options without a command
-    const std::string arg = deduced ? deduced : argc < 2 || std::string(argv[1]) == "-h" ? "help" : argv[1];
+    const std::string arg = deduced ? deduced : argc < 2 || std::string(argv[1]) == "-h" || std::string(argv[1]) == "-hold" ? "help" : argv[1];
 
     for (const auto & cmd : cmds) {
         if (matches(arg, cmd)) {

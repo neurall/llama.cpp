@@ -51,7 +51,7 @@ inline std::vector<std::string> cli_bare_prompts(const std::vector<std::string> 
     for (size_t i = 0; i < args.size(); i++) {
         const std::string option = i == 0 ? "" : chat_short_option(args[i]);
         const bool model = option == "-m" || option == "--model";
-        if (i + 1 < args.size() && (model || option == "-p" || option == "--prompt" || option == "-o" || option == "--output" || option == "--image" || option == "--audio" || option == "--video")) {
+        if (i + 1 < args.size() && (model || option == "-p" || option == "--prompt" || option == "-o" || option == "--output" || option == "--image" || option == "--audio" || option == "--video" || option == "--seed" || picture_flag_at(args, i) || !picture_flag_of_all(args, i).empty())) {
             size_t at = 0;
             if (model) { word = !cli_model_word({ "", "-m", args[i + 1] }, at).empty(); }
             res.insert(res.end(), { args[i], args[i + 1] });
@@ -77,9 +77,15 @@ inline std::vector<std::vector<std::string>> cli_jobs(const std::vector<std::str
         const auto is = [&](std::initializer_list<const char *> names) { for (const char * n : names) { if (args[i] == n) { return true; } } return false; };
         const bool model = is({ "-m", "--model" }), prompt = is({ "-p", "--prompt" }), out = is({ "-o", "--output", "--output-file" });
         const bool media = is({ "-img", "--image", "-i", "--init-img", "--audio", "--video" }) || chat_short_option(args[i]) == "--image";
-        if (!(model || prompt || out || media) || i + 1 >= args.size()) { all.push_back(args[i]); continue; }
+        const bool own = picture_flag_at(args, i) && !jobs.back().model.empty(); // a switch of the model in front of it
+        if (!(model || prompt || out || media || own) || i + 1 >= args.size()) {
+            all.push_back(args[i]);
+            if (!picture_flag_of_all(args, i).empty()) { all.push_back(args[++i]); }
+            continue;
+        }
         const std::vector<std::string> pair = { args[i], args[i + 1] };
         i++;
+        if (own) { for (auto & j : jobs) { if (j.command == jobs.back().command) { j.model.insert(j.model.end(), pair.begin(), pair.end()); } } continue; }
         if (media) { auto & to = jobs.back().prompt ? next : jobs.back().given; to.insert(to.end(), pair.begin(), pair.end()); continue; }
         if (model) {
             give(jobs.back(), next);
@@ -139,8 +145,59 @@ inline cli_message cli_message_of(int argc, const char * const * argv) {
     return res;
 }
 
+// -m fl2 -w 512 is fl2(width=512): what a model takes belongs to its message, in a terminal as in a chat. The switch of a chain is for its first model, -gw 512 for each of them, but for one that has its own
+inline std::vector<std::string> cli_switches_in(const std::vector<std::string> & args) {
+    typedef std::vector<std::pair<std::string, std::string>> list;
+    size_t at = 0;
+    const std::string word = cli_model_word(args, at);
+    if (word.empty()) { return args; }
+    list own, all;
+    std::vector<std::string> res;
+    const auto put = [](list & to, const std::string & option, const std::string & value) {
+        std::string name = option == "-seed" ? "--seed" : chat_short_option(option);
+        const auto & fields = picture_flag_fields();
+        if (const auto it = fields.find(name); it != fields.end()) { for (const auto & [flag, field] : fields) { if (field == it->second && flag.rfind("--", 0) == 0) { name = flag; } } } // -W
+        to.push_back({ name.substr(2), value });
+    };
+    for (size_t i = 0; i < args.size(); i++) {
+        const std::string of_all = picture_flag_of_all(args, i);
+        if (of_all == "-seed") { res.insert(res.end(), { "--seed", args[++i] }); continue; }
+        if (!of_all.empty()) { put(all, of_all, args[i + 1]); i++; continue; }
+        if (picture_flag_at(args, i)) { put(own, args[i], args[i + 1]); i++; continue; }
+        const bool pair = i + 1 < args.size() && (i == at || args[i] == "-p" || args[i] == "--prompt");
+        if (i == at) { at = res.size() + 1; i++; res.insert(res.end(), { args[i - 1], args[i] }); continue; }
+        res.push_back(args[i]);
+        if (pair) { res.push_back(args[++i]); }
+    }
+    if (own.empty() && all.empty()) { return res; }
+    std::string made;
+    for (size_t i = 0, k = 0; i < word.size(); k++) { // each model of the chain
+        const size_t name = std::min(word.find_first_not_of(" \t", i), word.size()), end = std::min(word.find_first_of("( \t", name), word.size());
+        made += word.substr(i, end - i);
+        i = end;
+        if (name == word.size()) { break; }
+        chat_step step;
+        std::string inside;
+        if (i < word.size() && word[i] == '(') {
+            const size_t closed = chat_step_brackets(word, i, step);
+            if (closed == std::string::npos) { return args; } // the message says so
+            inside = word.substr(i + 1, closed - i - 2);
+            i = closed;
+        }
+        const auto has = [&](const list & in, const std::string & key) { return std::any_of(in.begin(), in.end(), [&](const auto & v) { return v.first == key; }); };
+        list given = k == 0 ? own : list();
+        for (const auto & v : all) { if (!has(given, v.first) && !has(step.values, v.first)) { given.push_back(v); } }
+        for (const auto & [key, value] : given) { inside += (inside.empty() ? "" : ", ") + key + "=" + (value.find_first_of(" \t,()") == std::string::npos ? value : "\"" + value + "\""); }
+        if (!inside.empty()) { made += "(" + inside + ")"; }
+    }
+    res[at] = made;
+    return res;
+}
+
 // with a prompt or a picture it is the message "q4. prompt", and what is missing is downloaded. Empty: it stays a model for a chat or a server
-inline std::vector<std::string> cli_word_message(const std::vector<std::string> & args, size_t at) {
+inline std::vector<std::string> cli_word_message(const std::vector<std::string> & given, size_t at) {
+    const std::vector<std::string> args = cli_switches_in(given);
+    cli_model_word(args, at);
     std::vector<std::string> res;
     std::string text = args[at + 1];
     bool asks = text.find('(') != std::string::npos; // kr2("a fox")
@@ -163,7 +220,7 @@ inline std::vector<cli_message> cli_messages_of(const std::vector<std::string> &
     const auto jobs = cli_jobs(args, &commands);
     for (size_t k = 0; k < jobs.size() && jobs.size() > 1; k++) {
         size_t at = 0;
-        std::vector<std::string> line = jobs[k];
+        std::vector<std::string> line = cli_switches_in(jobs[k]);
         const bool model = std::find(line.begin(), line.end(), "-m") != line.end() || std::find(line.begin(), line.end(), "--model") != line.end();
         const std::string word = cli_model_word(line, at);
         if (model && word.empty()) { why = "several jobs in one line name their models by short names, -m fl2, and not by files"; return {}; }
@@ -173,7 +230,7 @@ inline std::vector<cli_message> cli_messages_of(const std::vector<std::string> &
             const auto given = [&](const std::string & a) { return a == "-p" || a == "--prompt" || a == "-img" || a == "--image" || a == "-i" || a == "--init-img" || a == "--audio" || a == "--video" || chat_short_option(a) == "--image"; };
             const auto says = [](const std::string & a) { return a == "-p" || a == "--prompt"; };
             goes_on = k > 0 ? std::none_of(jobs[k].begin(), jobs[k].end(), says) : line.empty() && std::none_of(jobs[k].begin(), jobs[k].end(), given); // ani(walk) too, and with an object of its own: the clip is from before
-            if (line.empty()) { line = jobs[k]; line.erase(line.begin() + at, line.begin() + at + 2); line.insert(line.end(), { "-p", word }); }
+            if (line.empty()) { line = cli_switches_in(jobs[k]); line.erase(line.begin() + at, line.begin() + at + 2); line.insert(line.end(), { "-p", word }); }
         }
         std::vector<const char *> argv;
         for (const auto & a : line) { argv.push_back(a.c_str()); }
@@ -201,7 +258,7 @@ inline std::string cli_made_of(const std::vector<std::pair<std::string, std::str
     return media_on_disk(name, reads);
 }
 
-// What the server made gets a short name here: the command, which one of its files in this line it is and the words of the prompt, fl2_2_red-fox.png. What a later step makes of it only adds to that:
+// What the server made gets a short name here: the command, which one of its files in this line it is and the words of the prompt, img2_red-fox.png, or fl2_2_red-fox.png behind a digit. What a later step makes of it only adds to that:
 // fl2_2_red-fox_x2_up2.png. A file of an earlier line stays: there(name) says that one begins so, then the next one is fl2_2_red-fox_2.png
 struct cli_names {
     std::map<std::string, int> counts;        // of each command
@@ -217,7 +274,7 @@ struct cli_names {
         if (it == short_of.end()) {
             const size_t end = done.find('_', 1);
             const std::string by = done.empty() ? command.empty() ? m[1].str() : command : done.substr(1, end == std::string::npos ? end : end - 1);
-            const std::string name = by + "_" + std::to_string(++counts[by]) + (m[2].length() ? "_" + m[2].str() : "");
+            const std::string name = by + (!by.empty() && std::isdigit((unsigned char) by.back()) ? "_" : "") + std::to_string(++counts[by]) + (m[2].length() ? "_" + m[2].str() : "");
             std::string free = name;
             for (int i = 2; there(free); i++) { free = name + "_" + std::to_string(i); }
             it = short_of.emplace(start, free).first;
@@ -254,10 +311,11 @@ inline std::vector<cli_message> cli_cells(const std::string & text, std::string 
         std::vector<std::string> args = chat_words(m.suffix().str());
         args.insert(args.begin(), "sp");
         args.erase(std::remove_if(args.begin(), args.end(), [](const std::string & a) { return a == "-opn" || a == "-opn1"; }), args.end()); // the chat shows what is made
+        const bool program = m.length() > m.position() && m.str().find_first_not_of(" \t$") != std::string::npos; // without it "-m fl2 -w 512. a fox" is a message of the chat
+        for (size_t i = 1; i + 1 < args.size() && !program; i++) { if (!args[i].empty() && args[i][0] == '-' && args[i] != "-p" && args[i] != "--prompt" && !args[i + 1].empty() && args[i + 1].back() == '.') { return {}; } }
         args = cli_bare_prompts(args);
         size_t at = 0;
         std::vector<cli_message> jobs = cli_messages_of(args, why);
-        const bool program = m.length() > m.position() && m.str().find_first_not_of(" \t$") != std::string::npos; // without it "-m fl2 --w 512. a fox" is a message of the chat
         if (!why.empty()) { if (!program) { why.clear(); } return {}; }
         if (jobs.empty()) { // one job
             const auto one = cli_model_word(args, at).empty() ? std::vector<std::string>() : cli_word_message(args, at);

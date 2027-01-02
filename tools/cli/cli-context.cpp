@@ -2,6 +2,7 @@
 #include "cli-ui.h"
 
 #include "arg.h"
+#include "llama-fork.h"
 #include "base64.hpp"
 #include "log.h"
 #include "console.h"
@@ -551,9 +552,26 @@ int cli_context::run_message() {
     return 0;
 }
 
+// all jobs of the line, before the first one runs: what is wrong is shown at its place
+bool cli_context::written_right() {
+    json check = json::array();
+    const char * word = llama_moe_get_opt("model-word"); // -m WORD
+    if (jobs.empty()) { check.push_back({ {"text", params.prompt}, {"names", word && *word} }); }
+    for (const auto & job : jobs) { check.push_back({ {"text", job.text}, {"names", true} }); }
+    json bad;
+    try { bad = json::parse(client.post("/moe/line", json({ {"check", check} }).dump_safe())); } catch (const std::exception &) { return true; } // another server, without this check
+    if (!bad.contains("why")) { return true; }
+    const std::string text = bad.at("text"), before = text.substr(0, bad.at("at").get<size_t>());
+    size_t from = before.rfind('\n'), column = 0; // the line of it
+    from = from == std::string::npos ? 0 : from + 1;
+    for (size_t i = from; i < before.size(); i++) { column += (before[i] & 0xC0) != 0x80; }
+    ui::show_error(bad.at("why").get<std::string>() + "\n  " + text.substr(from, text.find('\n', from) - from) + "\n  " + std::string(column, ' ') + "^\nNothing was run.");
+    return false;
+}
+
 int cli_context::run() {
     if (!server_args.empty()) {
-        int res = jobs.empty() ? run_message() : 0;
+        int res = !written_right() ? 1 : jobs.empty() ? run_message() : 0;
         for (size_t i = 0; i < jobs.size() && !res; i++) { res = run_job(jobs[i]); }
         if (opens_last && !last_file.empty()) { cli_open(last_file); }
         for (const auto & file : copied) { std::error_code ec; std::filesystem::remove(std::filesystem::u8path(file), ec); }
