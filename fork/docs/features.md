@@ -127,6 +127,12 @@ shows the licence and a link to each file. Files saved under these names in the 
 - **Server:** a chat message is answered with the picture or with a link to the clip. The files stay in `--media-path DIR`, else in the
   working folder. Size, steps and the other picture options at the start of the server are the defaults of its requests. Requests run one after another.
 - **From a picture:** `-i FILE` starts from a picture (`--strength`, default 0.75) and is the first frame of a Wan clip.
+- **Changing a picture:** `ed. make the fox white` changes the last picture of the chat or the one that you drop on the page. `-edit "WORDS"` does it with
+  another picture model. FLUX.2, FLUX.3 and Ideogram also take several pictures: describe what each one gives.
+- **Several models on the same cards:** a picture, clip or 3D model that waits gives its card memory to the one that works. Its weights stay in RAM and come back at its next
+  request. When the memory is short all the same, the model used least is unloaded and the request is made again. Text models are unloaded, they do not wait this way yet.
+- **Where the memory goes:** the upper left corner of the chat page shows the load of the processor and the cards, used memory (blue), the part of it that holds weights (green)
+  and the layers of each model per place. The layers are calculated from the bytes there. `GET /moe/load` gives the same numbers. Narrow windows show less, phones nothing.
 - **3D objects:** `sp -m FILES -i PICTURE -o OBJECT.glb`, in the chat `t3d.` after a picture. BiRefNet removes the background;
   `-o CUT.png` writes only the picture without it. A picture with transparent parts is taken as it is. Without the BiRefNet file the background is cut off by its colour:
   take a strong one that the thing does not have, blue or green. The first use of `t3d` names the files to load, 14.3 GB. Its picture encoder DINOv3
