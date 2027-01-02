@@ -198,6 +198,7 @@ graph make_graph(const weights & w, ggml_backend_t bell_card, int n_out = -1, in
             ggml_tensor * probs = ggml_soft_max(c, ggml_mul_mat(c, W("router" + s), xn));
             ggml_tensor * picks = ggml_argsort_top_k(c, probs, N_EXP_USED);
             ggml_tensor * share = ggml_get_rows(c, ggml_reshape_3d(c, probs, 1, N_EXP, N_TOK), picks);
+            ggml_build_forward_expand(g.gf, share);   // the router's nodes stand together, as in a model's graph
             ggml_tensor * flat  = ggml_reshape_1d(c, ggml_cont(c, picks), N_EXP_USED * N_TOK);
             ggml_tensor * slots = nullptr;
             if (l % 2 == 0) {
@@ -374,8 +375,10 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
 
     const weights w0 = copy_weights(w, cards[0]);
     graph whole = make_graph(w0, cards[0], n_out, n_deep, big, experts), cut = make_graph(w, cards.back(), n_out, n_deep, big, experts);
-    ggml_gallocr_ptr ga(ggml_gallocr_new(ggml_backend_get_default_buffer_type(cards[0])));
-    if (!ggml_gallocr_alloc_graph(ga.get(), whole.gf)) { printf("  no memory for the whole graph\n"); fails++; return; }
+    // as a model's pass runs: the scheduler keeps what a kernel for several nodes reads
+    ggml_backend_t both[] = { cards[0], host };
+    ggml_backend_sched_ptr sched(ggml_backend_sched_new(both, nullptr, 2, 4096 + n_deep, false, false));
+    if (!ggml_backend_sched_alloc_graph(sched.get(), whole.gf)) { printf("  no memory for the whole graph\n"); fails++; return; }
 
     ggml_msplit * m = ggml_msplit_new(cards.data(), cards.size(), host, leaf_cb, part_cb, &o);
     if (!ggml_msplit_cut(m, cut.gf)) { printf("  %s: the cut failed\n", of.c_str()); fails++; ggml_msplit_free(m); return; }
@@ -431,7 +434,7 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
             ggml_backend_tensor_set(whole.out_ids, ids.data(), 0, ggml_nbytes(whole.out_ids));
             ggml_backend_tensor_set(cut.out_ids,   ids.data(), 0, ggml_nbytes(cut.out_ids));
         }
-        if (ggml_backend_graph_compute(cards[0], whole.gf) != GGML_STATUS_SUCCESS) { printf("  the whole graph did not run\n"); fails++; break; }
+        if (ggml_backend_sched_graph_compute(sched.get(), whole.gf) != GGML_STATUS_SUCCESS) { printf("  the whole graph did not run\n"); fails++; break; }
         std::vector<float> hid(ggml_nelements(whole.hidden)), wide(ggml_nelements(whole.wide)), log(ggml_nelements(whole.logits));
         ggml_backend_tensor_get(whole.hidden, hid.data(), 0, ggml_nbytes(whole.hidden));
         ggml_backend_tensor_get(whole.wide, wide.data(), 0, ggml_nbytes(whole.wide));
