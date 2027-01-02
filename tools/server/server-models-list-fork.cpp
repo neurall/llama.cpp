@@ -1300,7 +1300,7 @@ std::string models_profiles(const std::string & name) {
 
 shown_at models_shown_at(const std::string & type, const std::string & name) {
     static const std::vector<std::pair<std::string, std::string>> groups = { { "Text", "💬 Text" }, { "Text, reads pictures or sound", "💬 Text" }, { "Text, no chat", "💬 Text" }, { "Pictures and clips", "🎨 Pictures" }, { "Clips", "🎬 Clips" },
-        { "Listening", "🎤 Listening" }, { "Speech", "🔊 Speech" }, { "Music", "🎵 Music" }, { "3D objects", "🧊 3D objects" }, { "Larger pictures and clips", "🔍 Upscalers" },
+        { "Listening", "🎤 Listening" }, { "Speech", "🔊 Speech" }, { "Music", "🎵 Music" }, { "3D objects", "🧊 3D" }, { "Larger pictures and clips", "🔍 Upscalers" },
         { "Pictures without background", "🪄 Pictures without background" } };
     const std::string plain = plainly(name);
     const auto known = std::find_if(g_popular.begin(), g_popular.end(), [&](const std::string & p) { return plain.find(p) != std::string::npos; });

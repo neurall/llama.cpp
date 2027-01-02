@@ -1328,7 +1328,7 @@ const COMMANDS = [ // name, long name, what it does, what mostly follows
     ['rma', 'add oai', 'adds a model of another server', ' ADDRESS TOKEN NAME MODEL.'], ['rmd', 'remove', 'takes a model of another server away', ' NAME.'], ['read', '', 'text files for a text model, -r with the folders below', ' PATH.'], ['paint', '', 'opens the drawing sheet', ''],
 ];
 const OPTIONS = { '--seed': '7', '--steps': '20', '-W': '1024', '-H': '1024', '--cfg-scale': '3.5', '--lora': 'NAME', '--image': 'FILE', '--mask': 'auto', '--temp': '0.2', '-n': '500' };
-const type_shown = m => m.type.replace(', no chat', '').replace('Larger pictures and clips', 'Upscaler');
+const type_shown = m => m.type.replace(', no chat', '').replace('Larger pictures and clips', 'Upscaler').replace('3D objects', '3D');
 const about = m => type_shown(m) + (m.licence ? '\nLicence: ' + m.licence : '');
 const known = () => [...COMMANDS, ...models.map(m => [m.name, '', type_shown(m) + (m.here ? '' : ', downloads first'), m.name[0] === '@' ? ' ' : /^(Picture|Clip|Video)/.test(m.type) && !/without/.test(m.type) ? ' --seed 7.' : '.'])];
 // what was typed behind a name, up to its dot, and how often. rma holds a token and is not kept
