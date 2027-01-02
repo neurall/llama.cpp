@@ -1,14 +1,14 @@
-<p align="center"><img src="fork/docs/img/sparky.png" alt="Sparky: a dog with a paintbrush in its mouth" width="420"></p>
-
-<p align="center"><img src="fork/docs/img/sparky-key-features.svg" alt="Sparky scales dense and MoE models with your GPUs, from 2 GB of VRAM: Wan 2.2 14B clips on cards of 24 GB down to 2 GB, automatic context, paged KV cache, prompt caching, one memory pool" width="100%"></p>
+<p align="center"><img src="fork/docs/img/sparky.png" alt="Sparky: a dog with a paintbrush in its mouth" width="260"></p>
 
 # Sparky
 
-**Run large AI models on the hardware you already have.** Sparky keeps the busy parts of a model on your graphics cards, computes the rest on the processor at the same time, and decides by itself what goes where. Text, pictures, video clips, speech and 3D objects, in one program.
+**Run large AI models on the hardware you already have.** Sparky began with one goal: squeeze every bit of performance out of the old hardware we have lying around. No complicated switches, everything automatic, and graphics cards of different makers scaling together as the target.
 
-[Download](https://github.com/neurall/Sparky/releases/latest) · [Start](#start) · [Command line examples](#command-line-examples) · [Chat examples](#chat-examples) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Speed tables](#text-models-against-stock-llamacpp) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
+The first milestones: Kimi K3.1 Pro reads its prompt **52 times faster** than in llama.cpp on two RTX 3090, and Wan 2.2 14B makes clips on an RTX 3090 limited to **2 GB**. Text, pictures, video clips, music, speech and 3D objects, in one program.
 
-![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp, and how long text, pictures, video, music, speech, 3D objects, upscaling, background removal and skeletons take](fork/docs/img/sparky-times-faster-input-output.svg)
+[Download](https://github.com/neurall/Sparky/releases/latest) · [Start](#start) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Command line examples](#command-line-examples) · [Chat examples](#chat-examples) · [How fast it is](#how-fast-it-is) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
+
+<p align="center"><img src="fork/docs/img/sparky-key-features.svg" alt="Sparky scales dense and MoE models with your GPUs, from 2 GB of VRAM: Wan 2.2 14B clips on cards of 24 GB down to 2 GB, automatic context, paged KV cache, prompt caching, one memory pool" width="70%"></p>
 
 ## Start
 
@@ -16,32 +16,59 @@
 2. Run `sp`. **No switches needed, everything is set automatically.**
 3. **Ctrl+click the link** it prints: `Chat page: http://localhost:9931/`. The chat page opens in your browser. The log is hidden, `-lv 3` shows it. Pick a model beside Enter and write; the page remembers your pick.
 
+<!-- chat -->
+## One chat, every kind of model
+
+The figures, moves and the place for a robot fighting game, from nothing but sentences. Every model gets what the others made.
+
+| you | Sparky |
+|---|---|
+| `fl2. red toy robot` | <img src="fork/docs/img/game-robot.jpg" width="130"> |
+| `ltx25 --seconds 3. the toy robot walks forward on the spot, step by step, full body, feet visible, the camera stands still` | <img src="fork/docs/img/game-robot-walk.webp" width="130"> |
+| `fl2 upscale removebg t3d rig. red toy robot` | <img src="fork/docs/img/game-robot-bones.jpg" width="130"><br>a 3D object with bones |
+| `fl2 -wh 640x640. man in grey tracksuit and white shoes stands upright, arms at his sides, full body, front view, empty grey studio` | the start picture for his moves |
+| `ltx25 --seconds 3. the man does a high kung fu kick with his right leg, full body in view, fixed camera` | <img src="fork/docs/img/game-man-kick.webp" width="130"> |
+| `ani(kick)` | <img src="fork/docs/img/game-robot-kick.webp" width="130"><br>the robot does what the man did |
+| `ltx25 --seconds 3. the man punches forward with his right fist, then his left fist, kung fu, full body in view, fixed camera` | the next clip of him |
+| `ani(punch)` | <img src="fork/docs/img/game-robot-punch.webp" width="130"><br>one more motion in the same object |
+| `fl2 -wh 2048x1024. 360 degree equirectangular panorama of an asian restaurant interior, red lanterns, wooden tables along the walls, free wooden floor in the middle` | <img src="fork/docs/img/game-restaurant.jpg" width="200"> |
+| `gs` | the place as a 3D scene to look around in |
+
+[All commands of a chat](fork/docs/features.md#commands-in-a-chat)
+
+<!-- /chat -->
+
 ## Command line examples
 
 ```sh
-sp                                                                             # server with all your models and a chat page
-sp -m model.gguf                                                               # chat in the terminal, with a file as in llama.cpp
-sp -m model.gguf -p "write a story"                                            # one answer
-sp -m model.gguf --port 8080                                                   # server for one model
-sp -m q4 -p "write a story"                                                    # the same with a short name instead of files
-sp -m img -p "a red fox sitting in the snow" -o fox                            # picture, by the model behind img in models.ini
-sp -m fl2 -p "a red fox sitting in the snow" -o fox                            # the same by a model that you name
-sp -m fl2 -wh 512x512 -p "a red fox sitting in the snow" -o fox                # the same with a size
-sp -m ed -img fox -p "make the fox white" -o white                             # edit a picture
-sp -m ed -img family,man -p "add the man in the red jacket to the family, five people" -o all  # several pictures in one
-sp -m upscale -img fox -o big                                                  # make a picture 2 times larger
-sp -m removebg -img fox -o cut                                                 # remove the background
-sp -m t3d -img fox -o fox                                                      # 3D object from a picture
-sp -m vid -p "a red fox runs through deep snow" -o run                         # clip from text
-sp -m w22t -img fox -p "the fox stands up and walks away" -o walk              # clip from a picture
-sp -m ltx25 -fromto fox,summer -p "the fox stands up and walks, the snow melts"  # clip from one picture to another
-sp -m mus -p "calm piano with soft rain" -o rain                               # music
-sp -m fx -p "a door creaks open, then footsteps" -o door                       # sounds
-sp -m tts -p "The red fox sits in the snow." -o fox                            # speech
-sp -m fl2 -p "a red fox sitting in the snow" -opn                              # -opn opens each file that is made in the program your system has for it, -opn1 only the last one
-sp -m fl2 -p cat,dog -img cat,dog -p "the cat chases the dog"                  # several commands in one line, each can use what the ones before it made
-sp -m "fl2 upscale removebg t3d rig" -p "red toy robot"                        # one after the other: picture, larger, background off, 3D object, bones
-sp -m "fl2 upscale removebg t3d rig vid(a man does a kung fu kick, full body) ani" -p "red toy robot"  # a clip of a man, and the robot does the same
+sp -m "fl2 upscale removebg t3d rig" -p "red toy robot"        # picture, larger, no background, 3D, bones
+# the same, then a clip of a man, and the robot does what he does:
+sp -m "fl2 upscale removebg t3d rig vid(a man does a kung fu kick, full body) ani" -p "red toy robot"
+sp                                                             # server with a chat page
+sp -m model.gguf                                               # chat in the terminal, as in llama.cpp
+sp -m model.gguf -p "write a story"                            # one answer
+sp -m model.gguf --port 8080                                   # server for one model
+sp -m q4 -p "write a story"                                    # a short name instead of files
+sp -m img -p "a red fox sitting in the snow" -o fox            # picture, by the model set for img
+sp -m fl2 -p "a red fox sitting in the snow" -o fox            # the same by a model that you name
+# the same with a size:
+sp -m fl2 -wh 512x512 -p "a red fox sitting in the snow" -o fox
+sp -m ed -img fox -p "make the fox white" -o white             # edit a picture
+# several pictures in one:
+sp -m ed -img family,man -p "add the man in the red jacket to the family, five people" -o all
+sp -m upscale -img fox -o big                                  # make a picture 2 times larger
+sp -m removebg -img fox -o cut                                 # remove the background
+sp -m t3d -img fox -o fox                                      # 3D object from a picture
+sp -m vid -p "a red fox runs through deep snow" -o run         # clip from text
+# clip from a picture:
+sp -m w22t -img fox -p "the fox stands up and walks away" -o walk
+# clip from one picture to another:
+sp -m ltx25 -fromto fox,summer -p "the fox stands up and walks, the snow melts"
+sp -m mus -p "calm piano with soft rain" -o rain               # music
+sp -m fx -p "a door creaks open, then footsteps" -o door       # sounds
+sp -m tts -p "The red fox sits in the snow." -o fox            # speech
+sp -m fl2 -p "a red fox sitting in the snow" -opn              # opens what it made, -opn1 only the last
+sp -m fl2 -p cat,dog -img cat,dog -p "the cat chases the dog"  # each uses what came before
 ```
 
 ## Chat examples
@@ -119,28 +146,6 @@ The server speaks the OpenAI API:
 curl http://127.0.0.1:9931/v1/chat/completions -H "Content-Type: application/json" -d '{"messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
-<!-- chat -->
-## One chat, every kind of model
-
-The figures, moves and the place for a robot fighting game, from nothing but sentences. Every model gets what the others made.
-
-| you | Sparky |
-|---|---|
-| `fl2. red toy robot` | <img src="fork/docs/img/game-robot.jpg" width="200"> |
-| `ltx25 --seconds 3. the toy robot walks forward on the spot, step by step, full body, feet visible, the camera stands still` | <img src="fork/docs/img/game-robot-walk.webp" width="200"> |
-| `fl2 upscale removebg t3d rig. red toy robot` | <img src="fork/docs/img/game-robot-bones.jpg" width="200"><br>a 3D object with bones |
-| `fl2 -wh 640x640. man in grey tracksuit and white shoes stands upright, arms at his sides, full body, front view, empty grey studio` | the start picture for his moves |
-| `ltx25 --seconds 3. the man does a high kung fu kick with his right leg, full body in view, fixed camera` | <img src="fork/docs/img/game-man-kick.webp" width="200"> |
-| `ani(kick)` | <img src="fork/docs/img/game-robot-kick.webp" width="200"><br>the robot does what the man did |
-| `ltx25 --seconds 3. the man punches forward with his right fist, then his left fist, kung fu, full body in view, fixed camera` | the next clip of him |
-| `ani(punch)` | <img src="fork/docs/img/game-robot-punch.webp" width="200"><br>one more motion in the same object |
-| `fl2 -wh 2048x1024. 360 degree equirectangular panorama of an asian restaurant interior, red lanterns, wooden tables along the walls, free wooden floor in the middle` | <img src="fork/docs/img/game-restaurant.jpg" width="320"> |
-| `gs` | the place as a 3D scene to look around in |
-
-[All commands of a chat](fork/docs/features.md#commands-in-a-chat)
-
-<!-- /chat -->
-
 ## Requirements
 
 | | |
@@ -157,30 +162,6 @@ The figures, moves and the place for a robot fighting game, from nothing but sen
 - **Shared text is read once.** A system prompt, tool list or document that comes again is not computed again. An earlier chat with Qwen3.8 27B continues after 0.4 s instead of 8.4 s.
 - **Several users at once** share the memory, each with the model's full context length as long as it fits (`-np N`).
 - **Draft models** beside the model are found, measured, and unloaded when they do not pay.
-
-## Dense models
-
-Muse Glimmer 30B on an RTX 4060 laptop with 8 GB reads a prompt of about 13,000 tokens at **447 tokens/s**, stock at 269 (**1.65x**).
-
-## Pictures and clips against stable-diffusion.cpp
-
-Server against server, the model loaded in both before the first request: seconds from sending the request to the finished picture or clip, the third request of three with different prompts. Same model files, size, steps and seed, on RTX 3090 cards. Each two-GPU gain compares with stable-diffusion.cpp on one GPU. Rows of b20544 were measured with development builds of it.
-
-| model | size, steps | stable-diffusion.cpp server, one GPU | Sparky server, one GPU | Sparky server, two GPUs | Sparky build | stable-diffusion.cpp build |
-|---|---|---|---|---|---|---|
-| Wan 2.2 14B, text to clip | 832x480, 33 frames, 4 with guidance | 72.8 s | **59.8 s** (**1.2x**) | **30.4 s** (**2.4x**) | b20544 | 1352 |
-| Krea 2 Turbo | 1024x1024, 8 | 12.6 s | **11.9 s** (**1.1x**) | **6.27 s** (**2.0x**) | b20502 | 1352 |
-| Stable Diffusion XL | 1024x1024, 20 | 8.80 s | **7.38 s** (**1.2x**) | **4.42 s** (**2.0x**) | b20502 | 1352 |
-| Stable Diffusion 2.1 | 768x768, 20 | 3.82 s | **3.08 s** (**1.2x**) | **1.93 s** (**2.0x**) | b20502 | 1352 |
-| Stable Diffusion 1.5 | 512x512, 20 | 2.00 s | **1.74 s** (**1.1x**) | **1.03 s** (**1.9x**) | b20502 | 1352 |
-| FLUX.3 klein | 1024x1024, 16 | 10.4 s | **8.43 s** (**1.2x**) | **5.63 s** (**1.9x**) | b20502 | 1352 |
-| FLUX.2 klein 4B | 1024x1024, 4 | 2.84 s | **2.45 s** (**1.2x**) | **1.70 s** (**1.7x**) | b20502 | 1352 |
-| LTX 2.5, with sound | 768x512, 33 frames, 8 | 13.5 s | **10.8 s** (**1.3x**) | **8.22 s** (**1.6x**) | b20544 | 1352 |
-| MiniMax H3, with sound | 864x480, 56 frames, 6 | 29.9 s | **27.9 s** (**1.1x**) | **19.2 s** (**1.6x**) | b20544 | 1352 |
-| LTX 2.3, with sound | 768x512, 33 frames, 8 | 12.6 s | **11.0 s** (**1.1x**) | **8.64 s** (**1.5x**) | b20544 | 1352 |
-| Wan 2.2 14B, picture to clip | 832x480, 33 frames, 4 | measuring again | measuring again | measuring again | | |
-
-Wan 2.2 14B also runs with [2 GB of graphics memory](fork/docs/perf-history.md#wan-22-14b-on-small-cards). [All picture, clip and speech models we tested](fork/docs/perf-history.md#every-picture-clip-and-speech-model-we-tested).
 
 ## Options
 
@@ -225,6 +206,33 @@ Sparky stands on the shoulders of two giants: [llama.cpp](https://github.com/ggm
 ## Support this work
 
 I build Sparky alone, on my own hardware. Donations pay for test hardware, electricity and rent: [paypal.me/neuralll](https://paypal.me/neuralll). I am looking for work in LLM inference, CUDA and C++: **Ladislav Nevery**, [LinkedIn](https://www.linkedin.com/in/neuralll/).
+
+## How fast it is
+
+![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp, and how long text, pictures, video, music, speech, 3D objects, upscaling, background removal and skeletons take](fork/docs/img/sparky-times-faster-input-output.svg)
+
+## Dense models
+
+Muse Glimmer 30B on an RTX 4060 laptop with 8 GB reads a prompt of about 13,000 tokens at **447 tokens/s**, stock at 269 (**1.65x**).
+
+## Pictures and clips against stable-diffusion.cpp
+
+Server against server, the model loaded in both before the first request: seconds from sending the request to the finished picture or clip, the third request of three with different prompts. Same model files, size, steps and seed, on RTX 3090 cards. Each two-GPU gain compares with stable-diffusion.cpp on one GPU. Rows of b20544 were measured with development builds of it.
+
+| model | size, steps | stable-diffusion.cpp server, one GPU | Sparky server, one GPU | Sparky server, two GPUs | Sparky build | stable-diffusion.cpp build |
+|---|---|---|---|---|---|---|
+| Wan 2.2 14B, text to clip | 832x480, 33 frames, 4 with guidance | 72.8 s | **59.8 s** (**1.2x**) | **30.4 s** (**2.4x**) | b20544 | 1352 |
+| Krea 2 Turbo | 1024x1024, 8 | 12.6 s | **11.9 s** (**1.1x**) | **6.27 s** (**2.0x**) | b20502 | 1352 |
+| Stable Diffusion XL | 1024x1024, 20 | 8.80 s | **7.38 s** (**1.2x**) | **4.42 s** (**2.0x**) | b20502 | 1352 |
+| Stable Diffusion 2.1 | 768x768, 20 | 3.82 s | **3.08 s** (**1.2x**) | **1.93 s** (**2.0x**) | b20502 | 1352 |
+| Stable Diffusion 1.5 | 512x512, 20 | 2.00 s | **1.74 s** (**1.1x**) | **1.03 s** (**1.9x**) | b20502 | 1352 |
+| FLUX.3 klein | 1024x1024, 16 | 10.4 s | **8.43 s** (**1.2x**) | **5.63 s** (**1.9x**) | b20502 | 1352 |
+| FLUX.2 klein 4B | 1024x1024, 4 | 2.84 s | **2.45 s** (**1.2x**) | **1.70 s** (**1.7x**) | b20502 | 1352 |
+| LTX 2.5, with sound | 768x512, 33 frames, 8 | 13.5 s | **10.8 s** (**1.3x**) | **8.22 s** (**1.6x**) | b20544 | 1352 |
+| MiniMax H3, with sound | 864x480, 56 frames, 6 | 29.9 s | **27.9 s** (**1.1x**) | **19.2 s** (**1.6x**) | b20544 | 1352 |
+| LTX 2.3, with sound | 768x512, 33 frames, 8 | 12.6 s | **11.0 s** (**1.1x**) | **8.64 s** (**1.5x**) | b20544 | 1352 |
+
+Wan 2.2 14B also runs with [2 GB of graphics memory](fork/docs/perf-history.md#wan-22-14b-on-small-cards). [All picture, clip and speech models we tested](fork/docs/perf-history.md#every-picture-clip-and-speech-model-we-tested).
 
 ## Text models against stock llama.cpp
 
