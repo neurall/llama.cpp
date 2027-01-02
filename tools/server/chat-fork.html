@@ -2250,7 +2250,6 @@ function arms(b) {
     }
 }
 // the house and the support button dance and wave when the mouse is very close to the button, nearer than 3rem
-let goal_shown = -1;
 function nears(e) {
     if (calm.matches || e.pointerType === 'touch') return;
     const reach = 3 * parseFloat(getComputedStyle(document.documentElement).fontSize), box = $('give').getBoundingClientRect();
@@ -2299,7 +2298,7 @@ gifts.things.forEach((t, i) => {
         ${t.face ? `<g transform="translate(${x} ${y}) scale(${size})"><path class="smile" d="M-3 4Q0 6.2 3 4"/><circle class="eye" cx="-6" r="1.7"/><circle class="eye" cx="6" r="1.7"/></g>` : ''}${t.prop || ''}</svg><span>${t.got}$</span><q hidden></q>`;
     b.classList.add(t.fun);
     fills(i);
-    listens(b, t.says, () => { goal_shown = i; tell_goal(t.text + '\n\nGoal: ' + t.how + '.'); });
+    listens(b, t.says, () => { tell_goal(t.text + '\n\nGoal: ' + t.how + '.'); });
 });
 // by itself, without words: one of them, then a pause of 1 to 3 seconds
 (function by_itself() {
@@ -2329,7 +2328,7 @@ for (let i = 0; i < 18; i++) {
     b.style.left = x + 10 * Math.floor(i / 3) + 'rem';
     b.style.bottom = y + 'rem';
 }
-$('dog').onclick = () => { goal_shown = -1; tell_goal(gifts.about); $('gifts').showModal(); $('gifts').scrollTop = 0; };
+$('dog').onclick = () => { tell_goal(gifts.about); $('gifts').showModal(); $('gifts').scrollTop = 0; };
 
 const QUANT = / (i?q\d\w*|b?f\d+)$/i, family = m => (m.title || '').replace(QUANT, ''), bits = m => +/\d+/.exec(QUANT.exec(m.title)?.[1])?.[0] || 0;
 const option_of = m => (m.below ? '\u00a0\u00a0\u00a0└ ' + line_of({ ...m, title: QUANT.exec(m.title)?.[1] || m.title }) : m.group.split(' ')[0] + ' ' + line_of(m)) + (m.here ? '' : ' ↓');
