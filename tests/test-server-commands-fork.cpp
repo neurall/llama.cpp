@@ -519,6 +519,8 @@ int main() {
         assert(of({ "-m", "a.gguf", "-p", "cat,dog" }).empty() && why.empty() && of({ "-p", "fl2. cat,dog" }).empty() && why.empty());
         m = of({ "-m", "fl2(a fox)", "-m", "ani(walk)" });
         assert(m.size() == 2 && !m[0].goes_on && m[1].goes_on && m[1].text == "ani(walk)");
+        m = of({ "-m", "ltx25", "-img", "a", "-p", "it kicks", "-m", "ani(kick)", "-img", "b", "-m", "up2", "-img", "c", "-p", "x" }); // the clip is from before, the object is its own
+        assert(m.size() == 3 && !m[0].goes_on && m[1].goes_on && m[1].text == "ani(kick)" && m[1].media == (list { "b" }) && !m[2].goes_on);
         assert(of({ "-m", "fl2", "-p", "cat", "-img", "a" }).empty() && why.empty() && of({ "-m", "a.gguf", "-p", "x" }).empty() && why.empty()); // one job
         assert(of({ "-m", "a.gguf", "-p", "x", "-p", "y" }).empty() && !why.empty() && of({ "-m", "up2", "-m", "fl2", "-p", "y" }).empty() && !why.empty());
         cli_names names;

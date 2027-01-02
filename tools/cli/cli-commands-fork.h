@@ -112,7 +112,7 @@ inline std::vector<std::vector<std::string>> cli_jobs(const std::vector<std::str
 
 struct cli_message {
     int         command = 0; // which -m of the line
-    bool        goes_on = false; // no prompt and no file: it works on what the jobs before it made
+    bool        goes_on = false; // no prompt: it works on what the jobs before it made, and on a file of its own before these
     bool        on = false; // no model is named
     std::string text, out;
     std::vector<std::string> media;  // --image, --audio, --video, as given
@@ -171,7 +171,8 @@ inline std::vector<cli_message> cli_messages_of(const std::vector<std::string> &
         if (model) {
             line = cli_word_message(jobs[k], at);
             const auto given = [&](const std::string & a) { return a == "-p" || a == "--prompt" || a == "-img" || a == "--image" || a == "-i" || a == "--init-img" || a == "--audio" || a == "--video" || chat_short_option(a) == "--image"; };
-            goes_on = std::none_of(jobs[k].begin(), jobs[k].end(), given) && (k > 0 || line.empty()); // ani(walk) too: what it moves is from before
+            const auto says = [](const std::string & a) { return a == "-p" || a == "--prompt"; };
+            goes_on = k > 0 ? std::none_of(jobs[k].begin(), jobs[k].end(), says) : line.empty() && std::none_of(jobs[k].begin(), jobs[k].end(), given); // ani(walk) too, and with an object of its own: the clip is from before
             if (line.empty()) { line = jobs[k]; line.erase(line.begin() + at, line.begin() + at + 2); line.insert(line.end(), { "-p", word }); }
         }
         std::vector<const char *> argv;
