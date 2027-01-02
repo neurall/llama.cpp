@@ -1609,6 +1609,11 @@ std::string chat_files_of_word(const std::string & word) {
 
 // the kinds of files that the model of a short name is given, for media_on_disk()
 static const std::vector<named_model> & chat_known_models();
+static bool chat_speaks(const server_model_meta & meta) {
+    std::string files;
+    meta.preset.get_option("LLAMA_ARG_MODEL", files);
+    return models_speak(json_value(meta.architecture, "output_modalities", std::vector<std::string>()), files, chat_known_models());
+}
 std::string chat_reads_of_word(const std::string & word);
 std::string chat_reads_of_word(const std::string & word) {
     static const bool lists = []() {
@@ -2285,7 +2290,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             media_feed(body, json_value(meta->architecture, "input_modalities", std::vector<std::string>()), read, frames);
             const std::string dropped = given_voice(body), voice = dropped.empty() ? json_value(body, "voice_file", std::string()) : dropped;
             body.erase("voice_file");
-            if (!voice.empty() && json_value(meta->architecture, "output_modalities", std::vector<std::string>()) == std::vector<std::string> { "audio" }) {
+            if (!voice.empty() && chat_speaks(*meta)) {
                 const std::string data = read(voice, media_kind(voice) != nullptr);
                 if (data.empty()) { throw std::invalid_argument("there is no file " + voice); }
                 body["speaker_ref_b64"] = base64::encode(data);
@@ -4405,7 +4410,7 @@ void server_models_routes::init_routes() {
         asked.body = safe_json_to_str(body);
         asked.params["autoload"] = "true";
         const auto meta = models.get_meta(json_value(body, "model", std::string()));
-        if (meta.has_value() && json_value(meta->architecture, "output_modalities", std::vector<std::string>()) == std::vector<std::string> { "audio" }) {
+        if (meta.has_value() && chat_speaks(*meta)) {
             return chat_speak(params, asked, body, [&](const server_http_req & r) { return proxy_post(r); });
         }
         if (json * text = chat_last_text(body)) {

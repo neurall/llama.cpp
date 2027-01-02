@@ -49,6 +49,14 @@ int main() {
     assert(o.width == 640 && o.height == 368 && o.n_steps == 4 && o.seed == 7);
     assert(o.negative_given && o.negative_prompt.empty()); // an empty one is not the model's own
 
+    { // a sound may be shorter than a second
+        char self[] = "x", flag[] = "--seconds", value[] = "1.5", * argv[] = { self, flag, value, nullptr };
+        int argc = 3;
+        const json half = picture_flags_of(argc, argv);
+        assert(argc == 1 && picture_options_of(half, {}).seconds == 1.5f && sound_samples(88200, 44100, 1.5f) == 66150 && sound_samples(88200, 44100, 0) == 88200 && sound_samples(100, 44100, 1.5f) == 100);
+        assert(refused(R"({"prompt":"a","seconds":0})") && refused(R"({"prompt":"a","seconds":601})"));
+    }
+
     // links to what was made here
     assert(!strcmp(media_kind("picture-20261229-101500-0a1b2c3d.png"), "image") && !strcmp(media_kind("clip-20261229-101500-0a1b2c3d.mp4"), "video") && !strcmp(media_kind("sound-1-a.wav"), "audio"));
     for (const char * bad : { "", "picture-.png", "../picture-1.png", "picture-../../etc/x.png", "picture-1/2.png", "picture-1.mp4", "key.png", "picture-1.png.txt", "picture-1\\2.png", "object-1.png", "picture-1.glb" }) { assert(!media_kind(bad)); }

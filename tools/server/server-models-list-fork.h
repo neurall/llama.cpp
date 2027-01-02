@@ -101,6 +101,8 @@ std::string licence_held_text(const std::string & name, const std::vector<held_f
 std::vector<named_model> models_ini_read(const std::string & folder);
 // of the files that are here, the one that a list means by a path that does not exist, "" = none or more than one
 std::string models_moved_file(const std::string & gone, const std::vector<std::string> & here);
+// does it say what it is given? outputs: what it can make, file: its first. One with a template for a chat makes text too: the list tells that it is there to speak
+bool models_speak(const std::vector<std::string> & outputs, const std::string & file, const std::vector<named_model> & known);
 std::vector<named_model> models_ini_file(const std::string & file);
 std::vector<std::string> models_needed(const std::string & file, const std::string & name); // the addresses of this entry and of what it needs, also of one without a type
 std::vector<named_model> models_known(const std::string & file); // models.ini beside the program: names with addresses

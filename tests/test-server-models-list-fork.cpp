@@ -713,6 +713,11 @@ int main() {
         for (const auto & e : models_ini_file(KNOWN_MODELS_FILE)) { // the line of each model says what the table says of its files
             if (!e.urls.empty() && e.licence != licences_named(licences_of(table, e.urls))) { printf("[%s]\nlicence = %s\n", e.acronym.c_str(), licences_named(licences_of(table, e.urls)).c_str()); assert(false); }
         }
+        { // a voice whose file holds a template for a chat speaks all the same; a model that talks and hears does not
+            const auto known = models_ini_file(KNOWN_MODELS_FILE);
+            assert(models_speak({ "audio" }, "/m/any.gguf", known) && models_speak({ "text", "audio" }, "/m/drama-3-Q4_K_M.gguf,/m/b.gguf", known));
+            assert(!models_speak({ "text", "audio" }, "/m/any.gguf", known) && !models_speak({ "text" }, "/m/drama-3-Q4_K_M.gguf", known));
+        }
         // a copy that calls itself free stays barred by its name or by what it was made of
         const auto copy = [&](const std::string & file, const std::vector<std::string> & bases) { return licence_of_copy(table, tags("apache-2.0", "", ""), hf + file, bases); };
         for (const char * file : { "x/Hunyuan3D-2.1-fast/resolve/main/a.gguf", "x/hunyuan_video_15/resolve/main/a.gguf", "x/fast/resolve/main/minimax_h3_q4.gguf" }) { assert(copy(file, {}).limit.find("the EU") != std::string::npos); }

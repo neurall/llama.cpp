@@ -95,6 +95,9 @@ inline bool write_png(const std::string & path, int w, int h, const unsigned cha
 }
 
 // pairs of a left and a right value, 16 bits each. A sound that is too loud becomes quieter as a whole, none of its waves is cut
+// a model of sounds makes whole seconds, 1.5 of them are cut out of 2
+inline size_t sound_samples(size_t n_samples, int rate, float seconds) { return seconds > 0 ? std::min(n_samples, (size_t) std::lround(seconds * rate)) : n_samples; }
+
 inline bool write_wav(const std::string & path, const float * sound, size_t n_samples, int rate) {
     float most = 1.0f;
     for (size_t i = 0; i < 2 * n_samples; i++) { most = std::max(most, std::fabs(sound[i])); }
@@ -171,7 +174,7 @@ struct gen_image_options {
     int  width      = 0; // 0 = not given, as for all numbers here
     int  height     = 0;
     int  n_frames   = 0;
-    int  seconds    = 0; // of music or a clip
+    float seconds   = 0; // of music, a sound or a clip
     int  n_batch    = 0;
     int  n_requests = 1; // of the picture program
     int  n_steps    = 0;
@@ -326,7 +329,7 @@ struct gen_image_run {
         gp.n_frames   = o.n_frames > 0 ? o.n_frames : o.seconds > 0 && mtmd_support_gen_video(ctx.get()) ? mtmd_gen_video_frames(ctx.get(), o.seconds, o.fps > 0 ? o.fps : mtmd_gen_video_fps(ctx.get())) : gp.n_frames;
         if (mtmd_support_gen_music(ctx.get())) {
             gp = mtmd_gen_image_params_default(ctx.get()); // sizes and frames of pictures mean nothing to it
-            gp.n_frames = o.seconds > 0 ? mtmd_gen_music_frames(o.seconds) : gp.n_frames;
+            gp.n_frames = o.seconds > 0 ? mtmd_gen_music_frames((int) std::ceil(o.seconds)) : gp.n_frames;
         }
         if (mtmd_gen_object_told(ctx.get())) {
             gp = mtmd_gen_image_params_default(ctx.get());

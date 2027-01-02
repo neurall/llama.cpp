@@ -776,6 +776,12 @@ static std::vector<named_model> read_ini(const fs::path & file) {
     return res;
 }
 
+bool models_speak(const std::vector<std::string> & outputs, const std::string & file, const std::vector<named_model> & known) {
+    if (std::find(outputs.begin(), outputs.end(), "audio") == outputs.end()) { return false; }
+    const auto name = [](const std::string & path) { return path.substr(path.find_last_of("/\\") + 1); };
+    return outputs.size() == 1 || std::any_of(known.begin(), known.end(), [&](const named_model & k) { return k.type == TYPES[2] && !k.urls.empty() && name(k.urls[0]) == name(file.substr(0, file.find(','))); });
+}
+
 std::vector<named_model> models_ini_file(const std::string & file) { return read_ini(fs::u8path(file)); }
 
 std::vector<named_model> models_ini_read(const std::string & folder) { return read_ini(fs::u8path(folder) / "models.ini"); }

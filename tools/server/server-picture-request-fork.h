@@ -103,7 +103,7 @@ inline json picture_flags_of(int & argc, char ** argv) {
             res[it->second] = value;
             continue;
         }
-        const bool whole = it->second != "cfg_scale" && it->second != "flow_shift" && it->second != "strength";
+        const bool whole = it->second != "cfg_scale" && it->second != "flow_shift" && it->second != "strength" && it->second != "seconds";
         size_t end = 0;
         double number = 0.0;
         try {
@@ -143,7 +143,8 @@ inline gen_image_options picture_options_of(const json & body, gen_image_options
     o.n_steps   = within("steps",        o.n_steps,  1000);
     o.n_frames  = within("video_frames", o.n_frames, 10000);
     o.fps       = within("fps",          o.fps,      1000);
-    o.seconds   = within("seconds",      o.seconds,  600);
+    o.seconds   = json_value(body, "seconds", o.seconds);
+    if (body.contains("seconds") && !(o.seconds >= 0.1f && o.seconds <= 600)) { throw std::invalid_argument("seconds is not from 0.1 to 600"); }
     o.scale     = within("scale",        o.scale,    4);
     o.strength   = json_value(body, "strength",   o.strength);
     o.cfg_scale  = json_value(body, "cfg_scale",  o.cfg_scale);
