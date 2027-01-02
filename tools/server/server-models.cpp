@@ -573,7 +573,8 @@ server_models::server_models(
         for (auto it = base_preset.options.begin(); it != base_preset.options.end();) {
             const auto & names = it->first.args;
             const auto is = [&](const char * name) { return std::find_if(names.begin(), names.end(), [&](const auto & a) { return std::string(a) == name; }) != names.end(); };
-            const char * key = is("--lora") ? "--lora" : is("--lora-scaled") ? "--lora-scaled" : nullptr;
+            const char * key = nullptr;
+            for (const char * k : { "--lora", "--lora-scaled", "-lorah", "-loral", "-mh", "-ml" }) { if (is(k)) { key = k; } }
             if (key) { g_chat_start[key] = it->second; }
             it = key || is("-sint") || is("-ssep") ? base_preset.options.erase(it) : std::next(it);
         }
@@ -2066,7 +2067,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             it->second = all;
         }
         const auto web = [&](const char * key) { const auto it = c.state.model.find(key); return it != c.state.model.end() && it->second.find("://") != std::string::npos; };
-        if (web("-m") || web("--mmproj") || web("-md") || web("--lora") || web("--lora-scaled")) {
+        if (web("-m") || web("--mmproj") || web("-md") || std::any_of(std::begin(CHAT_LORAS), std::end(CHAT_LORAS), web)) {
             if (open) { return say(std::string(CHAT_NOT_DONE) + "this server is open to other computers, so a chat downloads nothing."); }
             if (web("--mmproj") && c.state.model.count("-m")) { // one entry that loads both the next time
                 c.state.model["-m"] += "," + c.state.model["--mmproj"];
@@ -2076,11 +2077,11 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             wanted.folder = mine.empty() ? chat_download_folder() : mine[0];
             auto known = models_ini_read(wanted.folder);
             auto there = look();
-            for (const char * key : { "-m", "--mmproj", "-md", "--lora", "--lora-scaled" }) {
+            for (const char * key : { "-m", "--mmproj", "-md", "--lora", "--lora-scaled", "-lorah", "-loral" }) {
                 if (!web(key)) { continue; }
                 std::string all;
                 named_model entry;
-                const bool lora = std::string(key).rfind("--lora", 0) == 0, named = lora || !strcmp(key, "-m");
+                const bool lora = std::find(std::begin(CHAT_LORAS), std::end(CHAT_LORAS), std::string(key)) != std::end(CHAT_LORAS), named = lora || !strcmp(key, "-m");
                 const auto finish = [&] { // a model is all its files, each LoRA is one by itself
                     const bool has = std::any_of(known.begin(), known.end(), [&](const named_model & k) { return k.files == entry.files; });
                     if (named && !has && std::any_of(entry.urls.begin(), entry.urls.end(), [](const std::string & u) { return !u.empty(); })) {
@@ -2091,8 +2092,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                     entry = {};
                 };
                 for (std::string one : string_split<std::string>(c.state.model[key], ',')) {
-                    const size_t colon = !strcmp(key, "--lora-scaled") ? one.rfind(':') : std::string::npos;
-                    const std::string scale = colon == std::string::npos || one[colon + 1] == '/' ? "" : one.substr(colon);
+                    const std::string scale = lora && strcmp(key, "--lora") ? chat_lora_scale(one) : "";
                     one = one.substr(0, one.size() - scale.size());
                     entry.lora = lora;
                     entry.urls.push_back("");
@@ -2145,11 +2145,13 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             for (const auto & one : string_split<std::string>(it->second, ',')) { all += (all.empty() ? "" : ",") + files_of(one, true); }
             it->second = all;
         }
-        if (const auto it = c.state.model.find("--lora-scaled"); it != c.state.model.end()) {
+        for (const char * key : { "--lora-scaled", "-lorah", "-loral" }) {
+            const auto it = c.state.model.find(key);
+            if (it == c.state.model.end()) { continue; }
             std::string all;
             for (const auto & one : string_split<std::string>(it->second, ',')) {
-                const size_t colon = one.rfind(':');
-                all += (all.empty() ? "" : ",") + files_of(one.substr(0, colon), true) + (colon == std::string::npos ? "" : one.substr(colon));
+                const std::string scale = chat_lora_scale(one);
+                all += (all.empty() ? "" : ",") + files_of(one.substr(0, one.size() - scale.size()), true) + scale;
             }
             it->second = all;
         }

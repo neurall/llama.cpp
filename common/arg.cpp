@@ -1560,6 +1560,35 @@ __attribute__((optnone))
 #elif defined(__GNUC__)
 __attribute__((optimize("O0")))
 #endif
+// fork: -mh and -ml: files of the model like the others of -m, and which of the two networks each one is (mtmd_noise_of)
+static void noise_files_join_fork(common_params & params) {
+    const auto base = [](const std::string & p) { return p.substr(p.find_last_of("/\\") + 1); };
+    for (const char * key : { "model-high", "model-low" }) {
+        const char * v = llama_moe_get_opt(key);
+        if (!v || !*v) { continue; }
+        const std::string file = v;
+        const auto all = string_split<std::string>(params.model.path, ',');
+        const bool here = std::filesystem::exists(std::filesystem::u8path(file));
+        // a server hands on the files it has found, which for a name or an address is another path with the same end
+        if (std::any_of(all.begin(), all.end(), [&](const std::string & p) { return p == file || (!here && base(p) == base(file)); })) { continue; }
+        params.model.path += (params.model.path.empty() ? "" : ",") + file;
+    }
+}
+
+static void noise_loras_add_fork(common_params & params, const char * key, const std::string & value) {
+    static const std::regex form("(.*):([-+]?[0-9]*\\.?[0-9]+)");
+    const char * before = llama_moe_get_opt(key);
+    std::string all = before ? before : "";
+    for (const auto & item : string_split<std::string>(value, ',')) {
+        std::smatch m;
+        const bool scaled = std::regex_match(item, m, form);
+        const std::string path = scaled ? m[1].str() : item;
+        params.lora_adapters.push_back({ path, scaled ? std::stof(m[2].str()) : 1.0f, "", "", nullptr });
+        all += (all.empty() ? "" : ",") + path;
+    }
+    llama_moe_set_opt(key, all.c_str());
+}
+
 common_params_context common_params_parser_init(common_params & params, llama_example ex, void(*print_usage)(int, char **)) {
     // per-example default params
     // we define here to make sure it's included in llama-gen-docs
@@ -3440,8 +3469,25 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             : "model path to load. Of a sound, picture or video model all its files, separated by commas, in any order",
         [](common_params & params, const std::string & value) {
             params.model.path = value;
+            noise_files_join_fork(params); // -mh and -ml may stand in front
         }
     ).set_examples({LLAMA_EXAMPLE_COMMON, LLAMA_EXAMPLE_EXPORT_LORA, LLAMA_EXAMPLE_DOWNLOAD, LLAMA_EXAMPLE_TOKENIZE}).set_env("LLAMA_ARG_MODEL"));
+    for (const bool high : { true, false }) { // fork: of a clip model with two networks. Without these the names of the files say it
+        add_opt(common_arg(
+            {high ? "-mh" : "-ml"}, "FNAME",
+            high ? "the network for high noise of a clip model that has two (Wan 2.2 14B), whatever its name says; -ml is the other one, -m has the rest"
+                 : "the network for low noise of a clip model that has two (Wan 2.2 14B), whatever its name says; -mh is the other one, -m has the rest",
+            high ? [](common_params & params, const std::string & value) { llama_moe_set_opt("model-high", value.c_str()); noise_files_join_fork(params); }
+                 : [](common_params & params, const std::string & value) { llama_moe_set_opt("model-low",  value.c_str()); noise_files_join_fork(params); }
+        ));
+        add_opt(common_arg(
+            {high ? "-lorah" : "-loral"}, "FNAME[:SCALE],...",
+            high ? "LoRA for the network for high noise alone, whatever its name says (use comma-separated values to load multiple adapters)"
+                 : "LoRA for the network for low noise alone, whatever its name says (use comma-separated values to load multiple adapters)",
+            high ? [](common_params & params, const std::string & value) { noise_loras_add_fork(params, "lora-high", value); }
+                 : [](common_params & params, const std::string & value) { noise_loras_add_fork(params, "lora-low",  value); }
+        ));
+    }
     add_opt(common_arg(
         {"--ple", "--shard"}, "FNAME,...",
         "extra GGUF shards for the model, comma separated; may be given more than once\n"

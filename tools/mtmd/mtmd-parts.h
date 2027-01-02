@@ -114,3 +114,6 @@ bool mtmd_wan_new_noise(const std::string & list);
 int mtmd_noise_level(const std::string & path);
 // the name of the other file
 std::string mtmd_noise_other(const std::string & path);
+// the same for files that are given for a model with two networks: -mh, -ml, -lorah and -loral say it (lora: which of them). Else the name, less strictly: my-style_HIGH,
+// and style-H when its partner style-L is among all that are given. other: its partner by name, "" = none
+int mtmd_noise_of(const std::string & path, bool lora, const std::vector<std::string> & all, std::string & other);

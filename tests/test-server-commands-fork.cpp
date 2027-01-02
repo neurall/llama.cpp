@@ -54,6 +54,18 @@ int main() {
         json b = chat({ {"user", "hi"}, {"assistant", "hi"}, {"user", " .. --lora x .. "} });
         assert(read(b).only && b["messages"].size() == 2);
     }
+    {   // the two networks of a model, and their LoRAs
+        json b = chat({ {"user", ".. -m /m/vae.st -mh /m/a.st -ml /m/b.st -lorah x:0.5, y -loral z .. a fox"} });
+        auto c = read(b);
+        assert(c.state.model.at("-m") == "/m/vae.st,/m/a.st,/m/b.st" && c.state.model.at("-mh") == "/m/a.st" && c.state.model.at("-ml") == "/m/b.st" && c.state.model.at("-lorah") == "x:0.5,y" && c.state.model.at("-loral") == "z");
+        b = chat({ {"user", ".. -m n.gguf -lorah a .. x"}, {"assistant", "y"}, {"user", ".. --lora b .. x"} });
+        c = read(b);
+        assert(!c.state.model.count("-lorah") && c.state.model.at("--lora") == "b");
+        chat_state none; none.model["-loral"] = "b";
+        chat_fill(none, { { "-m", "first.gguf" }, { "-lorah", "start" } });
+        assert(none.model.at("-m") == "first.gguf" && !none.model.count("-lorah"));
+        assert(chat_lora_scale("C:\\x\\a.safetensors").empty() && chat_lora_scale("C:\\x\\a.safetensors:-0.5") == ":-0.5" && chat_lora_scale("https://h.org/a.st").empty());
+    }
     {   // a later one replaces, another model drops LoRA and settings, --lora none too
         chat_state start; start.model["-m"] = "first.gguf";
         json b = chat({ {"user", ".. --lora a --steps 4 .. x"}, {"assistant", "y"}, {"user", ".. --lora-scaled b:0.5 .. x"} });

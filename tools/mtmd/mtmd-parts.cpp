@@ -79,16 +79,18 @@ static const std::vector<float> WAN_21_STD = {
 
 static const std::regex NOISE("(high|low)(?=[ _.-]?noise)|14b[ _.-](high|low)(?=[ _.-]|$)", std::regex::icase); // high_noise, A14B-HIGH
 
-int mtmd_noise_level(const std::string & path) {
+static int level_by(const std::string & path, const std::regex & words) {
     int res = 0;
-    for (std::sregex_iterator it(path.begin(), path.end(), NOISE), end; it != end; ++it) {
+    for (std::sregex_iterator it(path.begin(), path.end(), words), end; it != end; ++it) {
         res = std::tolower((unsigned char) (*it)[(*it)[1].matched ? 1 : 2].str()[0]) == 'h' ? 1 : -1; // the last one: a file name counts more than its folder
     }
     return res;
 }
 
+int mtmd_noise_level(const std::string & path) { return level_by(path, NOISE); }
+
 int mtmd_few_steps(const std::string & path) {
-    static const std::regex number("(^|[^0-9])([1-8])[ _-]?steps?([^a-z]|$)", std::regex::icase), word("turbo|lightning|(^|[^a-z])lcm([^a-z]|$)", std::regex::icase);
+    static const std::regex number("(^|[^0-9])([1-8])[ _-]?steps?([^a-z]|$)", std::regex::icase), word("turbo|lightn?ing|(^|[^a-z])lcm([^a-z]|$)", std::regex::icase);
     const std::string name = path.substr(path.find_last_of("/\\") + 1);
     std::smatch m;
     return std::regex_search(name, m, number) ? std::stoi(m[2].str()) : std::regex_search(name, word) ? 4 : 0;
@@ -119,13 +121,14 @@ static void set_few_steps(gguf_context * g, const std::string & path) {
     }
 }
 
-std::string mtmd_noise_other(const std::string & path) {
+static std::string other_by(const std::string & path, const std::regex & words) {
     std::string res;
     size_t at = 0;
-    for (std::sregex_iterator it(path.begin(), path.end(), NOISE), end; it != end; ++it) {
+    for (std::sregex_iterator it(path.begin(), path.end(), words), end; it != end; ++it) {
         const int group = (*it)[1].matched ? 1 : 2;
         const std::string was = (*it)[group].str();
         std::string now = std::tolower((unsigned char) was[0]) == 'h' ? "low" : "high";
+        if (was.size() == 1) { now.resize(1); }
         for (size_t i = 0; i < now.size(); i++) { // high, High or HIGH
             now[i] = std::isupper((unsigned char) was[std::min(i, was.size() - 1)]) ? (char) std::toupper((unsigned char) now[i]) : now[i];
         }
@@ -133,6 +136,37 @@ std::string mtmd_noise_other(const std::string & path) {
         at = it->position(group) + it->length(group);
     }
     return res + path.substr(at);
+}
+
+std::string mtmd_noise_other(const std::string & path) { return other_by(path, NOISE); }
+
+static std::vector<std::string> split_list(const std::string & list);
+
+int mtmd_noise_of(const std::string & path, bool lora, const std::vector<std::string> & all, std::string & other) {
+    other.clear();
+    const auto base = [](const std::string & p) { return p.substr(p.find_last_of("/\\") + 1); };
+    for (const bool whole : { true, false }) { // the same path, or the same file in another folder, or without its ending
+        int said = 0;
+        for (const int level : { 1, -1 }) {
+            const char * v = llama_moe_get_opt(((lora ? "lora-" : "model-") + std::string(level > 0 ? "high" : "low")).c_str());
+            for (const auto & one : split_list(v ? v : "")) {
+                if (whole ? path == one : base(path) == base(one) || base(path) == base(one) + ".safetensors" || base(path) == base(one) + ".gguf") { said = said == -level ? 2 : level; }
+            }
+        }
+        if (said == 2) { return 0; } // given for each of the two: for both
+        if (said != 0) { return said; }
+    }
+    if (const int level = mtmd_noise_level(path)) { other = mtmd_noise_other(path); return level; }
+    static const std::regex word("(?:^|[ _.-])(high|low)(?=[ _.-]|$)(?![ _.-](res|resolution|quality|poly|key|vram|angle|light|contrast|details?|fantasy|fps|dof|rank|fidelity|definition|saturation|speed|heels?|cut|fashion|waist|rise)([ _.-]|$))", std::regex::icase),
+        letter("(?:^|[ _.-])([hl])(?=[ _.-]|$)", std::regex::icase);
+    const size_t at = path.find_last_of("/\\") + 1;
+    const std::string folder = path.substr(0, at), name = path.substr(at);
+    if (const int level = level_by(name, word)) { other = folder + other_by(name, word); return level; }
+    const int level = level_by(name, letter); // one letter says it only beside the other one
+    const std::string partner = folder + other_by(name, letter);
+    if (level == 0 || std::find(all.begin(), all.end(), partner) == all.end()) { return 0; }
+    other = partner;
+    return level;
 }
 
 static const char * const WAN_FIRST = "patch_embedding.weight";
@@ -335,7 +369,7 @@ struct safetensors {
         m.type  = type;
         m.shape = tensors.at(key).at("shape").get<std::vector<int64_t>>();
         m.from  = data + tensors.at(key).at("data_offsets")[0].get<size_t>();
-        if (m.shape.size() != 2) {
+        if (m.shape.size() != 2 && type != GGML_TYPE_F8_E4M3) {
             throw std::runtime_error(path + ": " + key + " is in 8 bits and no matrix");
         }
         for (const char * name : { ".scale_weight", ".weight_scale" }) {
@@ -1145,10 +1179,14 @@ static std::vector<network> open_networks(std::vector<std::string> paths) {
         throw std::runtime_error(std::to_string(paths.size()) + " picture or video networks, a model has one, or two for high and low noise");
     }
     if (paths.size() == 2) {
-        if (mtmd_noise_level(paths[0]) * mtmd_noise_level(paths[1]) != -1) {
-            throw std::runtime_error("of two networks one name must have \"high noise\" and one \"low noise\": " + paths[0] + ", " + paths[1]);
+        std::string other;
+        int level[2];
+        for (int i = 0; i < 2; i++) { level[i] = mtmd_noise_of(paths[i], false, paths, other); }
+        for (int i = 0; i < 2; i++) { level[i] = level[i] != 0 ? level[i] : -level[1 - i]; } // what one is says what the other one is
+        if (level[0] * level[1] != -1) {
+            throw std::runtime_error("of two networks one is for high and one for low noise, which their names do not say (high, low). -mh FILE -ml FILE does: " + paths[0] + ", " + paths[1]);
         }
-        if (mtmd_noise_level(paths[0]) > 0) {
+        if (level[0] > 0) {
             std::swap(paths[0], paths[1]);
         }
     }
@@ -1346,9 +1384,9 @@ static std::vector<std::string> lora_names(const std::string & base) {
     return res;
 }
 
-static void mix_in(mtmd_parts & parts, const std::string & path, float strength) {
+static void mix_in(mtmd_parts & parts, const std::string & path, float strength, int noise) { // noise: 1 or -1, of two networks it is for the one of high or low noise, 0: for both
     const bool two = parts.offsets.lower_bound("v.gen.dit_high.") != parts.offsets.end() && parts.offsets.lower_bound("v.gen.dit_high.")->first.rfind("v.gen.dit_high.", 0) == 0;
-    const int  level = two ? mtmd_noise_level(path) : 0;
+    const int  level = two ? noise : 0;
     std::map<std::string, std::vector<std::string>> ours; // flat name, the tensors
     for (const auto & [here, offset] : parts.offsets) {
         const auto longer = parts.full.find(here);
@@ -1438,7 +1476,7 @@ static void mix_in(mtmd_parts & parts, const std::string & path, float strength)
     if (n_found == 0) {
         throw std::runtime_error(path + " is for another model: it has no weight of this one, the first is " + unknown);
     }
-    LOG_INF("%s: %s with strength %g: %zu weights%s\n", __func__, path.c_str(), strength, n_found, two && level ? level > 0 ? " of the network for high noise" : " of the network for low noise" : "");
+    LOG_INF("%s: %s with strength %g: %zu weights%s\n", __func__, path.c_str(), strength, n_found, !two ? "" : level == 0 ? " of both networks: its name does not say high or low" : level > 0 ? " of the network for high noise" : " of the network for low noise");
     if (n_found < weights.size()) {
         LOG_WRN("%s: %s: %zu weights are not in this model and have no effect, the first is %s\n", __func__, path.c_str(), weights.size() - n_found, unknown.c_str());
     }
@@ -1669,16 +1707,18 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
         // a file that tells its steps itself counts more than its name, but none of those published for other programs does
         if (family == "stable_diffusion" || (family == "wan" && gguf_find_key(res.gguf.get(), "clip.gen.image.sampling.steps") < 0)) { set_few_steps(res.gguf.get(), path); }
     }
+    std::vector<std::string> names;
+    for (const auto & l : loras) { names.push_back(with_strength(l).first); }
     for (size_t i = 0; i < loras.size(); i++) {
         const auto [path, strength] = with_strength(loras[i]);
-        mix_in(res, path, strength);
+        std::string other;
+        const int noise = mtmd_noise_of(path, true, names, other);
+        mix_in(res, path, strength, noise);
         set_few_steps(res.gguf.get(), path);
         // for two networks one of two files is enough, as with the networks
-        const std::string other = mtmd_noise_other(path);
         const bool two = gguf_find_key(res.gguf.get(), "clip.gen.image.sampling.boundary") >= 0;
-        if (two && other != path && std::filesystem::exists(std::filesystem::u8path(other)) &&
-                std::none_of(loras.begin(), loras.end(), [&](const std::string & l) { return with_strength(l).first == other; })) {
-            mix_in(res, other, strength);
+        if (two && !other.empty() && std::filesystem::exists(std::filesystem::u8path(other)) && std::find(names.begin(), names.end(), other) == names.end()) {
+            mix_in(res, other, strength, -noise);
         }
     }
     unpack_mixed(res);
@@ -3413,8 +3453,9 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
             m.path  = nets[i].path;
             m.from  = from;
             m.type  = t->type;
-            if (const auto it = nets[i].scaled.find(key); it != nets[i].scaled.end()) {
-                m = it->second;
+            const auto it = nets[i].scaled.find(key);
+            if (it != nets[i].scaled.end()) { m = it->second; }
+            if (it != nets[i].scaled.end() && m.shape.size() == 2 && !ends("modulation")) { // some files have all in fp8, the small tensors too: those go the way of the others
                 m.to = name.rfind("blocks.", 0) == 0 && ne[0] % ggml_blck_size(GGML_TYPE_Q8_0) == 0 ? GGML_TYPE_Q8_0 : GGML_TYPE_F16; // what embeds the time and the text is small
                 convert(prefix + name, ne, std::move(m));
             } else if (is_wan && name == WAN_FIRST) {

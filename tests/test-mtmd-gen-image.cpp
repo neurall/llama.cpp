@@ -1685,6 +1685,32 @@ static void test_loras(testing & t) {
         }
         t.assert_true(what + " (off by " + std::to_string(most) + " of " + std::to_string(top) + ")", !v.empty() && most <= 0.01 * top); // the types of the weights round
     };
+    {   // which network a LoRA is for
+        const auto noise = [](const std::string & path, std::vector<std::string> all = {}) { std::string other; const int n = mtmd_noise_of(path, true, all, other); return std::to_string(n) + other; };
+        for (const auto & [path, want] : std::map<std::string, std::string>{ { "l/my-style_HIGH.safetensors", "1l/my-style_LOW.safetensors" }, { "low/x_low.safetensors", "-1low/x_high.safetensors" }, { "WAN22-high-fox-v2.st", "1WAN22-low-fox-v2.st" },
+                { "fox.safetensors", "0" }, { "high/fox.safetensors", "0" }, { "low-poly.safetensors", "0" }, { "high_quality_v2.safetensors", "0" }, { "highlander.safetensors", "0" }, { "fox-H.st", "0" }, { "a_high_noise.st", "1a_low_noise.st" } }) {
+            t.assert_equal("high or low: " + path, want, noise(path));
+        }
+        t.assert_equal("a letter beside its partner", std::string("1fox-L.st"), noise("fox-H.st", { "fox-H.st", "fox-L.st" }));
+        llama_moe_set_opt("lora-low", "a/other_high.safetensors,b/first");
+        t.assert_true("-loral counts more than the name", noise("a/other_high.safetensors") == "-1" && noise("b/first.safetensors") == "-1" && noise("x_high.st") == "1x_low.st");
+        llama_moe_set_opt("lora-high", "b/first");
+        t.assert_equal("given for each of the two", std::string("0"), noise("b/first.safetensors"));
+        const auto only = mtmd_parts_open(model + "," + first);
+        check("-lorah and -loral: both", only, "v.gen.dit.blocks.0.ffn.0.weight", 0.0f, 128, 0.5f * 0.25f * 5);
+        llama_moe_set_opt("lora-low", "");
+        llama_moe_set_opt("lora-high", first.c_str());
+        const auto high_only = mtmd_parts_open(model + "," + first);
+        check("-lorah: the network for high noise", high_only, "v.gen.dit_high.blocks.0.ffn.0.weight", 0.5f, 128, 0.5f * 0.25f * 5);
+        check("-lorah: not the other one", high_only, "v.gen.dit.blocks.0.ffn.0.weight", 0.0f, 128, 0.0f);
+        llama_moe_set_opt("lora-high", "");
+        // networks whose names say nothing, and the other way round
+        llama_moe_set_opt("model-high", low.c_str());
+        llama_moe_set_opt("model-low", high.c_str());
+        check("-mh counts more than the name", mtmd_parts_open(model), "v.gen.dit.blocks.0.ffn.0.weight", 0.5f, 128, 0.0f);
+        llama_moe_set_opt("model-high", "");
+        llama_moe_set_opt("model-low", "");
+    }
     const auto none = mtmd_parts_open(model);
     t.assert_true("no LoRA, nothing to mix", none.mixes.empty());
     check("without a LoRA", none, "v.gen.dit.blocks.0.ffn.0.weight", 0.0f, 128, 0.0f);
@@ -1859,7 +1885,7 @@ static void test_separate_files(testing & t) {
     t.assert_equal("without the word noise", 1, mtmd_noise_level("Wan2_2-I2V-A14B-HIGH_fp8_e4m3fn_scaled_KJ.safetensors"));
     t.assert_equal("its other file", std::string("Wan2_2-I2V-A14B-LOW_fp8_e4m3fn_scaled_KJ.safetensors"), mtmd_noise_other("Wan2_2-I2V-A14B-HIGH_fp8_e4m3fn_scaled_KJ.safetensors"));
     t.assert_equal("low vram is no noise", 0, mtmd_noise_level("model-14b-lowvram.gguf"));
-    for (const auto & [name, n] : std::map<std::string, int>{ { "sdxl_lightning_4step.q8_0.gguf", 4 }, { "sdxl_lightning_8step_lora.safetensors", 8 }, { "sd_turbo-f16-q8_0.gguf", 4 }, { "DreamShaper8_LCM.safetensors", 4 },
+    for (const auto & [name, n] : std::map<std::string, int>{ { "sdxl_lightning_4step.q8_0.gguf", 4 }, { "sdxl_lightning_8step_lora.safetensors", 8 }, { "sd_turbo-f16-q8_0.gguf", 4 }, { "Wan2.2_i2v_14b_high_lighting_fp8_e4m3fn_v3.0.safetensors", 4 }, { "twilight.gguf", 0 }, { "DreamShaper8_LCM.safetensors", 4 },
             { "wan2.2_t2v_A14b_high_noise_lora_rank64_lightx2v_4step_1217.safetensors", 4 }, { "WAN-4STEP-GGUF/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf", 0 }, { "my-style-2000-steps.safetensors", 0 },
             { "stable-diffusion-xl-base-1.0-Q8_0.gguf", 0 }, { "falcmine.gguf", 0 }, { "8stepsister.gguf", 0 } }) {
         t.assert_equal("few steps: " + name, n, mtmd_few_steps(name));
@@ -1919,16 +1945,24 @@ static void test_separate_files(testing & t) {
             std::vector<float> patch(128 * 20 * 4), row(256);
             for (size_t i = 0; i < patch.size(); i++) { patch[i] = (float) i; }
             for (size_t i = 0; i < row.size(); i++) { row[i] = (float) (1 + i); }
-            add("patch_embedding.weight", "F32", "[128,20,1,2,2]", floats(patch));
-            add("patch_embedding.bias", "F32", "[128]", floats(std::vector<float>(128, 0.5f)));
-            const std::string one(1, type == "I8" ? 1 : 0x38), two(1, type == "I8" ? 2 : 0x40); // 1.0 and 2.0
-            for (const std::string name : { "text_embedding.0", "blocks.0.ffn.0", "blocks.1.ffn.0" }) {
-                const size_t n_out = name[0] == 't' ? 128 : 256, n_in = name[0] == 't' ? 8 : 128;
-                std::string values;
-                for (size_t i = 0; i < n_out * n_in; i++) { values += i % 2 ? two : one; }
-                add(name + ".weight", type, "[" + std::to_string(n_out) + "," + std::to_string(n_in) + "]", values);
-                if (rows) { add(name + ".weight_scale", "F32", "[" + std::to_string(n_out) + ",1]", floats(std::vector<float>(row.begin(), row.begin() + n_out))); }
-                else      { add(name + ".scale_weight", "F32", "[]", floats({ 3.0f })); add(name + ".scale_input", "F32", "[]", floats({ 9.0f })); }
+            if (type == "plain") {
+                const auto fp8 = [&](const std::string & name, const std::string & shape, size_t n) { std::string v; for (size_t i = 0; i < n; i++) { v += (char) (i % 2 ? 0x40 : 0x38); } add(name, "F8_E4M3", shape, v); };
+                fp8("patch_embedding.weight", "[128,20,1,2,2]", patch.size());
+                fp8("patch_embedding.bias", "[128]", 128);
+                fp8("text_embedding.0.weight", "[128,8]", 128 * 8);
+                for (const std::string b : { "blocks.0.", "blocks.1." }) { fp8(b + "ffn.0.weight", "[256,128]", 256 * 128); fp8(b + "ffn.0.bias", "[256]", 256); fp8(b + "modulation", "[1,6,128]", 768); fp8(b + "norm3.weight", "[128]", 128); }
+            } else {
+                add("patch_embedding.weight", "F32", "[128,20,1,2,2]", floats(patch));
+                add("patch_embedding.bias", "F32", "[128]", floats(std::vector<float>(128, 0.5f)));
+                const std::string one(1, type == "I8" ? 1 : 0x38), two(1, type == "I8" ? 2 : 0x40); // 1.0 and 2.0
+                for (const std::string name : { "text_embedding.0", "blocks.0.ffn.0", "blocks.1.ffn.0" }) {
+                    const size_t n_out = name[0] == 't' ? 128 : 256, n_in = name[0] == 't' ? 8 : 128;
+                    std::string values;
+                    for (size_t i = 0; i < n_out * n_in; i++) { values += i % 2 ? two : one; }
+                    add(name + ".weight", type, "[" + std::to_string(n_out) + "," + std::to_string(n_in) + "]", values);
+                    if (rows) { add(name + ".weight_scale", "F32", "[" + std::to_string(n_out) + ",1]", floats(std::vector<float>(row.begin(), row.begin() + n_out))); }
+                    else      { add(name + ".scale_weight", "F32", "[]", floats({ 3.0f })); add(name + ".scale_input", "F32", "[]", floats({ 9.0f })); }
+                }
             }
             header += "}";
             const uint64_t n = header.size();
@@ -1950,6 +1984,19 @@ static void test_separate_files(testing & t) {
         t.assert_true("what embeds the text", close_to(e, 8 * 127, 3.0f));
         t.assert_true("no scale is a tensor of the model", !ggml_get_tensor(st.meta.get(), "v.gen.dit.blocks.0.ffn.0.scale_weight") && !ggml_get_tensor(st.meta.get(), "v.gen.dit.scaled_fp8"));
         t.assert_true("int8 with a scale for each row", write(high8, "", true, "I8") && close_to(values_of(mtmd_parts_open(high8 + "," + vae), "v.gen.dit_high.blocks.0.ffn.0.weight"), 128 * 9 + 1, 20.0f));
+        {   // all in fp8 without a scale, the small tensors too
+            const std::string low_all = dir + "Wan_i2v_14b_low_lighting_fp8.safetensors", high_all = dir + "Wan_i2v_14b_high_lighting_fp8.safetensors";
+            t.assert_true("written", write(low_all, "model.diffusion_model.", false, "plain") && write(high_all, "model.diffusion_model.", false, "plain"));
+            const auto all = mtmd_parts_open(high_all + "," + vae);
+            const auto m = values_of(all, "v.gen.dit_high.blocks.1.ffn.0.weight"), b = values_of(all, "v.gen.dit.blocks.0.ffn.0.bias"), mod = values_of(all, "v.gen.dit.blocks.0.modulation"), p8 = values_of(all, "v.gen.dit.patch_embedding.weight");
+            t.assert_true("its matrix", close_to(m, 0, 1.0f) && close_to(m, 128 * 255 + 1, 2.0f));
+            t.assert_true("its bias", b.size() == 256 && b[0] == 1.0f && b[255] == 2.0f);
+            t.assert_true("its modulation", mod.size() == 6 * 128 && mod[1] == 2.0f && mod[766] == 1.0f);
+            t.assert_true("its patches", p8.size() == 128 * 80 && p8[0] == 1.0f);
+            t.assert_true("small tensors keep all their digits", ggml_get_tensor(all.meta.get(), "v.gen.dit.blocks.0.modulation")->type == GGML_TYPE_F32 && ggml_get_tensor(all.meta.get(), "v.gen.dit.blocks.0.ffn.0.bias")->type == GGML_TYPE_F32);
+            t.assert_equal("made for few steps", 4u, gguf_get_val_u32(all.gguf.get(), gguf_find_key(all.gguf.get(), "clip.gen.image.sampling.steps")));
+            std::remove(low_all.c_str()); std::remove(high_all.c_str());
+        }
         t.assert_true("a network of its own, without the other", std::remove(low8.c_str()) == 0 && parts_refused(high8 + "," + vae));
         std::remove(high8.c_str());
     }

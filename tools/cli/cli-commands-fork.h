@@ -19,7 +19,7 @@ inline cli_message cli_message_of(int argc, const char * const * argv) {
     for (int i = 1; i < argc; i++) {
         const std::string arg = argv[i];
         const auto is = [&](std::initializer_list<const char *> names) { for (const char * n : names) { if (arg == n) { return true; } } return false; };
-        if (is({ "-m", "--model", "-hf", "-hfr", "--hf-repo", "-mu", "--model-url", "-dr", "--docker-repo", "--server-base", "-h", "--help", "--usage" })) { return {}; }
+        if (is({ "-m", "--model", "-mh", "-ml", "-hf", "-hfr", "--hf-repo", "-mu", "--model-url", "-dr", "--docker-repo", "--server-base", "-h", "--help", "--usage" })) { return {}; }
         if (is({ "-st", "--single-turn" })) { continue; }
         const bool prompt = is({ "-p", "--prompt" }), out = is({ "-o", "--output", "--output-file" }), media = is({ "--image", "--audio", "--video" });
         if ((prompt || out || media) && i + 1 < argc) {

@@ -59,7 +59,7 @@ int llama_cli(int argc, char ** argv) {
     // shortcut: a model named by -m only; one of -hf is not on the drive yet
     const cli_message message = cli_message_of(argc, argv);
     for (int i = 1; i + 1 < argc && !message.on; i++) {
-        if (const std::string arg = argv[i]; arg == "-m" || arg == "--model") {
+        if (const std::string arg = argv[i]; arg == "-m" || arg == "--model" || arg == "-mh" || arg == "-ml") {
             const auto makes = mtmd_models_make(argv[i + 1]);
             if (makes != MTMD_MAKES_TEXT) {
                 return makes == MTMD_MAKES_PICTURES ? llama_pictures(argc, argv) : llama_speech(argc, argv);

@@ -13,6 +13,7 @@
 #include <functional>
 #include <array>
 #include <map>
+#include <algorithm>
 #include <regex>
 #include <string>
 #include <utility>
@@ -38,10 +39,20 @@ struct chat_commands {
     std::vector<std::string> asked;   // and in the last one
 };
 
+static constexpr const char * CHAT_LORAS[] = { "--lora", "--lora-scaled", "-lorah", "-loral" };
+inline bool chat_has_loras(const std::map<std::string, std::string> & model) { return std::any_of(std::begin(CHAT_LORAS), std::end(CHAT_LORAS), [&](const char * k) { return model.count(k) > 0; }); }
+// ":0.8" behind the path of a LoRA, or "": C:\x has a colon too
+inline std::string chat_lora_scale(const std::string & one) {
+    static const std::regex form("(?:.*)(:[-+]?[0-9]*\\.?[0-9]+)");
+    std::smatch m;
+    return std::regex_match(one, m, form) ? m[1].str() : "";
+}
+
 // options of the model's start that a chat may give. Nothing here writes a file, opens a port or downloads
 inline const char * chat_model_option(const std::string & arg) {
     static const std::map<std::string, const char *> known = {
         { "-m", "-m" }, { "--model", "-m" }, { "-mm", "--mmproj" }, { "--mmproj", "--mmproj" }, { "--lora", "--lora" }, { "--lora-scaled", "--lora-scaled" },
+        { "-mh", "-mh" }, { "-ml", "-ml" }, { "-lorah", "-lorah" }, { "-loral", "-loral" }, // for the network for high or low noise of a model with two
         { "-md", "-md" }, { "--model-draft", "-md" }, { "--spec-type", "--spec-type" }, { "-c", "-c" }, { "--ctx-size", "-c" }, { "-dev", "-dev" }, { "--device", "-dev" },
     };
     const auto it = known.find(arg);
@@ -92,6 +103,7 @@ inline void chat_apply(chat_state & state, std::vector<std::string> words) {
     argv.push_back(nullptr);
     int argc = (int) words.size();
     chat_state now;
+    std::string files; // of -mh and -ml
     now.fields = picture_flags_of(argc, argv.data());
     picture_options_of(now.fields, {}); // throws when a value is out of range
     for (int i = 1; i < argc; i += 2) {
@@ -121,6 +133,7 @@ inline void chat_apply(chat_state & state, std::vector<std::string> words) {
         const std::string value = argv[i + 1];
         if (name) {
             now.model[name] = value;
+            if (!strcmp(name, "-mh") || !strcmp(name, "-ml")) { files += (files.empty() ? "" : ",") + value; }
             continue;
         }
         const json v = json::parse_no_throw(value);
@@ -128,16 +141,14 @@ inline void chat_apply(chat_state & state, std::vector<std::string> words) {
         if (!v.is_number() || (whole && !v.is_number_integer())) { throw std::invalid_argument(arg + " needs a " + (whole ? "whole number" : "number") + ", got '" + value + "'"); }
         now.fields[number->second] = v;
     }
+    if (!files.empty()) { std::string & all = now.model["-m"]; all += (all.empty() ? "" : ",") + files; } // they are files of the model like the others
     for (const auto & file : now.media) { state.media.push_back(file); }
     if (now.model.count("-m")) {
         now.media = state.media;
         state = now; // another model: LoRAs and settings of the one before do not fit it
         return;
     }
-    if (now.model.count("--lora") || now.model.count("--lora-scaled")) {
-        state.model.erase("--lora");
-        state.model.erase("--lora-scaled");
-    }
+    if (chat_has_loras(now.model)) { for (const char * k : CHAT_LORAS) { state.model.erase(k); } }
     for (const auto & [k, v] : now.model) { state.model[k] = v; }
     for (const auto & [k, v] : now.fields.items()) { state.fields[k] = v; }
 }
@@ -345,7 +356,7 @@ inline std::vector<std::string> chat_lists(const std::vector<std::string> & word
         const std::string option = words[i++];
         res.push_back(option);
         const char * model = chat_model_option(option);
-        const bool list = option == "--image" || option == "--audio" || option == "--video" || (model && (!strcmp(model, "-m") || !strncmp(model, "--lora", 6)));
+        const bool list = option == "--image" || option == "--audio" || option == "--video" || (model && (!strcmp(model, "-m") || !strncmp(model, "--lora", 6) || !strncmp(model, "-lora", 5)));
         std::string value;
         while (list && i < words.size() && (words[i].empty() || words[i][0] != '-')) { add(value, words[i++]); }
         if (!value.empty()) { res.push_back(value); }
@@ -696,7 +707,7 @@ inline std::string chat_taught(const std::string & text, const std::string & sep
         words = chat_lists(words, named);
         for (size_t i = 0; i + 1 < words.size(); i++) {
             const char * option = chat_model_option(words[i]);
-            if (option && !strcmp(option, "-m")) { model = words[i + 1]; } else if (option && !strncmp(option, "--lora", 6) && model.empty()) { return text; } // its model is not known
+            if (option && !strcmp(option, "-m")) { model = words[i + 1]; } else if (option && (!strncmp(option, "--lora", 6) || !strncmp(option, "-lora", 5)) && model.empty()) { return text; } // its model is not known
         }
     }
     if (rest.empty() || rest[rest.find_first_not_of(" \t\r\n")] == '@' || (model.empty() ? name.empty() : !is_text(model))) { return text; }
@@ -910,18 +921,19 @@ inline std::string chat_page_told(const std::vector<std::string> & addresses, co
 // the files a chat names must be on the drive, and in the folder of the models when others than this computer reach the server. Empty: all right
 inline std::string chat_files_refused(const chat_state & state, bool local, const std::vector<std::string> & folders) {
     namespace fs = std::filesystem;
-    for (const char * key : { "-m", "--mmproj", "--lora", "--lora-scaled", "-md" }) {
+    for (const char * key : { "-m", "--mmproj", "--lora", "--lora-scaled", "-lorah", "-loral", "-md" }) {
+        const bool is_lora = std::find(std::begin(CHAT_LORAS), std::end(CHAT_LORAS), std::string(key)) != std::end(CHAT_LORAS);
         const auto it = state.model.find(key);
         if (it == state.model.end() || it->second == "none") { continue; }
         for (std::string path : string_split<std::string>(it->second, ',')) {
-            if (!strcmp(key, "--lora-scaled")) { path = path.substr(0, path.rfind(':')); }
+            if (is_lora && strcmp(key, "--lora")) { path = path.substr(0, path.size() - chat_lora_scale(path).size()); }
             std::error_code ec;
             const fs::path real = fs::weakly_canonical(path, ec);
             if (!chat_media_allowed(path, local, folders)) {
                 return path + " is not in the folder of the models. This server is open to other computers, so a chat loads files of --models-dir only";
             }
             bool there = fs::is_regular_file(real, ec);
-            for (const char * end : { ".safetensors", ".gguf" }) { there = there || (std::string(key).rfind("--lora", 0) == 0 && fs::is_regular_file(real.string() + end, ec)); }
+            for (const char * end : { ".safetensors", ".gguf" }) { there = there || (is_lora && fs::is_regular_file(real.string() + end, ec)); }
             if (!there) { return "there is no file " + path; }
         }
     }
@@ -939,9 +951,9 @@ inline std::vector<std::string> chat_model_args(const chat_state & state) {
 // what the chat has not said comes from the start of the server or from the model that the request names
 inline void chat_fill(chat_state & state, const std::map<std::string, std::string> & base) {
     if (state.model.count("-m")) { return; }
-    const bool lora = state.model.count("--lora") || state.model.count("--lora-scaled");
+    const bool lora = chat_has_loras(state.model);
     for (const auto & [k, v] : base) {
-        if (!(lora && k.rfind("--lora", 0) == 0)) { state.model.emplace(k, v); }
+        if (!(lora && std::find(std::begin(CHAT_LORAS), std::end(CHAT_LORAS), k) != std::end(CHAT_LORAS))) { state.model.emplace(k, v); }
     }
 }
 
