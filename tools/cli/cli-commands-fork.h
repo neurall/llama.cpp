@@ -4,13 +4,51 @@
 
 #include "../server/server-step-fork.h"
 
+#include <algorithm>
 #include <cstring>
+#include <initializer_list>
 #include <string>
+#include <utility>
 #include <vector>
 
 constexpr const char * CLI_REF = "ref="; // in front of a file of -ref, in the list of all files
 
+// -m fl2 -p cat -p dog -m kr2 -ref cat,dog -p "cat chases dog": one job after another, each is a line of its own. A job has one -m and one -p, the next of either begins another one. What is given
+// between two prompts is for the second, -o is for the job before it. A prompt without a -m goes to the model before it. What is no part of a job is for all of them
+inline std::vector<std::vector<std::string>> cli_jobs(const std::vector<std::string> & args) {
+    struct job { std::vector<std::string> model, given; bool prompt = false; };
+    std::vector<job> jobs(1);
+    std::vector<std::string> all, next; // next: pictures behind a prompt, whose they are shows what comes
+    const auto give = [](job & j, std::vector<std::string> & from) { j.given.insert(j.given.end(), from.begin(), from.end()); from.clear(); };
+    for (size_t i = 1; i < args.size(); i++) {
+        const auto is = [&](std::initializer_list<const char *> names) { for (const char * n : names) { if (args[i] == n) { return true; } } return false; };
+        const bool model = is({ "-m", "--model" }), prompt = is({ "-p", "--prompt" }), out = is({ "-o", "--output", "--output-file" });
+        const bool media = is({ "-img", "--image", "-i", "--init-img", "--audio", "--video" }) || chat_short_option(args[i]) == "--ref";
+        if (!(model || prompt || out || media) || i + 1 >= args.size()) { all.push_back(args[i]); continue; }
+        const std::vector<std::string> pair = { args[i], args[i + 1] };
+        i++;
+        if (media) { auto & to = jobs.back().prompt ? next : jobs.back().given; to.insert(to.end(), pair.begin(), pair.end()); continue; }
+        if (model) {
+            give(jobs.back(), next);
+            if (!jobs.back().model.empty() || jobs.back().prompt) { jobs.emplace_back(); }
+            jobs.back().model = pair;
+            continue;
+        }
+        if (prompt && jobs.back().prompt) { const auto same = jobs.back().model; jobs.emplace_back(); jobs.back().model = same; give(jobs.back(), next); }
+        jobs.back().prompt = jobs.back().prompt || prompt;
+        jobs.back().given.insert(jobs.back().given.end(), pair.begin(), pair.end());
+    }
+    give(jobs.back(), next);
+    std::vector<std::vector<std::string>> res;
+    for (auto & j : jobs) {
+        res.push_back({ args.empty() ? "" : args[0] });
+        for (const auto * part : { &all, &j.model, &j.given }) { res.back().insert(res.back().end(), part->begin(), part->end()); }
+    }
+    return res;
+}
+
 struct cli_message {
+    bool        goes_on = false; // no prompt and no file: it works on what the jobs before it made
     bool        on = false; // no model is named
     std::string text, out;
     std::vector<std::string> media;  // --image, --audio, --video, as given
@@ -69,6 +107,38 @@ inline std::vector<std::string> cli_word_message(const std::vector<std::string> 
     if (!asks) { return {}; }
     res.insert(res.end(), { "-p", text });
     return res;
+}
+
+// the jobs of a line as messages. Empty: it is one job, or a model is named by its files, why says so then
+inline std::vector<cli_message> cli_messages_of(const std::vector<std::string> & args, std::string & why) {
+    std::vector<cli_message> res;
+    const auto jobs = cli_jobs(args);
+    for (size_t k = 0; k < jobs.size() && jobs.size() > 1; k++) {
+        size_t at = 0;
+        std::vector<std::string> line = jobs[k];
+        const bool model = std::find(line.begin(), line.end(), "-m") != line.end() || std::find(line.begin(), line.end(), "--model") != line.end();
+        const std::string word = cli_model_word(line, at);
+        if (model && word.empty()) { why = "several jobs in one line name their models by short names, -m fl2, and not by files"; return {}; }
+        bool goes_on = false;
+        if (model) {
+            line = cli_word_message(jobs[k], at);
+            const auto given = [&](const std::string & a) { return a == "-p" || a == "--prompt" || a == "-img" || a == "--image" || a == "-i" || a == "--init-img" || a == "--audio" || a == "--video" || chat_short_option(a) == "--ref"; };
+            goes_on = std::none_of(jobs[k].begin(), jobs[k].end(), given) && (k > 0 || line.empty()); // ani(walk) too: what it moves is from before
+            if (line.empty()) { line = jobs[k]; line.erase(line.begin() + at, line.begin() + at + 2); line.insert(line.end(), { "-p", word }); }
+        }
+        std::vector<const char *> argv;
+        for (const auto & a : line) { argv.push_back(a.c_str()); }
+        res.push_back(cli_message_of((int) argv.size(), argv.data()));
+        res.back().goes_on = goes_on;
+        if (!res.back().on || (goes_on && k == 0)) { why = "nothing to do for " + (word.empty() ? "a part of the line" : word) + ": give it a prompt (-p) or a file (-img)"; return {}; }
+    }
+    return res;
+}
+
+// a file as a job names it: one that a job before it made, by its name of -o or by its prompt, or one on the disk
+inline std::string cli_made_of(const std::vector<std::pair<std::string, std::string>> & made, const std::string & name) {
+    for (size_t i = made.size(); i-- > 0;) { if (made[i].first == name) { return made[i].second; } }
+    return name;
 }
 
 // a streamed answer for the terminal: a link to a file that was made becomes the name of the file, the picture above it goes

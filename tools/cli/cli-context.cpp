@@ -451,9 +451,30 @@ bool cli_context::generate_completion(generated_content & content_out, cli_timin
     return !stream_error;
 }
 
+// A job sees only what the line gives it. One without a prompt and a file goes on with the chat of all jobs before it, as the next command in a chat does
+int cli_context::run_job(const cli_message & job) {
+    json before = std::move(impl->messages);
+    impl->messages = job.goes_on ? before : json::array();
+    params.prompt   = job.text;
+    params.out_file = job.out;
+    params.image.clear();
+    for (const auto & files : job.media) { for (const auto & file : string_split<std::string>(files, ',')) { params.image.push_back(cli_made_of(made, file)); } }
+    for (const auto & files : job.refs)  { for (const auto & file : string_split<std::string>(files, ',')) { params.image.push_back(CLI_REF + cli_made_of(made, file)); } }
+    media.files.clear();
+    const int res = run_message();
+    if (!media.files.empty()) {
+        const std::string file = params.out_file.empty() ? params.media_path + media.files.back() : params.out_file;
+        if (!job.out.empty()) { made.emplace_back(job.out, file); made.emplace_back(std::filesystem::u8path(job.out).stem().u8string(), file); }
+        const size_t text = job.text.find(". "); // behind the name of the model
+        if (text != std::string::npos) { made.emplace_back(job.text.substr(text + 2), file); }
+    }
+    if (!job.goes_on) { for (auto & m : impl->messages) { before.push_back(std::move(m)); } impl->messages = std::move(before); }
+    return res;
+}
+
 // one message, its answer, and the name of -o for what was made
 int cli_context::run_message() {
-    add_system_prompt();
+    if (impl->messages.empty()) { add_system_prompt(); }
     for (const auto & given : params.image) {
         const bool ref = given.rfind(CLI_REF, 0) == 0;
         const std::string file = media_on_disk(ref ? given.substr(strlen(CLI_REF)) : given);
@@ -472,20 +493,27 @@ int cli_context::run_message() {
         const std::string made = cli_file_for(media.files, params.out_file);
         std::error_code ec;
         if (std::filesystem::u8path(params.out_file).extension().empty()) { params.out_file += std::filesystem::u8path(made).extension().u8string(); } // -o fox: fox.png
-        if (!made.empty()) { std::filesystem::rename(std::filesystem::u8path(params.media_path + made), std::filesystem::u8path(params.out_file), ec); }
+        const auto from = std::filesystem::u8path(params.media_path + made), to = std::filesystem::u8path(params.out_file);
+        if (!made.empty() && jobs.empty()) { std::filesystem::rename(from, to, ec); }
+        if (!made.empty() && !jobs.empty()) { std::filesystem::copy_file(from, to, std::filesystem::copy_options::overwrite_existing, ec); if (!ec) { copied.push_back(params.media_path + made); } } // a job behind it may go on with it by the name it had
         if (made.empty() || ec) {
             ui::show_error(string_format("nothing was written to '%s': %s", params.out_file.c_str(), made.empty() ? "no file of this kind was made" : ec.message().c_str()));
             return 1;
         }
         ui::show_message("\n" + made + " is now " + params.out_file);
     }
+    impl->messages.push_back({ {"role", "assistant"}, {"content", content.content} });
     ui::show_message("");
     return 0;
 }
 
 int cli_context::run() {
     if (!server_args.empty()) {
-        return run_message();
+        if (jobs.empty()) { return run_message(); }
+        int res = 0;
+        for (size_t i = 0; i < jobs.size() && !res; i++) { res = run_job(jobs[i]); }
+        for (const auto & file : copied) { std::error_code ec; std::filesystem::remove(std::filesystem::u8path(file), ec); }
+        return res;
     }
     add_system_prompt();
 

@@ -179,7 +179,7 @@ int main(int argc, char ** argv) {
     static std::vector<char *> word_argv;
     size_t at = 0;
     const char * asked = sparky_command(argc, argv);
-    if (const std::string word = argv == alone || !asked ? "" : cli_model_word(std::vector<std::string>(argv, argv + argc), at); !word.empty() && !std::ifstream(word)) {
+    if (const std::string word = argv == alone || !asked || (!std::strcmp(asked, "cli") && cli_jobs(std::vector<std::string>(argv, argv + argc)).size() > 1) ? "" : cli_model_word(std::vector<std::string>(argv, argv + argc), at); !word.empty() && !std::ifstream(word)) {
         words.assign(argv, argv + argc);
         const std::vector<std::string> message = std::strcmp(asked, "cli") == 0 ? cli_word_message(words, at) : std::vector<std::string>();
         if (!message.empty()) {

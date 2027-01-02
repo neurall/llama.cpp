@@ -58,7 +58,10 @@ static bool cli_message_params(const cli_message & message, const char * program
 int llama_cli(int argc, char ** argv) {
     // fork: the model says what it makes. Pictures, clips and speech have options of their own
     // shortcut: a model named by -m only; one of -hf is not on the drive yet
-    const cli_message message = cli_message_of(argc, argv);
+    std::string why;
+    std::vector<cli_message> jobs = cli_messages_of(std::vector<std::string>(argv, argv + argc), why);
+    if (!why.empty()) { fprintf(stderr, "error: %s\n", why.c_str()); return 1; }
+    const cli_message message = jobs.empty() ? cli_message_of(argc, argv) : jobs[0];
     for (int i = 1; i + 1 < argc && !message.on; i++) {
         if (const std::string arg = argv[i]; arg == "-m" || arg == "--model" || arg == "-mh" || arg == "-ml") {
             const auto makes = mtmd_models_make(argv[i + 1]);
@@ -102,6 +105,7 @@ int llama_cli(int argc, char ** argv) {
 
     cli_context ctx_cli(params);
     ctx_cli.server_args = server_args;
+    ctx_cli.jobs = jobs;
 
     if (!ctx_cli.init()) {
         return 1;

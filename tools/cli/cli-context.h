@@ -37,6 +37,7 @@ struct cli_context {
 
     std::optional<std::ofstream> output_file;
 
+    std::vector<cli_message> jobs; // fork: several commands in one line, one after the other
     std::vector<std::string> server_args; // fork: not empty: one message with chat commands, the server starts with these
 
     cli_context(const common_params & params);
@@ -57,6 +58,9 @@ struct cli_context {
 
 private:
     int run_message();
+    int run_job(const cli_message & job);
+    std::vector<std::pair<std::string, std::string>> made; // name in the line, file
+    std::vector<std::string> copied; // have the name of -o too, and go at the end
     cli_media_text media;
 
     struct generated_content {

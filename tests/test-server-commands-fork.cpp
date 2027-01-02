@@ -498,6 +498,22 @@ int main() {
         assert(cli_word_message({ "sparky", "-m", "fl2", "-p", "a fox", "-o", "f.png" }, 1) == (list { "sparky", "-o", "f.png", "-p", "fl2. a fox" }));
         assert(chat_words("-img a.png") == (list { "--image", "a.png" }) && cli_word_message({ "sparky", "-m", "hat", "-img", "f.png" }, 1) == (list { "sparky", "--image", "f.png", "-p", "hat" }) && cli_word_message({ "sparky", "-m", "q4" }, 1).empty());
     }
+    {   // several jobs in one line
+        typedef std::vector<std::string> list;
+        std::string why;
+        const auto of = [&](list a) { a.insert(a.begin(), "sparky"); why.clear(); return cli_messages_of(a, why); };
+        auto m = of({ "--models-dir", "/m", "-m", "fl2", "-p", "cat", "-p", "dog", "-m", "kr2", "-ref", "cat,dog", "-p", "cat chases dog" });
+        assert(m.size() == 3 && m[0].text == "fl2. cat" && m[1].text == "fl2. dog" && m[1].refs.empty() && m[2].text == "kr2. cat chases dog" && m[2].refs == (list { "cat,dog" }) && m[2].server == (list { "--models-dir", "/m" }));
+        m = of({ "-m", "fl2", "-p", "a", "-o", "x", "-img", "x", "-p", "b", "-img", "y", "-m", "up2", "-m", "rmb", "-o", "z" }); // the picture behind the last prompt of a model is its own
+        assert(m.size() == 4 && m[0].out == "x" && m[0].media.empty() && m[1].media == (list { "x", "y" }) && m[2].goes_on && m[2].text == "up2" && m[3].goes_on && m[3].out == "z");
+        m = of({ "-m", "up2", "-img", "a", "-m", "vid", "-img", "b", "-p", "runs" });
+        assert(m.size() == 2 && m[0].text == "up2" && m[0].media == (list { "a" }) && !m[0].goes_on && m[1].text == "vid. runs" && m[1].media == (list { "b" }));
+        m = of({ "-m", "fl2(a fox)", "-m", "ani(walk)" });
+        assert(m.size() == 2 && !m[0].goes_on && m[1].goes_on && m[1].text == "ani(walk)");
+        assert(of({ "-m", "fl2", "-p", "cat", "-img", "a" }).empty() && why.empty() && of({ "-m", "a.gguf", "-p", "x" }).empty() && why.empty()); // one job
+        assert(of({ "-m", "a.gguf", "-p", "x", "-p", "y" }).empty() && !why.empty() && of({ "-m", "up2", "-m", "fl2", "-p", "y" }).empty() && !why.empty());
+        assert(cli_made_of({ { "cat", "1.png" }, { "cat", "2.png" } }, "cat") == "2.png" && cli_made_of({}, "cat") == "cat");
+    }
     {   // its options and what the terminal shows of the answer
         const auto of = [](std::vector<const char *> args) { args.insert(args.begin(), "sparky"); return cli_message_of((int) args.size(), args.data()); };
         assert(!of({ "-m", "a.gguf", "-p", "x" }).on && !of({ "--server-base", "http://x", "-p", "x" }).on && !of({ "-o", "x" }).on && !of({ "-p" }).on);

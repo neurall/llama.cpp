@@ -26,7 +26,7 @@ inline const char * sparky_command(int argc, const char * const * argv) {
         return nullptr;
     }
     bool asks = false; // -p TEXT or a picture: one answer from the command line, also with folders of models
-    for (int i = 1; i < argc; i++) { asks = asks || !strcmp(argv[i], "-p") || !strcmp(argv[i], "--prompt") || !strcmp(argv[i], "--image") || !strcmp(argv[i], "-img") || !strcmp(argv[i], "--init-img"); }
+    for (int i = 1; i < argc; i++) { asks = asks || !strcmp(argv[i], "-p") || !strcmp(argv[i], "--prompt") || !strcmp(argv[i], "--image") || !strcmp(argv[i], "-img") || !strncmp(argv[i], "-ref", 4) || !strncmp(argv[i], "--ref", 5) || !strcmp(argv[i], "--init-img"); }
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-p") || !strcmp(argv[i], "--prompt")) {
             i++;   // a prompt may be anything

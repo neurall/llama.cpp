@@ -57,6 +57,7 @@ sparky -m ltx25 -img snow,summer -p "the snow melts into a summer meadow" -o mel
 sparky -m mus -p "calm piano with soft rain" -o rain                                # music
 sparky -m fx -p "a door creaks open, then footsteps" -o door                        # sounds
 sparky -m tts -p "The red fox sits in the snow." -o fox                             # speech
+sparky -m fl2 -p "cat" -p "dog" -ref cat,dog -p "the cat chases the dog"           # several commands in one line, each can use what the ones before it made
 sparky -m "fl2 upscale removebg t3d rig" -p "red toy robot"                         # one after the other: picture, larger, background off, 3D object, bones
 sparky -m "fl2 upscale removebg t3d rig vid(a man does a kung fu kick, full body) ani" -p "red toy robot"  # a clip of a man, and the robot does the same
 ```
