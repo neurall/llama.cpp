@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <set>
 #include <stdexcept>
 
 static void forget_places(ggml_context * ctx) {
@@ -125,13 +126,22 @@ bool mtmd_stage_card::lay(const mtmd_model & model, const std::vector<std::vecto
     const auto own = weights_of(model, prefixes[i]);
     const size_t kept = parts.count("kept") ? bytes("kept") : 0;
 
-    bool small_here = true; // a weight of a few rows in RAM would take its operation to the CPU
+    // the matrices that the stage multiplies with a few rows only (a time embedding), however large they are themselves
+    std::set<const ggml_tensor *> few;
+    for (const auto & build : builds) {
+        ggml_cgraph * gf = build();
+        for (int n = 0; n < ggml_graph_n_nodes(gf); n++) {
+            const ggml_tensor * op = ggml_graph_node(gf, n);
+            if (op->op == GGML_OP_MUL_MAT && ggml_nrows(op->src[1]) < 32) { few.insert(op->src[0]->view_src ? op->src[0]->view_src : op->src[0]); }
+        }
+    }
+    bool small_here = true; // one of these, or a weight of a few rows, in RAM would take its operation to the CPU
     auto look = [&]() {
         whole = small_here = true;
         for (const ggml_tensor * t : own) {
             if (ggml_backend_buffer_is_host(t->buffer)) {
                 whole      = false;
-                small_here = small_here && std::max(t->ne[1], t->ne[3]) >= 32;
+                small_here = small_here && std::max(t->ne[1], t->ne[3]) >= 32 && !few.count(t);
             }
         }
     };
@@ -158,7 +168,8 @@ bool mtmd_stage_card::lay(const mtmd_model & model, const std::vector<std::vecto
     list.ram_fixed = true;
     size_t left = room > l.front + weights ? room - l.front - weights : 0;
     for (size_t j = 0; j < prefixes.size(); j++) {
-        const auto next = weights_of(model, prefixes[(i + j) % prefixes.size()]);
+        auto next = weights_of(model, prefixes[(i + j) % prefixes.size()]);
+        std::stable_partition(next.begin(), next.end(), [&](const ggml_tensor * t) { return few.count(t) > 0; }); // what comes first has a place first
         if (j > 0) { // a part of another stage would be sent for nothing: that stage lays its weights out again unless it finds all of them
             size_t bytes = 0;
             for (const ggml_tensor * t : next) {
