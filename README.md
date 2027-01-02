@@ -205,12 +205,16 @@ Wan 2.2 14B also runs with [2 GB of graphics memory](fork/docs/perf-history.md#w
 
 ## Options
 
-None are needed. Three that are useful to know:
+None are needed. Some that are useful to know:
 
 | option | effect |
 |---|---|
 | `--fork off` | behaves like stock llama.cpp |
 | `--host 0.0.0.0 --api-key SECRET` | other computers can reach the server, with this key |
+| `--host 0.0.0.0` | the same with the hardware address of the network card as the key; the console shows the links |
+| `--host 0.0.0.0 -noapikey` | the same without a key |
+| `http://ADDRESS:9931/?apikey=SECRET` | the chat page with the key in the link |
+| `-mh FILE -ml FILE`, `-lorah FILE:0.8 -loral FILE:0.8` | the networks of Wan 2.2 14B for high and low noise, and a LoRA for one of them, whatever their names say |
 | `-md DRAFT.gguf` | uses this draft model |
 
 [Every option and its default](fork/docs/fork-knobs.md).
