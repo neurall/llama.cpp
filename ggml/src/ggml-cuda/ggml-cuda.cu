@@ -6463,7 +6463,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
             if (fuse_miss) { fuse_miss->no_kernel = ggml_cuda_fuse_no_kernel_fork; }
             // fork: every launch of this call between two events (chain-share-fork.h)
             struct chain_clock { std::vector<ggml_cuda_chain_launch_fork> launches; std::vector<cudaEvent_t> ev; ~chain_clock() { for (cudaEvent_t e : ev) { (void) cudaEventDestroy(e); } } };
-            std::unique_ptr<chain_clock> chain(ggml_cuda_chain_share_fork::limit() > 0 && !use_cuda_graph && !ggml_cuda_fusion_disabled() && fuse_off.empty() &&
+            // the caller may hold a capture open (ggml_backend_cuda_comm_graphs_between_fork records both cards node by node): no clock and no look at memory in there
+            cudaStreamCaptureStatus open_capture = cudaStreamCaptureStatusNone;
+            const bool looks = !use_cuda_graph && cudaStreamIsCapturing(cuda_ctx->stream(), &open_capture) == cudaSuccess && open_capture == cudaStreamCaptureStatusNone;
+            std::unique_ptr<chain_clock> chain(ggml_cuda_chain_share_fork::limit() > 0 && looks && !ggml_cuda_fusion_disabled() && fuse_off.empty() &&
                     ggml_cuda_chain_book_fork::get().due(cuda_ctx->device, cgraph) ? new chain_clock : nullptr);
             const auto chain_event = [&] {
                 if (!chain) { return; }
@@ -6472,7 +6475,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 CUDA_CHECK(cudaEventRecord(chain->ev.back(), cuda_ctx->stream()));
             };
             const auto chain_launch = [&](int i, bool alone, std::vector<int> nodes) { if (chain) { chain_event(); chain->launches.push_back({ i, alone, 0, std::move(nodes) }); } };
-            std::unique_ptr<ggml_cuda_touch_check_fork> touch(ggml_cuda_touch_check_fork::on() && !use_cuda_graph ?
+            std::unique_ptr<ggml_cuda_touch_check_fork> touch(ggml_cuda_touch_check_fork::on() && looks ?
                     new ggml_cuda_touch_check_fork(cgraph, cuda_ctx->stream(), ggml_backend_cuda_buffer_type(cuda_ctx->device)) : nullptr);
             for (int i = 0; i < cgraph->n_nodes; i++) {
                 ggml_tensor * node = cgraph->nodes[i];
