@@ -305,16 +305,16 @@ int main() {
         assert(line("sd.fox") == "2[sd]fox" && line("sd. a fox. It runs.") == "2[sd]a fox. It runs." && line("  Sd.fox") == "2[sd]fox" && line("35b.hi") == "2[35b]hi");
         assert(line("sd") == "1[sd]" && line("sd.") == "1[sd]" && line("sd\ncat") == "1[sd]cat" && line("sd.\r\n\r\ncat") == "1[sd]cat" && line("sd px. a fox") == "2[sd px]a fox" && line("sd px.fox") == "2[sd px]fox");
         assert(line("sd --seed 7.fox") == "2[sd --seed 7]fox" && line("sd --cfg-scale 3.5. fox") == "2[sd --cfg-scale 3.5]fox" && line("sd --mask 5%,7%,9%,9%.fox") == "2[sd --mask 5%,7%,9%,9%]fox");
-        {   // -img: start and stop, -ref: what the model looks at. In brackets a ; between the files
+        {   // -fromto: the pictures that a clip goes from and to. In brackets a ; between the files
             chat_state st;
-            chat_apply(st, chat_words("-img a,b.jpg -ref c,d"));
-            assert(st.media == json::parse(R"([["image","a"],["image","b.jpg"],["ref","c"],["ref","d"]])"));
-            std::string chain = "vid(img=a;b, refs=c;d, a fox runs)";
+            chat_apply(st, chat_words("-fromto a,b.jpg"));
+            assert(st.media == json::parse(R"([["image","a"],["image","b.jpg"]])"));
+            std::string chain = "vid(fromto=a;b, a fox runs)";
             const auto steps = chat_chain_of(chain, [](const std::string & w) { return w == "vid." ? 1 : 0; });
-            assert(steps.size() == 1 && steps[0].message().find("--img a,b --refs c,d") != std::string::npos);
-            const char * args[] = { "sparky", "-p", "x", "-ref", "c,d", "-img", "a" };
-            const auto told = cli_message_of(7, args);
-            assert(told.refs == std::vector<std::string> { "c,d" } && told.media == std::vector<std::string> { "a" });
+            assert(steps.size() == 1 && steps[0].message().find("--fromto a,b") != std::string::npos);
+            const char * args[] = { "sparky", "-p", "x", "-fromto", "c,d" };
+            const auto told = cli_message_of(5, args);
+            assert(told.media == std::vector<std::string> { "c,d" });
         }
         assert(line("sd -img a.png,n:\\d\\b.jpg. a fox") == "2[sd -img a.png,n:\\d\\b.jpg]a fox"); // several pictures, one of them from a Windows drive
         assert(line("sd --image /a/b.png. a fox") == "2[sd --image /a/b.png]a fox" && line("sd --image ../b.v2.png. a fox") == "2[sd --image ../b.v2.png]a fox" && line("--image \"/a. b/c.png\". What?") == "2[--image \"/a. b/c.png\"]What?");
@@ -502,8 +502,8 @@ int main() {
         typedef std::vector<std::string> list;
         std::string why;
         const auto of = [&](list a) { a.insert(a.begin(), "sparky"); why.clear(); return cli_messages_of(a, why); };
-        auto m = of({ "--models-dir", "/m", "-m", "fl2", "-p", "cat", "-p", "dog", "-m", "kr2", "-ref", "cat,dog", "-p", "cat chases dog" });
-        assert(m.size() == 3 && m[0].text == "fl2. cat" && m[1].text == "fl2. dog" && m[1].refs.empty() && m[2].text == "kr2. cat chases dog" && m[2].refs == (list { "cat,dog" }) && m[2].server == (list { "--models-dir", "/m" }));
+        auto m = of({ "--models-dir", "/m", "-m", "fl2", "-p", "cat", "-p", "dog", "-m", "kr2", "-img", "cat,dog", "-p", "cat chases dog" });
+        assert(m.size() == 3 && m[0].text == "fl2. cat" && m[1].text == "fl2. dog" && m[1].media.empty() && m[2].text == "kr2. cat chases dog" && m[2].media == (list { "cat,dog" }) && m[2].server == (list { "--models-dir", "/m" }));
         m = of({ "-m", "fl2", "-p", "a", "-o", "x", "-img", "x", "-p", "b", "-img", "y", "-m", "up2", "-m", "rmb", "-o", "z" }); // the picture behind the last prompt of a model is its own
         assert(m.size() == 4 && m[0].out == "x" && m[0].media.empty() && m[1].media == (list { "x", "y" }) && m[2].goes_on && m[2].text == "up2" && m[3].goes_on && m[3].out == "z");
         m = of({ "-m", "up2", "-img", "a", "-m", "vid", "-img", "b", "-p", "runs" });

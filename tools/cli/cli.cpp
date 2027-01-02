@@ -46,7 +46,6 @@ static bool cli_message_params(const cli_message & message, const char * program
     params.prompt   = message.text;
     params.out_file = message.out;
     for (const auto & files : message.media) { for (const auto & file : string_split<std::string>(files, ',')) { params.image.push_back(file); } }
-    for (const auto & files : message.refs) { for (const auto & file : string_split<std::string>(files, ',')) { params.image.push_back(CLI_REF + file); } }
 #ifdef _WIN32
     _putenv_s("LLAMA_APP_CMD", "serve-child"); // what the models are started with
 #else

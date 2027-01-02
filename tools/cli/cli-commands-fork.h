@@ -15,7 +15,6 @@
 #include <utility>
 #include <vector>
 
-constexpr const char * CLI_REF = "ref="; // in front of a file of -ref, in the list of all files
 
 // -m q4: a short name of the list instead of files, or several that work one after the other, -m "kr2 up2 rmb t3d". "": files, or nothing
 inline std::string cli_model_word(const std::vector<std::string> & args, size_t & at) {
@@ -52,7 +51,7 @@ inline std::vector<std::string> cli_bare_prompts(const std::vector<std::string> 
     for (size_t i = 0; i < args.size(); i++) {
         const std::string option = i == 0 ? "" : chat_short_option(args[i]);
         const bool model = option == "-m" || option == "--model";
-        if (i + 1 < args.size() && (model || option == "-p" || option == "--prompt" || option == "-o" || option == "--output" || option == "--image" || option == "--ref" || option == "--audio" || option == "--video")) {
+        if (i + 1 < args.size() && (model || option == "-p" || option == "--prompt" || option == "-o" || option == "--output" || option == "--image" || option == "--audio" || option == "--video")) {
             size_t at = 0;
             if (model) { word = !cli_model_word({ "", "-m", args[i + 1] }, at).empty(); }
             res.insert(res.end(), { args[i], args[i + 1] });
@@ -67,7 +66,7 @@ inline std::vector<std::string> cli_bare_prompts(const std::vector<std::string> 
     return res;
 }
 
-// -m fl2 -p cat -p dog -m kr2 -ref cat,dog -p "cat chases dog": one job after another, each is a line of its own. A job has one -m and one -p, the next of either begins another one. What is given
+// -m fl2 -p cat -p dog -m qi21 -img cat,dog -p "cat chases dog": one job after another, each is a line of its own. A job has one -m and one -p, the next of either begins another one. What is given
 // between two prompts is for the second, -o is for the job before it. A prompt without a -m goes to the model before it. What is no part of a job is for all of them
 inline std::vector<std::vector<std::string>> cli_jobs(const std::vector<std::string> & args, std::vector<int> * commands = nullptr) { // commands: which -m of the line each is of
     struct job { std::vector<std::string> model, given; bool prompt = false; int command = 0; };
@@ -77,7 +76,7 @@ inline std::vector<std::vector<std::string>> cli_jobs(const std::vector<std::str
     for (size_t i = 1; i < args.size(); i++) {
         const auto is = [&](std::initializer_list<const char *> names) { for (const char * n : names) { if (args[i] == n) { return true; } } return false; };
         const bool model = is({ "-m", "--model" }), prompt = is({ "-p", "--prompt" }), out = is({ "-o", "--output", "--output-file" });
-        const bool media = is({ "-img", "--image", "-i", "--init-img", "--audio", "--video" }) || chat_short_option(args[i]) == "--ref";
+        const bool media = is({ "-img", "--image", "-i", "--init-img", "--audio", "--video" }) || chat_short_option(args[i]) == "--image";
         if (!(model || prompt || out || media) || i + 1 >= args.size()) { all.push_back(args[i]); continue; }
         const std::vector<std::string> pair = { args[i], args[i + 1] };
         i++;
@@ -117,7 +116,6 @@ struct cli_message {
     bool        on = false; // no model is named
     std::string text, out;
     std::vector<std::string> media;  // --image, --audio, --video, as given
-    std::vector<std::string> refs;   // -ref
     std::vector<std::string> server; // options for the server and its models
 };
 
@@ -129,10 +127,10 @@ inline cli_message cli_message_of(int argc, const char * const * argv) {
         const auto is = [&](std::initializer_list<const char *> names) { for (const char * n : names) { if (arg == n) { return true; } } return false; };
         if (is({ "-m", "--model", "-mh", "-ml", "-hf", "-hfr", "--hf-repo", "-mu", "--model-url", "-dr", "--docker-repo", "--server-base", "-h", "--help", "--usage" })) { return {}; }
         if (is({ "-st", "--single-turn" })) { continue; }
-        const bool prompt = is({ "-p", "--prompt" }), out = is({ "-o", "--output", "--output-file" }), media = is({ "-img", "--image", "--audio", "--video" }), ref = is({ "-ref", "-refs", "--ref", "--refs" });
-        if ((prompt || out || media || ref) && i + 1 < argc) {
+        const bool prompt = is({ "-p", "--prompt" }), out = is({ "-o", "--output", "--output-file" }), media = is({ "--audio", "--video" }) || chat_short_option(arg) == "--image";
+        if ((prompt || out || media) && i + 1 < argc) {
             const std::string value = argv[++i];
-            if (prompt) { res.text = value; asks = true; } else if (out) { res.out = value; } else if (ref) { res.refs.push_back(value); } else { res.media.push_back(value); }
+            if (prompt) { res.text = value; asks = true; } else if (out) { res.out = value; } else { res.media.push_back(value); }
             continue;
         }
         res.server.push_back(arg);
@@ -149,8 +147,8 @@ inline std::vector<std::string> cli_word_message(const std::vector<std::string> 
     for (size_t i = 0; i < args.size(); i++) {
         if (i == at) { i++; continue; }
         if ((args[i] == "-p" || args[i] == "--prompt") && i + 1 < args.size()) { text += ". " + args[++i]; asks = true; continue; }
-        const bool picture = args[i] == "-i" || args[i] == "--init-img" || args[i] == "-img" || args[i] == "--image";
-        asks = asks || picture || chat_short_option(args[i]) == "--ref";
+        const bool picture = args[i] == "-i" || args[i] == "--init-img" || chat_short_option(args[i]) == "--image";
+        asks = asks || picture;
         res.push_back(picture ? "--image" : args[i]);
     }
     if (!asks) { return {}; }
@@ -172,7 +170,7 @@ inline std::vector<cli_message> cli_messages_of(const std::vector<std::string> &
         bool goes_on = false;
         if (model) {
             line = cli_word_message(jobs[k], at);
-            const auto given = [&](const std::string & a) { return a == "-p" || a == "--prompt" || a == "-img" || a == "--image" || a == "-i" || a == "--init-img" || a == "--audio" || a == "--video" || chat_short_option(a) == "--ref"; };
+            const auto given = [&](const std::string & a) { return a == "-p" || a == "--prompt" || a == "-img" || a == "--image" || a == "-i" || a == "--init-img" || a == "--audio" || a == "--video" || chat_short_option(a) == "--image"; };
             goes_on = std::none_of(jobs[k].begin(), jobs[k].end(), given) && (k > 0 || line.empty()); // ani(walk) too: what it moves is from before
             if (line.empty()) { line = jobs[k]; line.erase(line.begin() + at, line.begin() + at + 2); line.insert(line.end(), { "-p", word }); }
         }

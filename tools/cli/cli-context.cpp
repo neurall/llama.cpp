@@ -379,14 +379,12 @@ bool cli_context::generate_completion(generated_content & content_out, cli_timin
     if (!client.model.empty()) {
         body["model"] = client.model;
     }
-    for (int i = 0; i < 2; i++) { // a model that makes clips looks at them, all others do not
-        std::vector<std::string> urls;
-        for (const auto & file : before[i]) {
-            std::ifstream in(std::filesystem::u8path(file), std::ios::binary);
-            urls.push_back("data:image/any;base64," + base64::encode(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>())));
-        }
-        if (!urls.empty()) { body["before_fork"][i ? "refs" : "images"] = urls; }
+    std::vector<std::string> urls; // a model that makes clips starts from them, all others do not look at them
+    for (const auto & file : before_job) {
+        std::ifstream in(std::filesystem::u8path(file), std::ios::binary);
+        urls.push_back("data:image/any;base64," + base64::encode(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>())));
     }
+    if (!urls.empty()) { body["before_fork"] = urls; }
     if (!server_args.empty()) { body["teach"] = true; } // a text model is told how it draws
 
     bool stream_error = false;
@@ -479,11 +477,10 @@ int cli_context::run_job(const cli_message & job) {
     params.out_file = job.out;
     params.image.clear();
     for (const auto & files : job.media) { for (const auto & file : string_split<std::string>(files, ',')) { params.image.push_back(cli_made_of(made, file)); } }
-    for (const auto & files : job.refs)  { for (const auto & file : string_split<std::string>(files, ',')) { params.image.push_back(CLI_REF + cli_made_of(made, file)); } }
     media.files.clear();
-    for (auto & b : before) { b.clear(); }
+    before_job.clear();
     if (!job.goes_on && params.image.empty() && !pictures.empty() && pictures.back().first != job.command) {
-        for (const auto & [by, file] : pictures) { before[by == pictures.back().first ? 0 : 1].push_back(file); }
+        for (const auto & [by, file] : pictures) { if (by == pictures.back().first) { before_job.push_back(file); } }
     }
     command = job.text.substr(0, job.text.find_first_of(" .("));
     const int res = run_message();
@@ -503,12 +500,9 @@ int cli_context::run_job(const cli_message & job) {
 int cli_context::run_message() {
     if (impl->messages.empty()) { add_system_prompt(); }
     for (const auto & given : params.image) {
-        const bool ref = given.rfind(CLI_REF, 0) == 0;
-        const std::string named = ref ? given.substr(strlen(CLI_REF)) : given, file = media_on_disk(named);
-        if (file.rfind(named, 0) != 0) { ui::show_message(named + " is " + file); }
-        const bool there = stage_media_file(file, media_type_from_ext(file));
-        if (there && ref) { impl->pending_media.back()["ref"] = true; }
-        if (!there) {
+        const std::string file = media_on_disk(given);
+        if (file.rfind(given, 0) != 0) { ui::show_message(given + " is " + file); }
+        if (!stage_media_file(file, media_type_from_ext(file))) {
             ui::show_error(string_format("file does not exist or cannot be opened: '%s'", file.c_str()));
             return 1;
         }

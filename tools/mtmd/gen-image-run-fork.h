@@ -272,18 +272,23 @@ struct gen_image_run {
 
     // changes a picture as the prompt says. The others take one to start from (mtmd_helper_gen_image)
     bool edits() const {
-        if (mtmd_gen_image_takes_refs(ctx.get())) { return o.strength < 0 || !o.ref_images.empty(); } // with a strength it starts from the picture
+        if (mtmd_gen_image_takes_refs(ctx.get())) { return o.strength < 0; } // with a strength it starts from the picture
         return !mtmd_support_gen_video(ctx.get()) && mtmd_gen_image_reads_layers(ctx.get()) == 0 && !mtmd_gen_image_has_text_encoder(ctx.get()) && mtmd_support_vision(ctx.get());
     }
 
-    // --image means the same for every model: one that edits changes them, one whose clips have a given last frame goes from the first to the last one, the others start from the last one. Before make_params: an edited picture keeps its size,
+    std::string warning; // for who asked, beside what was made
+
+    // --image means the same for every model: one that edits changes them, one whose clips have a given last frame goes from the first to the last one, the others start from the first one. Before make_params: an edited picture keeps its size,
     // one with a mask too
     void place_images() {
-        if (!o.ref_images.empty() && !edits()) { throw std::invalid_argument("this model does not read references (-ref), it starts from a picture (-img)"); }
-        if (!o.images.empty() && !edits()) { // what was given last counts, for a clip between two pictures both do
-            if (o.images.size() > 2) { LOG_WRN("%d pictures: this model does not read those in between\n", (int) o.images.size()); }
+        if (!o.images.empty() && !edits()) {
             if (o.images.size() > 1 && o.end_img.empty() && mtmd_gen_video_takes_end(ctx.get())) { o.end_img = o.images.back(); }
-            else { o.images = { o.images.back() }; }
+            const size_t n_used = o.end_img.empty() ? 1 : 2;
+            if (o.images.size() > n_used) {
+                warning = "this model uses only " + std::string(n_used == 1 ? "the first" : "the first and the last") + " of the " + std::to_string(o.images.size()) + " pictures";
+                LOG_WRN("%s\n", warning.c_str());
+            }
+            o.images.resize(1);
         }
         const std::string first = !o.images.empty() ? o.images[0] : !o.ref_images.empty() ? o.ref_images[0] : o.init_img;
         if (!o.mask.empty() && first.empty())                       { throw std::invalid_argument("a mask needs the picture that it belongs to"); }

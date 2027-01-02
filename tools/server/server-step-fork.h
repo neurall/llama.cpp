@@ -16,7 +16,7 @@
 const std::string & common_chat_separator_fork(); // -ssep, in common/arg.cpp
 
 inline std::string chat_short_option(const std::string & word) {
-    return word == "-img" || word == "--img" ? "--image" : word == "-ref" || word == "-refs" || word == "--refs" ? "--ref" : word;
+    return word == "-img" || word == "--img" || word == "-fromto" || word == "--fromto" ? "--image" : word;
 }
 
 // the words of a prompt that stand in a file's name, so that a game made from the files says what each one is: "A red fox, sitting." and "512x512" are red-fox-sitting-512x512
@@ -78,7 +78,7 @@ struct chat_step {
     std::string message() const { // as it is written in a chat
         std::string res;
         for (auto [key, value] : values) {
-            if (key == "img" || key == "image" || key == "ref" || key == "refs") { std::replace(value.begin(), value.end(), ';', ','); } // img=a;b, refs=c;d: a comma would end it in the brackets
+            if (key == "img" || key == "image" || key == "fromto") { std::replace(value.begin(), value.end(), ';', ','); } // img=a;b, fromto=c;d: a comma would end it in the brackets
             res += " --" + key + " " + (value.find_first_of(" \t'") == std::string::npos ? value : "\"" + value + "\"");
         }
         return !res.empty() ? std::string(common_chat_separator_fork()) + "-m " + name + res + common_chat_separator_fork() + " " + text : text.empty() ? name + "." : name + ". " + text;

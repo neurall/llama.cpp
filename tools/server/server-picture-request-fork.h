@@ -441,16 +441,6 @@ inline std::string media_by(const json & body) {
 // takes: the kinds the model reads. read: the file, empty when it is not there or not allowed
 // the pictures that media_feed or a program put into a request to a picture model. One that changes pictures takes those of the last message, else the last one of
 // the chat. The others start only from what the last message gives
-// -ref: pictures of the last message that the model looks at while it makes another one
-inline std::vector<std::string> picture_refs_of(const json & body) {
-    std::vector<std::string> res;
-    const json messages = json_value(body, "messages", json::array()), content = messages.empty() ? json() : json_value(messages.back(), "content", json());
-    for (size_t i = 0; content.is_array() && i < content.size(); i++) {
-        if (json_value(content[i], "ref", false)) { res.push_back(content[i].at("image_url").at("url").get<std::string>()); }
-    }
-    return res;
-}
-
 inline std::vector<std::string> picture_inputs_of(const json & body, bool changes) {
     std::vector<std::string> given;
     std::string before;
@@ -460,7 +450,7 @@ inline std::vector<std::string> picture_inputs_of(const json & body, bool change
         if (!content.is_array()) { continue; }
         for (const auto & part : content) {
             const std::string url = json_value(json_value(part, "image_url", json::object()), "url", std::string());
-            if (url.empty() || media_is_mesh(url) || json_value(part, "ref", false)) { continue; } // no picture: an object that waits for its motion, media_last
+            if (url.empty() || media_is_mesh(url)) { continue; } // no picture: an object that waits for its motion, media_last
             if (i + 1 == messages.size() && !json_value(part, "of_chat", false)) { given.push_back(url); } else { before = url; }
         }
     }
@@ -496,7 +486,7 @@ inline void media_feed(json & body, const std::vector<std::string> & takes, cons
         clip_to = now.size();
         waiting = std::move(now);
     };
-    auto add = [&](const std::string & file, const std::string & kind, bool made_here, bool must, bool given = false, bool ref = false) { // given: it came with the last message
+    auto add = [&](const std::string & file, const std::string & kind, bool made_here, bool must, bool given = false) { // given: it came with the last message
         if (std::find(seen.begin(), seen.end(), file) != seen.end()) { return; }
         if (kind == "video") { clip = file; clip_here = made_here; clip_from = clip_to = waiting.size(); }
         const bool can = std::find(takes.begin(), takes.end(), kind) != takes.end();
@@ -516,7 +506,7 @@ inline void media_feed(json & body, const std::vector<std::string> & takes, cons
         if (kind == "video") { clip_to = clip_from + 1; }
         if (data.empty()) { return; }
         const std::string uri = "data:" + kind + "/any;base64," + base64::encode(data);
-        if (kind == "image")      { waiting.push_back({ {"type", "image_url"},   {"image_url",   { {"url",  uri} }}, {"of_chat", !must && !given} }); if (ref) { waiting.back()["ref"] = true; } }
+        if (kind == "image")      { waiting.push_back({ {"type", "image_url"},   {"image_url",   { {"url",  uri} }}, {"of_chat", !must && !given} }); }
         else if (kind == "audio") { waiting.push_back({ {"type", "input_audio"}, {"input_audio", { {"data", uri} }}, {"of_chat", !must && !given} }); }
         else                      { waiting.push_back({ {"type", "input_video"}, {"input_video", { {"data", uri} }} }); }
         waiting.push_back({ {"type", "text"}, {"text", "\n"}, {"of_chat", true} });
@@ -540,7 +530,7 @@ inline void media_feed(json & body, const std::vector<std::string> & takes, cons
             }
             if (kind != "extract") {
                 const bool taken_apart = kind == "video" && own.back().at(0).get<std::string>() == "extract"; // its frames are read, the clip need not be
-                add(file, kind == "ref" ? "image" : kind, media_kind(file) != nullptr, last && !taken_apart, false, kind == "ref");
+                add(file, kind, media_kind(file) != nullptr, last && !taken_apart);
             }
         }
         if (!m.contains("content")) { continue; }

@@ -53,11 +53,11 @@ sparky -m removebg -img fox -o cut                                              
 sparky -m t3d -img fox -o fox                                                       # 3D object from a picture
 sparky -m vid -p "a red fox runs through deep snow" -o run                          # clip from text
 sparky -m w22t -img fox -p "the fox stands up and walks away" -o walk               # clip from a picture
-sparky -m ltx25 -img snow,summer -p "the snow melts into a summer meadow" -o melt   # clip from one picture to another
+sparky -m ltx25 -fromto fox,summer -p "the fox stands up and walks, the snow melts" # clip from one picture to another
 sparky -m mus -p "calm piano with soft rain" -o rain                                # music
 sparky -m fx -p "a door creaks open, then footsteps" -o door                        # sounds
 sparky -m tts -p "The red fox sits in the snow." -o fox                             # speech
-sparky -m fl2 -p cat,dog -ref cat,dog -p "the cat chases the dog"                   # several commands in one line, each can use what the ones before it made
+sparky -m fl2 -p cat,dog -img cat,dog -p "the cat chases the dog"                   # several commands in one line, each can use what the ones before it made
 sparky -m "fl2 upscale removebg t3d rig" -p "red toy robot"                         # one after the other: picture, larger, background off, 3D object, bones
 sparky -m "fl2 upscale removebg t3d rig vid(a man does a kung fu kick, full body) ani" -p "red toy robot"  # a clip of a man, and the robot does the same
 ```
