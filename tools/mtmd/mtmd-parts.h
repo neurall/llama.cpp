@@ -4,6 +4,8 @@
 #include "gguf.h"
 
 #include <cstdint>
+#include <fstream>
+#include <functional>
 #include <map>
 #include <string>
 #include <utility>
@@ -35,6 +37,9 @@ struct mtmd_parts {
         ggml_type   to     = GGML_TYPE_F32;
         size_t size() const;                    // of the result, in bytes
         std::vector<uint8_t> bytes() const;
+        bool by_rows() const;                   // the same a few rows at a time: a large matrix is not in RAM three more times while it is converted
+        void rows(const std::function<void(const uint8_t * data, size_t at, size_t n)> & take) const;
+        std::vector<float> row_scales(std::ifstream & f) const;
     };
 
     struct mix { // of a LoRA, for one tensor: strength * up * down is added to it

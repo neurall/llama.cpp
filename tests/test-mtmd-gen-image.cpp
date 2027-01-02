@@ -2031,6 +2031,7 @@ static void test_separate_files(testing & t) {
             t.assert_true("written", write(low_all, "model.diffusion_model.", false, "plain") && write(high_all, "model.diffusion_model.", false, "plain"));
             const auto all = mtmd_parts_open(high_all + "," + vae);
             const auto m = values_of(all, "v.gen.dit_high.blocks.1.ffn.0.weight"), b = values_of(all, "v.gen.dit.blocks.0.ffn.0.bias"), mod = values_of(all, "v.gen.dit.blocks.0.modulation"), p8 = values_of(all, "v.gen.dit.patch_embedding.weight");
+            t.assert_true("converted a few rows at a time", std::any_of(all.converted.begin(), all.converted.end(), [](const auto & c) { return c.second.by_rows(); }));
             t.assert_true("its matrix", close_to(m, 0, 1.0f) && close_to(m, 128 * 255 + 1, 2.0f));
             t.assert_true("its bias", b.size() == 256 && b[0] == 1.0f && b[255] == 2.0f);
             t.assert_true("its modulation", mod.size() == 6 * 128 && mod[1] == 2.0f && mod[766] == 1.0f);

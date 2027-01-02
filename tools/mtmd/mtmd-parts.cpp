@@ -718,7 +718,59 @@ size_t mtmd_parts::made::size() const {
     return ggml_row_size(to, n / (how == FRAME ? shape[2] : 1)) * (1 + more.size());
 }
 
+std::vector<float> mtmd_parts::made::row_scales(std::ifstream & f) const {
+    std::vector<float> scale(shape[0], 1.0f);
+    if (scales > 0) {
+        const int64_t n_scales = one_scale ? 1 : shape[0];
+        std::vector<uint8_t> of(ggml_row_size(scales_type, n_scales));
+        if (!f.seekg(scales) || !f.read((char *) of.data(), of.size())) {
+            throw std::runtime_error("failed to read " + path);
+        }
+        if (scales_type == GGML_TYPE_F32) { std::memcpy(scale.data(), of.data(), of.size()); } else { ggml_get_type_traits(scales_type)->to_float(of.data(), scale.data(), n_scales); }
+        if (one_scale) { scale.assign(shape[0], scale[0]); }
+    }
+    return scale;
+}
+
+static void values_of_f8(float * value) {
+    uint8_t all[256];
+    for (int i = 0; i < 256; i++) { all[i] = (uint8_t) i; }
+    ggml_get_type_traits(GGML_TYPE_F8_E4M3)->to_float(all, value, 256);
+}
+
+bool mtmd_parts::made::by_rows() const {
+    return more.empty() && !path.empty() && how == FLAT && (type == GGML_TYPE_I8 || type == GGML_TYPE_F8_E4M3) && to == GGML_TYPE_Q8_0 && shape.size() == 2 && shape[1] % ggml_blck_size(to) == 0;
+}
+
+void mtmd_parts::made::rows(const std::function<void(const uint8_t * data, size_t at, size_t n)> & take) const {
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+    const auto scale = row_scales(f);
+    float value[256];
+    values_of_f8(value);
+    const int64_t n_row = shape[1], n_once = std::max<int64_t>(1, (1 << 20) / n_row); // 1 MiB of the file
+    const size_t  n_out = ggml_row_size(to, n_row);
+    std::vector<uint8_t> raw(n_once * n_row), out(n_once * n_out);
+    std::vector<float> data(n_row);
+    if (!f.seekg(from)) { throw std::runtime_error("failed to read " + path); }
+    for (int64_t first = 0; first < shape[0]; first += n_once) {
+        const int64_t n = std::min(n_once, shape[0] - first);
+        if (!f.read((char *) raw.data(), n * n_row)) { throw std::runtime_error("failed to read " + path); }
+        for (int64_t i = 0; i < n; i++) {
+            const uint8_t * in = raw.data() + i * n_row;
+            const float s = scale[first + i];
+            if (type == GGML_TYPE_I8) { convrot_row((const int8_t *) in, s, n_row, turned, data.data()); } else { for (int64_t k = 0; k < n_row; k++) { data[k] = value[in[k]] * s; } }
+            ggml_quantize_chunk(to, data.data(), out.data() + i * n_out, 0, 1, n_row, nullptr);
+        }
+        take(out.data(), first * n_out, n * n_out);
+    }
+}
+
 std::vector<uint8_t> mtmd_parts::made::bytes() const {
+    if (by_rows()) {
+        std::vector<uint8_t> res(size());
+        rows([&](const uint8_t * data, size_t at, size_t n) { std::memcpy(res.data() + at, data, n); });
+        return res;
+    }
     if (!more.empty()) {
         std::vector<uint8_t> res;
         res.reserve(size());
@@ -771,16 +823,7 @@ std::vector<uint8_t> mtmd_parts::made::bytes() const {
         data.resize(n);
         std::vector<float> scale;
         if (type == GGML_TYPE_I8 || type == GGML_TYPE_F8_E4M3) {
-            scale.assign(shape[0], 1.0f);
-            if (scales > 0) {
-                const int64_t n_scales = one_scale ? 1 : shape[0];
-                std::vector<uint8_t> of(ggml_row_size(scales_type, n_scales));
-                if (!f.seekg(scales) || !f.read((char *) of.data(), of.size())) {
-                    throw std::runtime_error("failed to read " + path);
-                }
-                if (scales_type == GGML_TYPE_F32) { std::memcpy(scale.data(), of.data(), of.size()); } else { ggml_get_type_traits(scales_type)->to_float(of.data(), scale.data(), n_scales); }
-                if (one_scale) { scale.assign(shape[0], scale[0]); }
-            }
+            scale = row_scales(f);
         }
         switch (type) {
             case GGML_TYPE_I8: {
@@ -791,9 +834,7 @@ std::vector<uint8_t> mtmd_parts::made::bytes() const {
             }
             case GGML_TYPE_F8_E4M3: {
                 float value[256];
-                uint8_t all[256];
-                for (int i = 0; i < 256; i++) { all[i] = (uint8_t) i; }
-                ggml_get_type_traits(type)->to_float(all, value, 256);
+                values_of_f8(value);
                 const int64_t n_row = n / shape[0];
                 for (int64_t i = 0; i < n; i++) { data[i] = value[raw[i]] * scale[i / n_row]; }
                 break;
@@ -1051,11 +1092,16 @@ void mtmd_parts::read(const std::vector<std::pair<ggml_tensor *, size_t>> & tens
     std::atomic<size_t> next { 0 };
     std::vector<std::future<void>> workers;
     size_t largest = 1;
-    for (const auto & [t, m] : to_convert) { largest = std::max(largest, ggml_nbytes(t)); }
+    for (const auto & [t, m] : to_convert) { if (!m->by_rows()) { largest = std::max(largest, ggml_nbytes(t)); } }
     const size_t n_at_once = std::max<size_t>(1, ((size_t) 4 << 30) / (2 * largest)); // each one lies in memory twice while it is converted
     for (size_t i = 0; i < std::min({ to_convert.size(), n_at_once, (size_t) std::max(1u, std::thread::hardware_concurrency() / 2) }); i++) {
         workers.push_back(std::async(std::launch::async, [&] {
             for (size_t k; (k = next++) < to_convert.size();) {
+                if (ggml_tensor * t = to_convert[k].first; to_convert[k].second->by_rows()) {
+                    GGML_ASSERT(to_convert[k].second->size() == ggml_nbytes(t));
+                    to_convert[k].second->rows([&](const uint8_t * data, size_t at, size_t n) { ggml_backend_tensor_set(t, data, at, n); });
+                    continue;
+                }
                 const auto data = to_convert[k].second->bytes();
                 GGML_ASSERT(data.size() == ggml_nbytes(to_convert[k].first));
                 ggml_backend_tensor_set(to_convert[k].first, data.data(), 0, data.size());
