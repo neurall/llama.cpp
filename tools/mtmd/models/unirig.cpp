@@ -230,12 +230,7 @@ bool mtmd_gen_image_runner::make_rig(const voxel_mesh & mesh, uint64_t seed, con
             || !mtmd_gen_image_numbers("the skin", part)) { return false; }
         std::copy(part.begin(), part.end(), all.begin() + from * n_bones);
     }
-    for (size_t i = 0; i < (size_t) n_points; i++) { // what lies far from a bone and all that hang on it follows others
-        float * with = &guess[i * n_bones], sum = 0.0f;
-        for (int b = n_bones - 1; b >= 0; b--) { if (made.parents[b] >= 0) { with[made.parents[b]] += with[b]; } }
-        for (int b = 0; b < n_bones; b++) { sum += all[i * n_bones + b] *= with[b] * with[b] * with[b]; }
-        for (int b = 0; b < n_bones; b++) { all[i * n_bones + b] = sum > 0.0f ? all[i * n_bones + b] / sum : with[b]; }
-    }
+    for (size_t i = 0; i < (size_t) n_points; i++) { sk::keep_near(&all[i * n_bones], &guess[i * n_bones], made.parents); }
     skin = sk::to_corners(mesh, p.at, all, made.parents);
     const auto seconds = [](auto a, auto b) { return std::chrono::duration<double>(b - a).count(); };
     LOG_INF("%s: skin of %d bones: distances %.1f s, network and corners %.1f s\n", __func__, n_bones, seconds(t0, t1), seconds(t1, std::chrono::steady_clock::now()));

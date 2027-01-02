@@ -294,6 +294,16 @@ inline std::vector<std::vector<float>> by_distance(const voxel_mesh & mesh, cons
     return res;
 }
 
+// what lies far from a bone and from those that hang right on it follows others. skin, near: [bone] of one point. Only the next ones are added, from the root on: with all
+// that hang on a bone the hip would be near to everything, and a forearm beside it would stay with it
+inline void keep_near(float * skin, float * near_by, const std::vector<int> & parents) {
+    const size_t n = parents.size();
+    float sum = 0.0f;
+    for (size_t b = 0; b < n; b++) { if (parents[b] >= 0) { near_by[parents[b]] += near_by[b]; } } // a parent stands before its children
+    for (size_t b = 0; b < n; b++) { sum += skin[b] *= near_by[b] * near_by[b] * near_by[b]; }
+    for (size_t b = 0; b < n; b++) { skin[b] = sum > 0.0f ? skin[b] / sum : near_by[b]; }
+}
+
 // from the points, [point * bones + bone], to all corners [bone][corner]: the middle one of the 7 nearest points, then once evened out along the edges of the mesh, from more to less.
 // A bone counts there with all that hang on it
 inline std::vector<std::vector<float>> to_corners(const voxel_mesh & mesh, const std::vector<place> & at, const std::vector<float> & skin, const std::vector<int> & parents) {

@@ -99,6 +99,14 @@ int main() {
         const auto s = sk::by_distance(two, { { -0.9f, 0.0f, 0.0f }, { 0.9f, 0.0f, 0.0f } }, 40);
         for (size_t i = n; i < two.vertices.size(); i++) { assert(s[1][i] > s[0][i] && std::isfinite(s[0][i])); }
     }
+    { // hip, shoulder, elbow, hand: a point at the hand goes with the hand, though the network takes the hip beside it. A point at the hip stays with the hip
+        std::vector<float> skin = { 0.6f, 0.1f, 0.1f, 0.2f }, close = { 0.02f, 0.02f, 0.06f, 0.9f };
+        sk::keep_near(skin.data(), close.data(), { -1, 0, 1, 2 });
+        assert(skin[0] < 0.01f && skin[2] + skin[3] > 0.98f);
+        skin = { 0.6f, 0.1f, 0.1f, 0.2f }, close = { 0.9f, 0.06f, 0.02f, 0.02f };
+        sk::keep_near(skin.data(), close.data(), { -1, 0, 1, 2 });
+        assert(skin[0] > 0.98f);
+    }
     std::printf("ok\n");
     return 0;
 }
