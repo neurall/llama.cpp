@@ -175,6 +175,11 @@ const layers_recipe & recipe_of(const mtmd_context * ctx) {
         "<|im_start|>user\n以下是本次请求的参考素材。ref_N 是全局槽位编号；figure_N、video_N、\naudio_N 是各模态内的槽位编号。同一行两个编号指同一个参考槽位。\n请结合参考素材理解后面的 User Prompt。\n\nUser Prompt:",
         "<|im_end|>\n", false, false, 0, { 62 }, "MAGI 2 reads what comes out of the first 62 layers of Qwen3.5 27B", 1, -1, false, 1, true };
     if (mtmd_gen_image_is_magi(ctx)) { return magi; }
+    static const layers_recipe told = {
+        "<|im_start|>system\n\n    Summarize human motion only from the user text for representation: action categories, key body-part movements, order/transitions, trajectory/direction, posture; include style/emotion/speed only if present. "
+        "Explicitly capture laterality (left/right) when mentioned; do not guess. If multiple actions are described, indicate the count of distinct actions (e.g., actions=3) and their order. Do not invent missing info. "
+        "Keep one concise paragraph.\n<|im_end|>\n<|im_start|>user", "<|im_end|>\n", false, false, 0, { 36 }, "HY-Motion reads Qwen3 8B", 1, -1, true };
+    if (mtmd_gen_object_told(ctx)) { return told; }
     static const layers_recipe z_image = { "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n", true, false, 0, { 35 }, "Z-Image reads Qwen3 4B", 1, -1, false, 32 };
     static const layers_recipe moss = { "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n<think>\n", true, false, 0, { 32 }, "MOSS-Image reads Qwen3.5 9B", 1, -1, true };
     if (n_layers == 1 && !mtmd_support_gen_video(ctx)) {
@@ -295,7 +300,19 @@ bool mtmd_helper_gen_image_settle(mtmd_context * ctx, llama_context * lctx, llam
         llama_pos n_past = 0;
         ok = mtmd_tokenize(ctx, chunks.ptr.get(), &word, nullptr, 0) == 0 && chunks.size() > 0 && gen_image_encoder(ctx, lctx, seq_id).eval(chunks[0], n_past);
     }
-    return ok && mtmd_gen_image_settle(ctx, params);
+    return ok && !mtmd_gen_object_told(ctx) && mtmd_gen_image_settle(ctx, params); // suspect: the network that reads a sentence comes onto the card in each request
+}
+
+int32_t mtmd_helper_gen_object_tell(mtmd_context * ctx, llama_context * lctx, llama_seq_id seq_id, const mtmd_helper_gen_image_input * input, const mtmd_gen_image_params * params, const char * path) {
+    const size_t n = mtmd_gen_image_n_embd(ctx);
+    if (!lctx || !mtmd_gen_object_told(ctx) || (size_t) llama_model_n_embd(llama_get_model(lctx)) != n) {
+        LOG_ERR("%s: %s, rows of %zu values\n", __func__, recipe_of(ctx).needs, n);
+        return 1;
+    }
+    std::vector<float> rows;
+    if (!encode_prompt_layers(lctx, seq_id, recipe_of(ctx), input->prompt, rows)) { return 2; }
+    if (input->encoded) { input->encoded(input->encoded_user_data); }
+    return mtmd_gen_object_tell(ctx, params, input->prompt, rows.data(), rows.size() / n, path);
 }
 
 int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_seq_id seq_id,

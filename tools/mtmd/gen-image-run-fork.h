@@ -320,6 +320,10 @@ struct gen_image_run {
             gp = mtmd_gen_image_params_default(ctx.get()); // sizes and frames of pictures mean nothing to it
             gp.n_frames = o.seconds > 0 ? mtmd_gen_music_frames(o.seconds) : gp.n_frames;
         }
+        if (mtmd_gen_object_told(ctx.get())) {
+            gp = mtmd_gen_image_params_default(ctx.get());
+            gp.n_frames = o.n_frames > 0 ? o.n_frames : o.seconds > 0 ? (int) std::lround(o.seconds * 30) : gp.n_frames;
+        }
         gp.n_batch    = o.n_batch  > 0 ? o.n_batch  : gp.n_batch;
         gp.n_steps    = o.n_steps;
         gp.cfg_scale  = o.cfg_scale;
@@ -502,6 +506,20 @@ struct gen_image_run {
             return false;
         }
         return true;
+    }
+
+    // a figure that moves as the prompt says, path: the .glb
+    bool tell(const std::string & prompt, const std::string & path, const std::function<bool(int, int)> & step) {
+        mtmd_gen_image_params gp = make_params();
+        gp.step_callback = [](int32_t i, int32_t n, void * data) { return (*(const std::function<bool(int, int)> *) data)(i, n); };
+        gp.step_callback_user_data = (void *) &step;
+        void (*leave)(void *) = [](void * data) { ((gen_image_run *) data)->text_to_ram(); };
+        if (shared && !text_on_card()) { return false; }
+        mtmd_helper_gen_image_input inp = {};
+        inp.prompt            = prompt.c_str();
+        inp.encoded           = own && !beside ? leave : nullptr;
+        inp.encoded_user_data = this;
+        return mtmd_helper_gen_object_tell(ctx.get(), lctx, 0, &inp, &gp, path.c_str()) == 0;
     }
 
     // out: the pictures or frames, one after the other, 4 bytes a pixel

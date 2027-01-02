@@ -323,6 +323,20 @@ int main() {
         models_known_use({});
         std::filesystem::remove_all(d + "/up");
     }
+    {   // HY-Motion: its network, CLIP and the text model Qwen3 8B, told from others of its width by its name
+        const auto small_file = [&](const std::string & name, const std::string & header) {
+            std::filesystem::create_directories(d + "/hym");
+            const uint64_t n = header.size();
+            std::ofstream f(d + "/hym/" + name, std::ios::binary);
+            f.write((const char *) &n, 8);
+            f << header;
+        };
+        small_file("latest.safetensors", R"({"motion_transformer.double_blocks.0.motion_qkv.weight":{"dtype":"F32","shape":[4,4],"data_offsets":[0,0]}})");
+        small_file("clip_l.safetensors", R"({"text_model.embeddings.token_embedding.weight":{"dtype":"F32","shape":[4,768],"data_offsets":[0,0]},"text_model.final_layer_norm.weight":{"dtype":"F32","shape":[768],"data_offsets":[0,0]}})");
+        const auto here = models_find({ d + "/hym" });
+        assert(here.size() == 1 && here[0].type == "3D objects" && here[0].name == "HY-Motion" && !here[0].missing.empty() && here[0].path == d + "/hym/latest.safetensors," + d + "/hym/clip_l.safetensors");
+        std::filesystem::remove_all(d + "/hym");
+    }
     {   // a 3D model: eight files in folders of their own, two of them told apart by their name alone, and one of a kind that it does not need
         const auto one = [&](const std::string & name, const std::vector<std::pair<std::string, std::string>> & tensors) {
             std::string header;

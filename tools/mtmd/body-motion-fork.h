@@ -535,8 +535,11 @@ inline void stand(moves & m, const body & b) {
 // .glb: the skeleton, the body on it and how both move
 //
 
-inline bool write_glb(const std::string & path, const body & b, const moves & m, const std::vector<std::string> & names) {
+// body_t, moves_t: body and moves, or the same of another skeleton
+template <typename body_t, typename moves_t>
+bool write_glb(const std::string & path, const body_t & b, const moves_t & m, const std::vector<std::string> & names) {
     using json = nlohmann::json;
+    const int n_points = (int) b.parents.size();
     std::string bin;
     json views = json::array(), values = json::array();
     const auto add = [&](const void * data, size_t size, int type, const char * shape, size_t n) {

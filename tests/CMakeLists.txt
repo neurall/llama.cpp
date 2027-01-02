@@ -402,6 +402,8 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
 
     llama_build_and_test(test-body-motion-fork.cpp      LABEL behavior) # GEM-X
     target_include_directories(test-body-motion-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/mtmd ${PROJECT_SOURCE_DIR}/vendor)
+    llama_build_and_test(test-sentence-motion-fork.cpp  LABEL behavior) # HY-Motion
+    target_include_directories(test-sentence-motion-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/mtmd ${PROJECT_SOURCE_DIR}/vendor)
 
     llama_build_and_test(test-mtmd-picture-mask.cpp        LABEL behavior) # inpainting
     target_include_directories(test-mtmd-picture-mask PRIVATE ${PROJECT_SOURCE_DIR}/tools/mtmd)

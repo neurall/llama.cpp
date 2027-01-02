@@ -494,7 +494,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         }
         if (started) {
             changes  = run.edits();
-            upscales = mtmd_gen_image_upscale_factor(run.ctx.get()) > 1 || mtmd_support_gen_object(run.ctx.get());
+            upscales = mtmd_gen_image_upscale_factor(run.ctx.get()) > 1 || (mtmd_support_gen_object(run.ctx.get()) && !mtmd_gen_object_told(run.ctx.get()));
             http.is_ready.store(true);
             install_signals();
             for (const auto & address : http.listening_addresses) {
@@ -541,7 +541,8 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 const auto gp = run.make_params();
                 std::vector<unsigned char> out;
                 const bool music = mtmd_support_gen_music(run.ctx.get());
-                file = media_new_name(run.file_kind(gp.n_frames).first, (job->by + run.file_kind(gp.n_frames).second).c_str(), media_words(job->prompt, music ? "" : string_format("%dx%d", gp.width, gp.height)));
+                const bool told = mtmd_gen_object_told(run.ctx.get());
+                file = told ? media_new_name("object-", (job->by + ".glb").c_str(), media_words(job->prompt, "")) : media_new_name(run.file_kind(gp.n_frames).first, (job->by + run.file_kind(gp.n_frames).second).c_str(), media_words(job->prompt, music ? "" : string_format("%dx%d", gp.width, gp.height)));
                 std::chrono::steady_clock::time_point second;
                 int n_steps = 0;
                 const auto step = [&](int i, int n) {
@@ -553,11 +554,11 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                     changed.notify_all();
                     return !job->stop && !stopping.load();
                 };
-                const bool made = run.make(job->prompt, out, step);
+                const bool made = told ? run.tell(job->prompt, params.media_path + file, step) : run.make(job->prompt, out, step);
                 about = "seed " + std::to_string(run.o.seed) + ", " + std::to_string(n_steps) + " steps";
                 if (!made) {
-                    error = job->stop ? "stopped" : "the picture was not made, the server's log says why";
-                } else {
+                    error = job->stop ? "stopped" : std::string(told ? "the motion" : "the picture") + " was not made, the server's log says why";
+                } else if (!told) {
                     size_t n_samples = 0;
                     int32_t rate = 0;
                     const float * sound = mtmd_gen_image_sound(run.ctx.get(), 0, &n_samples, &rate);

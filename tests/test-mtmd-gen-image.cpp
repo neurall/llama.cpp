@@ -1227,6 +1227,30 @@ static void test_separate_files_object(testing & t) {
     };
     auto net = [&](const std::string & name, int64_t n_in) { one(name, { { "blocks.0.self_attn.to_qkv.weight", { 384, 128 } }, { "blocks.0.modulation", { 768 } }, { "blocks.0.mlp.mlp.0.weight", { 8, 128 } }, { "input_layer.weight", { 128, n_in } } }); };
     one("eye", { { "embeddings.register_tokens", { 1, 4, 4 } }, { "layer.0.layer_scale1.lambda1", { 4 } }, { "embeddings.patch_embeddings.weight", { 2, 3, 2, 2 } }, { "norm.weight", { 4 } } });
+    {   // HY-Motion: its network, CLIP L, and the figure that lies beside them as plain numbers
+        const size_t n_before = files.size();
+        one("told", { { "motion_transformer.double_blocks.0.motion_qkv.weight", { 384, 128 } }, { "motion_transformer.double_blocks.0.motion_mlp.fc1.weight", { 512, 128 } }, { "null_ctxt_input", { 1, 1, 8 } }, { "mean", { 3 } }, { "special_game_vtxt_feat", { 1, 1, 4 } } });
+        one("told-clip", { { "text_model.embeddings.token_embedding.weight", { 2, 768 } }, { "text_model.final_layer_norm.weight", { 768 } }, { "logit_scale", { 1 } } });
+        const std::string told = files[n_before] + "," + files[n_before + 1];
+        t.assert_true("HY-Motion makes what a sentence says", mtmd_models_told(told) && mtmd_models_object(told) && mtmd_models_make(told) == MTMD_MAKES_PICTURES && !mtmd_models_told(files[n_before + 1]));
+        t.assert_true("without its figure it is refused", parts_refused(told));
+        const std::filesystem::path wood = "dump_wooden";
+        std::filesystem::create_directories(wood);
+        const auto raw = [&](const char * name, const auto & values) { std::ofstream(wood / name, std::ios::binary).write((const char *) values.data(), values.size() * sizeof(values[0])); };
+        raw("v_template.bin", std::vector<float> { 1.5f, 2.0f, 3.0f }); raw("j_template.bin", std::vector<float> { 0.0f, 1.0f, 0.0f }); raw("skinWeights.bin", std::vector<float> { 1.0f, 0.0f, 0.0f, 0.0f });
+        raw("faces.bin", std::vector<uint16_t> { 0, 65535, 1 }); raw("skinIndice.bin", std::vector<uint16_t> { 0, 0, 0, 0 }); raw("kintree.bin", std::vector<int32_t> { -1 });
+        {
+            const mtmd_parts parts = mtmd_parts_open(told);
+            auto has = [&](const char * name) { return ggml_get_tensor(parts.meta.get(), name) != nullptr; };
+            t.assert_true("its parts have their names", has("v.gen.told.double_blocks.0.motion_qkv.weight") && has("v.gen.told.null_ctxt_input") && has("v.gen.text.0.final_layer_norm.weight"));
+            t.assert_true("what no graph reads stays out of it", !has("v.gen.told.special_game_vtxt_feat") && !has("v.gen.text.0.logit_scale"));
+            t.assert_true("numbers of each kind are read", values_of(parts, "v.gen.told.figure.v_template") == std::vector<float> { 1.5f, 2.0f, 3.0f } && values_of(parts, "v.gen.told.figure.faces") == std::vector<float> { 0.0f, 65535.0f, 1.0f } &&
+                values_of(parts, "v.gen.told.figure.kintree") == std::vector<float> { -1.0f });
+        }
+        std::filesystem::remove_all(wood);
+        for (size_t i = n_before; i < files.size(); i++) { std::filesystem::remove(files[i]); }
+        files.resize(n_before);
+    }
     net("ss-flow", 8); net("shape-512", 32); net("shape-1024", 32); net("tex-512", 64); net("tex-1024", 64);
     one("ss-dec", { { "middle_block.0.conv1.weight", { 2, 3, 3, 3, 3 } }, { "input_layer.weight", { 2, 8, 3, 3, 3 } }, { "out_layer.2.weight", { 1, 2, 3, 3, 3 } } });
     one("shape-dec", { { "from_latent.weight", { 4, 32 } }, { "blocks.0.0.conv.weight", { 2, 3, 3, 3, 2 } }, { "output_layer.weight", { 7, 4 } } });

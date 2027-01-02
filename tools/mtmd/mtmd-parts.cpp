@@ -481,6 +481,7 @@ static constexpr const char * SA_FIRST = "dit.memory_tokens", * SA_TEXT_FIRST = 
 static constexpr const char * MAGI_FIRST = "pre_adapter.video_embedder.weight";
 static constexpr const char * UPSCALER_FIRST = "lq_proj_in.conv1.weight", * KANDINSKY_SR_FIRST = "visual_transformer_blocks.0.xattn_bias_table", * HAT_FIRST = "layers.0.residual_group.overlap_attn.relative_position_bias_table", * SEEDVR2_FIRST = "blocks.0.mlp.vid.proj_in_gate.weight", * SUPIR_FIRST = "model.control_model.input_hint_block.0.weight";
 
+static constexpr const char * TOLD_NETWORK = "motion_transformer."; // of HY-Motion
 static constexpr const char * FLITO_NETWORK = "velocity_estimator_ema.module."; // the average of its training, the other copy is not used
 
 static int scale_of(const safetensors & file) {
@@ -494,6 +495,8 @@ static int scale_of(const safetensors & file) {
 // the files of a model that makes 3D objects, by the part of the picture model that each one is. "": it is none of them
 static std::string object_part(const safetensors & file) {
     auto size = [&](const char * key, size_t i) { return file.tensors.contains(key) ? file.tensors.at(key).at("shape").at(i).get<int64_t>() : 0; };
+    if (file.tensors.contains(TOLD_NETWORK + std::string("double_blocks.0.motion_qkv.weight"))) { return "told"; } // HY-Motion
+    if (size("text_model.embeddings.token_embedding.weight", 1) == 768 && file.tensors.contains("text_model.final_layer_norm.weight")) { return "told_clip"; } // CLIP L alone: the models of pictures have it in their file
     if (file.tensors.contains("embeddings.register_tokens") && file.tensors.contains("layer.0.layer_scale1.lambda1")) { return file.tensors.contains("layer.0.mlp.gate_proj.weight") ? "eye_large" : "eye"; }
     if (file.tensors.contains("bb.model.patch_embed.proj.weight") && file.tensors.contains("squeeze_module.0.conv_in.weight")) { return "cutter"; } // BiRefNet-V2
     if (file.tensors.contains("bb.patch_embed.proj.weight") && file.tensors.contains("squeeze_module.0.conv_in.weight")) { return "cutter_1"; } // the first BiRefNet
@@ -639,7 +642,8 @@ static std::vector<std::string> split_list(const std::string & list) {
     std::stringstream in(list);
     for (std::string path; std::getline(in, path, ',');) {
         static const std::regex later("-(?!00001-)\\d{5}-of-\\d{5}\\.safetensors$"); // found through the first file of the model
-        if (!path.empty() && !std::regex_search(path, later)) {
+        static const std::regex figure("[/\\\\](?:(?:v_template|j_template|kintree|faces|skinIndice|skinWeights)\\.bin)$"); // of HY-Motion: read from beside its network
+        if (!path.empty() && !std::regex_search(path, later) && !std::regex_search(path, figure)) {
             res.push_back(path);
         }
     }
@@ -687,6 +691,11 @@ std::string mtmd_object_part(const std::string & path) {
 bool mtmd_models_motion(const std::string & list) {
     const auto paths = split_list(list);
     return std::any_of(paths.begin(), paths.end(), [](const std::string & path) { return mtmd_object_part(path).rfind("body_", 0) == 0; });
+}
+
+bool mtmd_models_told(const std::string & list) {
+    const auto paths = split_list(list);
+    return std::any_of(paths.begin(), paths.end(), [](const std::string & path) { return mtmd_object_part(path) == "told"; });
 }
 
 bool mtmd_models_object(const std::string & list) {
@@ -3145,6 +3154,84 @@ static mtmd_parts open_body(const std::vector<std::string> & paths, const std::s
 
 // MOSS-TTS: the tables of its codes, the text embeddings a frame can have, which are the backbone's, and the decoder of its codec.
 // The encoder, which reads a voice to copy, stays in the file
+// HY-Motion: its network, the text encoder CLIP L, and the wooden figure that lies as plain numbers in files beside the network, as it is published
+static mtmd_parts open_told(const std::vector<std::string> & paths, const std::string & list) {
+    std::map<std::string, safetensors> files;
+    for (const auto & path : paths) {
+        const std::string part = mtmd_object_part(path);
+        if (part.rfind("told", 0) != 0 || !files.emplace(part, safetensors(path)).second) { throw std::runtime_error("HY-Motion is its network (latest.ckpt), clip_l.safetensors and Qwen3 8B, each once: " + list); }
+    }
+    if (files.size() != 2) { throw std::runtime_error("HY-Motion is its network (latest.ckpt), clip_l.safetensors and Qwen3 8B: " + list); }
+    namespace fs = std::filesystem;
+    const safetensors & net = files.at("told");
+    fs::path figure = fs::u8path(net.path).parent_path();
+    for (const auto & folder : { figure, figure / "dump_wooden", figure.parent_path() / "dump_wooden" }) { if (fs::exists(folder / "v_template.bin")) { figure = folder; break; } }
+
+    mtmd_parts res;
+    res.gguf.reset(gguf_init_empty());
+    gguf_context * g = res.gguf.get();
+    const auto q = net.tensors.at(TOLD_NETWORK + std::string("double_blocks.0.motion_mlp.fc1.weight")).at("shape").get<std::vector<int64_t>>();
+    gguf_set_val_str (g, "general.architecture", "clip");
+    gguf_set_val_str (g, "general.type", "mmproj");
+    gguf_set_val_str (g, "general.name", "HY-Motion");
+    gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", "trellis_2");
+    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-6f);
+    gguf_set_val_u32 (g, "clip.gen.image.embedding_length",     (uint32_t) q.at(1));
+    gguf_set_val_u32 (g, "clip.gen.image.feed_forward_length",  (uint32_t) q.at(0));
+    gguf_set_val_u32 (g, "clip.gen.image.block_count",          27);
+    gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", (uint32_t) q.at(1) / 64);
+    gguf_set_val_u32 (g, "clip.gen.image.projection_dim",       (uint32_t) net.tensors.at("null_ctxt_input").at("shape").back().get<int64_t>());
+    gguf_set_val_f32 (g, "clip.gen.image.sampling.cfg_scale",   5.0f);
+
+    res.files = { { net.path, 0, file_size(net.path) } }; // the loader opens the first file, though every tensor is converted
+    res.size  = GGML_PAD(res.files[0].size, GRID);
+    size_t n_tensors = 8;
+    for (const auto & [part, file] : files) { n_tensors += file.tensors.size(); }
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * n_tensors, nullptr, true }));
+    auto add = [&](const std::string & full, const std::vector<int64_t> & ne, mtmd_parts::made m) {
+        const std::string name = mtmd_tensor_name(full);
+        ggml_tensor * t = ggml_new_tensor(res.meta.get(), m.to, (int) ne.size(), ne.data());
+        ggml_set_name(t, name.c_str());
+        gguf_add_tensor(g, t);
+        res.offsets[name] = res.size;
+        res.converted[res.size] = std::move(m);
+        res.size = GGML_PAD(res.size + ggml_nbytes(t), 64);
+    };
+    for (const auto & [part, file] : files) {
+        for (const auto & [key, info] : file.tensors.items()) {
+            const std::string top = part == "told" ? TOLD_NETWORK : "text_model.";
+            if (key.rfind("special_game_", 0) == 0 || info.at("dtype") == "I64" || (part == "told_clip" && key.rfind(top, 0) != 0)) { continue; }
+            mtmd_parts::made m = file.at(key);
+            m.to = m.shape.size() == 2 ? GGML_TYPE_F16 : GGML_TYPE_F32;
+            const std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
+            add((part == "told" ? "v.gen.told." : "v.gen.text.0.") + (key.rfind(top, 0) == 0 ? key.substr(top.size()) : key), ne, std::move(m));
+        }
+    }
+    const auto read = [&](const char * name) {
+        std::ifstream f(figure / name, std::ios::binary);
+        std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        if (data.empty()) { throw std::runtime_error(std::string("HY-Motion needs the wooden figure of its publisher, the folder dump_wooden beside its network: there is no ") + (figure / name).u8string()); }
+        return data;
+    };
+    const auto table = [&](const std::string & name, std::vector<float> values) {
+        mtmd_parts::made m;
+        m.shape  = { (int64_t) values.size() };
+        m.values = std::move(values);
+        add("v.gen.told.figure." + name, std::vector<int64_t>(m.shape), std::move(m));
+    };
+    const auto numbers = [&](const std::string & name, auto one) { // one: of the type in the file
+        const std::string data = read((name + ".bin").c_str());
+        std::vector<float> values;
+        for (size_t at = 0; at + sizeof(one) <= data.size(); at += sizeof(one)) { std::memcpy(&one, data.data() + at, sizeof(one)); values.push_back((float) one); }
+        table(name, std::move(values));
+    };
+    for (const char * name : { "v_template", "j_template", "skinWeights" }) { numbers(name, 0.0f); }
+    for (const char * name : { "faces", "skinIndice" })                     { numbers(name, (uint16_t) 0); }
+    numbers("kintree", (int32_t) 0);
+    return res;
+}
+
 static mtmd_parts open_moss(const network & net, const network & backbone) {
     using g = mtmd_graph_moss_gen;
     mtmd_parts res;
@@ -3325,6 +3412,7 @@ static mtmd_parts open_voxtral(const network & net) {
 static mtmd_parts open_model(const std::vector<std::string> & paths, const std::string & list) {
     mtmd_parts res;
     if (mtmd_models_motion(list)) { return open_body(paths, list); }
+    if (mtmd_models_told(list)) { return open_told(paths, list); }
     if (mtmd_models_object(list)) { return open_object(paths); }
     if (mtmd_models_upscale(list)) {
         if (paths.size() == 1) {

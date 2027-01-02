@@ -532,6 +532,16 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         }
         res.push_back(std::move(m));
     }
+    if (const auto net = object.find("told"); net != object.end()) {
+        listed_model m { TYPES[8], "HY-Motion", "", net->second->path, "", net->second->size };
+        const auto take = [&](const found_file * f) { if (f) { m.path += "," + f->path; m.size += f->size; } else { m.missing = "its other parts"; } };
+        const auto clip = object.find("told_clip");
+        take(clip == object.end() ? nullptr : clip->second);
+        const found_file * text = nullptr; // Qwen3 8B: its name tells it from other models with rows of 4096
+        for (const auto & f : files) { if (f.facts.kind == MTMD_FILE_TEXT && f.facts.width == 4096 && lower(f.name).find("qwen3-8b") != std::string::npos && (!text || f.folder == net->second->folder)) { text = &f; } }
+        take(text);
+        res.push_back(std::move(m));
+    }
     if (const auto net = object.find("hunyuan3d"); net != object.end()) {
         listed_model m { TYPES[8], "Hunyuan3D", "", net->second->path, "", net->second->size };
         if (const auto it = object.find(object.count("cutter") ? "cutter" : "cutter_1"); it != object.end()) { m.path += "," + it->second->path; m.size += it->second->size; }

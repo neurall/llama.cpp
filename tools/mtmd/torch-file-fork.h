@@ -234,7 +234,7 @@ inline nlohmann::json tensors(std::ifstream & f, uint64_t size) {
     }
     if (code.empty()) { throw std::runtime_error("the archive has no list of tensors"); }
     ref all = run(code);
-    for (const char * name : { "params_ema", "params", "state_dict", "model" }) { // the average of the training first
+    for (const char * name : { "params_ema", "params", "state_dict", "model_state_dict", "model" }) { // the average of the training first
         if (all->kind != value::DICT) { break; }
         ref in;
         for (const auto & [k, v] : all->pairs) { if (k->kind == value::TEXT && k->text == name && v->kind == value::DICT) { in = v; } }

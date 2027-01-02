@@ -2219,7 +2219,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             if (mtmd_models_make(files) == MTMD_MAKES_PICTURES) {
                 body["media_url"] = media_url_fork(params, req);
                 if (json_value(body, "by", std::string()).empty() || mtmd_models_upscale(files)) { body["by"] = chat_name_of(*meta, models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()))); }
-                if (mtmd_models_upscale(files) || mtmd_models_object(files)) { // up2. alone is a request: it takes the last picture or clip
+                if (mtmd_models_upscale(files) || (mtmd_models_object(files) && !mtmd_models_told(files))) { // up2. alone is a request: it takes the last picture or clip
                     const bool bones = mtmd_object_part(files) == "bones", motion = mtmd_models_motion(files);
                     auto [file, made_here] = bones || motion ? media_last(body, bones ? "object" : "video") : media_to_enlarge(body);
                     const json * words = mtmd_object_part(files).rfind("cutter", 0) == 0 ? chat_last_text(body) : nullptr; // "brn2. the red fox": that one stays, without words the main thing

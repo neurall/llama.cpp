@@ -624,6 +624,7 @@ const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
         { "finder of GEM-X",             1, { "v.gen.body_finder." } },
         { "points of GEM-X",             1, { "v.gen.body_points." } },
         { "motion of GEM-X",             1, { "v.gen.body_motion." } },
+        { "network of HY-Motion",        1, { "v.gen.told." } },
     };
     return parts;
 }
@@ -4495,6 +4496,8 @@ template void mtmd_gen_image_runner::set_lanes(mtmd_graph_moge & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_grog3d & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_skintokens & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_gemx & g) const;
+template void mtmd_gen_image_runner::set_lanes(mtmd_graph_hymotion & g) const;
+template void mtmd_gen_image_runner::set_lanes(mtmd_graph_clip & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_kandinsky3d & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_kandinsky3d_colours & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_hunyuan3d_colours & g) const;

@@ -608,6 +608,9 @@ MTMD_API int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t heig
 MTMD_API bool mtmd_gen_object_motion_only(const mtmd_context * ctx); // it makes a body that moves of a clip of a person: mtmd_gen_object_motion, no picture
 // next: fills the next frame, 3 bytes a pixel, false = there is none. path: the .glb. As above
 MTMD_API int32_t mtmd_gen_object_motion(mtmd_context * ctx, int32_t width, int32_t height, float fps, bool (*next)(unsigned char * rgb, void * user), const char * path, bool (*said)(const char * part, void * user), void * user);
+MTMD_API bool mtmd_gen_object_told(const mtmd_context * ctx); // it makes a figure that moves as a sentence says: mtmd_gen_object_tell, no picture
+// rows: what the text model makes of the sentence, of params its frames (30 a second), steps, guidance, seed and callback count. path: the .glb. 0: done
+MTMD_API int32_t mtmd_gen_object_tell(mtmd_context * ctx, const struct mtmd_gen_image_params * params, const char * prompt, const float * rows, size_t n_rows, const char * path);
 MTMD_API bool mtmd_gen_object_bones_only(const mtmd_context * ctx); // it gives a mesh bones: mtmd_gen_object_bones, no picture
 // mesh and path: .glb files, the second gets what the first holds and bones. As above
 MTMD_API int32_t mtmd_gen_object_bones(mtmd_context * ctx, const char * mesh, uint32_t seed, const char * path, bool (*said)(const char * part, void * user), void * user);

@@ -3226,6 +3226,10 @@ mtmd_gen_image_params mtmd_gen_image_params_default(const mtmd_context * ctx) {
         res.width = res.height = 1;
         res.n_frames = mtmd_gen_music_frames(60);
     }
+    if (mtmd_gen_object_told(ctx)) {
+        res.width = res.height = 1;
+        res.n_frames = 150; // 5 s
+    }
     res.n_batch    = 1;
     res.n_steps    = 0;
     res.cfg_scale  = -1.0f;
@@ -3445,7 +3449,7 @@ double mtmd_gen_video_fps(const mtmd_context * ctx) {
 bool mtmd_gen_image_is_magi(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->is_magi(); }
 
 int32_t mtmd_gen_image_reads_layers(const mtmd_context * ctx) {
-    return !ctx->gen_image ? 0 : ctx->gen_image->is_flux3() ? 8 : ctx->gen_image->is_flux() ? 3 : ctx->gen_image->is_ideogram() ? mtmd_graph_ideogram::n_layers_text : ctx->gen_image->is_krea() ? (int32_t) ctx->gen_image->model.cbx_tensors.at("v.gen.dit.txtfusion.projector.weight")->ne[0] : ctx->gen_image->is_ltx() ? LTX_STATES : ctx->gen_image->is_h3() || ctx->gen_image->is_magi() || ctx->gen_image->is_z_image() || ctx->gen_image->is_moss_image() ? 1 : ctx->gen_image->is_ace() ? 2 : 0;
+    return !ctx->gen_image ? 0 : ctx->gen_image->moves_as_told() ? 1 : ctx->gen_image->is_flux3() ? 8 : ctx->gen_image->is_flux() ? 3 : ctx->gen_image->is_ideogram() ? mtmd_graph_ideogram::n_layers_text : ctx->gen_image->is_krea() ? (int32_t) ctx->gen_image->model.cbx_tensors.at("v.gen.dit.txtfusion.projector.weight")->ne[0] : ctx->gen_image->is_ltx() ? LTX_STATES : ctx->gen_image->is_h3() || ctx->gen_image->is_magi() || ctx->gen_image->is_z_image() || ctx->gen_image->is_moss_image() ? 1 : ctx->gen_image->is_ace() ? 2 : 0;
 }
 
 static bool gen_image_size_ok(const mtmd_gen_image_runner & runner, const mtmd_gen_image_params * params) {
@@ -3454,7 +3458,7 @@ static bool gen_image_size_ok(const mtmd_gen_image_runner & runner, const mtmd_g
 }
 
 void mtmd_gen_image_prepare(mtmd_context * ctx, const mtmd_gen_image_params * params) try {
-    if (!ctx->gen_image || !gen_image_size_ok(*ctx->gen_image, params)) {
+    if (!ctx->gen_image || ctx->gen_image->is_object() || !gen_image_size_ok(*ctx->gen_image, params)) {
         return;
     }
     auto & runner = *ctx->gen_image;
@@ -3966,6 +3970,19 @@ int32_t mtmd_gen_object_motion(mtmd_context * ctx, int32_t width, int32_t height
     return 2;
 }
 
+bool mtmd_gen_object_told(const mtmd_context * ctx) { return mtmd_support_gen_object(ctx) && ctx->gen_image->moves_as_told(); }
+
+int32_t mtmd_gen_object_tell(mtmd_context * ctx, const mtmd_gen_image_params * params, const char * prompt, const float * rows, size_t n_rows, const char * path) try {
+    if (!mtmd_gen_object_told(ctx) || n_rows == 0) { return 1; }
+    std::lock_guard<std::mutex> lock(ctx->compute_mutex);
+    const gen_image_end end { *ctx->gen_image };
+    const auto step = [&](int i, int n) { return !params->step_callback || params->step_callback(i, n, params->step_callback_user_data); };
+    return ctx->gen_image->make_told(prompt ? prompt : "", rows, (int) n_rows, params->n_frames, params->n_steps > 0 ? params->n_steps : 50, mtmd_gen_image_cfg_scale(ctx, params), params->seed, step, path) ? 0 : 2;
+} catch (const std::exception & e) {
+    LOG_ERR("%s: %s\n", "mtmd_gen_object_tell", e.what());
+    return 2;
+}
+
 bool mtmd_gen_object_bones_only(const mtmd_context * ctx) { return mtmd_support_gen_object(ctx) && ctx->gen_image->gives_bones(); }
 
 int32_t mtmd_gen_object_bones(mtmd_context * ctx, const char * mesh, uint32_t seed, const char * path, bool (*said)(const char *, void *), void * user) try {
@@ -3984,7 +4001,7 @@ int32_t mtmd_gen_object_bones(mtmd_context * ctx, const char * mesh, uint32_t se
 }
 
 int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const unsigned char * rgba, uint32_t seed, const char * path, bool (*said)(const char *, void *), void * user) try {
-    if (!mtmd_support_gen_object(ctx) || mtmd_gen_object_cuts_only(ctx) || mtmd_gen_object_bones_only(ctx) || mtmd_gen_object_motion_only(ctx) || width <= 0 || height <= 0 || std::max(width, height) > 16384) {
+    if (!mtmd_support_gen_object(ctx) || mtmd_gen_object_cuts_only(ctx) || mtmd_gen_object_bones_only(ctx) || mtmd_gen_object_motion_only(ctx) || mtmd_gen_object_told(ctx) || width <= 0 || height <= 0 || std::max(width, height) > 16384) {
         return 1;
     }
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
