@@ -508,6 +508,11 @@ int main() {
         assert(m.size() == 4 && m[0].out == "x" && m[0].media.empty() && m[1].media == (list { "x", "y" }) && m[2].goes_on && m[2].text == "up2" && m[3].goes_on && m[3].out == "z");
         m = of({ "-m", "up2", "-img", "a", "-m", "vid", "-img", "b", "-p", "runs" });
         assert(m.size() == 2 && m[0].text == "up2" && m[0].media == (list { "a" }) && !m[0].goes_on && m[1].text == "vid. runs" && m[1].media == (list { "b" }));
+        const auto bare = [](list a) { a.insert(a.begin(), "sparky"); a = cli_bare_prompts(a); a.erase(a.begin()); return a; };
+        assert(bare({ "-m", "fl2", "cat,dog", "-m", "ltx25", "-img", "x", "a b" }) == (list { "-m", "fl2", "-p", "cat,dog", "-m", "ltx25", "-img", "x", "-p", "a b" }));
+        for (const list & same : { list { "-m", "q4", "--port", "80" }, list { "-m", "a.gguf", "x" }, list { "-m", "q4", "-p", "x" }, list { "--models-dir", "/m" }, list { "-m" } }) { assert(bare(same) == same); }
+        m = of(bare({ "-m", "kr2", "a castle", "-m", "fl2", "cat,dog", "-m", "ltx25", "it runs" }));
+        assert(m.size() == 4 && m[0].command == 1 && m[1].command == 2 && m[2].command == 2 && m[3].command == 3 && m[3].text == "ltx25. it runs");
         m = of({ "-m", "fl2", "-img", "x", "-p", "happy cat,dog", "-o", "last" });
         assert(m.size() == 2 && m[0].text == "fl2. happy cat" && m[1].text == "fl2. dog" && m[0].media == (list { "x" }) && m[1].media == (list { "x" }) && m[0].out.empty() && m[1].out == "last");
         for (const char * one : { "a man kicks, full body", "{\"a\":1,\"b\":2}", "1,2", "cat,", "a\nb,c", "say x.y,z" }) { assert(cli_prompts_of(one) == list { one }); }

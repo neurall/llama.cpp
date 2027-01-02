@@ -178,6 +178,17 @@ int main(int argc, char ** argv) {
     static std::vector<std::string> words; // what argv points to
     static std::vector<char *> word_argv;
     size_t at = 0;
+    static std::vector<std::string> bare;
+    static std::vector<char *> bare_argv;
+    if (argv != alone && argc > 1 && argv[1][0] == '-') {
+        bare = cli_bare_prompts(std::vector<std::string>(argv, argv + argc));
+        if ((int) bare.size() != argc) {
+            for (auto & w : bare) { bare_argv.push_back(&w[0]); }
+            bare_argv.push_back(nullptr);
+            argc = (int) bare.size();
+            argv = bare_argv.data();
+        }
+    }
     const char * asked = sparky_command(argc, argv);
     if (const std::string word = argv == alone || !asked || (!std::strcmp(asked, "cli") && cli_jobs(std::vector<std::string>(argv, argv + argc)).size() > 1) ? "" : cli_model_word(std::vector<std::string>(argv, argv + argc), at); !word.empty() && !std::ifstream(word)) {
         words.assign(argv, argv + argc);

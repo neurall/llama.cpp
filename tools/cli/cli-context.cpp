@@ -379,6 +379,12 @@ bool cli_context::generate_completion(generated_content & content_out, cli_timin
     if (!client.model.empty()) {
         body["model"] = client.model;
     }
+    for (int i = 0; i < 2; i++) { // a model that makes clips looks at them, all others do not
+        for (const auto & file : before[i]) {
+            std::ifstream in(std::filesystem::u8path(file), std::ios::binary);
+            body["before_fork"][i ? "refs" : "images"].push_back("data:image/any;base64," + base64::encode(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>())));
+        }
+    }
     if (!server_args.empty()) { body["teach"] = true; } // a text model is told how it draws
 
     bool stream_error = false;
@@ -473,11 +479,16 @@ int cli_context::run_job(const cli_message & job) {
     for (const auto & files : job.media) { for (const auto & file : string_split<std::string>(files, ',')) { params.image.push_back(cli_made_of(made, file)); } }
     for (const auto & files : job.refs)  { for (const auto & file : string_split<std::string>(files, ',')) { params.image.push_back(CLI_REF + cli_made_of(made, file)); } }
     media.files.clear();
+    for (auto & b : before) { b.clear(); }
+    if (!job.goes_on && params.image.empty() && !pictures.empty() && pictures.back().first != job.command) {
+        for (const auto & [by, file] : pictures) { before[by == pictures.back().first ? 0 : 1].push_back(file); }
+    }
     command = job.text.substr(0, job.text.find_first_of(" .("));
     const int res = run_message();
     for (const auto & f : media.files) { made.emplace_back("", params.media_path + name_of(f)); }
     if (!media.files.empty()) {
         const std::string file = params.out_file.empty() ? made.back().second : params.out_file;
+        if (media_type_from_ext(file) == "image" && std::filesystem::u8path(file).extension() != ".glb") { pictures.emplace_back(job.command, file); }
         if (!job.out.empty()) { made.emplace_back(job.out, file); made.emplace_back(std::filesystem::u8path(job.out).stem().u8string(), file); }
         const size_t text = job.text.find(". "); // behind the name of the model
         if (text != std::string::npos) { made.emplace_back(job.text.substr(text + 2), file); }

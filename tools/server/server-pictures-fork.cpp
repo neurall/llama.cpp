@@ -335,6 +335,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         std::string prompt, id, url;
         std::vector<std::string> pictures; // it changes or starts from
         std::vector<std::string> refs;     // it looks at
+        std::vector<std::string> before[2]; // what the commands before it in a line of the terminal made: a clip without a picture of its own starts from the first ones and looks at the second ones
         std::vector<picture_box> boxes;    // what a background remover keeps of it, none: the main thing
         std::string by;                    // "_up2": the short name of this model for the name of the file
         std::string larger;                // the picture or clip for an upscaler, a name made here or data:
@@ -403,6 +404,8 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         } else {
             for (const auto & url : picture_inputs_of(body, changes.load() || !job->mask.empty())) { job->pictures.push_back(keep(url)); }
             for (const auto & url : picture_refs_of(body)) { job->refs.push_back(keep(url)); }
+            const json before = json_value(body, "before_fork", json::object());
+            for (int i = 0; i < 2; i++) { for (const auto & url : json_value(before, i ? "refs" : "images", std::vector<std::string>())) { job->before[i].push_back(keep(url)); } }
         }
         if (job->mask.compare(0, 5, "data:") == 0) { job->mask = job->mask_file = keep(job->mask); }
         else if (job->mask.find_first_not_of("0123456789.,%") != std::string::npos && job->mask != "auto") { throw std::invalid_argument("--mask takes a picture, a box left,top,right,bottom or auto"); }
@@ -562,6 +565,11 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 const auto draw = [&]() {
                 run.o.images = job->pictures;
                 run.o.ref_images = job->refs;
+                if (run.o.images.empty() && run.o.ref_images.empty() && !job->before[0].empty() && mtmd_gen_video_takes_first(run.ctx.get())) {
+                    run.o.images = job->before[0];
+                    if (mtmd_gen_image_takes_refs(run.ctx.get())) { run.o.ref_images = job->before[1]; }
+                    else if (!job->before[1].empty()) { SRV_WRN("this model does not read references: %zu earlier pictures of the line are not used\n", job->before[1].size()); }
+                }
                 run.o.mask   = job->mask;
                 run.place_images();
                 const auto gp = run.make_params();
@@ -682,7 +690,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             }
             run.o = own;
             if (!job->mask_file.empty()) { job->pictures.push_back(job->mask_file); }
-            job->pictures.insert(job->pictures.end(), job->refs.begin(), job->refs.end());
+            for (const auto * more : { &job->refs, &job->before[0], &job->before[1] }) { job->pictures.insert(job->pictures.end(), more->begin(), more->end()); }
             for (const auto & f : job->pictures) { std::error_code ec; std::filesystem::remove(std::filesystem::u8path(f), ec); } // copies of what came with the request
             const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             SRV_INF("%s%s in %.2f s\n", (params.media_path + file).c_str(), error.empty() ? "" : (" FAILED: " + error).c_str(), seconds);

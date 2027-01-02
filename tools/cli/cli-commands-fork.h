@@ -45,10 +45,32 @@ inline std::vector<std::string> cli_prompts_of(const std::string & said) {
     return res;
 }
 
+// -m fl2 cat,dog is -m fl2 -p cat,dog: a word behind a short name, a picture or another prompt is a prompt
+inline std::vector<std::string> cli_bare_prompts(const std::vector<std::string> & args) {
+    std::vector<std::string> res;
+    bool word = false, behind = false;
+    for (size_t i = 0; i < args.size(); i++) {
+        const std::string option = i == 0 ? "" : chat_short_option(args[i]);
+        const bool model = option == "-m" || option == "--model";
+        if (i + 1 < args.size() && (model || option == "-p" || option == "--prompt" || option == "-o" || option == "--output" || option == "--image" || option == "--ref" || option == "--audio" || option == "--video")) {
+            size_t at = 0;
+            if (model) { word = !cli_model_word({ "", "-m", args[i + 1] }, at).empty(); }
+            res.insert(res.end(), { args[i], args[i + 1] });
+            i++;
+            behind = word;
+            continue;
+        }
+        behind = behind && !args[i].empty() && args[i][0] != '-';
+        if (behind) { res.push_back("-p"); }
+        res.push_back(args[i]);
+    }
+    return res;
+}
+
 // -m fl2 -p cat -p dog -m kr2 -ref cat,dog -p "cat chases dog": one job after another, each is a line of its own. A job has one -m and one -p, the next of either begins another one. What is given
 // between two prompts is for the second, -o is for the job before it. A prompt without a -m goes to the model before it. What is no part of a job is for all of them
-inline std::vector<std::vector<std::string>> cli_jobs(const std::vector<std::string> & args) {
-    struct job { std::vector<std::string> model, given; bool prompt = false; };
+inline std::vector<std::vector<std::string>> cli_jobs(const std::vector<std::string> & args, std::vector<int> * commands = nullptr) { // commands: which -m of the line each is of
+    struct job { std::vector<std::string> model, given; bool prompt = false; int command = 0; };
     std::vector<job> jobs(1);
     std::vector<std::string> all, next; // next: pictures behind a prompt, whose they are shows what comes
     const auto give = [](job & j, std::vector<std::string> & from) { j.given.insert(j.given.end(), from.begin(), from.end()); from.clear(); };
@@ -62,11 +84,13 @@ inline std::vector<std::vector<std::string>> cli_jobs(const std::vector<std::str
         if (media) { auto & to = jobs.back().prompt ? next : jobs.back().given; to.insert(to.end(), pair.begin(), pair.end()); continue; }
         if (model) {
             give(jobs.back(), next);
+            const int command = jobs.back().command;
             if (!jobs.back().model.empty() || jobs.back().prompt) { jobs.emplace_back(); }
+            jobs.back().command = command + 1;
             jobs.back().model = pair;
             continue;
         }
-        if (prompt && jobs.back().prompt) { const auto same = jobs.back().model; jobs.emplace_back(); jobs.back().model = same; give(jobs.back(), next); }
+        if (prompt && jobs.back().prompt) { job same; same.model = jobs.back().model; same.command = jobs.back().command; jobs.push_back(same); give(jobs.back(), next); }
         size_t at = 0;
         std::vector<std::string> texts = { pair[1] };
         if (prompt && !jobs.back().model.empty() && !cli_model_word({ "", "-m", jobs.back().model[1] }, at).empty()) { texts = cli_prompts_of(pair[1]); }
@@ -81,12 +105,14 @@ inline std::vector<std::vector<std::string>> cli_jobs(const std::vector<std::str
     std::vector<std::vector<std::string>> res;
     for (auto & j : jobs) {
         res.push_back({ args.empty() ? "" : args[0] });
+        if (commands) { commands->push_back(j.command); }
         for (const auto * part : { &all, &j.model, &j.given }) { res.back().insert(res.back().end(), part->begin(), part->end()); }
     }
     return res;
 }
 
 struct cli_message {
+    int         command = 0; // which -m of the line
     bool        goes_on = false; // no prompt and no file: it works on what the jobs before it made
     bool        on = false; // no model is named
     std::string text, out;
@@ -135,7 +161,8 @@ inline std::vector<std::string> cli_word_message(const std::vector<std::string> 
 // the jobs of a line as messages. Empty: it is one job, or a model is named by its files, why says so then
 inline std::vector<cli_message> cli_messages_of(const std::vector<std::string> & args, std::string & why) {
     std::vector<cli_message> res;
-    const auto jobs = cli_jobs(args);
+    std::vector<int> commands;
+    const auto jobs = cli_jobs(args, &commands);
     for (size_t k = 0; k < jobs.size() && jobs.size() > 1; k++) {
         size_t at = 0;
         std::vector<std::string> line = jobs[k];
@@ -153,6 +180,7 @@ inline std::vector<cli_message> cli_messages_of(const std::vector<std::string> &
         for (const auto & a : line) { argv.push_back(a.c_str()); }
         res.push_back(cli_message_of((int) argv.size(), argv.data()));
         res.back().goes_on = goes_on;
+        res.back().command = commands[k];
         if (!res.back().on || (goes_on && k == 0)) { why = "nothing to do for " + (word.empty() ? "a part of the line" : word) + ": give it a prompt (-p) or a file (-img)"; return {}; }
     }
     return res;

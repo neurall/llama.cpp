@@ -3202,6 +3202,11 @@ bool mtmd_support_gen_video(const mtmd_context * ctx) {
     return ctx->gen_image && ctx->gen_image->is_video() && !ctx->gen_image->is_h3_image();
 }
 
+bool mtmd_gen_video_takes_first(const mtmd_context * ctx) {
+    if (!ctx->gen_image || !mtmd_support_gen_video(ctx)) { return false; }
+    const auto & runner = *ctx->gen_image;
+    return runner.n_seen > 0 || (runner.n_vae_patch != 1 && !runner.is_magi() && !runner.is_h3()); // as mtmd_gen_image refuses it
+}
 bool mtmd_gen_image_is_ideogram(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->is_ideogram(); }
 bool mtmd_gen_image_takes_refs(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->takes_refs(); }
 

@@ -1026,7 +1026,7 @@ static void test_separate_files_flux3(testing & t) {
         t.assert_equal("heads", 2u, setting("clip.gen.image.attention.head_count"));
         t.assert_equal("inner width", 96u, setting("clip.gen.image.feed_forward_length"));
         t.assert_equal("steps", 16u, setting("clip.gen.image.sampling.steps"));
-        t.assert_true("what only edits pictures is left out", !ggml_get_tensor(parts.meta.get(), "v.gen.dit.emb_in.image_cond.weight") && !ggml_get_tensor(parts.meta.get(), "v.gen.dit.content_mode_blocks.image_cond.0.attn_out.weight"));
+        t.assert_true("what reads given pictures is there", ggml_get_tensor(parts.meta.get(), "v.gen.dit.emb_in.image_cond.weight") && ggml_get_tensor(parts.meta.get(), "v.gen.dit.content_mode_blocks.image_cond.0.attn_out.weight"));
     }
     tensors.erase(tensors.begin() + 3);
     t.assert_true("the model that is not distilled is refused", write_gguf(net, "flux", tensors, 0.0f) && parts_refused(net + "," + vae));
@@ -1053,7 +1053,7 @@ static void test_separate_files_ideogram(testing & t) {
         t.assert_equal("width of the text", 104u, setting("clip.gen.image.projection_dim"));
         const ggml_tensor * of_kind = ggml_get_tensor(parts.meta.get(), "v.gen.dit.embed_image_indicator.weight");
         t.assert_true("what is added to the rows is exact", of_kind && of_kind->type == GGML_TYPE_F32);
-        t.assert_true("what only edits pictures is left out", !ggml_get_tensor(parts.meta.get(), "v.gen.dit.ref_latent_proj.weight"));
+        t.assert_true("what reads given pictures is there", ggml_get_tensor(parts.meta.get(), "v.gen.dit.ref_latent_proj.weight"));
         const auto & mean = parts.converted.at(parts.offsets.at("v.gen.vae.latent_mean")).values, & width = parts.converted.at(parts.offsets.at("v.gen.vae.latent_std")).values;
         t.assert_true("its own statistics of the latent, not those of the file", mean.size() == 128 && mean[0] == 0.01984364f && width.size() == 128 && width[127] == 1.68533454f);
     }
