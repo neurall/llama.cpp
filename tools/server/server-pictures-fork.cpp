@@ -671,7 +671,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                     if (onto) {
                         std::error_code ec;
                         try {
-                            if (error.empty() && !mesh_move::write({ motion }, { 0.0f }, job->figure, params.media_path + file)) { error = "failed to write " + params.media_path + file; }
+                            if (error.empty() && !mesh_move::write({ motion }, { 0.0f }, job->figure, params.media_path + file, /*clip=*/ true)) { error = "failed to write " + params.media_path + file; }
                         } catch (...) { std::filesystem::remove(std::filesystem::u8path(motion), ec); throw; }
                         std::filesystem::remove(std::filesystem::u8path(motion), ec);
                         about += ", on the bones of the last object";

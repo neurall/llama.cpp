@@ -482,6 +482,8 @@ int cli_context::run_job(const cli_message & job) {
     for (const auto & files : job.media) { for (const auto & file : string_split<std::string>(files, ',')) { params.image.push_back(cli_made_of(made, file, chat_reads_of_word(command))); } }
     media.files.clear();
     before_job.clear();
+    // what a picture is made of is used up: after cat, dog and both on a sofa a clip starts from the sofa
+    pictures.erase(std::remove_if(pictures.begin(), pictures.end(), [&](const auto & p) { return std::find(params.image.begin(), params.image.end(), p.second) != params.image.end(); }), pictures.end());
     if (!job.goes_on && params.image.empty() && !pictures.empty() && pictures.back().first != job.command) {
         for (const auto & [by, file] : pictures) { if (by == pictures.back().first) { before_job.push_back(file); } }
     }

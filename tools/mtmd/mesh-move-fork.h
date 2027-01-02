@@ -226,7 +226,24 @@ inline moves moves_of(const glb_file & f, const skeleton & s, int hips) {
 }
 
 // from: whose motion it is. Each limb of `to` points where that of `from` does, the hips go as far as its legs are long
-inline moves carried(const skeleton & from, const moves & m, const skeleton & to) {
+// does a clip begin with this object as it stands? Seen from the front each arm and leg of its first frame points about where the object's own does, less than 45 degrees away.
+// A clip of the object itself was at most 27 degrees off, one of somebody else had an arm at least 61 off. How far to the front a limb points is left out: that is what is read wrong
+inline bool begins_as(const skeleton & from, const moves & m, const skeleton & to) {
+    const figure a = figure_of(from), b = figure_of(to);
+    const mat face = turn_about({ 0, 1, 0 }, std::atan2(cross(b.ahead, a.ahead)[1], dot(b.ahead, a.ahead)));
+    const auto same = [&](int a0, int a1, int b0, int b1) {
+        vec is = m.turns[0][a0] * (from.at[a1] - from.at[a0]), own = face * (to.at[b1] - to.at[b0]);
+        is[2] = own[2] = 0; // both look along z
+        return a1 < 0 || b1 < 0 || dot(unit(is), unit(own)) > std::sqrt(0.5f);
+    };
+    const auto limbs = [&](const limb & x, const limb & y) { return same(x.upper, x.lower, y.upper, y.lower) && same(x.lower, x.end, y.lower, y.end); };
+    bool res = std::fabs(a.ahead[2]) > 0.9f && limbs(a.legs[0], b.legs[0]) && limbs(a.legs[1], b.legs[1]);
+    if (a.has_arms && b.has_arms) { res = res && limbs(a.arms[0], b.arms[0]) && limbs(a.arms[1], b.arms[1]); }
+    return res;
+}
+
+// since_first: the clip began with this very object as it stands, so only what changed since then counts. A body that is not built as a person, with short legs, is read as one that crouches: that goes away
+inline moves carried(const skeleton & from, const moves & m, const skeleton & to, bool since_first = false) {
     const figure a = figure_of(from), b = figure_of(to);
     const mat face = turn_about({ 0, 1, 0 }, std::atan2(dot(cross(a.ahead, b.ahead), { 0, 1, 0 }), dot(a.ahead, b.ahead)));
     struct link { int from; mat first; };
@@ -266,14 +283,16 @@ inline moves carried(const skeleton & from, const moves & m, const skeleton & to
     float least = std::numeric_limits<float>::infinity();
     const size_t n_apart = to.corners.size() / 5000 + 1; // enough to find where it touches the floor
     for (size_t f = 0; f < m.times.size(); f++) {
-        vec way = m.hips[f] - from.at[a.hips];
-        way[0] -= m.hips[0][0] - from.at[a.hips][0];
-        way[2] -= m.hips[0][2] - from.at[a.hips][2];
+        vec way = m.hips[f] - (since_first ? m.hips[0] : from.at[a.hips]);
+        if (!since_first) {
+            way[0] -= m.hips[0][0] - from.at[a.hips][0];
+            way[2] -= m.hips[0][2] - from.at[a.hips][2];
+        }
         res.hips.push_back(to.at[b.hips] + (face * way) * larger);
         std::vector<mat> world;
         for (size_t j = 0; j < to.at.size(); j++) {
             const auto it = links.find((int) j);
-            world.push_back(it != links.end() ? face * m.turns[f][it->second.from] * turned_back(face) * it->second.first : to.parents[j] < 0 ? body_motion::same : world[to.parents[j]]);
+            world.push_back(it != links.end() ? face * m.turns[f][it->second.from] * turned_back(since_first ? face * m.turns[0][it->second.from] : face) * (since_first ? body_motion::same : it->second.first) : to.parents[j] < 0 ? body_motion::same : world[to.parents[j]]);
         }
         std::vector<vec> at(to.at.size());
         for (size_t j = 0; j < at.size(); j++) { at[j] = to.parents[j] < 0 ? res.hips[f] + world[j] * (to.at[j] - to.at[b.hips]) : at[to.parents[j]] + world[to.parents[j]] * (to.at[j] - to.at[to.parents[j]]); }
@@ -399,13 +418,14 @@ inline bool write_moves(const glb_file & target, const skeleton & to, const move
 }
 
 // figure: a .glb with bones, motions: some with bones that move, all of one skeleton, and how long each goes on. out: the figure with these one after the other, in place of those it had
-inline bool write(const std::vector<std::string> & motions, const std::vector<float> & seconds, const std::string & figure_file, const std::string & out) {
+inline bool write(const std::vector<std::string> & motions, const std::vector<float> & seconds, const std::string & figure_file, const std::string & out, bool clip = false) {
     const glb_file target(figure_file);
     const auto from = skeleton_of(glb_file(motions.at(0))), to = skeleton_of(target);
     const auto who = figure_of(from);
     std::vector<moves> all;
     for (const auto & motion : motions) { all.push_back(moves_of(glb_file(motion), from, who.hips)); }
-    return write_moves(target, to, carried(from, joined(all, seconds, who.hips, who.ahead), to), figure_of(to).hips, out);
+    const auto whole = joined(all, seconds, who.hips, who.ahead);
+    return write_moves(target, to, carried(from, whole, to, clip && begins_as(from, whole, to)), figure_of(to).hips, out);
 }
 
 } // namespace mesh_move

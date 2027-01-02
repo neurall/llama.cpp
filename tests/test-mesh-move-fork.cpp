@@ -120,6 +120,29 @@ int main() {
         assert(f.legs[0].upper == 9 && f.legs[0].lower == 10 && f.legs[0].end == 11 && f.legs[1].lower == 13 && f.legs[1].end == 14 && f.has_arms && f.ahead[2] > 0.99f);
     }
 
+    { // a clip of the object itself, read as if it crouched: it stands as it did, and only what changes moves it. One of somebody with the arms up is taken as it is
+        figure_file(a, false, 1, 0, false);
+        const auto s = skeleton_of(glb_file(a));
+        const auto f = figure_of(s);
+        const auto bend = [](float t) { return turn_about({ 1, 0, 0 }, t); };
+        moves m;
+        for (int k = 0; k < 2; k++) {
+            m.times.push_back(k / 30.0f);
+            m.hips.push_back(s.at[f.hips] + vec{ 0, -0.2f, 0 });
+            m.turns.push_back(std::vector<mat>(s.at.size(), body_motion::same));
+            for (const auto & l : f.legs) { m.turns[k][l.upper] = bend(-1.0f); m.turns[k][l.lower] = bend(1.0f); }
+        }
+        m.turns[1][f.arms[0].upper] = m.turns[1][f.arms[0].lower] = bend(-1.5f);
+        assert(begins_as(s, m, s));
+        const auto own = carried(s, m, s, true), plain = carried(s, m, s);
+        for (size_t j = 0; j < s.at.size(); j++) { assert(length(own.turns[0][j] * vec{ 0, 1, 0 } - vec{ 0, 1, 0 }) < 1e-5f); }
+        assert(length(own.hips[0] - s.at[f.hips]) < 1e-3f && length(plain.turns[0][f.legs[0].upper] * vec{ 0, 1, 0 } - vec{ 0, 1, 0 }) > 0.5f);
+        assert(length(own.turns[1][f.arms[0].upper] * vec{ 0, 1, 0 } - bend(-1.5f) * vec{ 0, 1, 0 }) < 1e-5f);
+        const vec arm = s.at[f.arms[1].lower] - s.at[f.arms[1].upper];
+        m.turns[0][f.arms[1].upper] = m.turns[0][f.arms[1].lower] = turn_about({ 0, 0, 1 }, arm[0] * arm[1] < 0 ? 1.6f : -1.6f);
+        assert(!begins_as(s, m, s));
+    }
+
     const auto refused = [&](const std::string & motion, const std::string & figure) { try { write({ motion }, { 0 }, figure, d); return std::string(); } catch (const std::exception & e) { return std::string(e.what()); } };
     figure_file(c, true, 1, 0, false, /*legs=*/ false);
     assert(refused(b, c).find("two legs") != std::string::npos && refused(a, a).find("no motion") != std::string::npos);
