@@ -15,6 +15,9 @@ const c=(w,own)=>{const [r,of]=to(w);if(r!==(own?w:'q4.\n'+w)||of!==(own||'q4'))
 for(const w of ['fl2(w=512, h=512). a fox','fl2(seed=3, a fox. in snow)','fl2("a fox (small)", seed=3). x','fl2 removebg rig. red robot','fl2 vid(it runs) ani. red robot','fl2 pixel. a fox','fl2 --width 512. a fox','fl2 -w 512 -h 512. a fox','Fl2. a fox','fl2\na fox'])c(w,'fl2');
 c('img(fl2, w=512). a fox','img');c('removebg','removebg');
 for(const w of ['a fox (small). in snow','hello','fl2 is a model, why','what does f(x, y) give','-m /m/a.gguf. hi','mls'])c(w,'');
+const cmp=(w,ok,types)=>{const r=new Function('type_of',part('function compared(','\n}\n')+'return compared;')(n=>types[n]||'')(w,[]);if(!!r!==ok){bad++;console.log('WRONG compared',w,r)}};
+const T={fl2:'Pictures and clips',kr2:'Pictures and clips',upscale:'Larger pictures and clips',hat:'Larger pictures and clips',removebg:'Pictures without background',t3d:'3D objects',rig:'Rig',q4:'Text',g4:'Text, reads pictures or sound'};
+cmp('fl2 kr2. a fox',true,T);cmp('fl2 kr2 --seed 7. a fox',true,T);cmp('hat upscale',true,T);cmp('q4 g4. what is a fox',true,T);cmp('fl2 upscale removebg t3d rig. red toy robot',false,T);cmp('fl2 removebg. a fox',false,T);cmp('fl2. a fox',false,T);
 const shown=require('fs').readFileSync(__dirname+'/../README.md','utf8').split('## Chat examples')[1].split('```')[1].split('\n').slice(1,-1).map(l=>l.split(/ {2,}/)[0]);
 for(const w of shown)c(w,names.find(n=>w.split(/[\s.(]/)[0]===n)||'');
 if(shown.length<15){bad++;console.log('WRONG: the README shows',shown.length)}

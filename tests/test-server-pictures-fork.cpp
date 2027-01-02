@@ -296,6 +296,14 @@ int main() {
         media_feed(with, { "text", "image" }, read);
         assert(picture_prompt_of(with) == "remove the ball" && picture_inputs_of(with, true) == std::vector<std::string> { uri("/x/hat.png") } && picture_inputs_of(with, false).size() == 1);
     }
+    {   // a clip starts from the last picture of the chat and not from a frame of the clip behind it
+        const auto said = [](const char * role, const std::string & content) { return json { {"role", role}, {"content", content} }; };
+        json b = { {"messages", json::array({ said("user", "a man"), said("assistant", media_answer("http://h/media?file=", "picture-1-a.png")), said("user", "he kicks"),
+            said("assistant", media_answer("http://h/media?file=", "clip-2-b.mp4", true)), said("user", "he punches") })} };
+        assert(picture_before(b).empty());
+        media_feed(b, { "text", "image" }, [](const std::string & file, bool) { return file; }, [](const std::string &, bool, const std::string &) { return std::vector<clip_frame> { { 1, "one" }, { 2, "two" } }; });
+        assert(picture_before(b) == "data:image/any;base64," + base64::encode(std::string("picture-1-a.png")) && picture_inputs_of(b, false).empty());
+    }
     {   // a model that speaks: a sound made before in the chat is not its input, one the message gives is the voice
         json b = { {"messages", json::array({ { {"role", "user"}, {"content", "one"} }, { {"role", "assistant"}, {"content", media_answer("http://h/media?file=", "sound-1-a.wav")} }, { {"role", "user"}, {"content", "two"} } })} };
         json with = b;

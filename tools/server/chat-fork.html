@@ -997,12 +997,13 @@ async function ask_for(words, added, name, fields, since = said.length, first = 
     running = run(up.larger + (up.times ? ' --scale ' + up.times : '') + '.', [], up.larger);
     drawing = now;
 }
-// "sd krea --seed 7. a fox", "hat svr2 supir": several models that all do the same, options behind the names count for each
+// "sd krea --seed 7. a fox", "hat svr2 supir": several models that all do the same, options behind the names count for each. Models that do different things are steps of a chain
 let comparing = null;
 function compared(words, added) {
     const [, some, options = '', prompt = ''] = /^\.?((?:@?\w[\w-]*[ \t,]+)+@?\w[\w-]*)((?:[ \t]+--?[a-z][\w-]*(?:[ \t]+[\w.]*\w)?)*)[ \t]*(?:\.(?=\s|$)|\n|$)\s*([^]*)$/i.exec(words) || [], all = [...new Set(some?.toLowerCase().split(/[\s,]+/))];
     const takes_last = n => /^(Larger|3D|Pictures without)/.test(type_of(n)); // the last picture is all it needs
-    return all.length > 1 && all.every(n => type_of(n) && (prompt || added.length || takes_last(n))) ? { all, options, prompt } : null;
+    const does = n => type_of(n).split(',')[0];
+    return all.length > 1 && all.every(n => type_of(n) && does(n) === does(all[0]) && (prompt || added.length || takes_last(n))) ? { all, options, prompt } : null;
 }
 // one after the other, each knows what was said before and nothing of the others. Then all results become one answer, side by side
 async function compare(words, { all: ups, options, prompt }, added) {

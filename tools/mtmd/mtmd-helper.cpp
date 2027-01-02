@@ -619,6 +619,10 @@ static mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_impl(const mtmd_contex
     }
 
     // last try: load as video
+    if (!ctx) { // its settings come from the model, and there is none
+        LOG_ERR("%s: a clip, or a file that is no picture\n", __func__);
+        return {nullptr, nullptr};
+    }
     auto video_ctx = video_init(ctx, fname, buf, len, opt.video_params);
     if (!video_ctx) {
         LOG_ERR("%s: failed to decode buffer as either image/audio/video\n", __func__);

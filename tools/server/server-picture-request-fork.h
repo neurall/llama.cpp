@@ -499,6 +499,20 @@ inline std::vector<std::string> picture_inputs_of(const json & body, bool change
     return given.empty() && changes && !before.empty() ? std::vector<std::string> { before } : given;
 }
 
+// the last picture of a chat, no frame of a clip: a clip without a picture of its own starts from it. After media_feed, "" = none
+inline std::string picture_before(const json & body) {
+    std::string res;
+    for (const auto & m : json_value(body, "messages", json::array())) {
+        const json content = json_value(m, "content", json());
+        if (!content.is_array()) { continue; }
+        for (const auto & part : content) {
+            const std::string url = json_value(json_value(part, "image_url", json::object()), "url", std::string());
+            if (!url.empty() && !media_is_mesh(url) && !json_value(part, "frame", false)) { res = url; }
+        }
+    }
+    return res;
+}
+
 inline void media_feed(json & body, const std::vector<std::string> & takes, const std::function<std::string(const std::string & file, bool made_here)> & read,
         const std::function<std::vector<clip_frame>(const std::string & file, bool made_here, const std::string & spec)> & frames = nullptr) {
     if (!body.contains("messages") || !body["messages"].is_array()) {
@@ -522,7 +536,7 @@ inline void media_feed(json & body, const std::vector<std::string> & takes, cons
         now.push_back({ {"type", "text"}, {"text", clip.substr(clip.find_last_of("/\\") + 1) + ", " + std::to_string(pictures.size()) + (pictures.size() == 1 ? " frame:" : " frames in order, a frame is called frame and its number:")}, {"of_chat", true} });
         for (const auto & [number, data] : pictures) { // its number, so that the model can name one
             now.push_back({ {"type", "text"}, {"text", "\nframe " + std::to_string(number) + ":\n"}, {"of_chat", true} });
-            now.push_back({ {"type", "image_url"}, {"image_url", { {"url", "data:image/any;base64," + base64::encode(data)} }}, {"of_chat", true} });
+            now.push_back({ {"type", "image_url"}, {"image_url", { {"url", "data:image/any;base64," + base64::encode(data)} }}, {"of_chat", true}, {"frame", true} });
         }
         now.push_back({ {"type", "text"}, {"text", "\n"}, {"of_chat", true} });
         clip_to = now.size();
