@@ -127,6 +127,13 @@ bool cli_context::init() {
 #endif
             }
             server.emplace();
+            if (!server_args.empty()) { // the processes of the models read it too
+#ifdef _WIN32
+                _putenv_s("SPARKY_ONE_MESSAGE", "1");
+#else
+                setenv("SPARKY_ONE_MESSAGE", "1", 1);
+#endif
+            }
             if (!server->start(params, server_args)) {
                 ui::show_error("server start failed");
                 return false;
