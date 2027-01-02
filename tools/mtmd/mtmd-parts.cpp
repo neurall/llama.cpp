@@ -547,6 +547,11 @@ static std::string arch_of(const gguf_context * gguf) {
     return key >= 0 ? gguf_get_val_str(gguf, key) : "";
 }
 
+static bool is_gguf(const std::string & path);
+
+// the three networks of GEM-X
+static std::string body_part(const std::string & arch) { return arch == "gemx_yolox" ? "body_finder" : arch == "gemx_vitpose" ? "body_points" : arch == "gemx" ? "body_motion" : ""; }
+
 static part_kind kind_of(const std::string & entry) {
     const std::string path = with_strength(entry).first;
     std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
@@ -602,6 +607,7 @@ static part_kind kind_of(const std::string & entry) {
         }
     }
     const std::string arch = arch_of(gguf.get());
+    if (!body_part(arch).empty()) { return PART_OBJECT; }
     return arch == "clip" ? PART_PACKED : arch == SA_WORDS ? PART_TO_ROWS : arch == BREEZE_ARCH || arch == HIGGS_ARCH || arch == VOXTRAL_ARCH || arch == OMNI_ARCH ? PART_TEXT_TO_ROWS : arch == BREEZE_CODEC_ARCH || arch == OMNI_CODEC_ARCH || arch == MOSS_ARCH ? PART_SOUND : PART_TEXT;
 }
 
@@ -669,7 +675,18 @@ bool mtmd_models_upscale(const std::string & list) {
 }
 
 std::string mtmd_object_part(const std::string & path) {
-    try { return object_part(safetensors(path)); } catch (const std::exception &) { return ""; }
+    try {
+        if (is_gguf(path)) {
+            gguf_context_ptr gguf(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
+            return gguf ? body_part(arch_of(gguf.get())) : "";
+        }
+        return object_part(safetensors(path));
+    } catch (const std::exception &) { return ""; }
+}
+
+bool mtmd_models_motion(const std::string & list) {
+    const auto paths = split_list(list);
+    return std::any_of(paths.begin(), paths.end(), [](const std::string & path) { return mtmd_object_part(path).rfind("body_", 0) == 0; });
 }
 
 bool mtmd_models_object(const std::string & list) {
@@ -3027,6 +3044,105 @@ static mtmd_parts open_object(const std::vector<std::string> & paths) {
     return res;
 }
 
+// GEM-X: the finder of people, their points and their motion, all GGUF
+static mtmd_parts open_body(const std::vector<std::string> & paths, const std::string & list) {
+    std::map<std::string, network> files;
+    for (const auto & path : paths) {
+        const std::string part = mtmd_object_part(path);
+        if (part.rfind("body_", 0) != 0 || !files.emplace(part, network(path)).second) { throw std::runtime_error("GEM-X is its finder of people (yolox), their points (vitpose) and their motion (gem-x), each once: " + list); }
+    }
+    if (files.size() != 3) { throw std::runtime_error("GEM-X is three files, its finder of people (yolox), their points (vitpose) and their motion (gem-x): " + list); }
+    const auto & motion = files.at("body_motion");
+    const auto shape_of = [&](const char * name) -> const ggml_tensor & {
+        const auto it = motion.tensors.find(name);
+        if (it == motion.tensors.end()) { throw std::runtime_error(motion.path + " has no " + name); }
+        return *it->second;
+    };
+
+    mtmd_parts res;
+    res.gguf.reset(gguf_init_empty());
+    gguf_context * g = res.gguf.get();
+    gguf_set_val_str (g, "general.architecture", "clip");
+    gguf_set_val_str (g, "general.type", "mmproj");
+    gguf_set_val_str (g, "general.name", "GEM-X");
+    gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", "trellis_2");
+    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-6f);
+    gguf_set_val_u32 (g, "clip.gen.image.embedding_length",     (uint32_t) shape_of("block.0.mlp.0.weight").ne[0]);
+    gguf_set_val_u32 (g, "clip.gen.image.feed_forward_length",  (uint32_t) shape_of("block.0.mlp.0.weight").ne[1]);
+    gguf_set_val_u32 (g, "clip.gen.image.block_count",          12);
+    gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", (uint32_t) shape_of("block.0.mlp.0.weight").ne[0] / 64);
+    gguf_set_val_u32 (g, "clip.gen.image.projection_dim",       (uint32_t) shape_of("block.0.mlp.0.weight").ne[0]);
+
+    res.files = { { motion.path, 0, file_size(motion.path) } }; // the loader opens the first file, though every tensor is converted
+    res.size  = GGML_PAD(res.files[0].size, GRID);
+    size_t n_tensors = 4;
+    for (const auto & [part, file] : files) { n_tensors += file.tensors.size(); }
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * n_tensors, nullptr, true }));
+    auto add = [&](const std::string & full, const std::vector<int64_t> & ne, mtmd_parts::made m) {
+        const std::string name = mtmd_tensor_name(full);
+        ggml_tensor * t = ggml_new_tensor(res.meta.get(), m.to, (int) ne.size(), ne.data());
+        ggml_set_name(t, name.c_str());
+        gguf_add_tensor(g, t);
+        res.offsets[name] = res.size;
+        res.converted[res.size] = std::move(m);
+        res.size = GGML_PAD(res.size + ggml_nbytes(t), 64);
+    };
+    auto table = [&](const std::string & name, std::vector<float> values) {
+        mtmd_parts::made m;
+        m.shape  = { (int64_t) values.size() };
+        m.values = std::move(values);
+        add(name, std::vector<int64_t>(m.shape), std::move(m));
+    };
+    for (const auto & [part, file] : files) {
+        for (const auto & [key, t] : file.tensors) {
+            const std::vector<int64_t> ne(t->ne, t->ne + ggml_n_dims(t));
+            mtmd_parts::made m;
+            m.shape.assign(ne.rbegin(), ne.rend());
+            if (t->type == GGML_TYPE_I32) { // numbers of rows, all below 2^24
+                std::vector<int32_t> whole(ggml_nelements(t));
+                std::ifstream f(std::filesystem::u8path(file.path), std::ios::binary);
+                f.seekg((std::streamoff) file.offsets.at(key));
+                if (!f.read((char *) whole.data(), (std::streamsize) (whole.size() * sizeof(int32_t)))) { throw std::runtime_error("failed to read " + file.path); }
+                m.values.assign(whole.begin(), whole.end());
+            } else {
+                m.path = file.path;
+                m.from = file.offsets.at(key);
+                m.type = t->type;
+                const std::string end = ".weight";
+                m.to = ne.size() > 1 && key.size() > end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0 ? GGML_TYPE_F16 : GGML_TYPE_F32;
+            }
+            add("v.gen." + part + "." + key, ne, std::move(m));
+        }
+    }
+    // what its publisher keeps as text beside the tensors
+    const auto text = [](const network & file, const char * key) -> std::string {
+        const int64_t i = gguf_find_key(file.gguf.get(), key);
+        if (i < 0 || gguf_get_kv_type(file.gguf.get(), i) != GGUF_TYPE_STRING) { throw std::runtime_error(file.path + " has no " + key); }
+        return gguf_get_val_str(file.gguf.get(), i);
+    };
+    const auto & finder = files.at("body_finder");
+    std::vector<float> steps, last;
+    std::stringstream all(text(finder, "gemx.yolox.graph")), ends(text(finder, "gemx.yolox.raw_outputs"));
+    for (std::string step; std::getline(all, step, ';');) { // C,0,1: what is done, with which results
+        std::vector<float> row;
+        std::stringstream in(step);
+        for (std::string x; std::getline(in, x, ',');) { row.push_back(row.empty() ? (float) x.at(0) : (float) std::stoi(x)); }
+        if (row.empty() || row.size() > 5) { throw std::runtime_error(finder.path + ": a step of its network cannot be read: " + step); }
+        row.resize(5, -2.0f);
+        steps.insert(steps.end(), row.begin(), row.end());
+    }
+    for (std::string x; std::getline(ends, x, ',');) { last.push_back((float) std::stoi(x)); }
+    table("v.gen.body_finder.steps", std::move(steps));
+    table("v.gen.body_finder.last", std::move(last));
+    const int64_t names = gguf_find_key(motion.gguf.get(), "gemx.soma_joint_names");
+    if (names < 0 || gguf_get_kv_type(motion.gguf.get(), names) != GGUF_TYPE_ARRAY || gguf_get_arr_type(motion.gguf.get(), names) != GGUF_TYPE_STRING) { throw std::runtime_error(motion.path + " does not name its joints"); }
+    std::vector<float> letters;
+    for (size_t i = 0; i < gguf_get_arr_n(motion.gguf.get(), names); i++) { for (const char * c = gguf_get_arr_str(motion.gguf.get(), names, i); ; c++) { letters.push_back((float) (unsigned char) (*c ? *c : '\n')); if (!*c) { break; } } }
+    table("v.gen.body_motion.names", std::move(letters));
+    return res;
+}
+
 // MOSS-TTS: the tables of its codes, the text embeddings a frame can have, which are the backbone's, and the decoder of its codec.
 // The encoder, which reads a voice to copy, stays in the file
 static mtmd_parts open_moss(const network & net, const network & backbone) {
@@ -3208,6 +3324,7 @@ static mtmd_parts open_voxtral(const network & net) {
 
 static mtmd_parts open_model(const std::vector<std::string> & paths, const std::string & list) {
     mtmd_parts res;
+    if (mtmd_models_motion(list)) { return open_body(paths, list); }
     if (mtmd_models_object(list)) { return open_object(paths); }
     if (mtmd_models_upscale(list)) {
         if (paths.size() == 1) {

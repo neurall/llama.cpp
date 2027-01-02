@@ -400,6 +400,9 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     target_include_directories(test-server-pictures-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/server ${PROJECT_SOURCE_DIR}/tools/mtmd)
     target_link_libraries(test-server-pictures-fork PRIVATE server-context mtmd)
 
+    llama_build_and_test(test-body-motion-fork.cpp      LABEL behavior) # GEM-X
+    target_include_directories(test-body-motion-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/mtmd ${PROJECT_SOURCE_DIR}/vendor)
+
     llama_build_and_test(test-mtmd-picture-mask.cpp        LABEL behavior) # inpainting
     target_include_directories(test-mtmd-picture-mask PRIVATE ${PROJECT_SOURCE_DIR}/tools/mtmd)
 

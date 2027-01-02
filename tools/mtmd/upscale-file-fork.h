@@ -62,6 +62,38 @@ inline std::string object_file(mtmd_context * ctx, const std::string & in, const
         if (upscale_ending(in) != ".glb") { return "this model gives a mesh bones, it needs a .glb file"; }
         return end(mtmd_gen_object_bones(ctx, in.c_str(), seed, out.c_str(), say, &user), "the mesh got no bones");
     }
+    if (mtmd_gen_object_motion_only(ctx)) {
+        mtmd_helper_init_opt opt = mtmd_helper_init_opt_default();
+        opt.video_params.fps_target            = 0.0f; // every frame
+        opt.video_params.timestamp_interval_ms = 0;
+        opt.video_params.no_soundtrack         = true;
+        const auto got = mtmd_helper_bitmap_init_from_file(ctx, in.c_str(), false, opt);
+        const mtmd::bitmap first(got.bitmap);
+        const std::unique_ptr<mtmd_helper_video, void (*)(mtmd_helper_video *)> video(got.video_ctx, mtmd_helper_video_free);
+        if (!video) { return "this model makes a moving body of a clip of a person, it needs a clip"; }
+        const auto info = mtmd_helper_video_get_info(video.get());
+        struct reads { told said; mtmd_helper_video * video; size_t n_bytes; } from { user, video.get(), (size_t) info.width * info.height * 3 };
+        const auto next = [](unsigned char * rgb, void * p) {
+            auto & from = *(reads *) p;
+            while (true) {
+                mtmd_bitmap * frame = nullptr;
+                char * text = nullptr;
+                if (mtmd_helper_video_read_next(from.video, &frame, &text) != 0) { return false; }
+                const mtmd::bitmap own(frame);
+                std::free(text);
+                if (!frame || mtmd_bitmap_is_audio(frame)) { continue; } // a time between the frames
+                if (mtmd_bitmap_get_n_bytes(frame) != from.n_bytes) { return false; }
+                std::memcpy(rgb, mtmd_bitmap_get_data(frame), from.n_bytes);
+                return true;
+            }
+        };
+        const auto tell = [](const char * part, void * p) {
+            auto & said = ((reads *) p)->said;
+            said.stopped = !said.said(part);
+            return !said.stopped;
+        };
+        return end(mtmd_gen_object_motion(ctx, (int) info.width, (int) info.height, info.fps > 0.0f ? info.fps : 24.0f, next, out.c_str(), tell, &from), "no moving body was made");
+    }
     int w = 0, h = 0;
     const std::unique_ptr<unsigned char, void (*)(void *)> rgba(mtmd_helper_picture_rgba(in.c_str(), &w, &h), std::free);
     if (!rgba) { return in + " cannot be read as a picture"; }

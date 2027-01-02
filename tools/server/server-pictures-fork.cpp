@@ -603,7 +603,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                     const bool cut = mtmd_gen_object_cuts_only(run.ctx.get());
                     file  = made_of(cut ? "_nobg" : job->by, cut ? ".png" : mtmd_gen_object_ending(run.ctx.get()));
                     if (file.empty()) { file = media_new_name(cut ? "picture-" : "object-", ((cut ? "_nobg" : job->by) + mtmd_gen_object_ending(run.ctx.get())).c_str()); }
-                    about = cut ? "without its background" : mtmd_gen_object_bones_only(run.ctx.get()) ? "with bones" : "seed " + std::to_string(run.o.seed);
+                    about = cut ? "without its background" : mtmd_gen_object_bones_only(run.ctx.get()) ? "with bones" : mtmd_gen_object_motion_only(run.ctx.get()) ? "moves as in the clip" : "seed " + std::to_string(run.o.seed);
                     error = object_file(run.ctx.get(), job->larger, params.media_path + file, run.o.seed, [&](const std::string & part) {
                         std::lock_guard<std::mutex> lock(mutex);
                         job->told += part + "\n";

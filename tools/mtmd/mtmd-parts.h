@@ -111,6 +111,7 @@ void mtmd_model_size_default(const std::string & kind, bool one_frame, int own, 
 // whether a 3D model reads the picture before the last norm that its DINOv3 learned: TRELLIS and Kandinsky3D do, Direct3D and Idol read it behind it
 inline bool mtmd_eye_without_norm(const std::string & part, bool lattice) { return part == "eye" || (lattice && part == "eye_large"); }
 std::string mtmd_object_part(const std::string & path); // which of the parts of a 3D model a file is, "" = none
+bool mtmd_models_motion(const std::string & list);  // they make a body that moves of a clip
 bool mtmd_models_object(const std::string & list);  // they make a 3D object from a picture
 
 // the steps that a model or LoRA was made for, when its name says that they are few: 4 for ..._4step..., turbo, lightning and lcm alone, 0 = the name says nothing

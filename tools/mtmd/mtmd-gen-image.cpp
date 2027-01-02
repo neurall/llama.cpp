@@ -621,6 +621,9 @@ const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
         { "picture encoder of Hunyuan3D's colours", 1, { "v.gen.hy_eye." } }, // these three too
         { "network of Hunyuan3D that reads the picture", 1, { "v.gen.hy_paint.unet_dual." } },
         { "colour network of Hunyuan3D", 2, { "v.gen.hy_paint.unet." } },
+        { "finder of GEM-X",             1, { "v.gen.body_finder." } },
+        { "points of GEM-X",             1, { "v.gen.body_points." } },
+        { "motion of GEM-X",             1, { "v.gen.body_motion." } },
     };
     return parts;
 }
@@ -4491,6 +4494,7 @@ template void mtmd_gen_image_runner::set_lanes(mtmd_graph_flito & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_moge & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_grog3d & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_skintokens & g) const;
+template void mtmd_gen_image_runner::set_lanes(mtmd_graph_gemx & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_kandinsky3d & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_kandinsky3d_colours & g) const;
 template void mtmd_gen_image_runner::set_lanes(mtmd_graph_hunyuan3d_colours & g) const;

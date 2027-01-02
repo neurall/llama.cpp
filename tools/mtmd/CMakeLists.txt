@@ -130,6 +130,7 @@ add_library(mtmd
             models/moge.cpp
             models/grog3d.cpp
             models/skintokens.cpp
+            models/gemx.cpp
             models/kandinsky3d.cpp
             models/kandinsky3d-colours.cpp
             models/hunyuan3d-colours.cpp

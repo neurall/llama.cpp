@@ -1067,6 +1067,23 @@ private:
     ggml_tensor * block(const std::string & name, ggml_tensor * x, ggml_tensor * from) const; // from: read these rows, else its own
 };
 
+// GEM-X: how a person in a clip moves. One network finds them in a frame, one their points, one makes of the points of many frames a motion of the whole body
+struct mtmd_graph_gemx : mtmd_graph_trellis {
+    using mtmd_graph_trellis::mtmd_graph_trellis;
+
+    // the tables of the files, one behind the other, as names gives them
+    ggml_cgraph * build_tables(const std::vector<std::string> & names);
+    // body_motion::finder_input() in "inp_picture" to "out" as body_motion::people() reads it. steps: [5, n], what to do and with which results, last: those that count
+    ggml_cgraph * build_finder(const std::vector<float> & steps, const std::vector<float> & last);
+    // body_motion::add_patches() of n pictures in "inp_patches" to "out" [points, cells * n]
+    ggml_cgraph * build_points(int n);
+    // body_motion::seen of n frames in "inp_xy", "inp_there", "inp_camera", "inp_known" and "inp_pos" to "out" [n_out, n], before its tables
+    ggml_cgraph * build_motion(int n);
+
+private:
+    ggml_tensor * two(const std::string & name, ggml_tensor * x, int how) const; // two matrices, between them how: 0 gelu, 1 silu
+};
+
 // Kandinsky3D: a mesh from a picture, a coarse one and then a finer one around it. Rows that stand at places in space become voxels near the surface, and these a field that is asked at their corners
 struct mtmd_graph_kandinsky3d : mtmd_graph_trellis {
     static constexpr int n_seen_width = 1280, n_values_low = 32, n_values_fine = 128, n_rows_fine = 32768; // of a row of the picture, of the latents, and places of the finer one
@@ -1391,6 +1408,9 @@ struct mtmd_gen_image_runner {
     bool is_idol() const;
     bool is_flito() const;
     bool gives_bones() const; // SkinTokens: a mesh gets bones
+    bool gives_motion() const; // GEM-X: a clip of a person becomes a body that moves
+    // next: the next frame, 3 bytes a pixel, false = there is none. path: the .glb
+    bool make_motion(int width, int height, float fps, const std::function<bool(unsigned char *)> & next, const std::function<bool(const char *)> & said, const std::string & path);
     bool is_scene() const; // Grog3D: makes a mesh of all that a picture shows
     bool is_world() const; // makes a scene of a panorama, not a thing of a picture
     bool is_vecshape() const;  // or Hunyuan3D, whose layers are the same
@@ -1499,7 +1519,7 @@ struct mtmd_gen_image_runner {
         std::vector<std::vector<float>> & out);
 
 private:
-    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS, WORLD_DISTANCE, SCENE_DISTANCES, BONES, KAN_FLOW_LOW, KAN_FLOW, KAN_MESH_LOW, KAN_MESH, KAN_PAINT, HY_EYE, HY_SEEN, HY_PAINT }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND, OBJECT_EYE, OBJECT_FLOW_PLACES, OBJECT_FLOW_SHAPE_LOW, OBJECT_FLOW_SHAPE, OBJECT_FLOW_LOOKS, OBJECT_PLACES, OBJECT_SHAPE, OBJECT_LOOKS, OBJECT_CUTTER, IDOL_FLOW, IDOL_POINTS, IDOL_SPLATS, FLITO_EYE, FLITO_FLOW, FLITO_COARSE, FLITO_SPLATS, VEC_EYE, VEC_FLOW, VEC_DECODER, FINE_512, FINE_1024, FINE_LOOKS, WORLD_DISTANCE, SCENE_DISTANCES, BONES, KAN_FLOW_LOW, KAN_FLOW, KAN_MESH_LOW, KAN_MESH, KAN_PAINT, HY_EYE, HY_SEEN, HY_PAINT, BODY_FINDER, BODY_POINTS, BODY_MOTION }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {

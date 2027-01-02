@@ -2220,8 +2220,8 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                 body["media_url"] = media_url_fork(params, req);
                 if (json_value(body, "by", std::string()).empty() || mtmd_models_upscale(files)) { body["by"] = chat_name_of(*meta, models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()))); }
                 if (mtmd_models_upscale(files) || mtmd_models_object(files)) { // up2. alone is a request: it takes the last picture or clip
-                    const bool bones = mtmd_object_part(files) == "bones";
-                    auto [file, made_here] = bones ? media_last(body, "object") : media_to_enlarge(body);
+                    const bool bones = mtmd_object_part(files) == "bones", motion = mtmd_models_motion(files);
+                    auto [file, made_here] = bones || motion ? media_last(body, bones ? "object" : "video") : media_to_enlarge(body);
                     const json * words = mtmd_object_part(files).rfind("cutter", 0) == 0 ? chat_last_text(body) : nullptr; // "brn2. the red fox": that one stays, without words the main thing
                     if (const std::string thing = words ? string_strip(words->get<std::string>()) : ""; !thing.empty() && !file.empty()) {
                         const std::string data = look_at(file, made_here);
@@ -2241,7 +2241,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                         body["larger"] = file;
                         return nullptr;
                     }
-                    if (!c.only) { throw std::invalid_argument(bones ? "there is no 3D object in this chat for this model" : "there is no picture or clip in this chat for this model"); }
+                    if (!c.only) { throw std::invalid_argument(bones ? "there is no 3D object in this chat for this model" : motion ? "there is no clip of a person in this chat for this model" : "there is no picture or clip in this chat for this model"); }
                 }
             } else {
                 // a question about frames: those that the answer names are shown below it
