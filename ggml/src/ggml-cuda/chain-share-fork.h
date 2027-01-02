@@ -252,10 +252,16 @@ struct ggml_cuda_chain_book_fork {
     // enough to judge: at 8, 16, 32 ... calls, when most of the work was in graphs that were timed
     bool time_to_judge() {
         std::lock_guard<std::mutex> lock(mutex);
-        if (calls < 8 || (calls & (calls - 1)) != 0) { return false; }
+        return time_to_look_locked() && known_percent_locked() > 50;
+    }
+    // at the same calls, however little was timed: the table is written and says of how much of the work it speaks
+    bool time_to_look() { std::lock_guard<std::mutex> lock(mutex); return time_to_look_locked(); }
+    int  known_percent() { std::lock_guard<std::mutex> lock(mutex); return known_percent_locked(); }
+    bool time_to_look_locked() const { return calls >= 8 && (calls & (calls - 1)) == 0; }
+    int  known_percent_locked() const {
         int64_t all = 0, known = 0;
         for (const auto & [k, e] : graphs) { all += e.calls * e.nodes; known += e.timed ? e.calls * e.nodes : 0; }
-        return 2 * known > all;
+        return all > 0 ? (int) (100 * known / all) : 0;
     }
     // the sum over the graphs of one kind of pass
     ggml_cuda_chain_share_fork all(int device, bool few) {

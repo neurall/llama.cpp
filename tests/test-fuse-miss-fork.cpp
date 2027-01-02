@@ -148,11 +148,12 @@ int main() {
         ggml_cuda_chain_book_fork b;
         b.called(0, g);
         const bool due = b.due(0, g), early = b.time_to_judge();
+        const int  known = b.known_percent();
         b.timed(0, g, share(false, nullptr, 1));
         for (int i = 0; i < 7; i++) { b.called(0, g); }
         const bool ok = s.chains.size() == 1 && s.chains.begin()->first == "MUL_MAT+SCALE+SIGMOID" && (int) (10 * s.share() + 0.5) == 583 && s.total == 144 &&
             share(true, nullptr, 1).share() == 0 && share(false, "by choice: slower", 1).share() == 0 && share(false, "a format", 1).share() > 40 &&
-            due && !early && !b.due(0, g) && b.time_to_judge() && b.all(0, true).total == 8 * 48 && b.all(0, false).total == 0;
+            due && !early && known == 0 && !b.due(0, g) && b.time_to_look() && b.known_percent() == 100 && b.time_to_judge() && b.all(0, true).total == 8 * 48 && b.all(0, false).total == 0;
         std::vector<ggml_cuda_chain_launch_fork> l;   // the same graph: one run of three kinds, twice, 14 us each, 4 of them to gain; its parts are not told apart from it
         for (int i = 0; i < ggml_graph_n_nodes(g); i++) { l.push_back({ i, true, ggml_graph_node(g, i)->op == GGML_OP_MUL_MAT ? 10.0 : 2.0, { i } }); }
         ggml_cuda_chain_table_fork t;

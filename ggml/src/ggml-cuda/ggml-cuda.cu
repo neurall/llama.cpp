@@ -7099,12 +7099,14 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
             if (ggml_cuda_chain_share_fork::limit() <= 0) { return; }
             ggml_cuda_chain_book_fork & book = ggml_cuda_chain_book_fork::get();
             book.called(c->device, g);
-            if (!book.time_to_judge()) { return; }
+            if (!book.time_to_look()) { return; }
+            GGML_LOG_INFO("chains of kernels: %d %% of the work so far is in graphs that were timed\n", book.known_percent());
 #ifdef _WIN32
             book.write(ggml_backend_cuda_get_device_count(), _getpid());
 #else
             book.write(ggml_backend_cuda_get_device_count(), (int) getpid());
 #endif
+            if (!book.time_to_judge()) { return; }
             for (int d = 0; d < ggml_backend_cuda_get_device_count(); ++d) {
                 for (bool few : { true, false }) {
                     const ggml_cuda_chain_share_fork s = book.all(d, few);

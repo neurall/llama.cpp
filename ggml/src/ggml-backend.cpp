@@ -3479,7 +3479,9 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
     }
 
     // pass 5: split graph, find tensors that need to be copied
+    std::unordered_map<ggml_tensor *, std::vector<ggml_tensor *>> views_left;   // fork: node -> the views whose copy it no longer reads (sched_same_views)
     {
+        std::unordered_set<const struct ggml_tensor *> left;
         sched_same_views same_views(graph);
         int i_split = 0;
         struct ggml_backend_sched_split * split = &sched->splits[0];
@@ -3603,7 +3605,9 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                 GGML_ASSERT(src_backend_id != -1); // all inputs should be assigned by now
 
                 if (src_backend_id != cur_backend_id && !ggml_backend_sched_buffer_supported(sched, src, cur_backend_id)) {
-                    src    = same_views.of(src, src_backend_id);
+                    struct ggml_tensor * shared = same_views.of(src, src_backend_id);
+                    if (shared != src && left.insert(src).second) { views_left[node].push_back(src); }   // no node reads this view any more: without a last reader it holds its tensor to the graph's end
+                    src    = shared;
                     src_id = hash_id(src);
                     // create a copy of the input in the split's backend
                     if (tensor_id_copy(src_id, cur_backend_id, 0) == NULL) {
@@ -3747,6 +3751,10 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
         }
     }
 
+    for (const auto & [node, views] : views_left) {
+        std::vector<ggml_tensor *> & keep = opt_state.alloc_deps[node];
+        keep.insert(keep.end(), views.begin(), views.end());
+    }
     const auto & alloc_deps = opt_state.alloc_deps;
 
     // each dep is added to graph_copy as a GGML_OP_NONE node with the kept tensors as srcs

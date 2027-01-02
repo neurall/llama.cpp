@@ -413,8 +413,8 @@ static bool ggml_cuda_gate_up_pair_fork(const ggml_tensor * up, const ggml_tenso
     const ggml_tensor * u = up->src[0];
     const ggml_tensor * g = gate->src[0];
     return up->op == GGML_OP_MUL_MAT_ID && gate->op == GGML_OP_MUL_MAT_ID && ggml_cuda_moe_pair_supported_fork(u->type, g->type) && ggml_cuda_fuse_on_fork("gate-up-pair") &&
-           ggml_are_same_shape(u, g) && u->ne[3] == 1 && !up->src[GGML_FORK_MMID_SRC_AUX] && !gate->src[GGML_FORK_MMID_SRC_AUX] &&
-           !up->src[GGML_FORK_MMID_SRC_TABLE] && !gate->src[GGML_FORK_MMID_SRC_TABLE] &&
+           ggml_are_same_shape(u, g) && u->ne[3] == 1 && up->src[GGML_FORK_MMID_SRC_AUX] == gate->src[GGML_FORK_MMID_SRC_AUX] &&
+           up->src[GGML_FORK_MMID_SRC_TABLE] == gate->src[GGML_FORK_MMID_SRC_TABLE] &&   // a pass of several tokens carries them for the matrix kernels only
            up->ne[2] <= get_mmvq_mmid_max_batch(u->type, ggml_cuda_info().devices[ggml_cuda_get_device()].cc);
 }
 
