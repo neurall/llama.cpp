@@ -112,7 +112,7 @@ inline bool write_wav(const std::string & path, const float * sound, size_t n_sa
 }
 
 inline bool write_result(const std::string & path, int w, int h, int n_frames, double fps, const unsigned char * rgba,
-        const float * sound = nullptr, size_t n_samples = 0, int sample_rate = 0, const std::string & about = "") {
+        const float * sound = nullptr, size_t n_samples = 0, int sample_rate = 0, const std::string & about = "", bool keep_frames = true) { // the server makes a picture of each frame
     char rate_text[32];
     std::snprintf(rate_text, sizeof(rate_text), "%.6g", fps > 0 ? fps : 24.0);
     const std::string rate = rate_text;
@@ -153,6 +153,11 @@ inline bool write_result(const std::string & path, int w, int h, int n_frames, d
     const int code = proc.join();
     if (sound && code == 0) {
         std::remove(samples.c_str());
+    }
+    for (int i = 1; !keep_frames && code == 0 && i <= n_frames; i++) {
+        char number[16];
+        std::snprintf(number, sizeof(number), ".%04d.pam", i);
+        std::remove((path + number).c_str());
     }
     std::printf("%s: %d frames, %s per second%s%s\n", path.c_str(), n_frames, rate.c_str(), sound ? ", with sound" : "", code == 0 ? "" : ", ffmpeg FAILED");
     return code == 0;

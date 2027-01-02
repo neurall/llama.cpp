@@ -10,7 +10,7 @@
 #include <stdexcept>
 
 // Pictures and clips of llama-cli (-m with the files of a picture or video model, -p, -o), and llama-mtmd-gen-image, which tests the parts by hand
-// writes pictures as PAM (RGBA) or PNG by the name of <out>; a video model writes <out>.0001.pam and so on, and <out> with ffmpeg when that is installed
+// writes pictures as PAM (RGBA) or PNG by the name of <out>; a video model writes <out> with ffmpeg, or its frames <out>.0001.pam and so on when that is not installed
 // vae with --video-frames moves the picture a little from frame to frame
 
 using options = gen_image_options;
@@ -333,7 +333,7 @@ int llama_pictures(int argc, char ** argv) {
                 size_t n_samples = 0;
                 int32_t sample_rate = 0;
                 const float * sound = mtmd_gen_image_sound(ctx.get(), k, &n_samples, &sample_rate);
-                res = write_result(batch_path(args.back(), k, gp.n_batch), gp.width, gp.height, gp.n_frames, o.fps > 0 ? o.fps : mtmd_gen_video_fps(ctx.get()), out.data() + k * n_result, sound, n_samples, sample_rate) ? 0 : 1;
+                res = write_result(batch_path(args.back(), k, gp.n_batch), gp.width, gp.height, gp.n_frames, o.fps > 0 ? o.fps : mtmd_gen_video_fps(ctx.get()), out.data() + k * n_result, sound, n_samples, sample_rate, "", false) ? 0 : 1;
             }
             char buf[32];
             snprintf(buf, sizeof(buf), " %.2f", std::chrono::duration<double>(std::chrono::steady_clock::now() - t_request).count());
