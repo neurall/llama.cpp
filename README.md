@@ -54,7 +54,7 @@ q4. write a story                                     a model by its short name,
 and now a shorter one                                 the next message goes to the same model
 fl2. a red fox sitting in the snow                    picture
 fl2 -wh 512x512. a red fox sitting in the snow        the same with a size
-fl2. make the fox white                               changes the picture that you drop on the page
+fl2. make the fox white                               changes the last picture, or one that you drop on the page
 upscale                                               makes the last picture 2 times larger
 removebg                                              takes its background off
 t3d                                                   3D object from it

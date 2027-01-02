@@ -499,7 +499,18 @@ inline std::vector<std::string> picture_inputs_of(const json & body, bool change
     return given.empty() && changes && !before.empty() ? std::vector<std::string> { before } : given;
 }
 
-// the last picture of a chat, no frame of a clip: a clip without a picture of its own starts from it. After media_feed, "" = none
+// do these words change a picture ("make the fox white", "add a hat") or describe a new one ("a white fox", "make a picture of a fox")? For a network that does both
+// shortcut: English verbs at the beginning; words of another language draw a new picture, and one that is attached is changed by any words
+inline bool picture_words_change(const std::string & prompt) {
+    static const std::regex does("^\\s*(please\\s+|now\\s+|then\\s+|and\\s+)*(make|turn|give|let|put|add|remove|delete|erase|replace|change|swap|recolor|recolour|color|colour|move|rotate|flip|crop|fix|keep|dress|blur|brighten|darken)\\s+(\\S+)", std::regex::icase);
+    std::smatch m;
+    if (!std::regex_search(prompt, m, does)) { return false; }
+    const auto low = [](std::string s) { for (auto & c : s) { c = (char) std::tolower((unsigned char) c); } return s; };
+    const std::string verb = low(m[2]), next = low(m[3]);
+    return verb != "make" || !(next == "a" || next == "an" || next == "me" || next == "some" || next == "another" || next == "one"); // make a fox: a new one
+}
+
+// the last picture of a chat, no frame of a clip: a clip without a picture of its own starts from it, and words that change something change it. After media_feed, "" = none
 inline std::string picture_before(const json & body) {
     std::string res;
     for (const auto & m : json_value(body, "messages", json::array())) {

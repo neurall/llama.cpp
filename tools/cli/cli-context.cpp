@@ -380,7 +380,7 @@ bool cli_context::generate_completion(generated_content & content_out, cli_timin
     if (!client.model.empty()) {
         body["model"] = client.model;
     }
-    std::vector<std::string> urls; // a model that makes clips starts from them, all others do not look at them
+    std::vector<std::string> urls; // a clip starts from them, and words like "make it white" change them
     for (const auto & file : before_job) {
         std::ifstream in(std::filesystem::u8path(file), std::ios::binary);
         urls.push_back("data:image/any;base64," + base64::encode(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>())));

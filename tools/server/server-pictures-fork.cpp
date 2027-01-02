@@ -387,7 +387,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
     struct work {
         std::string prompt, id, url;
         std::vector<std::string> pictures; // it changes or starts from
-        std::vector<std::string> before;   // what the command before it in a line of the terminal made, or the last picture of the chat: a clip without a picture of its own starts from it
+        std::vector<std::string> before;   // what the command before it in a line of the terminal made, or the last picture of the chat: a clip without a picture of its own starts from it, "make it white" changes it
         std::vector<picture_box> boxes;    // what a background remover keeps of it, none: the main thing
         std::string by;                    // "_up2": the short name of this model for the name of the file
         std::string larger;                // the picture or clip for an upscaler, a name made here or data:
@@ -408,7 +408,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
     std::condition_variable changed;
     std::deque<std::shared_ptr<work>> queue;
     std::shared_ptr<work> made_now;
-    std::atomic<bool> stopping { false }, changes { false }, clips { false }, upscales { false }, moves { false }, asks { false }; // asks: a mesh and a sentence
+    std::atomic<bool> stopping { false }, changes { false }, clips { false }, refs { false }, upscales { false }, moves { false }, asks { false }; // asks: a mesh and a sentence
 
     shutdown_handler = [&](int) {
         stopping.store(true);
@@ -458,7 +458,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         } else {
             for (const auto & url : picture_inputs_of(body, changes.load() || !job->mask.empty())) { job->pictures.push_back(keep(url)); }
             for (const auto & url : json_value(body, "before_fork", std::vector<std::string>())) { job->before.push_back(keep(url)); }
-            if (clips.load() && job->pictures.empty() && job->before.empty()) { if (const auto url = picture_before(body); !url.empty()) { job->before.push_back(keep(url)); } }
+            if ((clips.load() || refs.load()) && job->pictures.empty() && job->before.empty()) { if (const auto url = picture_before(body); !url.empty()) { job->before.push_back(keep(url)); } }
         }
         if (job->figure.compare(0, 5, "data:") == 0) {
             job->pictures.push_back(keep(job->figure));
@@ -565,7 +565,8 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             SRV_ERR("%s\n", e.what());
         }
         if (started) {
-            changes  = run.edits() && !mtmd_gen_image_takes_refs(run.ctx.get()); // FLUX.2 makes a new picture when none is attached, whatever the chat showed before
+            refs     = mtmd_gen_image_takes_refs(run.ctx.get());
+            changes  = run.edits() && !refs.load(); // FLUX.2 makes new pictures too: picture_words_change()
             upscales = mtmd_gen_image_upscale_factor(run.ctx.get()) > 1 || (mtmd_support_gen_object(run.ctx.get()) && !mtmd_gen_object_told(run.ctx.get()));
             clips = mtmd_gen_video_takes_first(run.ctx.get());
             moves = mtmd_gen_object_told(run.ctx.get());
@@ -618,7 +619,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 const auto made_of = [&](const std::string & done, const std::string & end) { return made_from(job->larger, done, end); };
                 const auto draw = [&]() {
                 run.o.images = job->pictures;
-                if (run.o.images.empty() && mtmd_gen_video_takes_first(run.ctx.get())) { run.o.images = job->before; }
+                if (run.o.images.empty() && (mtmd_gen_video_takes_first(run.ctx.get()) || (refs.load() && picture_words_change(job->prompt)))) { run.o.images = job->before; }
                 run.o.mask   = job->mask;
                 run.place_images();
                 const auto gp = run.make_params();

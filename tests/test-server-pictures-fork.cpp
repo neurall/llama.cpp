@@ -296,6 +296,10 @@ int main() {
         media_feed(with, { "text", "image" }, read);
         assert(picture_prompt_of(with) == "remove the ball" && picture_inputs_of(with, true) == std::vector<std::string> { uri("/x/hat.png") } && picture_inputs_of(with, false).size() == 1);
     }
+    {   // FLUX.2 changes the last picture or draws a new one, as the words say
+        for (const char * w : { "make the fox white", "Make it blue", "now add a hat", "remove the ball", "replace the sky with stars", "please turn the robot around", "put a hat on the fox", "make everything darker" }) { assert(picture_words_change(w)); }
+        for (const char * w : { "a white fox", "red toy robot", "make a fox", "make me a logo", "man in grey tracksuit and white shoes stands upright", "additional chairs in a room", "a man puts a hat on", "", "make", "turned wood" }) { assert(!picture_words_change(w)); }
+    }
     {   // a clip starts from the last picture of the chat and not from a frame of the clip behind it
         const auto said = [](const char * role, const std::string & content) { return json { {"role", role}, {"content", content} }; };
         json b = { {"messages", json::array({ said("user", "a man"), said("assistant", media_answer("http://h/media?file=", "picture-1-a.png")), said("user", "he kicks"),
