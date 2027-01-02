@@ -349,6 +349,9 @@ inline std::string media_page_rules(const json & body) {
     return res;
 }
 
+// a data: address that holds a .glb, whatever it calls itself: the command line says "image" of every file
+inline bool media_is_mesh(const std::string & url) { return url.find(";base64,Z2xURg") != std::string::npos; } // "glTF"
+
 // a picture, clip or .glb inside a part of a message: { kind, data: }, as the command line and programs send them. Both "" = none
 inline std::pair<std::string, std::string> media_in_part(const json & part) {
     const auto at = [&](const char * key, const char * name) { return json_value(json_value(part, key, json::object()), name, std::string()); };
@@ -357,7 +360,7 @@ inline std::pair<std::string, std::string> media_in_part(const json & part) {
     }
     const std::string url = at("image_url", "url");
     if (url.empty()) { return {}; }
-    return { url.find(";base64,Z2xURg") != std::string::npos ? "object" : "image", url }; // "glTF"
+    return { media_is_mesh(url) ? "object" : "image", url };
 }
 
 // the last clip ("video") or sound ("audio") of a chat and whether it was made here. Before media_feed, which takes the links out

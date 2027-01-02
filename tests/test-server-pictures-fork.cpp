@@ -82,6 +82,10 @@ int main() {
         assert(step("holiday.png", "_nobg", ".png").empty() && media_by({ {"by", "t3d"} }) == "_t3d" && media_by({ {"by", "../x"} }).empty() && media_by(json::object()).empty());
         const json chat = { {"messages", json::array({ { {"role", "assistant"}, {"content", b + " " + c} } })} };
         assert(media_last(chat, "object").first == c && media_to_enlarge(chat).first == b);
+        // the command line calls every file an image: a mesh is known by what it holds, and kept as .glb
+        const std::string mesh = "data:image/unknown;base64,Z2xURgIAAAA=";
+        assert(media_is_mesh(mesh) && media_is_mesh("data:model/gltf-binary;base64,Z2xURgIAAAA=") && !media_is_mesh("data:image/png;base64,iVBORw0KGgo=") && !media_is_mesh("picture-1-a_t3d.glb"));
+        assert(media_in_part({ {"type", "image_url"}, {"image_url", { {"url", mesh} }} }).first == "object");
     }
     assert((media_names("object-1-a.glb and picture-1-a.png") == std::vector<std::string>{ "picture-1-a.png" })); // no model reads an object
     {
