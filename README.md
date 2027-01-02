@@ -196,7 +196,7 @@ None are needed. Some that are useful to know:
 | `-mh FILE -ml FILE`, `-lorah FILE:0.8 -loral FILE:0.8` | the networks of Wan 2.2 14B for high and low noise, and a LoRA for one of them, whatever their names say |
 | `-md DRAFT.gguf` | uses this draft model |
 
-[Every option and its default](fork/docs/fork-knobs.md).
+[The options and their defaults](fork/docs/fork-knobs.md).
 
 ## Good to know
 
@@ -209,7 +209,7 @@ None are needed. Some that are useful to know:
 | page | content |
 |---|---|
 | [Features](fork/docs/features.md) | what Sparky can do, with examples and known limits |
-| [Options](fork/docs/fork-knobs.md) | every flag, setting and default |
+| [Options](fork/docs/fork-knobs.md) | flags, settings and their defaults |
 | [Measurements](fork/docs/perf-history.md) | every published table, with builds and answers |
 | [Build from source](docs/build.md) | Linux, Windows and macOS, as in llama.cpp |
 

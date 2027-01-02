@@ -1,6 +1,6 @@
 # Features and known limits
 
-What `sp` can do and how to use it. Every switch with its default is in [fork-knobs.md](fork-knobs.md). Measurements are in
+What `sp` can do and how to use it. The switches with their defaults are in [fork-knobs.md](fork-knobs.md). Measurements are in
 [perf-history.md](perf-history.md).
 
 - [One program](#one-program)

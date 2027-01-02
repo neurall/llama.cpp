@@ -27,7 +27,7 @@ The embedding saved by `e` is the last token of the last graph, so it is the mod
 
 ## Levers for repeatable experiments
 
-These do not log anything; they hold or change the engine so that runs can be compared. All are `--moe` keys, the defaults are what ships (details and evidence in [fork-knobs.md](../../docs/fork-knobs.md)).
+These do not log anything; they hold or change the engine so that runs can be compared. All are `--moe` keys, the defaults are what ships.
 
 | lever | what it does for a study |
 |---|---|
