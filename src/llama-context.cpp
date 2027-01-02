@@ -3174,7 +3174,10 @@ static void warn_cpu_fallback_fork(const llama_model & model, ggml_backend_sched
         if (t->op == GGML_OP_NONE || t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE || ggml_is_empty(t) || !(t->flags & GGML_TENSOR_FLAG_COMPUTE)) { continue; }
         // a table kept in RAM is looked up there (a per-layer table whose rows are no multiple of 256 has no card kernel, Qwen3.8 IQ1_M)
         if (t->op == GGML_OP_GET_ROWS && t->src[0]->buffer && ggml_backend_buffer_is_host(t->src[0]->buffer)) { continue; }
-        if (t->op == GGML_OP_MAP_CUSTOM1) { continue; } // a function of the host (the expert cache picks its slots): no card can have a kernel for it
+        // a function of the host (the expert cache picks its slots, DeepSeek V4.1's tables of word groups are read from RAM or the drive): no card can have a kernel for it
+        const void * fun = nullptr; // none: an op inside ggml that cards have kernels for
+        if (t->op == GGML_OP_CUSTOM) { memcpy(&fun, t->op_params, sizeof(fun)); }
+        if (t->op == GGML_OP_MAP_CUSTOM1 || fun) { continue; }
         if (ggml_backend_sched_get_tensor_backend(sched, t) != cpu || ggml_backend_dev_supports_op(gpu, t)) { continue; }
         auto & b = no[std::string(ggml_op_desc(t)) + " " + ggml_type_name(t->src[0] ? t->src[0]->type : t->type) + (t->src[1] ? std::string(" with ") + ggml_type_name(t->src[1]->type) : "") + " to " + ggml_type_name(t->type)];
         if (b.first++ == 0) { b.second = t; }
