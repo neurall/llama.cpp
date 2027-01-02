@@ -715,6 +715,8 @@ inline chat_fault chat_wrong(const std::string & text, const std::function<int(c
     if (i + 1 < text.size() && text[i] == '.' && std::isalpha((unsigned char) text[i + 1])) { i++; }
     const size_t line = std::min(text.find('\n', i), text.size());
     const auto pair_wrong = [](const std::string & option, const std::string & value) -> std::string {
+        std::string w, h;
+        if (option == "-wh" || option == "--wh") { return picture_sizes(value, w, h) ? "" : "-wh takes the width and the height, 512x512"; }
         if (!chat_option_known(option)) { return option + " is no switch here"; }
         chat_state none;
         try { chat_apply(none, { option, value }); } catch (const std::exception & e) { return e.what(); }
@@ -756,7 +758,7 @@ inline chat_fault chat_wrong(const std::string & text, const std::function<int(c
         i = std::min(text.find_first_of(space, i), line);
         const std::string option = text.substr(from, i - from);
         if (option.size() > 1 && option.back() == '.') { const std::string bare = option.substr(0, option.size() - 1); return { chat_option_known(chat_short_option(bare)) ? bare + " needs a value" : bare + " is no switch here", bare, from }; }
-        if (!chat_option_known(chat_short_option(option))) { return { option + " is no switch here", option, from }; }
+        if (option != "-wh" && !chat_option_known(chat_short_option(option))) { return { option + " is no switch here", option, from }; }
         i = std::min(text.find_first_not_of(space, i), line);
         if (i == line) { return { option + " needs a value", option, from }; }
         const size_t value = i;

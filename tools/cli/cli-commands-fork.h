@@ -45,7 +45,8 @@ inline std::vector<std::string> cli_prompts_of(const std::string & said) {
 }
 
 // -m fl2 cat,dog is -m fl2 -p cat,dog: a word behind a short name, a picture or another prompt is a prompt
-inline std::vector<std::string> cli_bare_prompts(const std::vector<std::string> & args) {
+inline std::vector<std::string> cli_bare_prompts(const std::vector<std::string> & given) {
+    const std::vector<std::string> args = picture_sizes_apart(given);
     std::vector<std::string> res;
     bool word = false, behind = false;
     for (size_t i = 0; i < args.size(); i++) {
@@ -157,7 +158,9 @@ inline std::vector<std::string> cli_switches_in(const std::vector<std::string> &
         std::string name = option == "-seed" ? "--seed" : chat_short_option(option);
         const auto & fields = picture_flag_fields();
         if (const auto it = fields.find(name); it != fields.end()) { for (const auto & [flag, field] : fields) { if (field == it->second && flag.rfind("--", 0) == 0) { name = flag; } } } // -W
-        to.push_back({ name.substr(2), value });
+        name.erase(0, 2);
+        to.erase(std::remove_if(to.begin(), to.end(), [&](const auto & v) { return v.first == name; }), to.end()); // the last one counts
+        to.push_back({ name, value });
     };
     for (size_t i = 0; i < args.size(); i++) {
         const std::string of_all = picture_flag_of_all(args, i);

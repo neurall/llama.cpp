@@ -26,7 +26,7 @@ sp -m model.gguf --port 8080                                                   #
 sp -m q4 -p "write a story"                                                    # the same with a short name instead of files
 sp -m img -p "a red fox sitting in the snow" -o fox                            # picture, by the model behind img in models.ini
 sp -m fl2 -p "a red fox sitting in the snow" -o fox                            # the same by a model that you name
-sp -m fl2 -w 512 -h 512 -p "a red fox sitting in the snow" -o fox              # the same with a size
+sp -m fl2 -wh 512x512 -p "a red fox sitting in the snow" -o fox                # the same with a size
 sp -m fl2 -img fox -p "make the fox white" -o white                            # edit a picture
 sp -m fl2 -img fox,robot -p "both sit side by side on a green sofa" -o both    # several pictures in one
 sp -m upscale -img fox -o big                                                  # make a picture 2 times larger
@@ -53,7 +53,7 @@ mls                                                   what is here
 q4. write a story                                     a model by its short name, a dot, then what you want
 and now a shorter one                                 the next message goes to the same model
 fl2. a red fox sitting in the snow                    picture
-fl2 -w 512 -h 512. a red fox sitting in the snow      the same with a size
+fl2 -wh 512x512. a red fox sitting in the snow        the same with a size
 fl2. make the fox white                               changes the last picture, or one that you drop on the page
 upscale                                               makes the last picture 2 times larger
 removebg                                              takes its background off
@@ -93,7 +93,7 @@ path = /disk3/text-encoders
 
 `img`, `vid`, `mus`, `fx`, `tts`, `upscale`, `removebg`, `t3d`, `gs`, `rig` and `ani` are tasks. Which model does each of them stands under `[alias]` in `models.ini`, and you can change it there.
 
-Switches go to the model in front of them: `-w 512 -h 512`, `-steps 8`, `-seed 3`, `-seconds 5`, `-scale 4`, `-cfg 3.5`. With a g they go to every model of the line: `-gw 512`, `-gseed 3`. When something is written wrong, the line says what and where, and nothing runs.
+Switches go to the model in front of them: `-wh 512x768` or `-w 512 -h 768`, `-steps 8`, `-seed 3`, `-seconds 5`, `-scale 4`, `-cfg 3.5`. With a g they go to every model of the line: `-gwh 512x768`, `-gseed 3`. When something is written wrong, the line says what and where, and nothing runs.
 
 Brackets give a step another model, its switches and a text of its own: `img(fl2, w=512, h=512)`, `fl2(seed=3, a red fox)`, `vid(a cat jumps, seconds=3)`. In a terminal the whole of it stands in quotes.
 

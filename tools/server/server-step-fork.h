@@ -36,6 +36,30 @@ inline std::string chat_short_option(const std::string & word) {
     return it != shorts.end() ? it->second : word.size() > 2 && word[0] == '-' && word[1] != '-' && picture_flag_fields().count("-" + word) ? "-" + word : word;
 }
 
+// 300x500 or 300,500: both sizes in one
+inline bool picture_sizes(const std::string & value, std::string & w, std::string & h) {
+    static const std::regex two("^([0-9]+)[x,]([0-9]+)$");
+    std::smatch m;
+    if (!std::regex_match(value, m, two)) { return false; }
+    w = m[1]; h = m[2];
+    return true;
+}
+// -wh 300x500 is -w 300 -h 500, -gwh the same for all models of a line
+inline std::vector<std::string> picture_sizes_apart(const std::vector<std::string> & args) {
+    std::vector<std::string> res;
+    for (size_t i = 0; i < args.size(); i++) {
+        std::string w, h;
+        if ((args[i] == "-wh" || args[i] == "-gwh") && i + 1 < args.size() && picture_sizes(args[i + 1], w, h)) {
+            const std::string g = args[i] == "-gwh" ? "-g" : "-";
+            res.insert(res.end(), { g + "w", w, g + "h", h });
+            i++;
+            continue;
+        }
+        res.push_back(args[i]);
+    }
+    return res;
+}
+
 // is this a switch of such a model in a line of a terminal? -h is the height before a number, else the help
 inline bool picture_flag_at(const std::vector<std::string> & args, size_t i) {
     return i + 1 < args.size() && (picture_flag_fields().count(chat_short_option(args[i])) || args[i] == "-seed") && (args[i] != "-h" || (!args[i + 1].empty() && std::isdigit((unsigned char) args[i + 1][0])));
@@ -59,7 +83,7 @@ inline std::vector<std::string> chat_words(const std::string & line) {
             quote = quote ? 0 : c;
             open  = true;
         } else if (!quote && (c == ' ' || c == '\t' || c == '\n' || c == '\r')) {
-            if (open) { res.push_back(chat_short_option(word)); }
+            if (open) { res.push_back(word); }
             word.clear();
             open = false;
         } else {
@@ -68,7 +92,9 @@ inline std::vector<std::string> chat_words(const std::string & line) {
         }
     }
     if (quote) { throw std::invalid_argument("a quote is not closed"); }
-    if (open)  { res.push_back(chat_short_option(word)); }
+    if (open)  { res.push_back(word); }
+    res = picture_sizes_apart(res);
+    for (auto & w : res) { w = chat_short_option(w); }
     return res;
 }
 
@@ -172,6 +198,7 @@ inline size_t chat_step_brackets(const std::string & text, size_t i, chat_step &
             for (char & c : name) { c = (char) std::tolower((unsigned char) c); }
             if (named(name + ".") == 1) { step.name = name; continue; }
         }
+        if (std::string w, h; std::regex_match(part, m, value) && m[1] == "wh" && picture_sizes(bare(m[2]), w, h)) { step.values.push_back({ "width", w }); step.values.push_back({ "height", h }); continue; }
         if (std::regex_match(part, m, value)) { step.values.push_back({ m[1] == "w" ? "width" : m[1] == "h" ? "height" : m[1] == "cfg" ? "cfg-scale" : m[1].str(), bare(m[2]) }); continue; }
         if (!part.empty()) { step.text += (step.text.empty() ? "" : ", ") + bare(part); }
     }
