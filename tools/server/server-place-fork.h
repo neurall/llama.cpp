@@ -40,7 +40,7 @@ constexpr double PLACE_BESIDE = 1.5;
 // pictures: a network of pictures or clips, by its files. Its text encoder reads the prompt on the card before, with its weights in RAM if need be: that of LTX 2.5 takes 2.4 for its graph, and with 2.1 left
 // it did not start. suspect: PLACE_BESIDE for it, from that one model; took: GiB of the cards and of RAM the last time it ran, 0 = it did not run yet
 inline place_need place_need_of(double size, bool pictures, double took_vram, double took_ram, double all_cards) {
-    if (pictures) { const double least = std::min(size, PLACE_STREAMED + PLACE_BESIDE); return { least, size, size, least }; }
+    if (pictures) { const double least = PLACE_STREAMED + PLACE_BESIDE; return { least, size + PLACE_BESIDE, size, least }; } // a small file is no small network: what it computes with is not in the file
     if (took_vram > 0) { return { took_vram, took_vram, took_ram }; }
     return { size + PLACE_BESIDE, size + PLACE_BESIDE, std::max(0.0, size - all_cards) };
 }

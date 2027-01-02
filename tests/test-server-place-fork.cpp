@@ -88,6 +88,12 @@ int main() {
     // with a voice that takes only what it needs nobody goes
     kokoro.share = kokoro.need;
     assert(place_for(one, { kokoro, cohere }, hears).unload.empty());
+    // measured: the background remover (0.6 GiB of files) and the distances of a Gaussian scene (1.4) were started with just that on a card where others waited, and computed on the CPU
+    for (const double files : { 0.6, 1.4 }) {
+        place_model draws { "fl2", 1, false, { 1.5, 1.5 }, { 11.2, 13.4 }, 8 }, moves { "gem", 2, false, { 1.5, 1.5 }, { 3.7, 2.5 } }, clips { "ltx", 3, false, { 1.5, 1.5 }, { 15.4, 16.2 }, 38 };
+        q = place_for(two, { draws, moves, clips }, place_need_of(files, true, 0, 0, 47.2), 182);
+        assert(!q.unload.empty() && !q.share.empty() && q.share[0] >= PLACE_STREAMED + PLACE_BESIDE - 0.1);
+    }
     // what a model took the last time counts more than its files; a picture network streams
     assert(place_need_of(20, false, 7, 1, 23.6).vram == 7 && place_need_of(20, true, 7, 1, 23.6).card == PLACE_STREAMED + PLACE_BESIDE && place_need_of(30, false, 0, 0, 23.6).ram > 6);
     printf("ok\n");
