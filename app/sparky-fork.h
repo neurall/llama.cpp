@@ -1,8 +1,12 @@
 #pragma once
+
 // fork: one program for all. Options without a command in front:
 // --port, --host and the options only a server has make it the server, anything else is the command line of llama-cli (chat, pictures, clips, speech by the model's files)
 #include <cstring>
 #include <string>
+
+// is it run by its own name? sp, and sparky as it was called before
+inline bool sparky_is(const std::string & file) { return file == "sp" || file == "sp.exe" || file == "SP.EXE" || file.rfind("sparky", 0) == 0; }
 
 // a link with the name of an old program does what that program did
 inline const char * sparky_command_of_link(const char * path) {

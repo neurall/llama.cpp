@@ -50,7 +50,7 @@ All flags of llama.cpp are there too. Without a command, `--port`, `--host`, `--
 | flag | default | what it does |
 |---|---|---|
 | `--port N`, `--host ADDR` | 9931, `127.0.0.1` | where the server listens. `--host 0.0.0.0` lets other computers in |
-| `-sint`, `--chat-commands` | off; on when `sparky` starts without options | commands at the start of a chat message are carried out ([list](features.md#commands-in-a-chat)). As many models stay loaded as fit |
+| `-sint`, `--chat-commands` | off; on when `sp` starts without options | commands at the start of a chat message are carried out ([list](features.md#commands-in-a-chat)). As many models stay loaded as fit |
 | `-ssep TEXT`, `--chat-separator` | `..` | what stands before and after a command. No spaces, no quotes, not a `-` at the start |
 | `--models-dir DIR` | none | folder of models for a server that is started without `-m` |
 | `-m NAME` | | a short name of `models.ini` instead of files, when no file has that name. With `-p` or `-img` what is missing is downloaded |
@@ -91,7 +91,7 @@ All flags of llama.cpp are there too. Without a command, `--port`, `--host`, `--
 
 ### Pictures, clips and speech
 
-For `sparky -m FILES -p "..."` when FILES are those of a picture model. Size, steps and the other settings given to a server are the defaults of its requests.
+For `sp -m FILES -p "..."` when FILES are those of a picture model. Size, steps and the other settings given to a server are the defaults of its requests.
 
 | flag | default | what it does |
 |---|---|---|
@@ -108,7 +108,7 @@ For `sparky -m FILES -p "..."` when FILES are those of a picture model. Size, st
 | `--lora A,B`, `--lora-scaled A:0.8,B:1` | | LoRAs, and LoRAs with a strength |
 | `-img FILE`, `--image` | | a picture for the model, or several with commas between them: FLUX.2 and the models that edit change one or put several together, LTX 2.5, LTX 2.3 and Wan 2.2 make a clip from the first to the second one. The others start from the last one |
 | `-img A,B`, `-fromto A,B` | | `-img`: pictures for the model. One that edits changes them or puts them together, a clip starts from one. `-fromto`: a clip that goes from the first picture to the second; a model that cannot do that starts from the first one and warns. In brackets: `NAME(fromto=a;b, text)`. The ending may be left out here and after `-o`: `fox` finds `fox.png`, `fox.jpg`, `fox.jpeg` or `fox.webp` |
-| several `-p` or `-m` in one line | | several commands, one after the other: `sparky -m fl2 -p cat,dog -m ltx25 -fromto cat,dog -p "the cat becomes the dog"`. `-p cat,dog` is two prompts, as `-p cat -p dog`. Behind a short name `-p` may be left out: `-m fl2 cat,dog`. A clip without a picture starts from the pictures that the command before it made (two of them: from the first to the second). A comma with a space behind it belongs to the text. Without `-o` a file is named by the command, its number in the line and its prompt: `fl2_1_cat.png`, `fl2_2_dog.png`. `-img` and `-fromto` find a file by its prompt (`cat`), by command and number (`fl2_2`), by its `-o` or by a word in its name, first in this line and then in the folder. Each command sees only what it is given. One without a prompt and a file, `-m upscale`, goes on with what the commands before it made. The first that fails ends the line |
+| several `-p` or `-m` in one line | | several commands, one after the other: `sp -m fl2 -p cat,dog -m ltx25 -fromto cat,dog -p "the cat becomes the dog"`. `-p cat,dog` is two prompts, as `-p cat -p dog`. Behind a short name `-p` may be left out: `-m fl2 cat,dog`. A clip without a picture starts from the pictures that the command before it made (two of them: from the first to the second). A comma with a space behind it belongs to the text. Without `-o` a file is named by the command, its number in the line and its prompt: `fl2_1_cat.png`, `fl2_2_dog.png`. `-img` and `-fromto` find a file by its prompt (`cat`), by command and number (`fl2_2`), by its `-o` or by a word in its name, first in this line and then in the folder. Each command sees only what it is given. One without a prompt and a file, `-m upscale`, goes on with what the commands before it made. The first that fails ends the line |
 | `-i FILE`, `--strength F` | 0.75 | a picture to start from (for a clip its first frame), and how far it is changed, 0 to 1 |
 | `--mask M` | | the part of the picture that is drawn again: a picture (white = again), a box `left,top,right,bottom` in pixels or %, or `auto` with an editing model |
 | `-r FILE`, `--ref-image` | | a picture to edit; the model needs its vision file in `-m` |
@@ -252,7 +252,7 @@ that serves one model, not for a desktop. Reserve once; the loader never grows o
 Then start the fork with the cache on:
 
 ```sh
-GGML_CUDA_HUGEFS=/mnt/huge1g sparky -m model.gguf --port 9931 --load-mode pin
+GGML_CUDA_HUGEFS=/mnt/huge1g sp -m model.gguf --port 9931 --load-mode pin
 ```
 
 The first load of a model creates `<key>.w.part`, fills it while reading the weights and renames it to `<key>.w` when complete. The key is made  

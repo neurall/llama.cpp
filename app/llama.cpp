@@ -170,7 +170,7 @@ int main(int argc, char ** argv) {
     const std::string self = argc > 0 ? std::string(argv[0]).substr(std::string(argv[0]).find_last_of("/\\") + 1) : "";
     static char chat_commands[] = "-sint";
     char * alone[] = { argc > 0 ? argv[0] : chat_commands, chat_commands, nullptr };
-    if (argc == 1 && self.rfind("sparky", 0) == 0) {
+    if (argc == 1 && sparky_is(self)) {
         argc = 2;
         argv = alone;
     }
@@ -219,7 +219,7 @@ int main(int argc, char ** argv) {
             setenv("LLAMA_APP_CMD", cmd.name, 1);
 #endif
             // fork: Sparky by its own name runs once at a time. A chat through the running service loads nothing here
-            if (self.rfind("sparky", 0) == 0 && sparky_takes_turn(cmd.name, std::vector<std::string>(argv + 1, argv + argc)) &&
+            if (sparky_is(self) && sparky_takes_turn(cmd.name, std::vector<std::string>(argv + 1, argv + argc)) &&
                     !(std::string(cmd.name) == "cli" && server_service_running()) && !sparky_turn(/*open=*/ argv == alone)) {
                 return 1;
             }

@@ -17,6 +17,8 @@ static void is(std::vector<const char *> args, const std::string & want, const c
     if ((got ? got : "") != want) { printf("FAIL: %s: %s, not %s\n", args.size() > 1 ? args[1] : "nothing", got ? got : "nothing", want.c_str()); fails++; }
 }
 int main() {
+    for (const char * own : { "sp", "sp.exe", "sparky", "sparky.exe", "sparky-b20939.exe" }) { if (!sparky_is(own)) { printf("FAIL: %s is not its name\n", own); fails++; } }
+    for (const char * other : { "", "llama", "llama-server", "spa", "sp2" }) { if (sparky_is(other)) { printf("FAIL: %s is its name\n", other); fails++; } }
     is({ "-m", "model.gguf" }, "cli");
     is({ "-m", "network,text,vae", "-p", "a red fox", "-o", "fox.png" }, "cli");
     is({ "-m", "model.gguf", "--port", "8080" }, "serve-child");

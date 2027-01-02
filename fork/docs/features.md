@@ -1,6 +1,6 @@
 # Features and known limits
 
-What `sparky` can do and how to use it. Every switch with its default is in [fork-knobs.md](fork-knobs.md). Measurements are in
+What `sp` can do and how to use it. Every switch with its default is in [fork-knobs.md](fork-knobs.md). Measurements are in
 [perf-history.md](perf-history.md).
 
 - [One program](#one-program)
@@ -20,14 +20,14 @@ What `sparky` can do and how to use it. Every switch with its default is in [for
 
 ## One program
 
-`sparky` is the server and the command line in one file.
+`sp` is the server and the command line in one file.
 
 ```sh
-sparky                                      # a server without a model: it prints its address, models are loaded from the chat
-sparky -m model.gguf --port 9931            # a server with this model, OpenAI-compatible, with a chat page
-sparky -m model.gguf                        # a chat in the terminal
-sparky -m model.gguf -p "hello"             # an answer in the terminal
-sparky -sint --models-dir /models --port 9931   # a server for a folder of models, with chat commands
+sp                                      # a server without a model: it prints its address, models are loaded from the chat
+sp -m model.gguf --port 9931            # a server with this model, OpenAI-compatible, with a chat page
+sp -m model.gguf                        # a chat in the terminal
+sp -m model.gguf -p "hello"             # an answer in the terminal
+sp -sint --models-dir /models --port 9931   # a server for a folder of models, with chat commands
 ```
 
 - **`--port`, `--host`, `--models-dir`, `--models-preset` or `-sint` makes it a server.** Without one of them, and without the word `serve`, options start the command line. With no
@@ -35,14 +35,14 @@ sparky -sint --models-dir /models --port 9931   # a server for a folder of model
 - The default address is `127.0.0.1`, port 9931. Only your own computer reaches it. `--host 0.0.0.0` opens it to others.
 - **`-m` takes several files** with commas between them: a text model and the file that lets it see or hear, or all files of a picture
   model. The order does not matter.
-- `sparky help` lists the other commands (`serve`, `cli`, `download`, `version`, ...), `sparky help all` also the tools (`bench`,
+- `sp help` lists the other commands (`serve`, `cli`, `download`, `version`, ...), `sp help all` also the tools (`bench`,
   `quantize`, `perplexity`, ...).
 - **Old names still work.** A link called `llama-server`, `llama-cli`, `llama-bench`, `llama-completion`, `llama-perplexity` or
-  `llama-quantize` behaves like that program: `ln -s sparky llama-server`.
+  `llama-quantize` behaves like that program: `ln -s sp llama-server`.
 
 ## Commands in a chat
 
-A server started with `-sint` carries out commands that stand at the start of a chat message. It is off by default, and on when `sparky` is
+A server started with `-sint` carries out commands that stand at the start of a chat message. It is off by default, and on when `sp` is
 started without options. The commands work from the built-in page and from every program that can chat.
 
 **A line that begins with a short name is a command, up to its first single dot. The rest is the prompt:** `sd.fox`. Spaces around the dot do not matter, and a
@@ -98,8 +98,8 @@ Short names are no words of any language, so no sentence begins with one. `mls` 
 ## Pictures and clips
 
 ```sh
-sparky -m network.gguf,text-encoder.gguf,vae.safetensors -W 1024 -H 1024 -p "a red fox in the snow" -o fox.png
-sparky -m network,text-encoder,vae --port 9931 --media-path /pictures
+sp -m network.gguf,text-encoder.gguf,vae.safetensors -W 1024 -H 1024 -p "a red fox in the snow" -o fox.png
+sp -m network,text-encoder,vae --port 9931 --media-path /pictures
 ```
 
 | model | makes |
@@ -127,7 +127,7 @@ shows the licence and a link to each file. Files saved under these names in the 
 - **Server:** a chat message is answered with the picture or with a link to the clip. The files stay in `--media-path DIR`, else in the
   working folder. Size, steps and the other picture options at the start of the server are the defaults of its requests. Requests run one after another.
 - **From a picture:** `-i FILE` starts from a picture (`--strength`, default 0.75) and is the first frame of a Wan clip.
-- **3D objects:** `sparky -m FILES -i PICTURE -o OBJECT.glb`, in the chat `t3d.` after a picture. BiRefNet removes the background;
+- **3D objects:** `sp -m FILES -i PICTURE -o OBJECT.glb`, in the chat `t3d.` after a picture. BiRefNet removes the background;
   `-o CUT.png` writes only the picture without it. A picture with transparent parts is taken as it is. Without the BiRefNet file the background is cut off by its colour:
   take a strong one that the thing does not have, blue or green. The first use of `t3d` names the files to load, 14.3 GB. Its picture encoder DINOv3
   needs its licence accepted on huggingface.co.
@@ -144,12 +144,12 @@ shows the licence and a link to each file. Files saved under these names in the 
   difference in percent (default 10).
 - **Several cards** share a step when that is faster. **Small cards:** weights that do not fit wait in RAM and are sent when their turn comes.
 
-All options of the command line: `sparky -m FILES --help`, and [fork-knobs.md](fork-knobs.md#pictures-clips-and-speech).
+All options of the command line: `sp -m FILES --help`, and [fork-knobs.md](fork-knobs.md#pictures-clips-and-speech).
 
 ## Speech, music and sounds
 
 ```sh
-sparky -m Kokoro-82M-F32.gguf,mmproj-Kokoro-82M-F16.gguf -p "Hello" -o hello.wav
+sp -m Kokoro-82M-F32.gguf,mmproj-Kokoro-82M-F16.gguf -p "Hello" -o hello.wav
 ```
 
 On the server: `/v1/audio/speech` makes speech from text, `/v1/audio/transcriptions` makes text from speech, with a model that can do it.

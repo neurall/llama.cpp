@@ -38,31 +38,31 @@ Same machine for both, stock with its default settings. Speeds in tokens per sec
 ## Start
 
 ```sh
-sparky                                                                             # server with all your models and a chat page
-sparky -m model.gguf                                                               # chat in the terminal, with a file as in llama.cpp
-sparky -m model.gguf -p "write a story"                                            # one answer
-sparky -m model.gguf --port 8080                                                   # server for one model
-sparky -m q4 -p "write a story"                                                    # the same with a short name instead of files
-sparky -m img -p "a red fox sitting in the snow" -o fox                            # picture, by the model behind img in models.ini
-sparky -m fl2 -p "a red fox sitting in the snow" -o fox                             # the same by a model that you name
-sparky -m "img(fl2, w=512, h=512)" -p "a red fox sitting in the snow" -o fox        # the same with a size, or "fl2(w=512, h=512)"
-sparky -m fl2 -img fox -p "make the fox white" -o white                             # edit a picture
-sparky -m fl2 -img fox,robot -p "both sit side by side on a green sofa" -o both     # several pictures in one
-sparky -m upscale -img fox -o big                                                   # make a picture 2 times larger
-sparky -m removebg -img fox -o cut                                                  # remove the background
-sparky -m t3d -img fox -o fox                                                       # 3D object from a picture
-sparky -m vid -p "a red fox runs through deep snow" -o run                          # clip from text
-sparky -m w22t -img fox -p "the fox stands up and walks away" -o walk               # clip from a picture
-sparky -m ltx25 -fromto fox,summer -p "the fox stands up and walks, the snow melts" # clip from one picture to another
-sparky -m mus -p "calm piano with soft rain" -o rain                                # music
-sparky -m fx -p "a door creaks open, then footsteps" -o door                        # sounds
-sparky -m tts -p "The red fox sits in the snow." -o fox                             # speech
-sparky -m fl2 -p cat,dog -img cat,dog -p "the cat chases the dog"                   # several commands in one line, each can use what the ones before it made
-sparky -m "fl2 upscale removebg t3d rig" -p "red toy robot"                         # one after the other: picture, larger, background off, 3D object, bones
-sparky -m "fl2 upscale removebg t3d rig vid(a man does a kung fu kick, full body) ani" -p "red toy robot"  # a clip of a man, and the robot does the same
+sp                                                                             # server with all your models and a chat page
+sp -m model.gguf                                                               # chat in the terminal, with a file as in llama.cpp
+sp -m model.gguf -p "write a story"                                            # one answer
+sp -m model.gguf --port 8080                                                   # server for one model
+sp -m q4 -p "write a story"                                                    # the same with a short name instead of files
+sp -m img -p "a red fox sitting in the snow" -o fox                            # picture, by the model behind img in models.ini
+sp -m fl2 -p "a red fox sitting in the snow" -o fox                            # the same by a model that you name
+sp -m "img(fl2, w=512, h=512)" -p "a red fox sitting in the snow" -o fox       # the same with a size, or "fl2(w=512, h=512)"
+sp -m fl2 -img fox -p "make the fox white" -o white                            # edit a picture
+sp -m fl2 -img fox,robot -p "both sit side by side on a green sofa" -o both    # several pictures in one
+sp -m upscale -img fox -o big                                                  # make a picture 2 times larger
+sp -m removebg -img fox -o cut                                                 # remove the background
+sp -m t3d -img fox -o fox                                                      # 3D object from a picture
+sp -m vid -p "a red fox runs through deep snow" -o run                         # clip from text
+sp -m w22t -img fox -p "the fox stands up and walks away" -o walk              # clip from a picture
+sp -m ltx25 -fromto fox,summer -p "the fox stands up and walks, the snow melts"  # clip from one picture to another
+sp -m mus -p "calm piano with soft rain" -o rain                               # music
+sp -m fx -p "a door creaks open, then footsteps" -o door                       # sounds
+sp -m tts -p "The red fox sits in the snow." -o fox                            # speech
+sp -m fl2 -p cat,dog -img cat,dog -p "the cat chases the dog"                  # several commands in one line, each can use what the ones before it made
+sp -m "fl2 upscale removebg t3d rig" -p "red toy robot"                        # one after the other: picture, larger, background off, 3D object, bones
+sp -m "fl2 upscale removebg t3d rig vid(a man does a kung fu kick, full body) ani" -p "red toy robot"  # a clip of a man, and the robot does the same
 ```
 
-`-m` takes files, as it always did in llama.cpp, or a short name. A file comes first. When there is no file of that name, Sparky looks the name up in `models.ini` and finds its files in your models folder. What is missing is downloaded when its licence allows that. `sparky -p mls` lists the names.
+`-m` takes files, as it always did in llama.cpp, or a short name. A file comes first. When there is no file of that name, Sparky looks the name up in `models.ini` and finds its files in your models folder. What is missing is downloaded when its licence allows that. `sp -p mls` lists the names.
 
 Short names are made for people with many models in many folders: nobody has to remember paths or which files belong together. A model that lies somewhere else gets its folders in `config.ini` beside the program:
 
@@ -94,7 +94,7 @@ fl2_1_red-toy-robot_x2_up2_nobg_t3d_rig_ani.glb
 The switches are the same as in `llama-cli` and `llama-server`, just in one program: with `--port` or without any switch it is the server.
 
 1. Download `sparky-b….zip` from the [latest release](https://github.com/neurall/Sparky/releases/latest) and unpack it. The same zip serves Linux and Windows. NVIDIA cards need only their driver, the CUDA files are inside.
-2. Run `sparky` (`sparky.exe` on Windows). **No switches needed, everything is set automatically.**
+2. Run `sp`. **No switches needed, everything is set automatically.**
 3. **Ctrl+click the link** it prints: `Chat page: http://localhost:9931/`. The chat page opens in your browser. The log is hidden, `-lv 3` shows it. Pick a model beside Enter and write; the page remembers your pick.
 4. Or name the model in the message. This works in every OpenAI-compatible chat program too. Sparky finds models in the folder it was started from, loads a file you name, or downloads one:
 
@@ -143,28 +143,28 @@ Pictures, clips and speech: `-m` takes all files of the model, in any order.
 
 ```sh
 # picture from text
-sparky -m flux-2-klein-4b-Q8_0.gguf,Qwen3-4B-Q8_0.gguf,flux2-vae.safetensors -p "a red fox sitting in the snow" -o fox.png
+sp -m flux-2-klein-4b-Q8_0.gguf,Qwen3-4B-Q8_0.gguf,flux2-vae.safetensors -p "a red fox sitting in the snow" -o fox.png
 
 # picture from a picture; --strength says how much may change
-sparky -m stable-diffusion-xl-base-1.0-Q8_0.gguf -img fox.png --strength 0.6 -p "a red fox in a summer meadow" -o summer.png
+sp -m stable-diffusion-xl-base-1.0-Q8_0.gguf -img fox.png --strength 0.6 -p "a red fox in a summer meadow" -o summer.png
 
 # only a part of it: left, top, right, bottom
-sparky -m stable-diffusion-xl-base-1.0-Q8_0.gguf -img fox.png --mask "0%,50%,35%,100%" -p "an old wooden barrel in the snow" -o barrel.png
+sp -m stable-diffusion-xl-base-1.0-Q8_0.gguf -img fox.png --mask "0%,50%,35%,100%" -p "an old wooden barrel in the snow" -o barrel.png
 
 # picture with a list of LoRAs and their strengths
-sparky -m stable-diffusion-xl-base-1.0-Q8_0.gguf --lora-scaled pixel-art-xl.safetensors:1,balloon-xl.safetensors:0.8 -p "a red fox" -o pixel-fox.png
+sp -m stable-diffusion-xl-base-1.0-Q8_0.gguf --lora-scaled pixel-art-xl.safetensors:1,balloon-xl.safetensors:0.8 -p "a red fox" -o pixel-fox.png
 
 # clip from text
-sparky -m ltx-2.3-22b-distilled-1.1-UD-Q4_K_M.gguf,gemma-3-12b-it-Q4_K_M.gguf,ltx-2.3-22b-distilled_embeddings_connectors.safetensors,ltx-2.3-22b-distilled_video_vae.safetensors -W 768 -H 512 -f 97 -p "a red fox runs through deep snow" -o run.mp4
+sp -m ltx-2.3-22b-distilled-1.1-UD-Q4_K_M.gguf,gemma-3-12b-it-Q4_K_M.gguf,ltx-2.3-22b-distilled_embeddings_connectors.safetensors,ltx-2.3-22b-distilled_video_vae.safetensors -W 768 -H 512 -f 97 -p "a red fox runs through deep snow" -o run.mp4
 
 # clip from a picture (Wan 2.2, 4 steps; the low noise file lies beside the high noise one)
-sparky -m wan2.2_i2v_A14b_high_noise_lightx2v_4step_720p_260412-Q6_K.gguf,umt5-xxl-encoder-Q8_0.gguf,Wan2.1_VAE.safetensors -img fox.png --steps 4 --cfg-scale 1 -W 832 -H 480 -f 33 --fps 16 -p "the fox stands up and walks away" -o walk.mp4
+sp -m wan2.2_i2v_A14b_high_noise_lightx2v_4step_720p_260412-Q6_K.gguf,umt5-xxl-encoder-Q8_0.gguf,Wan2.1_VAE.safetensors -img fox.png --steps 4 --cfg-scale 1 -W 832 -H 480 -f 33 --fps 16 -p "the fox stands up and walks away" -o walk.mp4
 
 # clip with a list of LoRAs
-sparky -m Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf,umt5-xxl-encoder-Q8_0.gguf,Wan2.1_VAE.safetensors --lora yarnwoven-wan2.2-14b_high_noise.safetensors,fisheye-wan2.2-14b_high_noise.safetensors -W 640 -H 368 -f 17 --fps 16 -p "a red fox made of yarn walks through the snow, fisheye view" -o yarn.mp4
+sp -m Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf,umt5-xxl-encoder-Q8_0.gguf,Wan2.1_VAE.safetensors --lora yarnwoven-wan2.2-14b_high_noise.safetensors,fisheye-wan2.2-14b_high_noise.safetensors -W 640 -H 368 -f 17 --fps 16 -p "a red fox made of yarn walks through the snow, fisheye view" -o yarn.mp4
 
 # speech from text
-sparky -m Kokoro-82M-F32.gguf,mmproj-Kokoro-82M-F16.gguf -p "The red fox sits in the snow." -o fox.wav
+sp -m Kokoro-82M-F32.gguf,mmproj-Kokoro-82M-F16.gguf -p "The red fox sits in the snow." -o fox.wav
 ```
 
 Clips need ffmpeg.
