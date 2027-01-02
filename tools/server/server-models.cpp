@@ -555,6 +555,13 @@ static std::map<std::string, std::string> g_chat_start; // fork: the model optio
 static std::vector<std::string> chat_download_folders();
 static std::string beside_program(const char * name);
 static std::string chat_models_dir(const common_params & params);
+// every models.ini: the user's own come first, an update of the program leaves them as they are. The shipped one is the last
+static std::vector<std::string> chat_lists(const common_params & params) {
+    std::vector<std::string> lists;
+    for (const auto & folder : model_folders_looked(chat_models_dir(params), chat_download_folders())) { lists.push_back((std::filesystem::u8path(folder) / "models.ini").u8string()); }
+    lists.push_back(beside_program("models.ini"));
+    return lists;
+}
 server_models::server_models(
         const common_params & params,
         int argc,
@@ -597,10 +604,8 @@ server_models::server_models(
 
     const std::string shipped = (get_server_exec_path().parent_path() / "models.ini").u8string();
     models_config_use(beside_program("config.ini"));
-    std::vector<std::string> lists; // the user's own come first: an update of the program leaves them as they are
-    for (const auto & folder : model_folders_looked(chat_models_dir(params), chat_download_folders())) { lists.push_back((std::filesystem::u8path(folder) / "models.ini").u8string()); }
-    lists.push_back(shipped);
-    models_alias_use(lists);
+    models_renamed_again(chat_lists(params));
+    models_alias_use(chat_lists(params));
     models_known_use(models_known(shipped));
     unfinished_downloads.load();
     load_models();
@@ -1596,9 +1601,8 @@ std::string chat_files_of_word(const std::string & word) {
     common_params_parse(1, argv, params, LLAMA_EXAMPLE_SERVER);
     models_config_use(beside_program("config.ini"));
     const auto folders = model_folders_looked(chat_models_dir(params), chat_download_folders());
-    std::vector<std::string> lists;
-    for (const auto & folder : folders) { lists.push_back((std::filesystem::u8path(folder) / "models.ini").u8string()); }
-    lists.push_back(beside_program("models.ini"));
+    const auto lists = chat_lists(params);
+    models_renamed_again(lists);
     models_alias_use(lists);
     models_known_use(models_known(lists.back()));
     for (const auto & m : models_meant(models_find(folders), models_alias(word), /*loras=*/ false)) { if (m.missing.empty()) { return m.path; } }
@@ -1620,9 +1624,11 @@ static std::vector<named_model> chat_remotes(const common_params & params) {
     return res;
 }
 
-static const std::vector<named_model> & chat_known_models() {
-    static const auto known = models_known(beside_program("models.ini"));
-    return known;
+// read again after a rename; the one before stays for who still reads it
+static const std::vector<named_model> & chat_known_models(bool again = false) {
+    static std::atomic<const std::vector<named_model> *> known { new std::vector<named_model>(models_known(beside_program("models.ini"))) };
+    if (again) { known = new std::vector<named_model>(models_known(beside_program("models.ini"))); }
+    return *known.load();
 }
 
 static const std::vector<model_licence> & chat_licences() {
@@ -4190,6 +4196,42 @@ void server_models_routes::init_routes() {
         models_speed_set(folders[0], hardware(), name, number("seconds"), number("read"), number("written"), gbs);
         auto res = std::make_unique<server_http_res>();
         res->data = safe_json_to_str(json { {"speed", models_speeds((std::filesystem::u8path(folders[0]) / "models.ini").u8string(), hardware())[name]} });
+        return res;
+    };
+
+    this->rename_fork = [this](const server_http_req & req) {
+        if (!chat_from_own_page(req.headers)) { throw std::invalid_argument("names are taken from the page of this server only"); }
+        const json sent = json::parse(req.body);
+        std::string old = json_value(sent, "name", std::string()), now = json_value(sent, "to", std::string());
+        if (!old.empty() && old[0] == '@') { old.erase(0, 1); if (!now.empty() && now[0] == '@') { now.erase(0, 1); } } // a model of another server
+        if (now.size() < 2 || now.size() > 16 || now.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos || !isalnum((unsigned char) now[0])) {
+            throw std::invalid_argument("A short name has 2 to 16 small letters or digits, - and _ between them.");
+        }
+        static const std::set<std::string> fixed = { "llm", "asr", "asrsk", "tts", "ttssk", "getmask" }, tables = { "alias", "profiles", "popular", "licence", "global", "renamed" };
+        if (fixed.count(old)) { throw std::invalid_argument("The chat page itself asks for " + old + ", so this name stays."); }
+        static std::mutex one;
+        std::lock_guard<std::mutex> lock(one);
+        const auto folders = chat_ini_folders(params);
+        std::string file;
+        bool found = models_aliases().count(old) > 0, taken = fixed.count(now) || tables.count(now) || models_aliases().count(now);
+        for (const auto & m : models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()))) {
+            if (m.acronym == old && m.type != "LoRA") { found = true; file = m.path.substr(0, m.path.find(',')); }
+            taken = taken || m.acronym == now;
+        }
+        for (const auto & e : chat_remotes(params)) { found = found || e.acronym == old; taken = taken || e.acronym == now; }
+        for (const auto & e : chat_known_models()) {
+            found = found || e.acronym == old;
+            taken = taken || e.acronym == now || (e.acronym != old && std::find(e.also.begin(), e.also.end(), now) != e.also.end());
+        }
+        if (!found || folders.empty()) { throw std::invalid_argument("There is no model " + old + "."); }
+        if (taken && now != old) { throw std::invalid_argument("The name " + now + " is taken."); }
+        if (now != old) {
+            models_rename(chat_lists(params), folders[0], old, now, file);
+            models_alias_use(chat_lists(params));
+            models_known_use(chat_known_models(true));
+        }
+        auto res = std::make_unique<server_http_res>();
+        res->data = safe_json_to_str(json { {"name", now} });
         return res;
     };
 

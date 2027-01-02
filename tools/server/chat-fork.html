@@ -79,6 +79,9 @@ button { cursor: pointer; }
 #names button { position: absolute; inset: 0; background: none; border-color: transparent; padding: 0; }
 #tree { position: fixed; inset: auto; margin: 0; padding: .3rem; width: max-content; max-width: calc(100vw - 1rem); overflow-y: auto; overscroll-behavior: contain; background: var(--box); border: 1px solid var(--line); border-radius: .6rem; font-size: .85rem; }
 #tree summary, #tree button { display: block; width: 100%; box-sizing: border-box; padding: .15rem .5rem; border: 0; border-radius: .3rem; background: none; color: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+#tree input { font: inherit; font-size: 1rem; width: 9rem; padding: .1rem .4rem; color: inherit; background: none; border: 1px solid currentColor; border-radius: .3rem; }
+#tree .again { padding: .15rem .5rem; box-sizing: border-box; }
+#tree .again span { display: block; white-space: pre-wrap; }
 #tree summary::before { content: '▸ '; }
 #tree details[open] > summary::before { content: '▾ '; }
 #tree > details > summary { font-weight: 600; }
@@ -1647,7 +1650,14 @@ tree.addEventListener('beforetoggle', e => {
             b.type = 'button';
             b.style.color = o.style.color;
             b.title = o.title;
-            b.onclick = () => { pick.value = o.value; tree.hidePopover(); pick.onchange(); };
+            b.dataset.name = o.value;
+            b.title += '\nHold, or F2: another short name';
+            let timer, held = false, from;
+            b.onpointerdown = e => { held = false; from = e; clearTimeout(timer); if (!e.button) timer = setTimeout(() => { held = true; rename(b); }, 600); };
+            b.onpointermove = e => { if (from && Math.hypot(e.clientX - from.clientX, e.clientY - from.clientY) > 8) clearTimeout(timer); }; // the list is scrolled
+            b.onpointerup = b.onpointercancel = b.onpointerleave = () => clearTimeout(timer);
+            b.oncontextmenu = e => e.preventDefault(); // a long touch opens none
+            b.onclick = () => { if (held) return; pick.value = o.value; tree.hidePopover(); pick.onchange(); };
             if (o.selected) { b.ariaCurrent = 'true'; for (let d = b.parentNode; d !== tree; d = d.parentNode) d.open = true; }
         }
     }
@@ -1664,7 +1674,48 @@ tree.addEventListener('toggle', e => {
     now?.scrollIntoView({ block: 'center' });
     (now || tree.querySelector('summary'))?.focus({ preventScroll: true });
 });
+// the short name of a row in a field: Enter writes it into models.ini, Escape or a touch elsewhere leaves it
+function rename(b) {
+    const old = b.dataset.name, row = document.createElement('div'), field = add(row, 'input'), note = add(row, 'span', 'Enter saves');
+    row.className = 'again';
+    row.style.color = b.style.color;
+    Object.assign(field, { value: old, maxLength: 17, autocapitalize: 'none', autocomplete: 'off', spellcheck: false, ariaLabel: 'Short name of ' + full_name(old), enterKeyHint: 'done' });
+    b.after(row);
+    b.style.display = 'none';
+    field.focus();
+    field.select();
+    const end = () => { field.onblur = null; b.style.display = ''; row.remove(); }; // a field that is taken away loses the focus too
+    row.onmousedown = e => { if (e.target !== field) e.preventDefault(); }; // the finger that held the row is lifted: the field keeps the keys
+    field.onblur = () => { if (!field.disabled) end(); };
+    field.onkeydown = async e => {
+        e.stopPropagation(); // the arrows move in the field, not in the list
+        if (e.key === 'Escape') { e.preventDefault(); end(); b.focus(); return; }
+        if (e.key !== 'Enter' || e.isComposing) return;
+        e.preventDefault();
+        const now = field.value.trim().toLowerCase();
+        if (now === old) { end(); b.focus(); return; }
+        try {
+            if (COMMANDS.some(c => c[0] === now)) throw Error(now + ' is a command of the chat.');
+            field.disabled = true;
+            const got = await ask('moe/rename', JSON.stringify({ name: old, to: now })), said = await got.json().catch(() => ({}));
+            if (!got.ok) throw Error(said.error?.message || 'The server cannot write models.ini.');
+        } catch (err) { field.disabled = false; note.textContent = err.message; field.focus(); return; }
+        const as = old[0] === '@' && now[0] !== '@' ? '@' + now : now, picked = pick.value === old, mine = sections['model ' + old];
+        if (mine) store({ ['model ' + old]: null, ['model ' + as]: mine });
+        await list_models();
+        if (picked) { pick.value = as; keep('sparky-name', as); settings(); }
+        if (told === old) told = as;
+        if (!tree.matches(':popover-open')) return;
+        tree.hidePopover();
+        tree.showPopover();
+        const to = [...tree.querySelectorAll('button')].find(x => x.dataset.name === as);
+        for (let d = to?.parentNode; d && d !== tree; d = d.parentNode) d.open = true;
+        to?.scrollIntoView({ block: 'center' });
+        to?.focus({ preventScroll: true });
+    };
+}
 tree.onkeydown = e => {
+    if (e.key === 'F2' && document.activeElement.dataset.name) { e.preventDefault(); rename(document.activeElement); return; }
     const all = [...tree.querySelectorAll('summary, button')].filter(b => b.checkVisibility()), now = document.activeElement, at = all.indexOf(now), d = now.closest('details');
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') all[at + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
     else if (e.key === 'ArrowRight' && now.tagName === 'SUMMARY') d.open = true;

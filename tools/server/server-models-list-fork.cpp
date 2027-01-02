@@ -17,6 +17,7 @@
 #include <map>
 #include <mutex>
 #include <regex>
+#include <atomic>
 #include <set>
 #include <cstring>
 
@@ -24,45 +25,51 @@ namespace fs = std::filesystem;
 
 static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or sound", "Speech", "Pictures and clips", "LoRA", "Larger pictures and clips", "Music", "Text, no chat", "3D objects", "Pictures without background", "Listening" }; // Text, no chat: no template for a chat, a base model or one for embeddings
 
-static std::vector<named_model> g_known; // set once, before the first chat
-static std::map<std::string, std::string> g_alias;
+// both change while chats read them, when a model gets another name: a new list takes the place of the old one, which stays for who still reads it.
+// shortcut: the old one is never freed, some hundred KB a rename, a lock around every reader if names ever change by themselves
+static std::atomic<const std::vector<named_model> *> g_known { new std::vector<named_model>() };
+static std::atomic<const std::map<std::string, std::string> *> g_alias { new std::map<std::string, std::string>() };
 static std::vector<std::pair<std::string, std::string>> g_profiles; // part of a name, its settings as JSON
 static std::vector<std::string> g_popular; // parts of names, the best known first
 
-void models_known_use(std::vector<named_model> known) { g_known = std::move(known); }
+void models_known_use(std::vector<named_model> known) { g_known = new std::vector<named_model>(std::move(known)); }
 
 bool models_on_cpu(const std::string & files) {
     const auto name_of = [](const std::string & path) { return path.substr(path.find_last_of("/\\") + 1); };
     for (const auto & f : string_split<std::string>(files, ',')) {
-        for (const auto & k : g_known) { if (k.cpu && !k.urls.empty() && name_of(k.urls[0]) == name_of(f)) { return true; } }
+        for (const auto & k : *g_known.load()) { if (k.cpu && !k.urls.empty() && name_of(k.urls[0]) == name_of(f)) { return true; } }
     }
     return false;
 }
 
 void models_alias_use(const std::vector<std::string> & files) {
-    g_alias.clear();
-    g_popular.clear();
-    g_profiles.clear();
+    std::map<std::string, std::string> alias;
+    decltype(g_popular) popular;
+    decltype(g_profiles) profiles;
     for (const auto & file : files) {
         for (const auto & e : models_ini_file(file)) {
-            for (size_t i = 0; e.acronym == "alias" && i < e.also.size(); i++) { g_alias.insert({ e.also[i], e.needs[i] }); } // the first file wins
-            for (size_t i = 0; e.acronym == "profiles" && i < e.also.size(); i++) { g_profiles.push_back({ e.also[i], e.needs[i] }); }
-            if (e.acronym == "popular" && g_popular.empty()) { g_popular = e.also; }
+            for (size_t i = 0; e.acronym == "alias" && i < e.also.size(); i++) { alias.insert({ e.also[i], e.needs[i] }); } // the first file wins
+            for (size_t i = 0; e.acronym == "profiles" && i < e.also.size(); i++) { profiles.push_back({ e.also[i], e.needs[i] }); }
+            if (e.acronym == "popular" && popular.empty()) { popular = e.also; }
         }
     }
-    for (auto it = g_alias.begin(); it != g_alias.end();) { it = g_alias.count(it->second) ? g_alias.erase(it) : std::next(it); } // one step, no circles
+    for (auto it = alias.begin(); it != alias.end();) { it = alias.count(it->second) ? alias.erase(it) : std::next(it); } // one step, no circles
+    g_alias = new std::map<std::string, std::string>(std::move(alias));
+    if (popular != g_popular)   { g_popular = std::move(popular); } // a rename leaves them as they are: no chat reads them while they are written
+    if (profiles != g_profiles) { g_profiles = std::move(profiles); }
 }
 
-const std::map<std::string, std::string> & models_aliases() { return g_alias; }
+const std::map<std::string, std::string> & models_aliases() { return *g_alias.load(); }
 
 std::string models_alias(const std::string & word) {
-    const auto it = g_alias.find(word);
-    return it == g_alias.end() ? word : it->second;
+    const auto & alias = models_aliases();
+    const auto it = alias.find(word);
+    return it == alias.end() ? word : it->second;
 }
 
 std::string models_known_name(const std::string & said) {
     const std::string word = models_alias(said);
-    for (const auto & k : g_known) { if (std::find(k.also.begin(), k.also.end(), word) != k.also.end()) { return k.acronym; } }
+    for (const auto & k : *g_known.load()) { if (std::find(k.also.begin(), k.also.end(), word) != k.also.end()) { return k.acronym; } }
     return word;
 }
 
@@ -605,7 +612,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
                     break;
                 }
             }
-            for (const auto & k : g_known) { // the list says which other files it needs, SUPIR a whole Stable Diffusion XL: they may lie in another folder
+            for (const auto & k : *g_known.load()) { // the list says which other files it needs, SUPIR a whole Stable Diffusion XL: they may lie in another folder
                 const auto name_of = [](const std::string & url) { return url.substr(url.find_last_of("/\\") + 1); };
                 if (m.missing.empty() || k.urls.empty() || name_of(k.urls[0]) != name_of(f.path)) { continue; }
                 std::vector<const found_file *> others;
@@ -673,7 +680,7 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
     const auto file_of = [](const std::string & path) { return path.substr(path.find_last_of("/\\") + 1); };
     const auto pictures = [](const std::string & type) { return type == TYPES[3] || type == TYPES[6] || type == "Clips"; };
     const auto by_content = [](const std::string & type) { return type == TYPES[8] || type == TYPES[9]; }; // such a file says what it is: saved by hand it can have any name
-    for (const auto & k : g_known) { // by its first file: the text encoder of a picture model may be here as a text model
+    for (const auto & k : *g_known.load()) { // by its first file: the text encoder of a picture model may be here as a text model
         if (std::any_of(res.begin(), res.end(), [&](const listed_model & m) { return m.acronym == k.acronym; })) { continue; }
         for (auto & m : res) {
             const std::string first = file_of(m.path.substr(0, m.path.find(',')));
@@ -1043,6 +1050,104 @@ bool models_ini_drop(const std::string & folder, const std::string & acronym) {
     return true;
 }
 
+std::string models_ini_renamed(const std::string & text, const std::string & old, const std::string & now) {
+    std::istringstream in(text);
+    std::string res, section;
+    for (std::string line; std::getline(in, line);) {
+        const std::string t = trimmed(line);
+        const size_t is = t.find('=');
+        std::string key = trimmed(t.substr(0, is)), value = is == std::string::npos ? "" : trimmed(t.substr(is + 1));
+        const char * end = !line.empty() && line.back() == '\r' ? "\r\n" : "\n";
+        if (t.size() > 2 && t[0] == '[' && t.back() == ']') {
+            section = t.substr(1, t.size() - 2);
+            res += section == old ? "[" + now + "]" + end : line + "\n";
+            continue;
+        }
+        bool changed = false;
+        const auto swap = [&](std::string & s) { if (s == old) { s = now; changed = true; } };
+        if (!t.empty() && t[0] != ';' && is != std::string::npos && section != "licence" && section != "profiles" && section != "popular") {
+            if (section == "alias") { swap(key); swap(value); }
+            else if (section.rfind("speed ", 0) == 0) { swap(key); }
+            else if (key == "needs" || key == "also") {
+                std::string names;
+                std::replace(value.begin(), value.end(), ',', ' ');
+                std::istringstream each(value);
+                for (std::string n; each >> n;) {
+                    if (key == "also" && n == now) { changed = true; continue; } // one of its further names becomes its first
+                    if (key == "needs") { swap(n); }
+                    names += (names.empty() ? "" : " ") + n;
+                }
+                value = names;
+            }
+        }
+        res += changed ? key + " = " + value + end : line + "\n";
+    }
+    return res;
+}
+
+static std::string ini_text(const std::string & f) { std::ifstream in(fs::u8path(f), std::ios::binary); return std::string(std::istreambuf_iterator<char>(in), {}); }
+
+// "name = " in [renamed]: what the shipped list calls a model, and what its user does
+static std::vector<std::pair<std::string, std::string>> ini_renamed(const std::string & file) {
+    std::vector<std::pair<std::string, std::string>> res;
+    std::ifstream in(fs::u8path(file));
+    bool mine = false;
+    for (std::string line; std::getline(in, line);) {
+        line = trimmed(line);
+        const size_t is = line.find('=');
+        if (!line.empty() && line[0] == '[') { mine = line == "[renamed]"; } else if (mine && is != std::string::npos && line[0] != ';') { res.push_back({ trimmed(line.substr(0, is)), trimmed(line.substr(is + 1)) }); }
+    }
+    return res;
+}
+
+static bool ini_names(const std::string & file, const std::string & name) { // a model or a task
+    for (const auto & e : models_ini_file(file)) { if (e.acronym == name || (e.acronym == "alias" && std::find(e.also.begin(), e.also.end(), name) != e.also.end())) { return true; } }
+    return false;
+}
+
+void models_renamed_again(const std::vector<std::string> & lists) {
+    std::lock_guard<std::mutex> lock(ini_writes);
+    const std::string & shipped = lists.back();
+    for (const auto & l : lists) {
+        if (l == shipped) { break; }
+        for (const auto & [old, now] : ini_renamed(l)) {
+            if (!ini_names(shipped, old) || ini_names(shipped, now)) { continue; }
+            try { ini_replace(fs::u8path(shipped), models_ini_renamed(ini_text(shipped), old, now)); } catch (const std::exception & e) { LOG_WRN("%s: %s stays %s: %s\n", __func__, old.c_str(), old.c_str(), e.what()); }
+        }
+    }
+}
+
+void models_rename(std::vector<std::string> lists, const std::string & folder, const std::string & old, const std::string & now, const std::string & file) {
+    std::lock_guard<std::mutex> lock(ini_writes);
+    const std::string own = (fs::u8path(folder) / "models.ini").u8string(), shipped = lists.back();
+    if (std::find(lists.begin(), lists.end(), own) == lists.end()) { lists.insert(lists.begin(), own); }
+    const bool known = ini_names(shipped, old);
+    bool there = known || file.empty(); // some list names it
+    for (const auto & l : lists) { for (const auto & e : models_ini_file(l)) { there = there || e.acronym == old; } }
+    std::reverse(lists.begin(), lists.end()); // the shipped one first: when it cannot be written nothing has changed
+    for (const auto & l : lists) {
+        const std::string before = ini_text(l);
+        std::string text = models_ini_renamed(before, old, now);
+        if (l == own && !there) { text += "\n[" + now + "]\nmodel = " + file + "\n"; }
+        if (l == own && known) { // an update brings the shipped list back: models_renamed_again
+            auto all = ini_renamed(own);
+            const auto it = std::find_if(all.begin(), all.end(), [&](const auto & r) { return r.second == old; });
+            if (it == all.end()) { all.push_back({ old, now }); } else if (it->first == now) { all.erase(it); } else { it->second = now; }
+            std::string table;
+            for (const auto & [a, b] : all) { table += a + " = " + b + "\n"; }
+            const std::string head = "[renamed]\n";
+            size_t at = ("\n" + text).find("\n" + head);
+            if (at == std::string::npos) { text += "\n; short names of the shipped list and what they are here, so that they stay after an update\n" + head + table; }
+            else {
+                size_t end = at += head.size();
+                while (end < text.size() && text[end] != '\n' && text[end] != '[') { end = std::min(text.find('\n', end), text.size() - 1) + 1; }
+                text.replace(at, end - at, table);
+            }
+        }
+        if (text != before) { ini_replace(fs::u8path(l), text); }
+    }
+}
+
 std::string models_new_name(std::vector<listed_model> there, const std::string & file, bool lora) {
     static const std::regex shard("(.*)-[0-9]{5}-of-[0-9]{5}");
     std::string name = fs::u8path(file).stem().u8string();
@@ -1186,7 +1291,7 @@ void models_name(std::vector<listed_model> & models) {
         return std::make_tuple(res, first + bits, first + bits + more);
     };
     std::map<std::string, int> used, given;
-    for (const auto & k : g_known) { given[k.acronym]++; for (const auto & a : k.also) { given[a]++; } }
+    for (const auto & k : *g_known.load()) { given[k.acronym]++; for (const auto & a : k.also) { given[a]++; } }
     for (const auto & m : models) {
         if (!m.acronym.empty()) { given[m.acronym]++; continue; }
         const auto all = std::get<0>(shorts(m.name));
@@ -1220,7 +1325,8 @@ std::vector<listed_model> models_meant(const std::vector<listed_model> & models,
         if ((m.type == TYPES[4]) == loras && joined == w) { return { m }; }
     }
     if (const std::string first = models_known_name(w); !loras && first != w) { return models_meant(models, first, loras); }
-    const auto known = [](const std::string & name) { return std::any_of(g_known.begin(), g_known.end(), [&](const named_model & k) { return k.acronym == name; }); };
+    const auto & known_now = *g_known.load();
+    const auto known = [&](const std::string & name) { return std::any_of(known_now.begin(), known_now.end(), [&](const named_model & k) { return k.acronym == name; }); };
     for (const auto & m : models) {
         if ((m.type == TYPES[4]) != loras) { continue; }
         if (!loras && known(w) && known(m.acronym) && m.acronym.rfind(w, 0) == 0) { continue; } // wan22 is not wan22i: it is loaded from the web
