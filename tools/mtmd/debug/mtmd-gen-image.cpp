@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <functional>
+#include <regex>
 #include <stdexcept>
 
 // Pictures and clips of llama-cli (-m with the files of a picture or video model, -p, -o), and llama-mtmd-gen-image, which tests the parts by hand
@@ -70,15 +71,36 @@ static std::string known_name(const std::string & value, const char * (*name)(in
     throw std::runtime_error("unknown name '" + value + "', known are: " + all_names(name));
 }
 
+static void add_network(options & o, const char * key, const std::string & file) {
+    llama_moe_set_opt(key, file.c_str());
+    o.models += (o.models.empty() ? "" : ",") + file;
+}
+
+static void add_loras(options & o, const char * key, const std::string & list) {
+    static const std::regex strength(":[-+]?[0-9]*\\.?[0-9]+$");
+    const char * before = llama_moe_get_opt(key);
+    std::string all = before ? before : "";
+    for (const auto & item : string_split<std::string>(list, ',')) { all += (all.empty() ? "" : ",") + std::regex_replace(item, strength, ""); }
+    llama_moe_set_opt(key, all.c_str());
+    o.loras += "," + list;
+}
+
 static const std::vector<option> & all_options() {
     static const std::vector<option> res = {
         { "-v", "--verbose",         nullptr,   "show the log",                                              [](options &, const std::string &)     { set_log_level("5"); } },
         { "",   "--cpu",             nullptr,   "run the picture model on the CPU",                          [](options & o, const std::string &)   { o.use_cpu = true; } },
         { "-p", "--prompt",          "TEXT",    "what the picture or clip shows",                            [](options & o, const std::string & v) { o.prompt = v; } },
         { "-o", "--output",          "FILE",    "picture (png) or clip (mp4) to write; default: picture-DATE-TIME.png or clip-DATE-TIME.mp4", [](options & o, const std::string & v) { o.out = v; } },
-        { "-m", "--model",           "A,B,...", "all files of the model in any order: text encoder, network, VAE. Of two networks (high noise, low noise) one is enough, the other one is found by its name", [](options & o, const std::string & v) { o.models = v; } },
+        { "-m", "--model",           "A,B,...", "all files of the model in any order: text encoder, network, VAE. Of two networks (high noise, low noise) one is enough, the other one is found by its name", [](options & o, const std::string & v) {
+            o.models = v;
+            for (const char * key : { "model-high", "model-low" }) { if (const char * f = llama_moe_get_opt(key); f && *f) { o.models += "," + std::string(f); } } // -mh and -ml may stand in front
+        } },
         { "",   "--lora",            "A,B,...", "LoRAs (safetensors or GGUF, the ending may be left out), mixed into the weights while these are read; of two files for high and low noise one is enough. Too weak in a small packed network: --moe lora-bits=8 (or 16) keeps the weights it changes in 8 (16) bits, slower and with more memory", [](options & o, const std::string & v) { o.loras += "," + v; } },
         { "-lora-s", "--lora-scaled", "A:S,...", "the same with a strength for each",                          [](options & o, const std::string & v) { o.loras += "," + v; } },
+        { "",   "-mh",               "FILE",    "the network for high noise of a clip model that has two (Wan 2.2 14B), whatever its name says", [](options & o, const std::string & v) { add_network(o, "model-high", v); } },
+        { "",   "-ml",               "FILE",    "the one for low noise",                                     [](options & o, const std::string & v) { add_network(o, "model-low", v); } },
+        { "",   "-lorah",            "A[:S],...", "LoRAs for the network for high noise alone, whatever their names say; S: strength", [](options & o, const std::string & v) { add_loras(o, "lora-high", v); } },
+        { "",   "-loral",            "A[:S],...", "the same for low noise",                                  [](options & o, const std::string & v) { add_loras(o, "lora-low", v); } },
         { "",   "--pool",            "MODEL",   "text model of a chat whose memory pool on the card the picture model shares; the text encoder itself when it is the same file", [](options & o, const std::string & v) { o.pool = v; } },
         { "",   "--moe",             "K=V,...", "options of the memory pool, as of the server",              [](options &, const std::string & v) {
             for (const auto & kv : string_split<std::string>(v, ',')) {
