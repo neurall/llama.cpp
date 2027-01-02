@@ -1348,7 +1348,8 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                     for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, cr[r], nullptr }); }
                     // the shared expert inside the bell's window (NR == 1: the one card serves the layer): built here, run after the picks are published
                     ggml_tensor * sh_side = nullptr;
-                    if (NR == 1 && L[0].ffn_up_shexp != nullptr) {
+                    static const bool beside = [] { const char * e = llama_moe_get_opt("shared-beside"); return !e || atoi(e) != 0; }();   // --moe shared-beside=0: behind the routed experts
+                    if (beside && NR == 1 && L[0].ffn_up_shexp != nullptr) {
                         sh_side = build_ffn(cr[0], L[0].ffn_up_shexp, NULL, L[0].ffn_gate_shexp, NULL,
                                 L[0].ffn_down_shexp, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
                         sh_side = ggml_mul(ctx0, sh_side, ggml_sigmoid(ctx0, build_lora_mm(L[0].ffn_gate_inp_shexp, cr[0])));
