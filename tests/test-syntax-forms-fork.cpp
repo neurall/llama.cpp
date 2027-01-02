@@ -307,7 +307,7 @@ int main() {
         bool code = false;
         for (std::string line : string_split<std::string>(readme.substr(from, to - from), '\n')) {
             if (line.rfind("```", 0) == 0) { code = !code; continue; }
-            if (!code || line.empty()) { continue; }
+            if (!code || line.empty() || line[0] == '#') { continue; } // # alone: a note to the next line
             line = line.substr(0, line.find("  ")); // what it does stands behind
             shown++;
             if (!tested.count(line)) { printf("WRONG the README shows a form that no test has: %s\n", line.c_str()); bad++; }
