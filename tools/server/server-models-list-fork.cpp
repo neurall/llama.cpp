@@ -197,25 +197,28 @@ static file_facts read_facts(const std::string & path) {
     if (res.kind != MTMD_FILE_TEXT && res.kind != MTMD_FILE_PACKED && res.kind != MTMD_FILE_NETWORK) {
         return res;
     }
+    std::map<std::string, int64_t> rows; // of a network: its tensors by name, with the length of their rows
+    const bool plain = res.kind == MTMD_FILE_NETWORK && lower(path).size() > 12 && lower(path).substr(path.size() - 12) == ".safetensors";
+    if (plain) { rows = mtmd_safetensors_rows(path); }
     ggml_context * shapes = nullptr;
-    gguf_context_ptr gguf(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ res.kind == MTMD_FILE_TEXT ? nullptr : &shapes }));
+    gguf_context_ptr gguf(plain ? nullptr : gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ res.kind == MTMD_FILE_TEXT ? nullptr : &shapes }));
     const ggml_context_ptr meta(shapes);
-    for (ggml_tensor * t = shapes ? ggml_get_first_tensor(shapes) : nullptr; t && !res.reads; t = ggml_get_next_tensor(shapes, t)) {
-        const std::string name = t->name;
+    for (ggml_tensor * t = shapes ? ggml_get_first_tensor(shapes) : nullptr; t; t = ggml_get_next_tensor(shapes, t)) { rows[t->name] = t->ne[0]; }
+    for (const auto & [name, n_row] : rows) {
         for (const char * of : { "text_embedding.0.weight", "txt_in.weight", "txt_in.text_norm.weight", "cap_embedder.1.weight", "llm_cond_proj.weight" }) {
             const size_t n = std::strlen(of);
-            if (name.size() >= n && name.compare(name.size() - n, n, of) == 0) { res.reads = t->ne[0]; res.t5 = of == std::string("text_embedding.0.weight"); } // Wan
+            if (name.size() >= n && name.compare(name.size() - n, n, of) == 0) { res.reads = n_row; res.t5 = of == std::string("text_embedding.0.weight"); } // Wan
         }
     }
     const auto keys = [&](const char * key) { return gguf_find_key(gguf.get(), key) >= 0; };
-    if (!gguf || (gguf_get_n_tensors(gguf.get()) == 0 && keys("tokenizer.ggml.tokens") && !keys("split.count"))) { // the second: a vocabulary alone, llama.cpp's sources have many
+    if ((!gguf && !plain) || (gguf && gguf_get_n_tensors(gguf.get()) == 0 && keys("tokenizer.ggml.tokens") && !keys("split.count"))) { // the second: a vocabulary alone, llama.cpp's sources have many
         res.kind = MTMD_FILE_UNKNOWN;
         return res;
     }
     if (res.kind == MTMD_FILE_NETWORK) {
         bool table = false, sound = false; // MiniMax H3 image has a table of times and no sound
-        for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()) && !res.whole; i++) {
-            const std::string name = gguf_get_tensor_name(gguf.get(), i);
+        for (auto it = rows.begin(); it != rows.end() && !res.whole; ++it) {
+            const std::string & name = it->first;
             table = table || holds(name, "adaln_t_table");
             sound = sound || holds(name, "audio_patch_proj.weight");
             res.whole = holds(name, "first_stage_model.");
@@ -421,13 +424,17 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
 
     std::vector<listed_model> res;
     std::set<std::string> parts; // text models that belong to a picture model
+    std::vector<std::string> here;
+    for (const auto & f : files) { here.push_back(f.path); }
+    std::map<std::string, const found_file *> high; // of a pair, by the path of the network for low noise
+    for (const auto & f : files) {
+        if (std::string other; f.facts.kind == MTMD_FILE_NETWORK && mtmd_noise_of(f.path, /*lora=*/ false, here, other) == 1 && std::find(here.begin(), here.end(), other) != here.end()) { high[other] = &f; }
+    }
     for (const auto & f : files) {
         if (f.facts.kind != MTMD_FILE_NETWORK && !(f.facts.kind == MTMD_FILE_PACKED && f.facts.makes_pictures)) { continue; }
-        if (mtmd_noise_level(f.path) == 1) { // the high noise levels: found by the name of the other file
-            const std::string other = mtmd_noise_other(f.path);
-            if (std::any_of(files.begin(), files.end(), [&](const found_file & x) { return x.path == other; })) { continue; }
-        }
+        if (std::any_of(high.begin(), high.end(), [&](const auto & h) { return h.second == &f; })) { continue; } // the high noise levels: found by the name of the other file
         listed_model m { TYPES[f.facts.makes_music ? 6 : 3], f.name, "", f.path, "", f.size, f.facts.makes_clips };
+        if (high.count(f.path)) { m.size += high[f.path]->size; }
         if (lower(m.name).rfind("mmproj-", 0) == 0) { m.name = m.name.substr(7); }
         if (!f.facts.whole) {
             const bool packed = f.facts.kind == MTMD_FILE_PACKED; // it has its VAE
@@ -623,14 +630,14 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
                 for (auto & path : entry.files) {
                     std::error_code ec;
                     if (fs::exists(fs::u8path(path), ec)) { continue; }
-                    std::vector<std::string> here;
-                    for (const auto & f : files) { here.push_back(f.path); }
                     if (const std::string found = models_moved_file(path, here); !found.empty()) { path = found; moved = true; }
                 }
                 if (moved) { ini_files_set(folder, entry); }
             }
+            const auto pair = std::find_if(high.begin(), high.end(), [&](const auto & h) { return !entry.files.empty() && h.second->path == entry.files[0]; });
+            const std::string first = entry.files.empty() ? "" : pair != high.end() ? pair->first : entry.files[0]; // a pair is listed by its network for low noise
             for (auto & m : res) {
-                if (!entry.files.empty() && (m.type == TYPES[4]) == entry.lora && m.path.substr(0, m.path.find(',')) == entry.files[0]) {
+                if (!first.empty() && (m.type == TYPES[4]) == entry.lora && m.path.substr(0, m.path.find(',')) == first) {
                     m.acronym = entry.acronym;
                     if (entry.files.size() > 1) {
                         m.path = string_join(entry.files, ",");

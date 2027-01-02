@@ -703,6 +703,13 @@ inline bool chat_teach_far(std::string & text, const std::string & sep, const st
     return true;
 }
 
+// -m WORD on the command line, or several words with spaces: the first one that names no model, "" when all do. Such a message must not go to a text model
+inline std::string chat_word_unknown(const std::string & words, const std::function<int(const std::string &)> & named) {
+    std::istringstream in(words);
+    for (std::string w; in >> w;) { if (!named(w + ".") && !named(w)) { return w; } }
+    return "";
+}
+
 // A message from the command line: a text model that answers it is told which command draws, speaks or looks (rls.). A message that names no model goes to
 // `name`. is_text: this name or file is a text model. One that names a picture model, asks for a list or teaches by itself stays as it is
 inline std::string chat_taught(const std::string & text, const std::string & sep, const std::function<int(const std::string &)> & named, const std::function<bool(const std::string &)> & is_text, const std::string & name) {

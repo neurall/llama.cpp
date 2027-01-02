@@ -116,6 +116,8 @@ bool mtmd_wan_new_noise(const std::string & list);
 // models with two networks have a file for high and one for low noise levels, the names differ in that word alone.
 // 1 = high, -1 = low, 0 = the name says nothing
 int mtmd_noise_level(const std::string & path);
+// the tensors of a safetensors file by name, each with the length of its rows. Throws for another file
+std::map<std::string, int64_t> mtmd_safetensors_rows(const std::string & path);
 // the name of the other file
 std::string mtmd_noise_other(const std::string & path);
 // the same for files that are given for a model with two networks: -mh, -ml, -lorah and -loral say it (lora: which of them). Else the name, less strictly: my-style_HIGH,

@@ -5,6 +5,7 @@
 #include "sparky-fork.h"
 
 #include "llama.h"
+#include "llama-fork.h"
 
 #include <cstring>
 #include <fstream>
@@ -167,6 +168,7 @@ int main(int argc, char ** argv) {
         const std::vector<std::string> message = std::strcmp(asked, "cli") == 0 ? cli_word_message(words, at) : std::vector<std::string>();
         if (!message.empty()) {
             words = message;
+            llama_moe_set_opt("model-word", word.c_str());
         } else if (const std::string files = chat_files_of_word(word); !files.empty()) {
             words[at + 1] = files;
         } else {

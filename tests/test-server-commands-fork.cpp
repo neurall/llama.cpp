@@ -434,6 +434,7 @@ int main() {
         const auto named = [](std::string w) { if (!w.empty() && w.back() == '.') { w.pop_back(); } return w == "sd" || w == "olmo" || w == "35b" ? 1 : w == "pixel" ? 2 : 0; };
         const auto taught = [&](const std::string & text, const std::string & name = "35b") { return chat_taught(text, "..", named, [](const std::string & w) { return w == "olmo" || w == "35b" || w == "/m/a.gguf"; }, name); };
         const auto stays = [&](const std::string & text) { return taught(text) == text; };
+        assert(chat_word_unknown("sd olmo", named).empty() && chat_word_unknown("sd nosuch olmo", named) == "nosuch" && chat_word_unknown("wan22hl", named) == "wan22hl");
         assert(taught("draw a fox") == "35b.\nrls.\ndraw a fox" && taught("draw a fox", "") == "draw a fox");
         assert(taught("olmo. draw a fox") == "olmo. \nrls.\ndraw a fox" && taught(".. olmo .. draw a fox") == ".. olmo .. \nrls.\ndraw a fox");
         assert(taught("--temp 0.5. a fox") == "35b.\nrls.\n--temp 0.5. a fox" && taught("well .. ok") == "35b.\nrls.\nwell .. ok");

@@ -1710,6 +1710,9 @@ static int chat_named(const std::string & word, const std::vector<listed_model> 
 // body: the chat it belongs to. One that stays with a model that is none of text goes there as it is
 static std::string chat_taught_here(const common_params & params, const std::string & text, const json & body = json::object()) {
     const auto there = models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()));
+    if (const char * asked = llama_moe_get_opt("model-word"); asked && *asked) { // -m WORD
+        if (const std::string w = chat_word_unknown(asked, [&](const std::string & x) { return chat_named(x, there, chat_remotes(params)); }); !w.empty()) { return "-m " + w + ". x"; } // says that there is none
+    }
     const auto is_text = [&](const std::string & word) {
         const auto meant = models_meant(there, word, false);
         if (meant.empty()) { for (const auto & e : chat_known_models()) { if (e.acronym == models_known_name(word)) { return e.type.rfind("Text", 0) == 0; } } }

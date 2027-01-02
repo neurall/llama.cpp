@@ -293,6 +293,19 @@ int main() {
         }
         std::filesystem::remove_all(d + "/up");
 
+        // two networks as safetensors, for high and low noise by looser names: one model, and the list beside them names it with files of other folders
+        std::filesystem::create_directories(d + "/up");
+        const std::string net = R"({"patch_embedding.weight":{"dtype":"F8_E4M3","shape":[1,1,1,1,1],"data_offsets":[0,0]},"text_embedding.0.weight":{"dtype":"F8_E4M3","shape":[1,4096],"data_offsets":[0,0]},"blocks.0.self_attn.q.weight":{"dtype":"F8_E4M3","shape":[1,1],"data_offsets":[0,0]}})";
+        write("Wan2.2_i2v_14b_high_fp8.safetensors", net);
+        write("Wan2.2_i2v_14b_low_fp8.safetensors", net);
+        auto pair = models_find({ d + "/up" });
+        assert(pair.size() == 1 && pair[0].name == "Wan2.2_i2v_14b_low_fp8" && !pair[0].missing.empty() && pair[0].clips);
+        const std::string files = d + "/up/Wan2.2_i2v_14b_high_fp8.safetensors," + d + "/up/Wan2.2_i2v_14b_low_fp8.safetensors," + d + "/a.gguf";
+        { std::ofstream ini(d + "/up/models.ini"); ini << "; Wan 2.2 14B, a pair\n[wan22hl]\nmodel = " << files << "\n"; }
+        pair = models_find({ d + "/up" });
+        assert(pair.size() == 1 && pair[0].acronym == "wan22hl" && pair[0].missing.empty() && pair[0].path == files);
+        std::filesystem::remove_all(d + "/up");
+
         // HAT is one file; what SUPIR needs too lies in another folder, and the list of known models says which file that is
         std::filesystem::create_directories(d + "/up/other");
         write("hat.safetensors", R"({"layers.0.residual_group.overlap_attn.relative_position_bias_table":{"dtype":"F32","shape":[1,1],"data_offsets":[0,0]}})");

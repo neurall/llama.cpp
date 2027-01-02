@@ -610,6 +610,16 @@ mtmd_file_kind mtmd_file_kind_of(const std::string & path) {
     return (mtmd_file_kind) kind_of(path);
 }
 
+std::map<std::string, int64_t> mtmd_safetensors_rows(const std::string & path) {
+    std::map<std::string, int64_t> res;
+    const safetensors file(path);
+    for (const auto & [name, info] : file.tensors.items()) {
+        const auto shape = info.value("shape", std::vector<int64_t>());
+        res[name] = shape.empty() ? 1 : shape.back();
+    }
+    return res;
+}
+
 int mtmd_upscaler_scale(const std::string & path) { return scale_of(safetensors(path)); }
 
 bool mtmd_upscaler_alone(const std::string & path) { return safetensors(path).tensors.contains(HAT_FIRST); }
