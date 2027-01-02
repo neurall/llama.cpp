@@ -7,6 +7,7 @@
 #include "server-picture-request-fork.h"
 #include "upscale-file-fork.h"
 #include "server-cut-fork.h"
+#include "server-models-list-fork.h"
 #include "mesh-move-fork.h"
 #include "splat-file-fork.h"
 
@@ -126,38 +127,70 @@ json media_take(const common_params & params, std::string data, const std::strin
     return { {"kind", kind}, {"name", name}, {"title", title} };
 }
 
-json media_take_link(const common_params & params, const std::string & url, const std::function<bool()> & should_stop) {
-    if (given_youtube(url)) {
-        const std::string name = media_new_name("clip-", ".mp4", MEDIA_GIVEN), to = params.media_path + name;
-        common_subproc proc;
-        if (!proc.create({ "yt-dlp", "--no-playlist", "--no-warnings", "--no-progress", "--newline", "-f", "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b", "--merge-output-format", "mp4", "--force-overwrites", "-o", to, "--", url },
-                subprocess_option_search_user_path | subprocess_option_inherit_environment | subprocess_option_combined_stdout_stderr | subprocess_option_no_window)) {
-            return { {"kind", ""} }; // no yt-dlp here
-        }
-        std::atomic<bool> done { false };
-        std::thread watch([&] { while (!done.load()) { if (should_stop && should_stop()) { proc.terminate(); return; } std::this_thread::sleep_for(std::chrono::milliseconds(200)); } });
-        std::string said, last;
-        char line[512];
-        while (std::fgets(line, sizeof(line), proc.stdout_file())) { said = line; if (said.rfind("ERROR", 0) == 0) { last = said; } }
-        done = true;
-        watch.join();
-        const int code = proc.join();
-        std::error_code ec;
-        if (code == 127 && last.empty()) { return { {"kind", ""} }; }
-        if (code != 0 || !std::filesystem::exists(std::filesystem::u8path(to), ec)) { throw std::invalid_argument("yt-dlp did not get this clip: " + string_strip(last.empty() ? said : last)); }
-        return { {"kind", "video"}, {"name", name}, {"title", url} };
+std::string media_download_by(const std::string & what, const std::string & to, const std::function<bool()> & should_stop, std::string & why) {
+    namespace fs = std::filesystem;
+    const std::string program = models_config_dl((get_server_exec_path().parent_path() / "config.ini").u8string());
+    if (program.empty()) { why = what + " is not a file. dl = PROGRAM in config.ini names a program that can fetch it"; return ""; }
+    std::vector<std::string> cmd;
+    try { cmd = chat_words(program); } catch (const std::exception & e) { why = std::string("dl in config.ini: ") + e.what(); return ""; }
+    if (cmd.empty() || what.empty() || what[0] == '-') { why = "nothing to fetch"; return ""; } // never an option of that program
+    cmd.insert(cmd.end(), { what, "-o", to });
+    const auto began = fs::file_time_type::clock::now() - std::chrono::seconds(2);
+    common_subproc proc;
+    if (!proc.create(cmd, subprocess_option_search_user_path | subprocess_option_inherit_environment | subprocess_option_combined_stdout_stderr | subprocess_option_no_window)) {
+        why = "the program of dl in config.ini does not start: " + cmd[0];
+        return "";
     }
+    std::atomic<bool> done { false };
+    std::thread watch([&] { while (!done.load()) { if (should_stop && should_stop()) { proc.terminate(); return; } std::this_thread::sleep_for(std::chrono::milliseconds(200)); } });
+    std::string last;
+    char line[512];
+    while (std::fgets(line, sizeof(line), proc.stdout_file())) { if (const std::string said = string_strip(line); !said.empty()) { last = said; } }
+    done = true;
+    watch.join();
+    const int code = proc.join();
+    std::error_code ec;
+    const fs::path file = fs::u8path(to);
+    std::string found = fs::is_regular_file(file, ec) ? to : "";
+    if (found.empty() && code == 0) { // it chose the ending itself
+        for (const auto & e : fs::directory_iterator(file.has_parent_path() ? file.parent_path() : fs::path("."), ec)) {
+            if (e.is_regular_file(ec) && e.path().stem() == file.stem() && e.last_write_time(ec) >= began) { found = (file.has_parent_path() ? e.path() : e.path().filename()).u8string(); }
+        }
+    }
+    if (code != 0 || found.empty()) { why = cmd[0] + " did not get " + what + (last.empty() ? "" : ": " + last); return ""; }
+    return found;
+}
+
+// the clip that a page shows. The kind is "": there is none, or nothing here can fetch it
+static json media_take_page(const common_params & params, const std::string & url, const std::function<bool()> & should_stop) {
+    if (!given_page(url)) { return { {"kind", ""} }; }
+    std::string why;
+    const std::string file = media_download_by(url, params.media_path + media_new_name("given-", ".mp4", "page"), should_stop, why);
+    if (file.empty()) { SRV_INF("%s\n", why.c_str()); return { {"kind", ""} }; }
+    std::ifstream in(std::filesystem::u8path(file), std::ios::binary);
+    std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::u8path(file), ec);
+    return media_take(params, std::move(data), url, "");
+}
+
+json media_take_link(const common_params & params, const std::string & url, const std::function<bool()> & should_stop) {
     if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) { throw std::invalid_argument("only links of http and https can be read"); }
     common_remote_params remote;
     remote.max_size = 100 * 1024 * 1024; // as large as what the page can send
     remote.timeout  = 120;
     remote.resolve_host = [allow = params.media_allow_private_urls](const std::string & host) { return server_resolve_public_addr(host, allow); };
     auto [code, data] = common_remote_get_content(url, remote);
-    if (code < 200 || code >= 300) { throw std::invalid_argument("the link answers with error " + std::to_string(code)); }
+    const bool fine = code >= 200 && code < 300;
+    if (!fine || given_kind(std::string(data.begin(), data.end())).empty()) { // a page, or a site that refuses programs
+        const json clip = media_take_page(params, url, should_stop);
+        if (fine || clip.at("kind") != "") { return clip; }
+    }
+    if (!fine) { throw std::invalid_argument("the link answers with error " + std::to_string(code)); }
     std::string file = url.substr(0, url.find_first_of("?#"));
     file = file.substr(file.find_last_of('/') + 1);
     std::string all(data.begin(), data.end());
-    if (given_kind(all).empty()) { return { {"kind", ""} }; } // a page
     return media_take(params, std::move(all), file.empty() ? "file" : file, "");
 }
 

@@ -1,5 +1,5 @@
 // Every form of a command, in a terminal and in a chat, and what it means. All examples of the README have to be among them
-#include "cli-commands-fork.h"
+#include "cli-download-fork.h"
 #include "server-commands-fork.h"
 
 #undef NDEBUG
@@ -230,8 +230,37 @@ static const forms WRONG = {
 // a sentence is none, whatever stands in it
 static const char * SENTENCES[] = { "a fox (small", "fl2 is a model. why", "what does f(x, y) give", "- a list\n- of things", "-5 degrees. cold", "img(", "hello", "", "the quote \"is open", "fox upscal. x", "music and fx. what is that", "q4. f(x) = \"2", "fl2. a (b", "see a.txt (new" };
 
+// -dl: what is left of the line, a file that a command waits for is FILE, and what is fetched
+static std::string downloads(const std::vector<std::string> & line) {
+    std::vector<std::string> args = line;
+    std::string why, res;
+    const auto all = cli_downloads_of(args, why);
+    if (!why.empty()) { return "! " + why; }
+    for (const auto & one : all) { if (one.file != std::string::npos) { args[one.file] = "FILE"; } }
+    for (const auto & a : args) { res += (res.empty() ? "" : " ") + a; }
+    for (const auto & one : all) { res += " < " + one.url + (one.name.empty() ? "" : " as " + one.name); }
+    return res;
+}
+
 int main() {
     int bad = 0;
+    const std::string u = "https://a.example/b/cat.png?x=1";
+    const std::vector<std::pair<std::string, std::string>> fetched = {
+        { downloads({ "sp", "-dl", u }), "sp < " + u },
+        { downloads({ "sp", "-dl", u, "cat" }), "sp < " + u + " as cat" },
+        { downloads({ "sp", "-dl", u, "cat", "-opn" }), "sp -opn < " + u + " as cat" },
+        { downloads({ "sp", "-dl", u, "cat", "-m", "upscale" }), "sp -img FILE -m upscale < " + u + " as cat" },
+        { downloads({ "sp", "-dl", u, "-dl", u, "b", "-m", "removebg" }), "sp -img FILE -img FILE -m removebg < " + u + " < " + u + " as b" },
+        { downloads({ "sp", "-dl", u, "cat", "-m", "fl2", "-img", "cat", "-p", "a hat" }), "sp -m fl2 -img cat -p a hat < " + u + " as cat" },
+        { downloads({ "sp", "-m", "fl2", "dog", "-dl", u, "cat", "-m", "upscale" }), "sp -m fl2 dog -img FILE -m upscale < " + u + " as cat" },
+        { downloads({ "sp", "-dl", "a robot that dances", "dance" }), "sp < a robot that dances as dance" },
+        { downloads({ "sp", "-dl", "-m", "fl2" }), "! -dl needs an address" },
+        { downloads({ "sp", "-dl" }), "! -dl needs an address" },
+        { cli_download_name(u, "", ""), "cat.png" }, { cli_download_name(u, "my", "image/jpeg"), "my.png" }, { cli_download_name(u, "my.jpg", ""), "my.jpg" },
+        { cli_download_name("https://a.example/get?id=7", "my", "image/jpeg; charset=x"), "my.jpg" }, { cli_download_name("https://a.example/", "", "video/mp4"), "download.mp4" },
+        { cli_download_name("https://a.example/%2e%2e%2fx%2Fy.mp4", "", ""), "_x_y.mp4" }, { cli_type_ending("text/html"), "" },
+    };
+    for (const auto & [is, should] : fetched) { if (is != should) { printf("WRONG -dl\n   is  %s\n   not %s\n", is.c_str(), should.c_str()); bad++; } }
     std::set<std::string> tested;
     const auto check = [&](const forms & all, std::string (*is)(const std::string &)) {
         for (const auto & [form, means] : all) {

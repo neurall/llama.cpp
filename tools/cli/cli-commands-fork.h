@@ -316,6 +316,7 @@ inline std::vector<cli_message> cli_cells(const std::string & text, std::string 
         args.erase(std::remove_if(args.begin(), args.end(), [](const std::string & a) { return a == "-opn" || a == "-opn1"; }), args.end()); // the chat shows what is made
         const bool program = m.length() > m.position() && m.str().find_first_not_of(" \t$") != std::string::npos; // without it "-m fl2 -w 512. a fox" is a message of the chat
         for (size_t i = 1; i + 1 < args.size() && !program; i++) { if (!args[i].empty() && args[i][0] == '-' && args[i] != "-p" && args[i] != "--prompt" && !args[i + 1].empty() && args[i + 1].back() == '.') { return {}; } }
+        if (program && std::find(args.begin(), args.end(), "-dl") != args.end()) { why = "-dl works in a terminal only. Here a file is dropped into the chat"; return {}; }
         args = cli_bare_prompts(args);
         size_t at = 0;
         std::vector<cli_message> jobs = cli_messages_of(args, why);

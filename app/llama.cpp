@@ -1,12 +1,14 @@
 #include "build-info.h"
 #include "server-service.h"
-#include "../tools/cli/cli-commands-fork.h"
+#include "../tools/cli/cli-context.h"
+#include "../tools/cli/cli-download-fork.h"
 #include "one-sparky-fork.h"
 #include "sparky-fork.h"
 
 #include "llama.h"
 #include "llama-fork.h"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <cstdio>
@@ -173,6 +175,23 @@ int main(int argc, char ** argv) {
     if (argc == 1 && sparky_is(self)) {
         argc = 2;
         argv = alone;
+    }
+    // fork: -dl URL NAME: the files are fetched first, the rest of the line finds them
+    static std::vector<std::string> fetched;
+    static std::vector<char *> fetched_argv;
+    if (argv != alone && argc > 1 && argv[1][0] == '-' && std::any_of(argv + 1, argv + argc, [](const char * a) { return !std::strcmp(a, "-dl") || !std::strcmp(a, "--dl"); })) {
+        fetched.assign(argv, argv + argc);
+        std::vector<std::string> files;
+        if (!cli_downloads(fetched, files)) { return 1; }
+        const bool all = std::find(fetched.begin(), fetched.end(), "-opn") != fetched.end(), last = std::find(fetched.begin(), fetched.end(), "-opn1") != fetched.end();
+        if (fetched.size() == 1 + (size_t) all + (size_t) last) { // nothing else was asked
+            for (size_t i = last ? files.size() - 1 : 0; i < files.size() && (all || last); i++) { cli_open(files[i]); }
+            return 0;
+        }
+        for (auto & w : fetched) { fetched_argv.push_back(&w[0]); }
+        fetched_argv.push_back(nullptr);
+        argc = (int) fetched.size();
+        argv = fetched_argv.data();
     }
     // fork: -m q4, a short name as in a chat
     static std::vector<std::string> words; // what argv points to

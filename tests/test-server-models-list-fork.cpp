@@ -190,8 +190,9 @@ int main() {
     assert((model_folders_looked("", { "/dl", "/old" }, "/no/such/folder") == std::vector<std::string> { ".", "/dl", "/old" }) && (model_folders_looked("/a", { "/dl" }) == std::vector<std::string> { "/a" }));
     {   // config.ini: a model in a folder of its own; the options above the first section are none
         const std::string file = "test-models-config.ini";
-        { std::ofstream f(file); f << "models-dir = /a\npath = /no\n\n[q4]\npath = /b/q4 , /c\nctx = 1\n[fl2]\n ; path = /x\npath=/b/q4\n"; }
+        { std::ofstream f(file); f << "models-dir = /a\ndl = fetch --small\npath = /no\n\n[q4]\npath = /b/q4 , /c\nctx = 1\n[fl2]\n ; path = /x\npath=/b/q4\n"; }
         assert((models_config_folders(file) == std::vector<std::string> { "/b/q4", "/c" }) && models_config_folders("no-such-file.ini").empty());
+        assert(models_config_dl(file) == "fetch --small" && models_config_dl("no-such-file.ini").empty());
         models_config_use(file);
         assert((model_folders_looked("/a,/c", {}) == std::vector<std::string> { "/a", "/c", "/b/q4" }));
         models_config_use("no-such-file.ini");

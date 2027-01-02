@@ -17,6 +17,8 @@ std::string media_new_name(const char * start, const char * end, const std::stri
 // A file or a link that was dropped on the page of a chat becomes one that a message can name: { kind, name } in the media folder, { kind: "text", text, title }, or { kind: "" } for a link
 // that nothing here can read. Throws what is wrong with it
 json media_take(const common_params & params, std::string data, const std::string & title, const std::string & said);
+// the program of dl = in config.ini fetches it: PROGRAM WHAT -o FILE. The file, which may have got another ending, "" = it did not work, why says so
+std::string media_download_by(const std::string & what, const std::string & to, const std::function<bool()> & should_stop, std::string & why);
 json media_take_link(const common_params & params, const std::string & url, const std::function<bool()> & should_stop);
 bool run_ffmpeg(const std::vector<std::string> & cmd, std::string & said); // any program: what it printed
 std::string media_with_sound(const std::string & clip, const std::string & sound, const std::string & to, bool mix); // mix: with the clip's own, half and half. "" or what went wrong

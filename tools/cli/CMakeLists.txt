@@ -5,6 +5,7 @@ set(TARGET llama-cli-impl)
 add_library(${TARGET} cli.cpp
                       cli-client.cpp
                       cli-context.cpp
+                      cli-download-fork.cpp
                       ../mtmd/debug/mtmd-gen-image.cpp
                       ../tts/tts.cpp)
 # fork: pictures, clips and speech from the same program: -m with the model's files, -p, -o

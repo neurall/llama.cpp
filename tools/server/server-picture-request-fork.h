@@ -189,9 +189,9 @@ inline std::string given_kind(const std::string & data, const std::string & said
     return data.empty() || page || data.find('\0') != std::string::npos || !is_valid_utf8(data) ? "" : "text";
 }
 
-// an address of YouTube, and nothing that a program could take for an option or a second argument
-inline bool given_youtube(const std::string & url) {
-    static const std::regex known("https?://((www|m|music)\\.)?(youtube\\.com|youtube-nocookie\\.com|youtu\\.be)/[A-Za-z0-9_?=&%./~+#:,@-]+", std::regex::icase);
+// the address of a page, and nothing that a program could take for an option or a second argument
+inline bool given_page(const std::string & url) {
+    static const std::regex known("https?://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9_?=&%./~+#:,@-]+", std::regex::icase);
     return url.size() < 2000 && std::regex_match(url, known);
 }
 

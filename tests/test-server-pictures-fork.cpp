@@ -101,8 +101,8 @@ int main() {
         assert(given_kind(box("isom")) == "video" && given_kind(box("M4A ")) == "audio" && given_kind(box("isom"), "audio/mp4") == "audio" && given_kind(box("avif")) == "image");
         assert(given_kind("ID3\x04") == "audio" && given_kind("\xff\xfb\x90") == "audio" && given_kind("\x1a\x45\xdf\xa3") == "video");
         assert(given_kind("A fox.\n") == "text" && given_kind("") == "" && given_kind("<!doctype html><html>") == "" && given_kind(std::string("MZ\0\x01", 4)) == "" && given_kind("\xfe\x01\x02") == "");
-        for (const char * good : { "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=3s", "https://youtu.be/dQw4w9WgXcQ", "http://m.youtube.com/shorts/abc_-1" }) { assert(given_youtube(good)); }
-        for (const char * bad : { "https://youtube.com.evil.org/watch?v=1", "https://evil.org/youtube.com/1", "--exec=https://youtu.be/1", "https://youtu.be/1 --exec rm", "https://youtu.be/1;ls", "file:///youtu.be/1", "https://youtu.be@evil.org/1" }) { assert(!given_youtube(bad)); }
+        for (const char * good : { "https://clips.example/watch?v=dQw4w9WgXcQ&t=3s", "http://m.clips.example/short/abc_-1" }) { assert(given_page(good)); }
+        for (const char * bad : { "--exec=https://clips.example/1", "https://clips.example/1 --exec rm", "https://clips.example/1;ls", "file:///clips.example/1", "https://clips.example@evil.org/1", "https://clips.example" }) { assert(!given_page(bad)); }
         const std::string sound = "sound-given-my-voice-20270101-160000-0a1b2c3d.wav", clip = "clip-given-20270101-160000-0a1b2c3d.mp4";
         assert(media_given(sound) && media_given(clip) && !media_given("sound-1-a.wav") && !media_given("sound-given-x.txt"));
         const json told = { {"messages", json::array({ { {"role", "user"}, {"content", json::array({ { {"type", "text"}, {"text", "Say it."} }, { {"type", "text"}, {"text", sound + "\n"}, {"of_chat", true} } })} } })} };
