@@ -71,10 +71,14 @@ int main() {
         std::ofstream(dir / "models.ini") << "[popular]\nalso = qwen4 gemma-4 kokoro\n";
         models_alias_use({ (dir / "models.ini").string() });
         const std::string t = models_table({ { "3D objects", "Idol", "idol", "/i" }, { "Speech", "Kokoro_82M", "kkr", "/k" }, { "Pictures and clips", "wan", "wan", "/w", "", 1, true }, { "Text", "mine", "mn", "/n", "", 1 }, { "Pictures and clips", "flux", "fl2", "/f" },
-            { "Text", "Gemma_4-31B", "g4", "/g", "", 2 }, { "Text, reads pictures or sound", "Qwen4-35B", "q4", "/q", "", 9 }, { "Text, reads pictures or sound", "Qwen3-ASR-0.6B", "q3asr", "/a" }, { "Text, no chat", "umt5", "umt5", "/u", "", 3 }, { "Larger pictures and clips", "relay", "up2", "/r" } });
+            { "Text", "Gemma_4-31B", "g4", "/g", "", 2 }, { "Text, reads pictures or sound", "Qwen4-35B", "q4", "/q", "", 9 }, { "Text, reads pictures or sound", "Qwen3-ASR-0.6B", "q3asr", "/a" }, { "Text, no chat", "umt5", "umt5", "/u", "", 3 }, { "Larger pictures and clips", "relay", "up2", "/r" },
+            { "3D objects", "GEM-X", "gem", "/j" }, { "3D objects", "SkinTokens", "bone", "/b" } });
         assert(t.find("no chat") == std::string::npos);
+        int rigs = 0;
+        for (const auto & e : models_known(KNOWN_MODELS_FILE)) { if (e.acronym == "bone") { rigs++; assert(models_shown_at(e.type, e.title + " " + e.urls[0].substr(e.urls[0].rfind('/') + 1)).title == "🦴 Rig"); } }
+        assert(rigs == 1); // it is not here yet
         size_t at = 0;
-        for (const char * next : { "Text**", "| Qwen4 | `q4` | text 🖼", "`g4` | text |", "`mn`", "`umt5` | text |", "Pictures**", "`fl2`", "Clips**", "`wan`", "Listening**", "`q3asr`", "Speech**", "`kkr`", "3D**", "`idol`", "Upscalers**", "`up2`" }) {
+        for (const char * next : { "Text**", "| Qwen4 | `q4` | text 🖼", "`g4` | text |", "`mn`", "`umt5` | text |", "Pictures**", "`fl2`", "Clips**", "`wan`", "Listening**", "`q3asr`", "Speech**", "`kkr`", "3D**", "`idol`", "Rig**", "`bone`", "Animate**", "`gem`", "Upscalers**", "`up2`" }) {
             const size_t found = t.find(next, at);
             if (found == std::string::npos) { printf("%s\nno %s behind %zu\n", t.c_str(), next, at); }
             assert(found != std::string::npos);
