@@ -56,7 +56,7 @@ sparky -m mus -p "calm piano with soft rain" -o rain.wav                        
 sparky -m fx -p "a door creaks open, then footsteps" -o door.wav                   # sounds
 sparky -m tts -p "The red fox sits in the snow." -o fox.wav                        # speech
 sparky -m "img upscale removebg t3d rig" -p "cyborg robot front view"              # one after the other: picture, larger, background off, 3D object, bones
-sparky -m "img upscale removebg t3d rig ani(1walk 3stop 1turnheadleft45deg 3wavehandleft 2sit 3dance)" -p "cyborg robot front view"   # and it moves: walks 1 second, stops for 3, ...
+sparky -m "img upscale removebg t3d rig ani(1walk 3stop 1turnheadleft45deg 3wavehandleft 2sit 5dance)" -p "cyborg robot front view"   # and it moves: walks 1 second, stops for 3, ...
 ```
 
 `-m` takes files, as it always did in llama.cpp, or a short name. A file comes first. When there is no file of that name, Sparky looks the name up in `models.ini` and finds its files in your models folder. What is missing is downloaded when its licence allows that. `sparky -p mls` lists the names.
