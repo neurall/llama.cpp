@@ -326,7 +326,7 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
     }
     if (input->n_images > 0 && !mtmd_gen_image_takes_refs(ctx) && (is_video || n_layers > 0 || own_text || !mtmd_support_vision(ctx))) {
         LOG_ERR("%s: %s\n", __func__, is_video ? "a video model cannot edit pictures, it takes a first frame" :
-                                       n_layers > 0 || own_text ? "editing pictures with FLUX.3, Krea 2, Ideogram, Z-Image, MOSS-Image and Stable Diffusion is not supported yet, it takes a picture to start from" : "editing a picture needs a vision encoder in the mmproj");
+                                       n_layers > 0 || own_text ? "editing pictures with FLUX.3, Krea 2, Z-Image, MOSS-Image and Stable Diffusion is not supported yet, it takes a picture to start from" : "editing a picture needs a vision encoder in the mmproj");
         return 1;
     }
     std::vector<mtmd::bitmap> images;
@@ -377,7 +377,8 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
         return mtmd_gen_image(ctx, params, &inp, rgba);
     }
     if (n_layers > 0) {
-        const auto & recipe = recipe_of(ctx);
+        layers_recipe recipe = recipe_of(ctx);
+        if (!image_ptrs.empty() && mtmd_gen_image_is_ideogram(ctx)) { recipe.tail = "<|im_end|>\n"; } // with given pictures it learned the prompt without the start of an answer
         std::vector<float> text, text_neg;
         if (mtmd_support_gen_music(ctx)) {
             const auto texts = music_texts_of(input->prompt ? input->prompt : "", (int) (params->n_frames / 12.5));

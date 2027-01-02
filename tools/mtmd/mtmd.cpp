@@ -3202,6 +3202,7 @@ bool mtmd_support_gen_video(const mtmd_context * ctx) {
     return ctx->gen_image && ctx->gen_image->is_video() && !ctx->gen_image->is_h3_image();
 }
 
+bool mtmd_gen_image_is_ideogram(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->is_ideogram(); }
 bool mtmd_gen_image_takes_refs(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->takes_refs(); }
 
 bool mtmd_gen_video_takes_end(mtmd_context * ctx) {
@@ -3689,9 +3690,12 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     }
     std::vector<float> given; // latents of the pictures to edit
     for (size_t i = 0; i < input->n_images; i++) {
-        if (!encode(input->images[i], given)) {
+        std::vector<float> one;
+        if (!encode(input->images[i], one)) {
             return 2;
         }
+        if (runner.is_ideogram()) { one = mtmd_gen_image_ideogram_given(one, mtmd_bitmap_get_ny(input->images[i]) / n_downscale, mtmd_bitmap_get_nx(input->images[i]) / n_downscale, n_channels * runner.n_patch * runner.n_patch); }
+        given.insert(given.end(), one.begin(), one.end());
     }
     std::vector<float> init; // latent of the picture to start from
     if (input->init_image && !encode(input->init_image, init, runner.n_seen > 0 ? params->n_frames - 1 : 0, params->n_frames > 1 ? input->end_image : nullptr)) {

@@ -2522,13 +2522,14 @@ struct small_krea : small_network {
 };
 
 struct small_ideogram : small_network {
-    int n_text, n_image;
+    int n_text, n_image, n_given = 0;
 
     small_ideogram(int n_embd, int n_ff, int n_layer, int n_text, int n_image, bool no_alloc) : small_network(n_embd, n_embd / 256, n_layer, no_alloc), n_text(n_text), n_image(n_image) {
         const int n_states = 13 * 8;
         model.hparams.projection_dim = n_states;
         auto linear = [&](const std::string & name, int n_in, int n_out) { add(name + ".weight", n_in, n_out); add(name + ".bias", n_out); };
         linear("input_proj", 16, n_embd);
+        linear("ref_latent_proj", 64, n_embd);
         linear("llm_cond_proj", n_states, n_embd);
         linear("t_embedding.mlp_in", n_embd, n_embd);
         linear("t_embedding.mlp_out", n_embd, n_embd);
@@ -2556,6 +2557,7 @@ struct small_ideogram : small_network {
     std::vector<float> run(int n_chunks, int from = 0, int to = 1, const std::vector<int> & borders = {}) {
         mtmd_graph_ideogram g(model, weights);
         g.n_chunks = n_chunks;
+        g.n_given = n_given;
         return compute(g, [&] { return g.build_velocity(n_text, n_image, to - from); }, from, to, borders);
     }
 };
@@ -3812,7 +3814,21 @@ static void test_ideogram_network_in_pieces(testing & t) {
     for (const auto & borders : std::vector<std::vector<int>>{ {}, { 32, 64 }, { 7, 64 }, { 20, 64 }, { 9, 12, 40, 64 } }) {
         w.same(t, "two passes, " + std::to_string(borders.size()) + " GPUs", both, w.run(3, 0, 2, borders));
     }
-    const auto layout = mtmd_gen_image_layout_ideogram(3, 2, 4);
+    w.n_given = 7; // of the 20 rows: each reads four of the values
+    const auto with = w.run(1), with_second = w.run(1, 1, 2);
+    t.assert_true("given pictures change it", with != first);
+    auto with_both = with;
+    with_both.insert(with_both.end(), with_second.begin(), with_second.end());
+    w.same(t, "given pictures in 4 pieces", with, w.run(4));
+    w.same(t, "given pictures, two passes", with_both, w.run(3, 0, 2));
+    w.n_given = 0;
+    const auto given = mtmd_gen_image_layout_ideogram(3, std::vector<std::pair<int, int>> { { 4, 6 }, { 2, 2 }, { 2, 4 } });
+    t.assert_true("places of given pictures", given.n_given == 7 && given.n_tokens() == 3 + 6 + 1 + 8 && given.pos[0][3] == 3 && given.pos[1][8] == 4 && given.pos[2][8] == 5 && given.pos[0][9] == 7 && given.pos[0][10] == 65536);
+    std::vector<float> cells(2 * 4 * 8); // tokens of 2 x 4, each with two values of its four cells
+    for (size_t i = 0; i < cells.size(); i++) { cells[i] = (float) i; }
+    const auto given_rows = mtmd_gen_image_ideogram_given(cells, 2, 4, 8);
+    t.assert_true("values of a given picture", given_rows.size() == cells.size() && given_rows[0] == 0 && given_rows[1] == 4 && given_rows[2] == 1 && given_rows[4] == 8 && given_rows[8] == 2 && given_rows[16] == 32 && given_rows[32] == 16);
+    const auto layout = mtmd_gen_image_layout_ideogram(3, std::vector<std::pair<int, int>> { { 2, 4 } });
     t.assert_true("places of the text", layout.pos[0][2] == 2 && layout.pos[1][2] == 2 && layout.pos[2][2] == 2);
     t.assert_true("places of the picture", layout.n_tokens() == 11 && layout.pos[0][10] == 65536 && layout.pos[1][10] == 65537 && layout.pos[2][10] == 65539);
 }

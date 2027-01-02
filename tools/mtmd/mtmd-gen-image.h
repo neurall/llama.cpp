@@ -57,6 +57,7 @@ struct mtmd_gen_image_layout {
     int n_prefix = 0;            // tokens before the picture to make
     int cols     = 0;            // of the picture to make, for a network of convolutions
     std::vector<int32_t> which;  // of FLUX.2, for each token: 10, 20, ... = of the first, the second, ... given picture, else 0. Empty: none is given
+    int n_given  = 0;            // of Ideogram: tokens of the given pictures, the first ones behind the text. Each holds 2 x 2 latent tokens
 
     int n_tokens() const { return (int) pos[0].size(); }
 };
@@ -411,6 +412,7 @@ struct mtmd_graph_rows : mtmd_gen_image_graph {
 
     mtmd_graph_rows(const mtmd_model & model, const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights), model(model) {}
 
+    int  n_given = 0;         // Ideogram: of the rows of the picture, those of given ones (mtmd_gen_image_layout::n_given)
     bool given = false;       // FLUX.2: pictures are given, "inp_pos_3" says which (mtmd_gen_image_layout::which)
     std::vector<int> n_texts; // rows of text of each pass: a prompt and what the picture must not show are seldom of one length. Empty: as many as the graph is built for
 
@@ -486,7 +488,8 @@ struct mtmd_graph_ideogram : mtmd_graph_rows {
     // as mtmd_graph_krea, with the places of mtmd_gen_image_layout_ideogram: "inp_pos_0" of the token, "inp_pos_1" and "inp_pos_2" of its row and column
     ggml_cgraph * build_velocity(int n_text, int n_image, int n_passes = 1);
 };
-mtmd_gen_image_layout mtmd_gen_image_layout_ideogram(int n_text, int rows, int cols);
+mtmd_gen_image_layout mtmd_gen_image_layout_ideogram(int n_text, const std::vector<std::pair<int, int>> & sizes); // sizes: as mtmd_gen_image_layout_refs
+std::vector<float> mtmd_gen_image_ideogram_given(const std::vector<float> & latent, int rows, int cols, int n_values); // the latent tokens of a given picture as its network reads them, 2 x 2 in a row
 
 // Z-Image: layers of the text and of the picture alone, then one row of layers over both
 struct mtmd_graph_z_image : mtmd_graph_rows {
@@ -1438,7 +1441,7 @@ struct mtmd_gen_image_runner {
     int  text_most() const { return is_ltx() ? mtmd_graph_ltx::n_text : mtmd_graph_wan::n_text; } // rows of a prompt that a video model reads
     int  text_width() const { return is_ace() ? (int) model.cbx_tensors.at("v.gen.dit.condition_embedder.weight")->ne[0] : is_ltx() || is_h3() ? model.hparams.n_embd : model.hparams.projection_dim; } // of the rows that the network reads
     bool is_flux()  const { return model.proj_type == PROJECTOR_TYPE_FLUX2; }
-    bool takes_refs() const { return is_flux() && !is_flux3(); } // reads given pictures beside the prompt and the one it makes
+    bool takes_refs() const { return (is_flux() && !is_flux3()) || is_ideogram(); } // reads given pictures beside the prompt and the one it makes
     bool is_flux3() const { return is_flux() && model.cbx_tensors.count("v.gen.dit.emb_in.image.weight") > 0; }
     bool is_krea()  const { return model.proj_type == PROJECTOR_TYPE_KREA2; }
     bool is_ideogram() const { return model.proj_type == PROJECTOR_TYPE_IDEOGRAM4; }

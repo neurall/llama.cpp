@@ -3843,8 +3843,8 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     }
     for (size_t i = 0; i < nets.size(); i++) {
         for (const auto & [key, t] : nets[i].tensors) {
-            if ((is_ltx && sounds.empty() && ltx_sound(key)) || (is_flux3 && key.find("image_cond") != std::string::npos) || (is_ideogram && key.rfind("ref_latent_proj.", 0) == 0) || (is_moss_image && key == "rope.bands")) {
-                continue; // shortcut: FLUX.3 and Ideogram without pictures to edit, which have layers of their own
+            if ((is_ltx && sounds.empty() && ltx_sound(key)) || (is_flux3 && key.find("image_cond") != std::string::npos) || (is_moss_image && key == "rope.bands")) {
+                continue; // shortcut: FLUX.3 without pictures to edit, which have layers of their own
             }
             const std::string name   = is_ltx ? ltx_name(key) : key;
             const std::string prefix = name.rfind("connector.", 0) == 0 || name.rfind("sound_connector.", 0) == 0 || (is_h3 && (name.rfind("token_refiner.", 0) == 0 || name.rfind("condition_proj.", 0) == 0)) ? "v.gen.text." : i == 0 ? "v.gen.dit." : "v.gen.dit_high.";

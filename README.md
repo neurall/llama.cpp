@@ -43,7 +43,7 @@ sparky -m model.gguf                                                            
 sparky -m model.gguf -p "write a story"                                            # one answer
 sparky -m model.gguf --port 8080                                                   # server for one model
 sparky -m q4 -p "write a story"                                                    # the same with a short name instead of files
-sparky -m img -p "a red fox sitting in the snow" -o fox.png                        # picture, by the model behind img in models.ini
+sparky -m img -p "a red fox sitting in the snow" -o fox                            # picture, by the model behind img in models.ini
 sparky -m fl2 -p "a red fox sitting in the snow" -o fox                             # the same by a model that you name
 sparky -m "img(fl2, w=512, h=512)" -p "a red fox sitting in the snow" -o fox        # the same with a size, or "fl2(w=512, h=512)"
 sparky -m fl2 -img fox -p "make the fox white" -o white                             # edit a picture
@@ -57,7 +57,7 @@ sparky -m ltx25 -img snow,summer -p "the snow melts into a summer meadow" -o mel
 sparky -m mus -p "calm piano with soft rain" -o rain                                # music
 sparky -m fx -p "a door creaks open, then footsteps" -o door                        # sounds
 sparky -m tts -p "The red fox sits in the snow." -o fox                             # speech
-sparky -m fl2 -p "cat" -p "dog" -ref cat,dog -p "the cat chases the dog"           # several commands in one line, each can use what the ones before it made
+sparky -m fl2 -p "cat" -p "dog" -ref cat,dog -p "the cat chases the dog"            # several commands in one line, each can use what the ones before it made
 sparky -m "fl2 upscale removebg t3d rig" -p "red toy robot"                         # one after the other: picture, larger, background off, 3D object, bones
 sparky -m "fl2 upscale removebg t3d rig vid(a man does a kung fu kick, full body) ani" -p "red toy robot"  # a clip of a man, and the robot does the same
 ```

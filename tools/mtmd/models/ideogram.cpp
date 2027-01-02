@@ -22,7 +22,7 @@ ggml_cgraph * mtmd_graph_ideogram::build_velocity(int n_text, int n_image, int n
     auto normed = [&](ggml_tensor * x, const std::string & name, float eps) { return ggml_mul(ctx0, ggml_rms_norm(ctx0, x, eps), weight("dit." + name + ".weight")); };
 
     const int64_t n_values = weight("dit.input_proj.weight")->ne[0], n_states = model.hparams.projection_dim;
-    ggml_tensor * inp_x    = input(GGML_TYPE_F32, "inp_latent", n_values, n_passes * n_image);
+    ggml_tensor * inp_x    = input(GGML_TYPE_F32, "inp_latent", n_values, (int64_t) n_passes * (n_image + 3 * n_given)); // four rows are one token of a given picture
     ggml_tensor * inp_text = input(GGML_TYPE_F32, "inp_text", n_states, text_before(n_passes));
     ggml_tensor * inp_time = input(GGML_TYPE_F32, "inp_time", 2); // the second one is of models that see their prompt as free of noise
     ggml_tensor * inp_pos[3];
@@ -40,6 +40,8 @@ ggml_cgraph * mtmd_graph_ideogram::build_velocity(int n_text, int n_image, int n
         }
         return ggml_rope_multi(ctx0, x, pos, nullptr, (int) d_head, sections, GGML_ROPE_TYPE_IMROPE, 0, 5000000.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
     };
+
+    auto of_row = [&](const char * name, int row) { ggml_tensor * t = weight(std::string("dit.") + name + ".weight"); return ggml_view_1d(ctx0, t, n_embd, row * t->nb[1]); };
 
     struct mods_t {
         ggml_tensor * time;
@@ -62,18 +64,29 @@ ggml_cgraph * mtmd_graph_ideogram::build_velocity(int n_text, int n_image, int n
                 const int at = row_of(l, c), n = c.to - c.from;
                 ggml_tensor * x;
                 if (c.image) { // a value of all four cells, then the next one
-                    x = ggml_reshape_3d(ctx0, rows(inp_x, at, at + n), 4, n_values / 4, n);
-                    x = ggml_cont(ctx0, ggml_permute(ctx0, x, 1, 0, 2, 3));
-                    x = linear("input_proj", ggml_reshape_2d(ctx0, x, n_values, n));
+                    const int first = at - c.pass * n_image, n_ref = std::max(0, std::min(n, n_given - first)), start = c.pass * (n_image + 3 * n_given);
+                    x = nullptr;
+                    if (n_ref > 0) {
+                        x = ggml_reshape_2d(ctx0, rows(inp_x, start + 4 * first, start + 4 * (first + n_ref)), 4 * n_values, n_ref);
+                        x = ggml_add(ctx0, linear("ref_latent_proj", x), of_row("reference_latent_indicator", 1));
+                        x = ggml_add(ctx0, x, of_row("embed_image_indicator", 0));
+                    }
+                    if (n > n_ref) {
+                        const int a = start + 3 * n_given + first + n_ref;
+                        ggml_tensor * y = ggml_reshape_3d(ctx0, rows(inp_x, a, a + n - n_ref), 4, n_values / 4, n - n_ref);
+                        y = ggml_cont(ctx0, ggml_permute(ctx0, y, 1, 0, 2, 3));
+                        y = linear("input_proj", ggml_reshape_2d(ctx0, y, n_values, n - n_ref));
+                        y = ggml_add(ctx0, ggml_add(ctx0, y, of_row("embed_image_indicator", 1)), of_row("reference_latent_indicator", 0));
+                        x = x ? ggml_concat(ctx0, x, y, 1) : y;
+                    }
                 } else { // a value of all layers, then the next one
                     // shortcut: the text does not depend on the noise level and is computed in every step; keep its rows when a prompt gets long
                     x = ggml_reshape_3d(ctx0, rows(inp_text, at, at + n), n_states / n_layers_text, n_layers_text, n);
                     x = ggml_cont(ctx0, ggml_permute(ctx0, x, 1, 0, 2, 3));
                     x = linear("llm_cond_proj", normed(ggml_reshape_2d(ctx0, x, n_states, n), "llm_cond_norm", 1e-6f));
+                    x = ggml_add(ctx0, ggml_add(ctx0, x, of_row("embed_image_indicator", 0)), of_row("reference_latent_indicator", 0));
                 }
-                ggml_tensor * of_kind = weight("dit.embed_image_indicator.weight");
-                x = ggml_add(ctx0, x, ggml_view_1d(ctx0, of_kind, n_embd, c.image * of_kind->nb[1]));
-                c.x = ggml_add(ctx0, x, ggml_view_1d(ctx0, weight("dit.reference_latent_indicator.weight"), n_embd, 0)); // not of a picture to edit
+                c.x = x;
             }
             in_new_pieces(l, false);
         });

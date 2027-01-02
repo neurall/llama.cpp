@@ -94,13 +94,29 @@ mtmd_gen_image_layout mtmd_gen_image_layout_refs(int n_text, const std::vector<s
     return res;
 }
 
-mtmd_gen_image_layout mtmd_gen_image_layout_ideogram(int n_text, int rows, int cols) {
-    mtmd_gen_image_layout res = mtmd_gen_image_layout_flux(n_text, rows, cols);
-    for (int i = 0; i < res.n_tokens(); i++) {
-        const int row = res.pos[0][i], col = res.pos[1][i], start = i < n_text ? i : mtmd_graph_ideogram::image_place;
-        res.pos[0][i] = start;
-        res.pos[1][i] = start + row;
-        res.pos[2][i] = start + col;
+mtmd_gen_image_layout mtmd_gen_image_layout_ideogram(int n_text, const std::vector<std::pair<int, int>> & sizes) {
+    mtmd_gen_image_layout res;
+    res.n_prefix = n_text;
+    auto add = [&](int start, int row, int col) { const int at[3] = { start, start + row, start + col }; for (int i = 0; i < 3; i++) { res.pos[i].push_back(at[i]); } };
+    for (int i = 0; i < n_text; i++) { add(i, 0, 0); }
+    int start = n_text;
+    for (size_t p = 0; p < sizes.size(); p++) {
+        const bool given = p + 1 < sizes.size();
+        const int rows = sizes[p].first / (given ? 2 : 1), cols = sizes[p].second / (given ? 2 : 1);
+        for (int i = 0; i < rows * cols; i++) { add(given ? start : mtmd_graph_ideogram::image_place, i / cols, i % cols); }
+        if (given) { start += std::max(rows, cols) + 1; res.n_given += rows * cols; }
+    }
+    return res;
+}
+
+std::vector<float> mtmd_gen_image_ideogram_given(const std::vector<float> & latent, int rows, int cols, int n_values) {
+    std::vector<float> res;
+    res.reserve(latent.size());
+    for (int at = 0; at < rows / 2 * (cols / 2); at++) {
+        for (int cell = 0; cell < 16; cell++) { // 4 x 4 of them, each with all its values. A latent token has a value of its four cells, then the next one
+            const int y = at / (cols / 2) * 4 + cell / 4, x = at % (cols / 2) * 4 + cell % 4;
+            for (int i = 0; i < n_values / 4; i++) { res.push_back(latent[((size_t) (y / 2) * cols + x / 2) * n_values + i * 4 + y % 2 * 2 + x % 2]); }
+        }
     }
     return res;
 }
@@ -3370,14 +3386,14 @@ mtmd_gen_image_layout mtmd_gen_image_runner::layout_of(const std::vector<int32_t
         return mtmd_gen_image_layout_build(slots, sizes);
     }
     if (sizes.size() > 1 && !takes_refs()) {
-        throw std::runtime_error("pictures to edit are not supported with FLUX.3, Krea 2, Ideogram, Z-Image, MOSS-Image and Stable Diffusion");
+        throw std::runtime_error("pictures to edit are not supported with FLUX.3, Krea 2, Z-Image, MOSS-Image and Stable Diffusion");
     }
     if (takes_refs()) {
-        auto of_all = mtmd_gen_image_layout_refs((int) slots.size(), sizes);
+        auto of_all = (is_ideogram() ? mtmd_gen_image_layout_ideogram : mtmd_gen_image_layout_refs)((int) slots.size(), sizes);
         of_all.cols = sizes.back().second;
         return of_all;
     }
-    auto res = (is_ideogram() ? mtmd_gen_image_layout_ideogram : is_ming() ? mtmd_gen_image_layout_ming : is_z_image() ? mtmd_gen_image_layout_z_image : is_moss_image() ? mtmd_gen_image_layout_moss_image : mtmd_gen_image_layout_flux)((int) slots.size(), sizes[0].first, sizes[0].second);
+    auto res = (is_ming() ? mtmd_gen_image_layout_ming : is_z_image() ? mtmd_gen_image_layout_z_image : is_moss_image() ? mtmd_gen_image_layout_moss_image : mtmd_gen_image_layout_flux)((int) slots.size(), sizes[0].first, sizes[0].second);
     res.cols = sizes[0].second;
     if (is_flux3()) {
         for (int & place : res.pos[2]) { place *= 2; } // all positions count in halves
@@ -3422,6 +3438,7 @@ ggml_cgraph * mtmd_gen_image_runner::build_network(const std::vector<size_t> & w
         for (size_t i : which) {
             g->n_texts.push_back(layouts[i]->n_prefix);
             g->given = g->given || !layouts[i]->which.empty();
+            g->n_given = layouts[i]->n_given;
         }
         set_lanes(*g);
         ggml_cgraph * gf = inputs_on_card(g->build_velocity(layout.n_prefix, layout.n_tokens() - layout.n_prefix, (int) which.size()));
