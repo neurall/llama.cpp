@@ -71,5 +71,19 @@ int main() {
     std::vector<float> patches;
     add_patches(white.data(), 1280, 720, { 640, 360, 200 }, patches);
     assert(patches.size() == (size_t) 2 * n_patches * 3 * patch * patch && std::abs(patches[0] - (1.0f - 0.485f) / 0.229f) < 1e-4f);
+    { // who sinks a little with each frame stands on the floor all the time, a jump stays as high as it is, and who looked into the camera looks at who sees the file
+        body b = {};
+        moves m;
+        for (int j = 0; j < n_points; j++) { b.parents[j] = j - 1; b.usual[j] = same; b.ways[j] = { 0, j ? -0.01f : 0, 0 }; }
+        for (int i : { 11, 39, 67, 72 }) { b.parents[i] = i == 11 || i == 39 ? 3 : 0; }
+        std::array<mat, n_points> still;
+        still.fill(same);
+        const auto jump = [](int f) { return f > 20 && f < 40 ? 0.5f * std::sin((f - 20) * 3.14159265f / 20) : 0.0f; };
+        for (int f = 0; f < 61; f++) { m.turns.push_back(still); m.at.push_back({ 0.02f * f, jump(f) - 0.01f * f, 0 }); }
+        m.contacts.assign((size_t) 61 * n_contacts, -100.0f);
+        stand(m, b);
+        assert(std::abs(m.at[60][1] - m.at[0][1]) < 1e-3f && std::abs(m.at[30][1] - m.at[0][1] - 0.5f) < 1e-3f);
+        assert(m.at[60][0] < m.at[0][0] && near_to(m.turns[0][0], turn_about({ 0, 1, 0 }, 3.14159265f)));
+    }
     std::printf("ok\n");
 }

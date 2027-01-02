@@ -340,6 +340,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         std::string mask, mask_file;       // --mask, and its file when one came with the request
         gen_image_options o;
         std::string file, error;
+        std::string figure; // the last object of the chat: what was read from a clip moves it when it has bones
         std::string told; // how far it is, since it was last read
         std::atomic<bool> stop { false }; // nobody waits for it any more
         std::atomic<bool> enough { false }; // what there is now is good
@@ -376,6 +377,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             if (job->larger.empty()) { job->larger = media_last(body, "object").first; } // a mesh for bones
             if (job->larger.compare(0, 5, "data:") != 0 && !media_kind(job->larger)) { throw std::invalid_argument("this model needs a picture (one that makes it larger, also a clip), as data: or by the name it got here"); }
             if (asks.load()) { job->prompt = picture_prompt_of(body); }
+            if (const std::string figure = media_last(body, "object").first; figure.compare(0, 5, "data:") != 0 && !figure.empty()) { job->figure = params.media_path + figure; }
         } else {
             job->prompt = picture_prompt_of(body);
             if (moves.load()) { job->larger = json_value(body, "larger", media_last(body, "object").first); } // what moves as the sentence says
@@ -643,12 +645,23 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                     file  = made_of(cut ? "_nobg" : job->by, cut ? ".png" : mtmd_gen_object_ending(run.ctx.get()));
                     if (file.empty()) { file = media_new_name(cut ? "picture-" : "object-", ((cut ? "_nobg" : job->by) + mtmd_gen_object_ending(run.ctx.get())).c_str()); }
                     about = cut ? "without its background" : mtmd_gen_object_bones_only(run.ctx.get()) ? "with bones" : mtmd_gen_object_motion_only(run.ctx.get()) ? "moves as in the clip" : "seed " + std::to_string(run.o.seed);
-                    error = object_file(run.ctx.get(), job->larger, params.media_path + file, run.o.seed, [&](const std::string & part) {
+                    const bool onto = mtmd_gen_object_motion_only(run.ctx.get()) && !job->figure.empty() && glb_file(job->figure).about.contains("skins");
+                    if (onto) { mesh_move::figure_of(mesh_move::skeleton_of(glb_file(job->figure))); } // says now what would not go
+                    const std::string motion = params.media_path + file + (onto ? ".motion" : "");
+                    error = object_file(run.ctx.get(), job->larger, motion, run.o.seed, [&](const std::string & part) {
                         std::lock_guard<std::mutex> lock(mutex);
                         job->told += part + "\n";
                         changed.notify_all();
                         return !job->stop && !stopping.load();
                     }, job->boxes, job->prompt, &gp);
+                    if (onto) {
+                        std::error_code ec;
+                        try {
+                            if (error.empty() && !mesh_move::write({ motion }, { 0.0f }, job->figure, params.media_path + file)) { error = "failed to write " + params.media_path + file; }
+                        } catch (...) { std::filesystem::remove(std::filesystem::u8path(motion), ec); throw; }
+                        std::filesystem::remove(std::filesystem::u8path(motion), ec);
+                        about += ", on the bones of the last object";
+                    }
                 };
                 if (job->larger.empty() || mtmd_gen_object_told(run.ctx.get())) { draw(); } else if (mtmd_support_gen_object(run.ctx.get())) { build(); } else { enlarge(); }
             } catch (const std::exception & e) {

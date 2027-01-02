@@ -473,7 +473,17 @@ inline std::vector<vec> smooth(const std::vector<vec> & v) {
     return res;
 }
 
+// how much these numbers rise from one to the next, as the straight line that fits them best
+inline float rise_of(const std::vector<float> & v) {
+    const double n = (double) v.size(), mid = (n - 1) / 2;
+    double up = 0, all = 0;
+    for (size_t i = 0; i < v.size(); i++) { up += (i - mid) * v[i]; all += (i - mid) * (i - mid); }
+    return all > 0 ? (float) (up / all) : 0.0f;
+}
+
 inline void stand(moves & m, const body & b) {
+    const mat half = turn_about({ 0, 1, 0 }, 3.14159265f); // who looks into the camera looks at who sees the file
+    for (size_t f = 0; f < m.turns.size(); f++) { m.turns[f][0] = half * m.turns[f][0]; m.at[f] = half * m.at[f]; }
     using joints = std::array<vec, n_points>;
     using turns  = std::array<mat, n_points>;
     joints ways;   // from joint to joint when nothing is turned
@@ -498,6 +508,13 @@ inline void stand(moves & m, const body & b) {
         for (int j = 0; j < n_contacts; j++) { if (c[j] > 0) { const float w = std::exp(std::min(c[j], 30.0f)); sum += w; drift = drift + (places[f][ends[j]] - places[f - 1][ends[j]]) * w; } }
         at.push_back(at[f - 1] + (m.at[f] - m.at[f - 1]) - (sum > 0 ? drift * (1.0f / sum) : vec{}));
     }
+    std::vector<float> least; // what is added up over the frames sinks or climbs steadily by its small mistakes. A jump ends where it began and stays
+    for (int f = 0; f < n; f++) {
+        least.push_back(std::numeric_limits<float>::infinity());
+        for (const auto & p : places[f]) { least[f] = std::min(least[f], p[1] - m.at[f][1] + at[f][1]); }
+    }
+    const float rise = rise_of(least);
+    for (int f = 0; f < n; f++) { at[f][1] -= rise * f; }
     const auto even = smooth(at);
     float ground = std::numeric_limits<float>::infinity();
     for (int f = 0; f < n; f++) {
