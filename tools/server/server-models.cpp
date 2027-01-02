@@ -1910,7 +1910,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
         const bool of_model = json_value(body, "of_model", false); // what a taught model asks of another one: that one is not taught
         c = chat_commands_of(body, {}, sep, words, of_model ? std::function<std::string()>() : rules);
         if (const auto it = c.state.model.find("-m"); it != c.state.model.end()) {
-            if (it->second == "edt") { body["edit"] = ""; } // whatever model is behind it, it changes the last picture
+            if (it->second == "ed" || it->second == "edt") { body["edit"] = ""; } // whatever model is behind it, it changes the last picture
             for (const auto & e : remotes) { if (e.acronym == it->second) { throw std::invalid_argument(e.acronym + " is a model of another server: @" + e.acronym + " Hello talks to it"); } }
         }
         if (c.any && !chat_from_own_page(req.headers)) { return say(std::string(CHAT_NOT_DONE) + "the commands of a chat are taken from the page of this server and from programs, not from another web page."); }

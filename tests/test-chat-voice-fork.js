@@ -9,7 +9,7 @@ const g=(w,go,words)=>{const p=phrase(w);if(p.go!==go||(words!==undefined&&p.wor
 g('Go!',true,'');g('A red fox in the snow go.',true,'A red fox in the snow');g('A red fox in the snow, go!',true,'A red fox in the snow');g('I want to go.',false);g("Let's go!",true,'');g('A house by the sea, let\'s go',true,'A house by the sea');g('pošli',true,'');g('Líška v snehu pošli.',true,'Líška v snehu');g('Van Gogh',false);g('ego',false);g('A house. Go.',true,'A house.');
 // who a typed message is for: the picked q4 stands in front of what names no model, and its settings go with it. All forms of the README are among them
 const part=(a,b)=>s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a))+b.length),page=part('const without_brackets','\n')+part('function command(words)','\n}\n')+part('function meant()','}\n');
-const names=['q4','fl2','fl3','edt','img','upscale','removebg','t3d','rig','vid','ani','mus','fx','tts'];
+const names=['q4','fl2','fl3','ed','edt','img','upscale','removebg','t3d','rig','vid','ani','mus','fx','tts'];
 const to=w=>new Function('names','text',"const loras=['pixel'],models=[],keep=()=>{};let told='',pick={value:'q4'};"+page+"const of=meant();return [command(text.value),of];")(names,{value:w});
 const c=(w,own)=>{const [r,of]=to(w);if(r!==(own?w:'q4.\n'+w)||of!==(own||'q4')){bad++;console.log('WRONG for',w,r,of)}};
 for(const w of ['fl2(w=512, h=512). a fox','fl2(seed=3, a fox. in snow)','fl2("a fox (small)", seed=3). x','fl2 removebg rig. red robot','fl2 vid(it runs) ani. red robot','fl2 pixel. a fox','fl2 --width 512. a fox','fl2 -w 512 -h 512. a fox','Fl2. a fox','fl2\na fox'])c(w,'fl2');
