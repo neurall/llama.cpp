@@ -1604,7 +1604,7 @@ static void apply_gpu_shape(double v) {
     auto set = reg ? (void (*)(int)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_gpu_shape") : nullptr;
     if (set) {
         set(v != 0);
-        LLAMA_LOG_WARN("moe-cache: CPU math in the GPU's order: %s\n", v != 0 ? "on" : "off");
+        LLAMA_LOG_WARN("moe-cache: CPU math in the GPU's order: %s\n", v != 0 ? "on. Equal bits also need kernels built with GGML_CUDA_DET_MATH: silu, softmax and RoPE of other builds differ in the last bit" : "off");
     }
 }
 
