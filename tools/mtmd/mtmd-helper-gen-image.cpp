@@ -324,9 +324,9 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
         LOG_ERR("%s: the text encoder gives rows of %d values, the picture model reads %d: a wrong mmproj\n", __func__, n, mtmd_gen_image_n_embd(ctx));
         return 1;
     }
-    if (input->n_images > 0 && (is_video || n_layers > 0 || own_text || !mtmd_support_vision(ctx))) {
+    if (input->n_images > 0 && !mtmd_gen_image_takes_refs(ctx) && (is_video || n_layers > 0 || own_text || !mtmd_support_vision(ctx))) {
         LOG_ERR("%s: %s\n", __func__, is_video ? "a video model cannot edit pictures, it takes a first frame" :
-                                       n_layers > 0 || own_text ? "editing pictures with FLUX.2, Krea 2, Ideogram, Z-Image, MOSS-Image and Stable Diffusion is not supported yet, it takes a picture to start from" : "editing a picture needs a vision encoder in the mmproj");
+                                       n_layers > 0 || own_text ? "editing pictures with FLUX.3, Krea 2, Ideogram, Z-Image, MOSS-Image and Stable Diffusion is not supported yet, it takes a picture to start from" : "editing a picture needs a vision encoder in the mmproj");
         return 1;
     }
     std::vector<mtmd::bitmap> images;
@@ -402,7 +402,7 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
         }
         const size_t n = mtmd_gen_image_n_embd(ctx);
         const mtmd_gen_image_input inp = {
-            text.data(), text.size() / n, text_neg.data(), text_neg.size() / n, init.ptr.get(), /* images */ nullptr, 0, /* slots */ nullptr, 0, input->mask,
+            text.data(), text.size() / n, text_neg.data(), text_neg.size() / n, init.ptr.get(), image_ptrs.data(), image_ptrs.size(), /* slots */ nullptr, 0, input->mask, end.ptr.get(),
         };
         if (input->encoded) {
             input->encoded(input->encoded_user_data);

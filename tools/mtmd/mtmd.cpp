@@ -3202,6 +3202,8 @@ bool mtmd_support_gen_video(const mtmd_context * ctx) {
     return ctx->gen_image && ctx->gen_image->is_video() && !ctx->gen_image->is_h3_image();
 }
 
+bool mtmd_gen_image_takes_refs(const mtmd_context * ctx) { return ctx->gen_image && ctx->gen_image->takes_refs(); }
+
 bool mtmd_gen_video_takes_end(mtmd_context * ctx) {
     return mtmd_support_gen_video(ctx) && (ctx->gen_image->n_seen > 0 || ctx->gen_image->is_ltx());
 }
@@ -3742,7 +3744,9 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         }
         std::vector<float> latent = given;
         latent.insert(latent.end(), x.begin(), x.end());
-        return runner.velocity(latent, texts, sigma, v);
+        const bool ok = runner.velocity(latent, texts, sigma, v);
+        for (auto & one : v) { if (ok && one.size() > x.size()) { one.erase(one.begin(), one.end() - x.size()); } } // FLUX.2 gives the rows of the given pictures too
+        return ok;
     };
     int32_t res = 0;
     int n_calls = 0, last_step = -1, live_step = -1;

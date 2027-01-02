@@ -61,6 +61,7 @@ void mtmd_graph_rows::lane_begins(lane_t & l, int from, int to, ggml_tensor * co
     for (int i = 0; i < 3; i++) {
         l.pos[i] = !inp_pos[i] || to - from == lane_rows ? inp_pos[i] : ggml_view_1d(ctx0, inp_pos[i], to - from, from * sizeof(int32_t));
     }
+    l.which  = !inp_which || to - from == lane_rows ? inp_which : ggml_view_1d(ctx0, inp_which, to - from, from * sizeof(int32_t));
     l.pieces = cut(l, n_tokens, true);
 }
 
@@ -73,7 +74,13 @@ ggml_tensor * mtmd_graph_rows::turned(const lane_t & l, const piece_t & c, ggml_
     for (int i = 0; i < 3; i++) {
         pos[i] = !l.pos[i] || c.to - c.from == l.to - l.from ? l.pos[i] : ggml_view_1d(ctx0, l.pos[i], c.to - c.from, c.from * sizeof(int32_t));
     }
-    return rope(x, pos, dims, base, (int) x->ne[0] - dims[0] - dims[1] - dims[2], scale); // before them the picture's index, which is 0
+    const int front = (int) x->ne[0] - dims[0] - dims[1] - dims[2]; // the values that the picture's index turns: it is 0 for all rows when none is given
+    if (l.which) {
+        ggml_tensor * which[3] = { c.to - c.from == l.to - l.from ? l.which : ggml_view_1d(ctx0, l.which, c.to - c.from, c.from * sizeof(int32_t)), nullptr, nullptr };
+        const int of_which[3] = { front, 0, 0 };
+        x = rope(x, which, of_which, base, 0, scale);
+    }
+    return rope(x, pos, dims, base, front, scale);
 }
 
 float mtmd_half_sum_scale(int n_rows) {
@@ -217,6 +224,7 @@ ggml_cgraph * mtmd_graph_flux::build_velocity(int n_text, int n_image, int n_pas
     for (int i = 0; i < 3; i++) {
         inp_pos[i] = input(GGML_TYPE_I32, ("inp_pos_" + std::to_string(i)).c_str(), lane_rows);
     }
+    inp_which = given ? input(GGML_TYPE_I32, "inp_pos_3", lane_rows) : nullptr;
 
     auto part = [&](ggml_tensor * m, int i, bool plus_one) {
         ggml_tensor * t = ggml_view_1d(ctx0, m, n_embd, i * n_embd * sizeof(float));

@@ -81,6 +81,19 @@ mtmd_gen_image_layout mtmd_gen_image_layout_flux(int n_text, int rows, int cols)
     return res;
 }
 
+mtmd_gen_image_layout mtmd_gen_image_layout_refs(int n_text, const std::vector<std::pair<int, int>> & sizes) {
+    mtmd_gen_image_layout res = mtmd_gen_image_layout_flux(n_text, sizes[0].first, sizes[0].second);
+    for (size_t p = 1; p < sizes.size(); p++) {
+        const auto next = mtmd_gen_image_layout_flux(0, sizes[p].first, sizes[p].second);
+        for (int i = 0; i < 3; i++) { res.pos[i].insert(res.pos[i].end(), next.pos[i].begin(), next.pos[i].end()); }
+    }
+    if (sizes.size() > 1) {
+        res.which.assign(n_text, 0);
+        for (size_t p = 0; p < sizes.size(); p++) { res.which.insert(res.which.end(), (size_t) sizes[p].first * sizes[p].second, p + 1 < sizes.size() ? 10 * ((int) p + 1) : 0); }
+    }
+    return res;
+}
+
 mtmd_gen_image_layout mtmd_gen_image_layout_ideogram(int n_text, int rows, int cols) {
     mtmd_gen_image_layout res = mtmd_gen_image_layout_flux(n_text, rows, cols);
     for (int i = 0; i < res.n_tokens(); i++) {
@@ -3356,8 +3369,13 @@ mtmd_gen_image_layout mtmd_gen_image_runner::layout_of(const std::vector<int32_t
     if (!text_changes()) {
         return mtmd_gen_image_layout_build(slots, sizes);
     }
-    if (sizes.size() > 1) {
-        throw std::runtime_error("pictures to edit are not supported with FLUX.2, Krea 2, Ideogram, Z-Image, MOSS-Image and Stable Diffusion yet"); // shortcut: the model can; give each its index as first position when it is asked for
+    if (sizes.size() > 1 && !takes_refs()) {
+        throw std::runtime_error("pictures to edit are not supported with FLUX.3, Krea 2, Ideogram, Z-Image, MOSS-Image and Stable Diffusion");
+    }
+    if (takes_refs()) {
+        auto of_all = mtmd_gen_image_layout_refs((int) slots.size(), sizes);
+        of_all.cols = sizes.back().second;
+        return of_all;
     }
     auto res = (is_ideogram() ? mtmd_gen_image_layout_ideogram : is_ming() ? mtmd_gen_image_layout_ming : is_z_image() ? mtmd_gen_image_layout_z_image : is_moss_image() ? mtmd_gen_image_layout_moss_image : mtmd_gen_image_layout_flux)((int) slots.size(), sizes[0].first, sizes[0].second);
     res.cols = sizes[0].second;
@@ -3403,6 +3421,7 @@ ggml_cgraph * mtmd_gen_image_runner::build_network(const std::vector<size_t> & w
         g->mid = mid;
         for (size_t i : which) {
             g->n_texts.push_back(layouts[i]->n_prefix);
+            g->given = g->given || !layouts[i]->which.empty();
         }
         set_lanes(*g);
         ggml_cgraph * gf = inputs_on_card(g->build_velocity(layout.n_prefix, layout.n_tokens() - layout.n_prefix, (int) which.size()));
@@ -3739,7 +3758,7 @@ bool mtmd_gen_image_runner::run_passes(size_t from, size_t to, const std::vector
     const bool reuse = !prefixes.empty() && prefixes[from].filled;
 
     const float times[3] = { time * 1000.0f, 0.0f, h3.next * 1000.0f }; // the prefix is always seen as free of noise
-    std::vector<int32_t> pos[3];
+    std::vector<int32_t> pos[3], which_picture;
     std::vector<float> latents, rows;
     std::vector<std::pair<std::string, std::vector<ggml_fp16_t>>> masks;
     std::vector<size_t> n_out; // values of each pass
@@ -3751,6 +3770,7 @@ bool mtmd_gen_image_runner::run_passes(size_t from, size_t to, const std::vector
         for (int i = 0; i < 3; i++) {
             pos[i].insert(pos[i].end(), layout.pos[i].begin() + first, layout.pos[i].end());
         }
+        which_picture.insert(which_picture.end(), layout.which.begin(), layout.which.end());
         n_out.push_back((size_t) (layout.n_tokens() - layout.n_prefix) * n_channels * n_patch * n_patch);
         latents.insert(latents.end(), reuse ? latent.end() - n_out.back() : latent.begin(), latent.end()); // the noisy picture is the last one
         for (const auto & s : layout.segments) {
@@ -3775,6 +3795,7 @@ bool mtmd_gen_image_runner::run_passes(size_t from, size_t to, const std::vector
     for (int i = 0; i < (is_sd() ? 0 : is_krea() ? 2 : 3); i++) { // the text of Krea has no places
         inp.push_back({ "inp_pos_" + std::to_string(i), bytes_of(pos[i]) });
     }
+    if (!which_picture.empty()) { inp.push_back({ "inp_pos_3", bytes_of(which_picture) }); }
     if (!reuse) {
         inp.push_back({ "inp_text", to - from > 1 ? bytes_of(rows) : std::pair<const void *, size_t>(texts[from], (size_t) n_text[from] * model.hparams.projection_dim * sizeof(float)) });
     }

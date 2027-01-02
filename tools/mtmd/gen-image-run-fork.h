@@ -272,6 +272,7 @@ struct gen_image_run {
 
     // changes a picture as the prompt says. The others take one to start from (mtmd_helper_gen_image)
     bool edits() const {
+        if (mtmd_gen_image_takes_refs(ctx.get())) { return o.strength < 0; } // with a strength it starts from the picture
         return !mtmd_support_gen_video(ctx.get()) && mtmd_gen_image_reads_layers(ctx.get()) == 0 && !mtmd_gen_image_has_text_encoder(ctx.get()) && mtmd_support_vision(ctx.get());
     }
 

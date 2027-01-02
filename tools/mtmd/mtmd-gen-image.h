@@ -56,6 +56,7 @@ struct mtmd_gen_image_layout {
     std::vector<int32_t> pos[3]; // rope positions of each token: time, row, column
     int n_prefix = 0;            // tokens before the picture to make
     int cols     = 0;            // of the picture to make, for a network of convolutions
+    std::vector<int32_t> which;  // of FLUX.2, for each token: 10, 20, ... = of the first, the second, ... given picture, else 0. Empty: none is given
 
     int n_tokens() const { return (int) pos[0].size(); }
 };
@@ -65,8 +66,9 @@ struct mtmd_gen_image_layout {
 // throws when the slots do not match the pictures; four latent tokens take the place of one row
 mtmd_gen_image_layout mtmd_gen_image_layout_build(const std::vector<int32_t> & slots, const std::vector<std::pair<int, int>> & sizes);
 
-// the sequence of FLUX.2: n_text rows of the prompt, then the picture; its positions are row, column and place in the text
+// the sequence of FLUX.2: n_text rows of the prompt, then the given pictures, then the one to make (sizes: rows and columns of each); its positions are row, column and place in the text
 mtmd_gen_image_layout mtmd_gen_image_layout_flux(int n_text, int rows, int cols);
+mtmd_gen_image_layout mtmd_gen_image_layout_refs(int n_text, const std::vector<std::pair<int, int>> & sizes);
 
 // width and height of about `area` pixels with the proportions of a picture, both a multiple of 32
 std::pair<int, int> mtmd_gen_image_fit_size(int width, int height, int64_t area);
@@ -409,6 +411,7 @@ struct mtmd_graph_rows : mtmd_gen_image_graph {
 
     mtmd_graph_rows(const mtmd_model & model, const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights), model(model) {}
 
+    bool given = false;       // FLUX.2: pictures are given, "inp_pos_3" says which (mtmd_gen_image_layout::which)
     std::vector<int> n_texts; // rows of text of each pass: a prompt and what the picture must not show are seldom of one length. Empty: as many as the graph is built for
 
 protected:
@@ -421,9 +424,11 @@ protected:
     struct lane_t {
         int from = 0, to = 0;
         ggml_tensor * pos[3] = {};
+        ggml_tensor * which = nullptr; // as inp_which
         std::vector<piece_t> pieces;
         ggml_tensor * k = nullptr, * v = nullptr; // of the layer that is built, [head size, heads, rows]
     };
+    ggml_tensor * inp_which = nullptr; // the place of a row's picture among those that are given, it turns the values before those of inp_pos. nullptr: all are 0
     int n_image = 0, n_tokens = 0; // of a pass: rows of the picture, all rows of the longest one
     int text_before(int pass) const;                                            // rows of text of the passes before it
     int first_of(int pass) const { return text_before(pass) + pass * n_image; } // its first row
@@ -1433,6 +1438,7 @@ struct mtmd_gen_image_runner {
     int  text_most() const { return is_ltx() ? mtmd_graph_ltx::n_text : mtmd_graph_wan::n_text; } // rows of a prompt that a video model reads
     int  text_width() const { return is_ace() ? (int) model.cbx_tensors.at("v.gen.dit.condition_embedder.weight")->ne[0] : is_ltx() || is_h3() ? model.hparams.n_embd : model.hparams.projection_dim; } // of the rows that the network reads
     bool is_flux()  const { return model.proj_type == PROJECTOR_TYPE_FLUX2; }
+    bool takes_refs() const { return is_flux() && !is_flux3(); } // reads given pictures beside the prompt and the one it makes
     bool is_flux3() const { return is_flux() && model.cbx_tensors.count("v.gen.dit.emb_in.image.weight") > 0; }
     bool is_krea()  const { return model.proj_type == PROJECTOR_TYPE_KREA2; }
     bool is_ideogram() const { return model.proj_type == PROJECTOR_TYPE_IDEOGRAM4; }

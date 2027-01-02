@@ -532,6 +532,7 @@ struct mtmd_gen_image_input {
 MTMD_API bool mtmd_support_gen_image(const mtmd_context * ctx);
 // the model makes videos (and reads the prompt through an encoder-only text model)
 MTMD_API bool mtmd_support_gen_video(const mtmd_context * ctx);
+MTMD_API bool mtmd_gen_image_takes_refs(const mtmd_context * ctx); // its network reads given pictures beside the prompt: it changes them, or puts what they show together
 MTMD_API bool mtmd_gen_video_takes_end(mtmd_context * ctx); // its clips can have a given last frame beside the first one
 
 // a size that suits the model, a random seed, everything else is not given

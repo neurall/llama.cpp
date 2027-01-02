@@ -507,7 +507,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             SRV_ERR("%s\n", e.what());
         }
         if (started) {
-            changes  = run.edits();
+            changes  = run.edits() && !mtmd_gen_image_takes_refs(run.ctx.get()); // FLUX.2 makes a new picture when none is attached, whatever the chat showed before
             upscales = mtmd_gen_image_upscale_factor(run.ctx.get()) > 1 || (mtmd_support_gen_object(run.ctx.get()) && !mtmd_gen_object_told(run.ctx.get()));
             moves = mtmd_gen_object_told(run.ctx.get());
             asks  = mtmd_gen_object_moves(run.ctx.get());

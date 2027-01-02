@@ -100,6 +100,11 @@ static void test_layout(testing & t) {
 static void test_layout_flux(testing & t) {
     // 3 text tokens, then a picture of 2 rows and 4 columns: the text counts its own places, the picture its rows and columns
     const auto l = mtmd_gen_image_layout_flux(3, 2, 4);
+    // two given pictures of 1 x 2 and 2 x 1 between the prompt and the picture: the places of each begin anew, and 10 and 20 tell them apart (flux2, encode_image_refs)
+    const auto refs = mtmd_gen_image_layout_refs(3, std::vector<std::pair<int, int>> { { 1, 2 }, { 2, 1 }, { 2, 4 } });
+    t.assert_true("given pictures", refs.n_prefix == 3 && refs.n_tokens() == 3 + 2 + 2 + 8 && refs.which == std::vector<int32_t>({ 0, 0, 0, 10, 10, 20, 20, 0, 0, 0, 0, 0, 0, 0, 0 }) &&
+        refs.pos[1][4] == 1 && refs.pos[0][6] == 1 && refs.pos[0][7] == 0 && std::equal(l.pos[1].begin() + 3, l.pos[1].end(), refs.pos[1].begin() + 7));
+    t.assert_true("none given", mtmd_gen_image_layout_refs(3, std::vector<std::pair<int, int>> { { 2, 4 } }).which.empty());
     t.assert_equal("tokens", 11, l.n_tokens());
     t.assert_true("rows",          l.pos[0] == std::vector<int32_t>({ 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1 }));
     t.assert_true("columns",       l.pos[1] == std::vector<int32_t>({ 0, 0, 0, 0, 1, 2, 3, 0, 1, 2, 3 }));
