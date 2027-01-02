@@ -31,6 +31,7 @@
 #include "ggml-op-slots-fork.h"
 #include "ggml-cuda/q8reuse-fork.h"
 #include "ggml-cuda/fuse-miss-fork.h"
+#include "ggml-cuda/chain-share-fork.h"
 #include "ggml-cuda/fuse-why-fork.h"
 extern "C" { GGML_API void ggml_gallocr_set_spread_fork(int n_nodes, size_t max_node_bytes, bool host_too); }   // ggml-alloc.c (fork, declared here: no header edit)
 #include "ggml-cuda/mm-fork.cuh"   // the q8 reuse slots, the matmul scratch helpers in mm.cu
@@ -6421,6 +6422,17 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
             ggml_cuda_fuse_why_fork fuse_why;
             std::unique_ptr<ggml_cuda_fuse_miss_fork> fuse_miss(!ggml_cuda_fusion_disabled() && fuse_off.empty() && ggml_cuda_fuse_miss_fork::claim(cuda_ctx->device, cgraph) ? new ggml_cuda_fuse_miss_fork(cgraph) : nullptr);
             if (fuse_miss) { fuse_miss->no_kernel = ggml_cuda_fuse_no_kernel_fork; }
+            // fork: every launch of this call between two events (chain-share-fork.h)
+            struct chain_clock { std::vector<ggml_cuda_chain_launch_fork> launches; std::vector<cudaEvent_t> ev; ~chain_clock() { for (cudaEvent_t e : ev) { (void) cudaEventDestroy(e); } } };
+            std::unique_ptr<chain_clock> chain(ggml_cuda_chain_share_fork::limit() > 0 && !use_cuda_graph && !ggml_cuda_fusion_disabled() && fuse_off.empty() &&
+                    ggml_cuda_chain_book_fork::get().due(cuda_ctx->device, cgraph) ? new chain_clock : nullptr);
+            const auto chain_event = [&] {
+                if (!chain) { return; }
+                chain->ev.emplace_back();
+                CUDA_CHECK(cudaEventCreate(&chain->ev.back()));
+                CUDA_CHECK(cudaEventRecord(chain->ev.back(), cuda_ctx->stream()));
+            };
+            const auto chain_launch = [&](int i, bool alone) { if (chain) { chain_event(); chain->launches.push_back({ i, alone, 0 }); } };
             std::unique_ptr<ggml_cuda_touch_check_fork> touch(ggml_cuda_touch_check_fork::on() && !use_cuda_graph ?
                     new ggml_cuda_touch_check_fork(cgraph, cuda_ctx->stream(), ggml_backend_cuda_buffer_type(cuda_ctx->device)) : nullptr);
             for (int i = 0; i < cgraph->n_nodes; i++) {
@@ -6523,6 +6535,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 sp_before(i);
                 const bool fuse_no = ggml_cuda_fusion_disabled() || (!fuse_off.empty() && fuse_off.find("+" + std::string(ggml_op_name(node->op)) + "+") != std::string::npos);
                 if (touch) { touch->save(touch->before); }
+                chain_event();
                 int nodes_to_skip = fuse_no ? 0 : ggml_cuda_try_fuse_fork(cuda_ctx, cgraph, i, nodes_fused);
                 const auto touch_check = [&](int n_skip) {
                     if (!touch) { return; }
@@ -6543,6 +6556,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 if (nodes_fused[i]) {
                     // the node was handled by a fusion together with a future consumer
                     if (fuse_why_on) { ++fuse_why.fused[std::string(ggml_op_desc(node)) + " (with a later consumer) " + ggml_cuda_fuse_why_fork::shape(node)]; }
+                    chain_launch(i, false);
                     touch_check(0);
                     sp_after(i, 0, nodes_fused, fused_was);
                     continue;
@@ -6556,6 +6570,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                     if (fuse_why_on) { fuse_why.group(cgraph, i, std::min(i + nodes_to_skip, cgraph->n_nodes - 1)); }
                     for (int k = 1; k <= nodes_to_skip && i + k < cgraph->n_nodes; ++k) { ggml_cuda_q8_written_fork(cuda_ctx->device, cgraph->nodes[i + k]); }
                     ggml_cuda_q8_revive_fork();   // a slot the fused kernel filled stays valid
+                    chain_launch(i, false);
                     touch_check(nodes_to_skip);
                     sp_after(i, nodes_to_skip, nodes_fused, fused_was);
                     if (check_node) { ggml_cuda_scratch_check_end_fork(cuda_ctx->device, cgraph, i, nodes_to_skip + 1, check_saved); }
@@ -6597,6 +6612,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                     GGML_LOG_ERROR("%s: op not supported %s (%s)\n", __func__, node->name, ggml_op_name(node->op));
                 }
                 GGML_ASSERT(ok);
+                chain_launch(i, nodes_fused == fused_was && g_mm_multi_far.empty());
                 touch_check(0);
                 sp_after(i, 0, nodes_fused, fused_was);
 
@@ -6613,6 +6629,16 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 }
                 static const bool strict = getenv("LLAMA_STRICT_FORK") && atoi(getenv("LLAMA_STRICT_FORK")) != 0;
                 if (strict && !lines.empty()) { GGML_ABORT("%s", lines[0].c_str()); }
+            }
+            if (chain) {
+                for (int st = 0; st < GGML_CUDA_MAX_STREAMS; ++st) { if (cuda_ctx->streams[cuda_ctx->device][st]) { CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->streams[cuda_ctx->device][st])); } }
+                GGML_ASSERT(chain->ev.size() == 2 * chain->launches.size());
+                for (size_t k = 0; k < chain->launches.size(); ++k) {
+                    float ms = 0;
+                    CUDA_CHECK(cudaEventElapsedTime(&ms, chain->ev[2*k], chain->ev[2*k + 1]));
+                    chain->launches[k].us = 1e3 * ms;
+                }
+                ggml_cuda_chain_book_fork::get().timed(cuda_ctx->device, cgraph, ggml_cuda_chain_share_fork(cgraph, chain->launches, ggml_cuda_fuse_no_kernel_fork));
             }
             if (fuse_why_on) {   // once per graph size on a device (a graph of the same size is the same graph: the first 24 sizes)
                 if (ggml_cuda_fuse_why_fork::claim(cuda_ctx->device, cgraph)) {
@@ -7007,7 +7033,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
 
             if (!graph->warmup_complete) {
                 // Warmup: need at least 2 calls with no property change on the 2nd call
-                if (!properties_changed) {
+                if (!properties_changed && !(ggml_cuda_chain_share_fork::limit() > 0 && ggml_cuda_chain_book_fork::get().due(cuda_ctx->device, cgraph))) {   // fork: its kernels are timed once first
                     graph->warmup_complete = true;
                     if (ggml_cuda_graph_debug_enabled()) {
                         GGML_LOG_DEBUG("%s: CUDA graph warmup complete\n", __func__);
@@ -7063,6 +7089,25 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
     if (ev_c0) { ggml_evlog_rec(GGML_EV_SCHED, "cuda check", ev_c0, ev_c1, (int64_t) use_cuda_graph * 2 + cuda_graph_update_required, ggml_graph_n_nodes(cgraph)); }
     g_cuda_chunks_run = 0;
     g_cuda_oom_node   = nullptr;
+    struct chain_judge_fork {   // fork: after the call; weighed again each time the calls have doubled, by then the graphs that matter were timed and have their weight
+        ggml_backend_cuda_context * c; const ggml_cgraph * g;
+        void operator()() const {
+            if (ggml_cuda_chain_share_fork::limit() <= 0) { return; }
+            ggml_cuda_chain_book_fork & book = ggml_cuda_chain_book_fork::get();
+            book.called(c->device, g);
+            if (!book.time_to_judge()) { return; }
+            for (int d = 0; d < ggml_backend_cuda_get_device_count(); ++d) {
+                for (bool few : { true, false }) {
+                    const ggml_cuda_chain_share_fork s = book.all(d, few);
+                    if (s.share() <= 0) { continue; }
+                    const std::string l = s.line(d, few ? "passes of up to 8 tokens" : "longer passes");
+                    if (s.share() <= ggml_cuda_chain_share_fork::limit()) { GGML_LOG_WARN("%s\n", l.c_str()); continue; }
+                    GGML_LOG_ERROR("%s\n", l.c_str());
+                    if (getenv("LLAMA_STRICT_FORK") && atoi(getenv("LLAMA_STRICT_FORK")) != 0) { GGML_ABORT("%s", l.c_str()); }
+                }
+            }
+        }
+    } chain_judge{ cuda_ctx, cgraph };
     struct in_compute_t { in_compute_t() { g_cuda_in_compute++; } ~in_compute_t() { g_cuda_in_compute--; } } in_compute;
     try {
         if (!use_cuda_graph || cuda_graph_update_required) {
@@ -7071,6 +7116,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
         {   // fork: host time of the launches by kind, one line every 8192 calls (W10 Ergo: 6.5 s a 1044-split graph in launches early on; captures or the stream?)
             const int64_t tc0 = ggml_time_us();
             ggml_cuda_graph_evaluate_and_capture(cuda_ctx, cgraph, use_cuda_graph, cuda_graph_update_required, graph_key);
+            chain_judge();
             static int64_t s_us[3] = {0}, s_n[3] = {0}, s_calls = 0;
             const int k = !use_cuda_graph ? 0 : cuda_graph_update_required ? 1 : 2;
             s_us[k] += ggml_time_us() - tc0; s_n[k]++;

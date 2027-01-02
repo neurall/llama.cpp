@@ -1,5 +1,6 @@
 // fork: ggml/src/ggml-cuda/fuse-miss-fork.h: a pattern that has one kernel and ran node by node is found by its data, in any order and format, and nothing else is
 #include "../ggml/src/ggml-cuda/fuse-miss-fork.h"
+#include "../ggml/src/ggml-cuda/chain-share-fork.h"
 
 #include <cstdio>
 #include <functional>
@@ -127,6 +128,32 @@ int main() {
         const auto l = m.lines_sized(7);
         const bool ok = l.size() == 2 && l[0].rfind("MISSED SPEEDUP: CUDA7: 4 x a: two formats", 0) == 0 && l[1].rfind("no fused kernel: CUDA7: 1 x b", 0) == 0;
         printf("  %-62s %s\n", "a kernel nobody made is a missed speedup", ok ? "OK" : "FAILED");
+        bad += !ok;
+        ggml_free(c);
+    }
+    {   // the time of kernels that could have been one: twice matmul, scale and sigmoid (10 + 2 + 2 us), and a matmul nobody continues (20 us)
+        ggml_context * c = ggml_init({ 1 << 20, nullptr, true });
+        ggml_cgraph * g = ggml_new_graph(c);
+        ggml_tensor * y = vec(c);
+        for (int i = 0; i < 2; i++) { ggml_build_forward_expand(g, ggml_sigmoid(c, ggml_scale(c, ggml_mul_mat(c, ggml_new_tensor_2d(c, GGML_TYPE_Q8_0, 64, 64), y), 2.0f))); }
+        ggml_build_forward_expand(g, ggml_mul_mat(c, ggml_new_tensor_2d(c, GGML_TYPE_Q8_0, 64, 64), y));
+        const auto share = [&](bool fused, const char * none, int copies) {
+            std::vector<ggml_cuda_chain_launch_fork> l;
+            for (int i = 0; i < ggml_graph_n_nodes(g); i++) { const ggml_op op = ggml_graph_node(g, i)->op; l.push_back({ i, !fused, op != GGML_OP_MUL_MAT ? 2.0 : i + 1 == ggml_graph_n_nodes(g) ? 20.0 : 10.0 }); }
+            ggml_cuda_chain_share_fork s, one(g, l, [&](const ggml_tensor *, const ggml_tensor *, const ggml_tensor *) { return none; });
+            s.add(one, copies);
+            return s;
+        };
+        const auto s = share(false, nullptr, 3);
+        ggml_cuda_chain_book_fork b;
+        b.called(0, g);
+        const bool due = b.due(0, g), early = b.time_to_judge();
+        b.timed(0, g, share(false, nullptr, 1));
+        for (int i = 0; i < 7; i++) { b.called(0, g); }
+        const bool ok = s.chains.size() == 1 && s.chains.begin()->first == "MUL_MAT+SCALE+SIGMOID" && (int) (10 * s.share() + 0.5) == 583 && s.total == 144 &&
+            share(true, nullptr, 1).share() == 0 && share(false, "by choice: slower", 1).share() == 0 && share(false, "a format", 1).share() > 40 &&
+            due && !early && !b.due(0, g) && b.time_to_judge() && b.all(0, true).total == 8 * 48 && b.all(0, false).total == 0;
+        printf("  %-62s %s\n", "the share of chains that run as several kernels", ok ? "OK" : ("FAILED: " + s.line(0, "test")).c_str());
         bad += !ok;
         ggml_free(c);
     }
