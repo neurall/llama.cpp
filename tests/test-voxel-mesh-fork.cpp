@@ -47,6 +47,20 @@ static void picture() {
         const auto p = object_patches(cut, 32);
         assert(p.size() == 4 * 768 && std::fabs(p[256] - (0.0f - 0.456f) / 0.224f) < 1e-3f); // the corner is black, its green lies behind 256 values of red
     }
+    {   // the colours of an object before it has its own: red above green, its lower right quarter not there
+        const int w = 50, h = 40;
+        std::vector<unsigned char> rgba;
+        for (int i = 0; i < w * h; i++) {
+            const int x = i % w - 10, y = i / w - 5;
+            const bool thing = x >= 0 && x < 20 && y >= 0 && y < 30 && (x < 10 || y < 15);
+            for (int v : { y < 15 ? 255 : 0, y < 15 ? 0 : 255, 0, thing ? 255 : 0 }) { rgba.push_back((unsigned char) v); }
+        }
+        const auto front = object_front(rgba.data(), w, h, 8);
+        auto is = [&](int x, int y, float r, float g) { const float * p = &front[3 * ((size_t) y * 8 + x)]; return p[0] == r && p[1] == g && p[2] == 0.0f; };
+        assert(front.size() == 192 && is(0, 0, 1, 0) && is(7, 3, 1, 0) && is(0, 4, 0, 1) && is(3, 7, 0, 1));
+        assert(is(4, 7, 0, 1) && is(7, 7, 0, 1)); // what is not there has the colour beside it
+        assert(object_front(std::vector<unsigned char>(16, 0).data(), 2, 2, 8).empty());
+    }
     {   // a blue background that gets lighter downwards behind a thing that is red with a white half
         const int w = 100, h = 80;
         std::vector<unsigned char> rgba;

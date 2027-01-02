@@ -457,24 +457,34 @@ bool mtmd_gen_image_runner::show_object(int step, int n_steps, int part, const s
     const latent_look * solid = look_of(places ? "trellis-places" : "trellis-shape"), * paint = colours ? look_of("trellis-colours") : nullptr;
     const auto & form = colours ? shape : x;
     if (!solid || form.size() != at.size() * solid->n_values || (paint && x.size() != at.size() * paint->n_values)) { return live(step, n_steps, side, 0, 0, nullptr); }
-    std::vector<uint8_t> out;
-    static constexpr size_t most = 20000; // more are not told apart
+    struct point { float p[3], rgb[3]; };
+    std::vector<point> seen;
+    static constexpr size_t most = 100000; // the page draws a skin around them: a place left out is a hole in it
     const size_t every = 1 + (at.size() - 1) / most;
     for (size_t i = 0; i < at.size(); i += every) {
-        float s[6] = { 0.5f, 0.5f, 0.5f, 0.0f, 0.0f, 0.0f }, rgb[3] = { 0.8f, 0.8f, 0.8f };
+        float s[6] = { 0.5f, 0.5f, 0.5f, 0.0f, 0.0f, 0.0f };
+        point q = { {}, { 0.8f, 0.8f, 0.8f } };
         if (places) {
             float taken;
             solid->apply(&form[i * solid->n_values], &taken);
             if (taken < 0.1f) { continue; }
         } else {
             solid->apply(&form[i * solid->n_values], s);
-            const float length = std::sqrt(s[3] * s[3] + s[4] * s[4] + s[5] * s[5]);
-            if (paint) { paint->apply(&x[i * paint->n_values], rgb); }
-            for (float & v : rgb) { v *= 0.65f + (length > 0.0f ? 0.35f * (0.4f * s[3] - 0.5f * s[4] + 0.77f * s[5]) / length : 0.0f); } // light from above in front
+            if (paint) { paint->apply(&x[i * paint->n_values], q.rgb); }
         }
-        float p[3];
-        for (int c = 0; c < 3; c++) { p[c] = (at[i][c] + std::clamp(s[c], 0.0f, 1.0f)) / side; }
-        for (float v : { p[0], p[2], 1.0f - p[1], rgb[0], rgb[1], rgb[2] }) { out.push_back((uint8_t) std::lround(255.0f * std::clamp(v, 0.0f, 1.0f))); }
+        for (int c = 0; c < 3; c++) { q.p[c] = (at[i][c] + std::clamp(s[c], 0.0f, 1.0f)) / side; }
+        seen.push_back(q);
+    }
+    // shortcut: as if the picture showed it from straight ahead, its back like its front. Seen from elsewhere, colours lie beside their place until the last steps
+    float least[3] = { 1.0f, 1.0f, 1.0f }, last[3] = { 0.0f, 0.0f, 0.0f };
+    for (const auto & q : seen) { for (int c = 0; c < 3; c++) { least[c] = std::min(least[c], q.p[c]); last[c] = std::max(last[c], q.p[c]); } }
+    std::vector<uint8_t> out;
+    for (auto & q : seen) {
+        if (!paint && !front.empty()) {
+            auto place = [&](int c) { return std::clamp((int) (n_front * (q.p[c] - least[c]) / std::max(last[c] - least[c], 1e-6f)), 0, n_front - 1); };
+            std::copy_n(&front[3 * ((size_t) (n_front - 1 - place(2)) * n_front + place(0))], 3, q.rgb);
+        }
+        for (float v : { q.p[0], q.p[2], 1.0f - q.p[1], q.rgb[0], q.rgb[1], q.rgb[2] }) { out.push_back((uint8_t) std::lround(255.0f * std::clamp(v, 0.0f, 1.0f))); }
     }
     return live(step, n_steps, side, 0, (int) (out.size() / 6), out.data());
 }

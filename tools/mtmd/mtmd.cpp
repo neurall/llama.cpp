@@ -4096,6 +4096,7 @@ int32_t mtmd_gen_object(mtmd_context * ctx, int32_t width, int32_t height, const
     const std::vector<float> patches[2] = { object_patches(cut, 512), object_patches(cut, side) };
     voxel_mesh mesh;
     std::vector<float> looks;
+    ctx->gen_image->front = object_front(masked.data(), width, height, mtmd_gen_image_runner::n_front);
     if (!ctx->gen_image->make_object(patches, seed, go_on, mesh, looks)) {
         return 2;
     }

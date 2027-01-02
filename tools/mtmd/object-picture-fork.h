@@ -158,6 +158,43 @@ inline object_square object_cut(const unsigned char * rgba, int w, int h) {
     return res;
 }
 
+// the thing alone, n x n colours from its left to its right side and from its top down, for the look of an object that has no colours yet.
+// What is not the thing takes the colour beside it: the outlines of the two are never quite the same
+inline std::vector<float> object_front(const unsigned char * rgba, int w, int h, int n) {
+    int left = w, top = h, right = -1, bottom = -1;
+    for (int i = 0; i < w * h; i++) {
+        if (rgba[4 * (size_t) i + 3] > 204) {
+            left = std::min(left, i % w); right  = std::max(right,  i % w);
+            top  = std::min(top,  i / w); bottom = std::max(bottom, i / w);
+        }
+    }
+    if (right < 0) { return {}; }
+    std::vector<float> res((size_t) n * n * 3, 0.0f);
+    std::vector<char> known((size_t) n * n, 0);
+    for (int i = 0; i < n * n; i++) {
+        const int x = left + (i % n * 2 + 1) * (right - left + 1) / (2 * n), y = top + (i / n * 2 + 1) * (bottom - top + 1) / (2 * n);
+        const unsigned char * p = &rgba[4 * ((size_t) y * w + x)];
+        known[i] = p[3] > 204;
+        for (int c = 0; known[i] && c < 3; c++) { res[3 * (size_t) i + c] = p[c] / 255.0f; }
+    }
+    for (bool more = true; more;) {
+        more = false;
+        const auto before = known;
+        for (int i = 0; i < n * n; i++) {
+            if (before[i]) { continue; }
+            const int beside[4] = { i % n ? i - 1 : -1, i % n < n - 1 ? i + 1 : -1, i - n, i + n };
+            for (int j : beside) {
+                if (j < 0 || j >= n * n || !before[j]) { continue; }
+                std::copy_n(&res[3 * (size_t) j], 3, &res[3 * (size_t) i]);
+                known[i] = 1;
+                more = true;
+                break;
+            }
+        }
+    }
+    return res;
+}
+
 // the same as Idol reads it: with a border around the thing, and without the pixels at its rim, which have some of the background in them. margin: sides of the square in sides of the thing
 inline object_square object_cut_wide(const unsigned char * rgba, int w, int h, int side, float margin) {
     std::vector<float> x((size_t) w * h * 4);

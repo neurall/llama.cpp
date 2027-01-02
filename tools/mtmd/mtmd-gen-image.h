@@ -1444,6 +1444,8 @@ struct mtmd_gen_image_runner {
     bool has_sound() const { return is_music() || model.cbx_tensors.count(is_magi() ? "v.gen.sound.mean" : is_ltx() ? "v.gen.sound.conv_in.weight" : "v.gen.sound.dec_in_proj.weight") > 0; }
     // called after each step but the last, see mtmd_gen_live
     std::function<bool(int step, int n_steps, int width, int height, int n, const uint8_t * data)> live;
+    static constexpr int n_front = 128;
+    std::vector<float> front; // object_front() of the picture, n_front a side: the colours of an object until its own are made
     // cells: the latent that the steps lead to from here, cell by cell, frame behind frame
     bool show_picture(int step, int n_steps, const std::vector<float> & cells, int w, int h, int n_frames);
     void learn_picture(const std::vector<float> & cells, int w, int h, int n_frames, const uint8_t * rgba, int width, int height, int n_made);
