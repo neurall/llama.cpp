@@ -480,6 +480,7 @@ int main() {
             assert(c.size() == 3 && c[1].name == "vid" && c[2].message() == "gem." && c[1].text.find("person") != std::string::npos && c[1].text.find("kung fu kick") != std::string::npos);
             assert(c[1].values.size() == 3 && c[1].values[0].second == "5");
             assert(steps("kr2 ani(hym, walk). x").size() == 2 && steps("kr2 ani(walk). x").size() == 2 && steps("kr2 vid(walk). x").size() == 2);
+            assert(steps("ani. a kick").size() == 1 && steps("vid. a kick").empty() && chat_chain_by_clip(chat_chain_of(*std::make_unique<std::string>("ani. a kick"), all), [](const std::string &) { return true; }).size() == 2);
         }
         for (const char * none : { "kr2 t3d(\"walk", "kr2 (walk)", "kr2 t3d(walk)x", "foo(\"x\")", "kr2 t3d(\"a\nb\")" }) { assert(chain(none) == std::string("|") + none); }
         assert(chain("kr2 up2 t3d. a cyborg. Blue.") == "kr2+up2+t3d|a cyborg. Blue." && chain(".Kr2  up2\na cyborg") == "kr2+up2|a cyborg" && chain("up2 t3d") == "up2+t3d|");

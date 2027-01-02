@@ -279,7 +279,7 @@ inline std::vector<chat_step> chat_chain_of(std::string & text, const std::funct
         res.push_back(step);
     }
     if (i + 1 < text.size() && text[i] == '.' && !std::isspace((unsigned char) text[i + 1])) { return {}; }
-    if (res.size() < 2 && !brackets) { return {}; }
+    if (res.size() < 2 && !brackets && (res.empty() || res[0].word != "ani")) { return {}; } // ani alone may be two models, chat_chain_by_clip
     text = i < text.size() ? text.substr(std::min(text.find_first_not_of(" \t\r\n", i + 1), text.size())) : "";
     if (const std::string first = std::exchange(res[0].text, ""); !first.empty()) { text = first + (text.empty() ? "" : " " + text); }
     return res;
