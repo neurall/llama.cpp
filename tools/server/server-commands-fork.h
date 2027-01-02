@@ -468,6 +468,15 @@ struct chat_stream_more {
                 said += json_value(delta, "content", std::string());
                 if (choice.contains("finish_reason") && !choice["finish_reason"].is_null()) {
                     done = true;
+                    if (hold && !json_value(delta, "content", std::string()).empty()) { // a picture's answer ends in the event that holds it: only the end waits
+                        json first = data;
+                        first["choices"][0]["finish_reason"] = nullptr;
+                        first.erase("timings");
+                        first.erase("usage");
+                        out += "data: " + safe_json_to_str(first) + "\n\n";
+                        choice["delta"] = json::object();
+                        event = "data: " + safe_json_to_str(data) + "\n\n";
+                    }
                     if (const std::string text = more(said); !text.empty()) {
                         choice["finish_reason"] = nullptr;
                         choice["delta"] = { {"content", text} };

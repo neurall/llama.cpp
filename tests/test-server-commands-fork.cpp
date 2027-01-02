@@ -401,6 +401,12 @@ int main() {
         h.hold = true;
         const std::string a = "data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":null}]}\n\n", e = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n", d = "data: [DONE]\n\n";
         assert(h.take(a + e + d, true) == a && h.held == e + d && h.said == "a");
+        // a picture: its answer and the end are one event, the next model of a chain answers between them
+        chat_stream_more one;
+        one.more = [](const std::string &) { return std::string(); };
+        one.hold = true;
+        const std::string now = one.take("data: {\"choices\":[{\"delta\":{\"content\":\"pic\"},\"finish_reason\":\"stop\"}]}\n\n" + d, true);
+        assert(now.find("pic") != std::string::npos && now.find("stop") == std::string::npos && one.held.find("pic") == std::string::npos && one.held.find("stop") != std::string::npos && one.said == "pic");
     }
     // told, not swallowed
     for (const char * text : { ".. --steps 0 ..", ".. --steps x .. a", ".. -m ..", ".. -m x --port 80 ..", ".. -m x --log-file /etc/x ..", ".. --temp warm ..", ".. -m \"x ..\"" }) {
