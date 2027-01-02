@@ -7,6 +7,7 @@
 #include "voxel-mesh-fork.h"
 #include "gen-music-text-fork.h"
 #include "mtmd-parts.h"
+#include "mtmd-helper.h"
 #include "mtmd-lane-card.h"
 #include "llama-fork.h"
 
@@ -4621,7 +4622,6 @@ int main(int argc, char ** argv) {
     }
     ggml_backend_load_all();
     t.test("the seed is 0 when none is given", [](testing & t) {
-        t.assert_true("pictures, clips, music and objects", mtmd_gen_image_params_default().seed == 0);
         t.assert_true("speech", mtmd_helper_gen_audio_inp_default().seed == 0);
     });
     t.test("separate files", test_separate_files);

@@ -27,6 +27,10 @@ int main() {
         {"role":"user","content":[{"type":"text","text":"a red "},{"type":"text","text":"fox"}]}],"size":"640x368","steps":4,"seed":7,"negative_prompt":""})");
     assert(picture_prompt_of(chat) == "a red fox");
     const auto o = picture_options_of(chat, {});
+    {   // the same words make the same picture: seed 0 when none is given, -1 draws one, and a mesh is no picture to start from
+        const json none = json::parse(R"({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:model/gltf-binary;base64,Z2xURg=="}},{"type":"text","text":"a kick"}]}]})");
+        assert(picture_options_of(none, {}).seed == 0 && picture_inputs_of(none, true).empty());
+    }
     assert(o.width == 640 && o.height == 368 && o.n_steps == 4 && o.seed == 7);
     assert(o.negative_given && o.negative_prompt.empty()); // an empty one is not the model's own
 
