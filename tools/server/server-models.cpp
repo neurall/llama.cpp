@@ -4220,13 +4220,19 @@ void server_models_routes::init_routes() {
         return res;
     };
 
-    this->line_fork = [](const server_http_req & req) {
+    this->line_fork = [this](const server_http_req & req) {
         const json sent = json::parse(req.body);
         json answer = json::object();
         if (sent.contains("line")) {
             std::string why;
             json cells = json::array();
-            for (const auto & c : cli_cells(sent.at("line").get<std::string>(), why)) {
+            const auto all = cli_cells(sent.at("line").get<std::string>(), why);
+            const auto there = models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()));
+            for (const auto & c : all) { // before the first one starts: a name that no model has would be read as words for another model
+                const std::string w = chat_word_unknown(c.text.substr(0, c.text.find(". ")), [&](const std::string & x) { return chat_named(x, there, chat_remotes(params)); });
+                if (!w.empty()) { why = "No model is called " + w + "."; break; }
+            }
+            for (const auto & c : why.empty() ? all : std::vector<cli_message>()) {
                 // as it is written in a chat: what a program takes stands behind the name of the model
                 const size_t end = c.text.find(". ");
                 const std::string name = c.text.substr(0, end), text = end == std::string::npos ? "" : c.text.substr(end + 2);
