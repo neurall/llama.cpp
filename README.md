@@ -73,7 +73,7 @@ models-dir = /models
 path = /disk2/flux, /disk3/text-encoders
 ```
 
-`img`, `vid`, `mus`, `fx`, `tts`, `upscale`, `removebg`, `t3d`, `rig` and `ani` are tasks. Which model does each of them stands under `[alias]` in `models.ini`, and you can change it there.
+`img`, `vid`, `mus`, `fx`, `tts`, `upscale`, `removebg`, `t3d`, `gs`, `rig` and `ani` are tasks. Which model does each of them stands under `[alias]` in `models.ini`, and you can change it there.
 
 Brackets give a step another model, its switches and a text of its own: `img(fl2, w=512, h=512)`, `fl2(seed=3, a red fox)`, `vid(a cat jumps, seconds=3)`. In a terminal the whole of it stands in quotes.
 
