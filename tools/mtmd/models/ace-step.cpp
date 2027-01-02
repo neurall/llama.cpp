@@ -198,7 +198,9 @@ std::vector<ggml_fp16_t> mtmd_graph_ace::near_rows(int n, int window) {
 
 ggml_tensor * mtmd_graph_ace_sound::wave(ggml_tensor * x, const std::string & name) const {
     auto of_channels = [&](const char * n) { return ggml_reshape_2d(ctx0, weight("sound." + name + n), 1, x->ne[1]); };
-    return ggml_add(ctx0, x, ggml_mul(ctx0, ggml_sqr(ctx0, ggml_sin(ctx0, ggml_mul(ctx0, x, of_channels(".alpha")))), of_channels(".beta")));
+    ggml_tensor * a = of_channels(".alpha"), * b = of_channels(".beta");
+    for (ggml_tensor * t : { a, b }) { ggml_build_forward_expand(gf, t); } // first, so that the five steps of the wave stand side by side: one kernel does them
+    return ggml_add(ctx0, x, ggml_mul(ctx0, ggml_sqr(ctx0, ggml_sin(ctx0, ggml_mul(ctx0, x, a))), b));
 }
 
 int mtmd_graph_ace_sound::n_blocks() const {

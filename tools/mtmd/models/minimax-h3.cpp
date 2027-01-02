@@ -384,6 +384,7 @@ ggml_tensor * mtmd_graph_h3_sound::wave(ggml_tensor * x, const std::string & nam
     const int64_t n = x->ne[0], n_channels = x->ne[1];
     x = filtered(held(x, 3, 3), "sound.up", 1);
     ggml_tensor * a = ggml_reshape_2d(ctx0, weight("sound." + name + ".alpha"), 1, n_channels), * b = ggml_reshape_2d(ctx0, weight("sound." + name + ".beta"), 1, n_channels);
+    for (ggml_tensor * t : { a, b }) { ggml_build_forward_expand(gf, t); } // first, so that the five steps of the wave stand side by side: one kernel does them
     x = ggml_add(ctx0, x, ggml_mul(ctx0, ggml_sqr(ctx0, ggml_sin(ctx0, ggml_mul(ctx0, x, a))), b));
     x = filtered(held(x, 5, 6), "sound.down", 2);
     GGML_ASSERT(x->ne[0] == n);

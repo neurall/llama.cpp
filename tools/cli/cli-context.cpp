@@ -380,10 +380,12 @@ bool cli_context::generate_completion(generated_content & content_out, cli_timin
         body["model"] = client.model;
     }
     for (int i = 0; i < 2; i++) { // a model that makes clips looks at them, all others do not
+        std::vector<std::string> urls;
         for (const auto & file : before[i]) {
             std::ifstream in(std::filesystem::u8path(file), std::ios::binary);
-            body["before_fork"][i ? "refs" : "images"].push_back("data:image/any;base64," + base64::encode(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>())));
+            urls.push_back("data:image/any;base64," + base64::encode(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>())));
         }
+        if (!urls.empty()) { body["before_fork"][i ? "refs" : "images"] = urls; }
     }
     if (!server_args.empty()) { body["teach"] = true; } // a text model is told how it draws
 

@@ -2861,6 +2861,18 @@ struct small_sound : small_network {
     }
 };
 
+// how many waves x + b * sin(a * x)^2 a graph has, -1 when the five steps of one do not stand side by side: then no kernel does them in one go
+static int waves_of(ggml_cgraph * gf) {
+    int n = 0;
+    for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
+        if (ggml_graph_node(gf, i)->op != GGML_OP_SIN) { continue; }
+        const ggml_op ops[] = { GGML_OP_MUL, GGML_OP_SIN, GGML_OP_SQR, GGML_OP_MUL, GGML_OP_ADD };
+        for (int j = 0; j < 5; j++) { if (i == 0 || i + 3 >= ggml_graph_n_nodes(gf) || ggml_graph_node(gf, i - 1 + j)->op != ops[j]) { return -1; } }
+        n++;
+    }
+    return n;
+}
+
 static void test_ltx_sound(testing & t) {
     small_sound w;
     w.add("latent_mean", 128); w.add("latent_std", 128); w.add("up", 7, 2); w.add("down", 12); w.add("up3", 15, 3); w.add("stft", 512, 1, 514); w.add("mel_basis", 257, 64);
@@ -2882,7 +2894,9 @@ static void test_ltx_sound(testing & t) {
     w.voice("first.", 128, 128, { 11, 4, 4, 4, 4, 4 }, 2);
     w.voice("second.", 128, 64, { 12, 11, 4, 4, 4 }, 2);
     mtmd_graph_ltx_sound g(w.weights);
-    const auto sound = w.compute(g, [&] { return g.build(3); }, 0, 1, {});
+    int n_waves = 0;
+    const auto sound = w.compute(g, [&] { ggml_cgraph * gf = g.build(3); n_waves = waves_of(gf); return gf; }, 0, 1, {});
+    t.assert_true("one kernel does each wave", n_waves > 0);
     t.assert_equal("values of both channels", (size_t) 2 * 480 * 9, sound.size());
     t.assert_true("they are numbers", std::all_of(sound.begin(), sound.end(), [](float v) { return std::isfinite(v) && std::fabs(v) <= 1.0f; }));
 }
@@ -2908,6 +2922,7 @@ static void test_ace_sound(testing & t) {
         mtmd_graph_ace_sound g(w.weights);
         ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
         ggml_cgraph * gf = g.build(to - from);
+        t.assert_true("one kernel does each wave", waves_of(gf) > 0);
         ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
         ggml_gallocr_alloc_graph(alloc.get(), gf);
         ggml_tensor * x = ggml_graph_get_tensor(gf, "inp_latent");
