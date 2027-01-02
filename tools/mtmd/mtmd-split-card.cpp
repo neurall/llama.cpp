@@ -27,6 +27,7 @@ mtmd_cards::mtmd_cards(ggml_backend_t first) : all({ first }) {
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
     for (size_t i = 0; ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU && i < ggml_backend_reg_dev_count(reg); i++) {
         ggml_backend_dev_t other = ggml_backend_reg_dev_get(reg, i);
+        if (!ggml_backend_dev_by_name(ggml_backend_dev_name(other))) { continue; } // GGML_FULL_CARDS took it out of the list
         if (other != dev && ggml_backend_dev_type(other) == GGML_BACKEND_DEVICE_TYPE_GPU && !mtmd_pool_on(other)) { // a chat model has the pool of that card
             if (ggml_backend_t b = ggml_backend_dev_init(other, nullptr)) {
                 mtmd_no_recording(b);

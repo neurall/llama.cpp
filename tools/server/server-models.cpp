@@ -1494,7 +1494,7 @@ json server_models::load_fork(const common_params & params) {
         std::vector<double> has = { at("RAM") };
         if (map.contains("ram")) { has[0] = map["ram"]["gib"].get<double>() - map["ram"]["gb"]["f"].get<double>(); }
         for (const auto & c : now.cards) {
-            double n = at(c.device);
+            double n = open.empty() && !map.contains("cards") ? at(c.device) : 0; // a card that it does not name holds its context at most
             for (const auto & o : open) { if (json_value(o, "dev", std::string()) == c.device) { n = json_value(o, "weights", 0.0); } }
             if (open.empty() && map.contains("cards")) {
                 for (const auto & m : map["cards"]) { if (m["dev"] == c.device) { const auto & g = m["gb"]; n = 0; for (const char * k : { "m", "E", "e", "D" }) { n += g[k].get<double>(); } } }
@@ -1583,6 +1583,7 @@ bool server_models::place_once_fork(const std::string & name) {
     place_share.erase(name);
     place_first.erase(name);
     place_only.erase(name);
+    place_closed.erase(name);
     if (std::string files; [&] { const auto meta = get_meta(name); return meta && meta->preset.get_option("LLAMA_ARG_MODEL", files) && models_on_cpu(files); }()) { return true; } // nobody has to go for it
     static const auto cards_known = chat_memory_now({}, bin_path); // while they are empty
     if (std::none_of(all.begin(), all.end(), [&](const server_model_meta & m) { return m.is_running() && m.name != name; })) { return true; }
@@ -1644,6 +1645,8 @@ bool server_models::place_once_fork(const std::string & name) {
         SRV_INF("%s takes %s alone, it fits there beside the others\n", name.c_str(), place_only[name].c_str());
         return true;
     }
+    for (const size_t c : place_full(cards, running, plan.unload)) { place_closed[name] += (place_closed[name].empty() ? "" : ",") + now.cards[c].device; }
+    if (const auto it = place_closed.find(name); it != place_closed.end()) { SRV_INF("%s does not use %s, the others have filled it\n", name.c_str(), it->second.c_str()); }
     if (plan.first > 0) {
         place_first[name] = now.cards[plan.first].device;
         SRV_INF("%s: %s is its first card, there is more room\n", name.c_str(), place_first[name].c_str());
@@ -3023,6 +3026,7 @@ void server_models::load(const std::string & name, const load_options & opts) {
         const auto only = place_only.find(name);
         const bool one_card = only != place_only.end() && opts.role == SERVER_ROLE_INSTANCE;
         if (std::string given; one_card && !inst.meta.preset.get_option("LLAMA_ARG_DEVICE", given)) { set_child_env(child_env, "LLAMA_ARG_DEVICE", only->second); }
+        if (const auto it = place_closed.find(name); it != place_closed.end() && opts.role == SERVER_ROLE_INSTANCE) { set_child_env(child_env, "GGML_FULL_CARDS", it->second); }
         if (const auto it = place_first.find(name); it != place_first.end() && opts.role == SERVER_ROLE_INSTANCE) { set_child_env(child_env, "GGML_FIRST_CARD", it->second); }
         if (const auto it = place_share.find(name); it != place_share.end() && opts.role == SERVER_ROLE_INSTANCE && !it->second.empty() && !one_card) {
             std::string mib;

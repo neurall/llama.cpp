@@ -63,6 +63,7 @@ constexpr double PLACE_STREAMED = 3;
 // What a model takes beside its files before anything was measured: the card's own context 0.2, the room kept for CUDA 0.5, the graphs of a sound or picture encoder 0.6, the
 // first rows of its context and a prompt pass 0.2. Qwen3-ASR (0.8 GiB) was started with 1.2 and had no room for its context. suspect: the encoder's share is that of one model
 constexpr double PLACE_BESIDE = 1.5;
+constexpr double PLACE_CONTEXT = 0.7; // of that what every program takes on a card that it only looks at: the context and the room kept for CUDA
 
 // pictures: a network of pictures or clips, by its files. Its text encoder reads the prompt on the card before, with its weights in RAM if need be: that of LTX 2.5 takes 2.4 for its graph, and with 2.1 left
 // it did not start. suspect: PLACE_BESIDE for it, from that one model; took: GiB of the cards and of RAM the last time it ran, 0 = it did not run yet
@@ -122,6 +123,20 @@ inline place_plan place_for(const std::vector<double> & cards, std::vector<place
     plan.share[0] = std::max(plan.share[0], std::min(need.card, place[0]));
     for (size_t i = 0; i < running.size(); i++) { if (goes[i]) { plan.unload.push_back(running[i].name); } }
     return plan;
+}
+
+// the cards on which those that stay leave less than a context needs: a new model that opens one of them ends there. None when that would be all
+inline std::vector<size_t> place_full(const std::vector<double> & cards, const std::vector<place_model> & running, const std::vector<std::string> & unload) {
+    std::vector<size_t> res;
+    for (size_t c = 0; c < cards.size(); c++) {
+        double left = cards[c];
+        for (const auto & m : running) {
+            const auto & takes = m.share.empty() ? m.need : m.share;
+            if (c < takes.size() && std::find(unload.begin(), unload.end(), m.name) == unload.end()) { left -= takes[c]; }
+        }
+        if (left < PLACE_CONTEXT) { res.push_back(c); }
+    }
+    return res.size() < cards.size() ? res : std::vector<size_t>();
 }
 
 // The small parts of pictures and clips compute on one card (large networks on all): the one where the fewest others have to go, then the one with the most room that it can use. Text models take all cards as they are

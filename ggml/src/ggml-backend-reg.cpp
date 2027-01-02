@@ -234,6 +234,11 @@ struct ggml_backend_registry {
         if (const char * first = std::getenv("GGML_FIRST_CARD")) {
             std::stable_partition(devices.begin(), devices.end(), [first](ggml_backend_dev_t d) { return std::string(ggml_backend_dev_name(d)) == first; });
         }
+        // GGML_FULL_CARDS=CUDA1,CUDA2: other programs left no room there, not even for a context: to this one they do not exist
+        if (const char * full = std::getenv("GGML_FULL_CARDS")) {
+            const std::string names = std::string(",") + full + ",";
+            devices.erase(std::remove_if(devices.begin(), devices.end(), [&](ggml_backend_dev_t d) { return names.find(std::string(",") + ggml_backend_dev_name(d) + ",") != std::string::npos; }), devices.end());
+        }
     }
 
     void register_device(ggml_backend_dev_t device) {

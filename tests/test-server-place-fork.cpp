@@ -123,6 +123,10 @@ int main() {
         place_model text { "q36", 3, false, { 0, 20 }, q.share };
         q = place_best(two, { rests, text }, place_need_of(38.8, true, 0, 0, 47.2), 200);
         assert(!q.only && q.first == 0 && q.unload.empty());
+        // the text has filled the second card: a clip model that started and looked at it ended, out of memory
+        assert(place_full(two, { rests, text }, {}) == std::vector<size_t> { 1 } && place_full(two, { rests, text }, { "q36" }).empty() && place_full(two, { rests }, {}).empty());
+        place_model both { "both", 4, true, { 23, 23 }, { 23.5, 23.5 } };
+        assert(place_full(two, { both }, {}).empty()); // all full: nothing to choose
         assert(!place_best(two, { rests }, place_need_of(30, false, 0, 0, 47.2), 200).only); // too large for one
         assert(!place_best(two, {}, place_need_of(19.9, false, 0, 0, 47.2), 200).only);      // alone
     }

@@ -358,6 +358,7 @@ private:
     std::map<std::string, std::pair<double, double>> place_took; // GiB of the cards and of the RAM it took when it ran
     void place_fork(const std::string & name);
     std::map<std::string, std::string> place_only; // the one card of a text model that has room there, CUDA1
+    std::map<std::string, std::string> place_closed; // the cards that the others have filled: CUDA1,CUDA2
     std::map<std::string, std::string> place_first; // the card that a model of pictures computes on when it is not the first, CUDA1
     std::map<std::string, double> place_short; // GiB of its card that a model needs after it ran out of memory with less
     std::set<std::string> place_rests; // models that gave their free memory of the cards back while they wait
