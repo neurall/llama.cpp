@@ -138,6 +138,21 @@ int main() {
         for (size_t j = 0; j < s.at.size(); j++) { assert(length(own.turns[0][j] * vec{ 0, 1, 0 } - vec{ 0, 1, 0 }) < 1e-5f); }
         assert(length(own.hips[0] - s.at[f.hips]) < 1e-3f && length(plain.turns[0][f.legs[0].upper] * vec{ 0, 1, 0 } - vec{ 0, 1, 0 }) > 0.5f);
         assert(length(own.turns[1][f.arms[0].upper] * vec{ 0, 1, 0 } - bend(-1.5f) * vec{ 0, 1, 0 }) < 1e-5f);
+        { // read as if the whole body tipped over to the front: the soles stay flat and the arm goes on moving. On one foot only, the other leg may be anywhere
+            auto tips = m;
+            for (int k = 1; k < 40; k++) {
+                tips.times.resize(k + 1); tips.hips.resize(k + 1, m.hips[1]); tips.turns.resize(k + 1, m.turns[1]);
+                tips.times[k] = k / 30.0f;
+                tips.turns[k] = m.turns[1];
+                if (k > 20) { tips.turns[k][f.legs[1].end] = bend(-1.2f); }
+                for (auto & t : tips.turns[k]) { t = bend(0.6f) * t; }
+            }
+            const auto still = carried(s, tips, s, true);
+            for (int k : { 20, 39 }) {
+                assert((still.turns[k][f.legs[0].end] * vec{ 0, 1, 0 })[1] > 0.9999f && (still.turns[k][f.hips] * vec{ 0, 1, 0 })[1] > 0.9999f);
+                assert(length(still.turns[k][f.arms[0].upper] * vec{ 0, 1, 0 } - bend(-1.5f) * vec{ 0, 1, 0 }) < 1e-2f);
+            }
+        }
         const vec arm = s.at[f.arms[1].lower] - s.at[f.arms[1].upper];
         m.turns[0][f.arms[1].upper] = m.turns[0][f.arms[1].lower] = turn_about({ 0, 0, 1 }, arm[0] * arm[1] < 0 ? 1.6f : -1.6f);
         assert(!begins_as(s, m, s));

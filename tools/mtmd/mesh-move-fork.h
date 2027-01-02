@@ -294,15 +294,38 @@ inline moves carried(const skeleton & from, const moves & m, const skeleton & to
             const auto it = links.find((int) j);
             world.push_back(it != links.end() ? face * m.turns[f][it->second.from] * turned_back(since_first ? face * m.turns[0][it->second.from] : face) * (since_first ? body_motion::same : it->second.first) : to.parents[j] < 0 ? body_motion::same : world[to.parents[j]]);
         }
+        res.turns.push_back(std::move(world));
+    }
+    const auto lowest = [&](const vec & hips, const std::vector<mat> & world) {
         std::vector<vec> at(to.at.size());
-        for (size_t j = 0; j < at.size(); j++) { at[j] = to.parents[j] < 0 ? res.hips[f] + world[j] * (to.at[j] - to.at[b.hips]) : at[to.parents[j]] + world[to.parents[j]] * (to.at[j] - to.at[to.parents[j]]); }
+        for (size_t j = 0; j < at.size(); j++) { at[j] = to.parents[j] < 0 ? hips + world[j] * (to.at[j] - to.at[b.hips]) : at[to.parents[j]] + world[to.parents[j]] * (to.at[j] - to.at[to.parents[j]]); }
+        float y_least = std::numeric_limits<float>::infinity();
         for (size_t v = 0; v < to.corners.size(); v += n_apart) {
             float y = 0;
             for (const auto & [j, w] : to.holds[v]) { if (w > 0) { y += w * (at[j] + world[j] * (to.corners[v] - to.at[j]))[1]; } }
-            least = std::min(least, y);
+            y_least = std::min(y_least, y);
         }
-        res.turns.push_back(std::move(world));
+        return y_least;
+    };
+    if (since_first) { // how far the whole body leans to the front is a guess from one picture. Who stands has a sole flat on the floor: the body turns until the flatter foot is, over a quarter of a second as that may change
+        std::vector<vec> up;
+        for (const auto & world : res.turns) {
+            const vec l = world[b.legs[0].end] * vec { 0, 1, 0 }, k = world[b.legs[1].end] * vec { 0, 1, 0 };
+            up.push_back(l[1] > k[1] ? l : k);
+        }
+        for (size_t f = 0; f < up.size(); f++) {
+            vec mean = { 0, 0, 0 };
+            for (size_t o = 0; o < up.size(); o++) { const float off = (res.times[o] - res.times[f]) / 0.12f; if (std::fabs(off) < 3) { mean = mean + up[o] * std::exp(-off * off / 2); } }
+            mean = unit(mean);
+            const vec axis = cross(mean, { 0, 1, 0 });
+            if (length(axis) < 1e-5f) { continue; }
+            const mat back = turn_about(unit(axis), std::atan2(length(axis), mean[1]));
+            const float was = lowest(res.hips[f], res.turns[f]);
+            for (auto & w : res.turns[f]) { w = back * w; }
+            res.hips[f][1] += was - lowest(res.hips[f], res.turns[f]); // as high over the floor as it was read
+        }
     }
+    for (size_t f = 0; f < res.turns.size(); f++) { least = std::min(least, lowest(res.hips[f], res.turns[f])); }
     for (auto & h : res.hips) { h[1] += b.floor - least; } // the lowest corner of all frames stands on the floor
     return res;
 }
