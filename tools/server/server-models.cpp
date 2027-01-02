@@ -4409,7 +4409,7 @@ void server_models_routes::init_routes() {
             return chat_speak(params, asked, body, [&](const server_http_req & r) { return proxy_post(r); });
         }
         if (json * text = chat_last_text(body)) {
-            const std::string rules = meta.has_value() && json_value(meta->architecture, "output_modalities", std::vector<std::string>()) == std::vector<std::string> { "text" } ? media_page_rules(body) : "";
+            const std::string rules = meta.has_value() && json_value(meta->architecture, "output_modalities", std::vector<std::string>()) == std::vector<std::string> { "text" } ? media_page_rules(body, [&](const std::string & file) { return media_about_fork(params.media_path + file); }) : "";
             if (!rules.empty()) { *text = rules + "\n\n" + text->get<std::string>(); asked.body = safe_json_to_str(body); }
         }
         auto got = proxy_post(asked);

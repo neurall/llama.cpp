@@ -304,7 +304,8 @@ struct clip_frame {
 };
 
 // A text model that is asked for a game, an app or a page is told how it runs in the chat and which files of the chat it may use. "" for every other question
-inline std::string media_page_rules(const json & body) {
+// about: what is to be known of an object before it is used, "" for nothing
+inline std::string media_page_rules(const json & body, const std::function<std::string(const std::string &)> & about = nullptr) {
     std::string asked;
     std::vector<std::string> files;
     const auto look = [&](const std::string & text) {
@@ -328,10 +329,24 @@ inline std::string media_page_rules(const json & body) {
         "'three/addons/controls/PointerLockControls.js'. No other library and no other address. Fit the canvas to innerWidth and innerHeight and follow resize. Move and draw in renderer.setAnimationLoop(() => { ...; renderer.render(scene, camera); }), it runs once for each frame. Sounds, music and clips with sound start at the first click or key, not before.";
     if (!files.empty()) {
         res += " These files are there, each is loaded by its bare name as the address, exactly as written here; use the ones that fit:";
-        for (const auto & file : files) { res += "\n" + file; }
+        bool mesh = false, splats = false;
+        for (const auto & file : files) {
+            const std::string end = file.substr(file.rfind('.')), more = about ? about(file) : "";
+            mesh   = mesh || end == ".glb";
+            splats = splats || end == ".spz" || end == ".ply";
+            res += "\n" + file + (more.empty() ? "" : ": " + more);
+        }
         res += "\nA picture: const texture = new THREE.TextureLoader().load(NAME); texture.colorSpace = THREE.SRGBColorSpace; A sound: const sound = new Audio(NAME); music with sound.loop = true; "
             "A clip on a screen in the scene: const video = document.createElement('video'); video.src = NAME; video.loop = video.muted = video.playsInline = true; video.play(); const film = new THREE.VideoTexture(video); film.colorSpace = THREE.SRGBColorSpace; "
             "An object: new GLTFLoader().load(NAME, o => scene.add(o.scene));";
+        if (mesh) {
+            res += " An object with motions: const mixer = new THREE.AnimationMixer(model); const kick = mixer.clipAction(THREE.AnimationClip.findByName(o.animations, 'kick')); kick.reset().play(); and mixer.update(seconds) in each frame; "
+                "a motion that runs once: kick.setLoop(THREE.LoopOnce); kick.clampWhenFinished = true; the mixer tells its end with the event 'finished'; from one to the next: next.reset().play(); before.crossFadeTo(next, 0.15). "
+                "The same object twice: import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'; const second = SkeletonUtils.clone(o.scene); with a mixer of its own; clone its materials before you colour it. Put a model into a THREE.Group and move and turn the group.";
+        }
+        if (splats) {
+            res += " A scene of Gaussians (.spz, .ply): import { SplatMesh, SparkRenderer } from '@sparkjsdev/spark'; scene.add(new SparkRenderer({ renderer })); const place = new SplatMesh({ url: NAME }); scene.add(place); it has its own light.";
+        }
     }
     return res;
 }

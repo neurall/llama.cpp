@@ -28,6 +28,7 @@ struct clip_frame; // server-picture-request-fork.h
 // frames of a clip as pictures (frames_share), empty when ffmpeg is not there or cannot read it
 std::vector<clip_frame> media_frames(const std::string & clip, const std::string & spec);
 std::string media_url_fork(const common_params & params, const server_http_req & req);
+std::string media_about_fork(const std::string & path); // of an object: how large it is, where it stands, its motions
 
 // -m names a picture or video model
 bool server_makes_pictures_fork(const common_params & params);

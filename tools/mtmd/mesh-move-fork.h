@@ -365,8 +365,8 @@ inline moves joined(const std::vector<moves> & all, const std::vector<float> & s
     return res;
 }
 
-// the object with this motion in place of those it had. hips: the joint that m.hips belongs to
-inline bool write_moves(const glb_file & target, const skeleton & to, const moves & m, int hips, const std::string & out) {
+// the object with this motion in front of those it has, in place of one of the same name. hips: the joint that m.hips belongs to
+inline bool write_moves(const glb_file & target, const skeleton & to, const moves & m, int hips, const std::string & out, const std::string & name = "motion") {
     const size_t n = m.times.size();
     return target.write_changed(out, [&](nlohmann::json & about, const glb_file::adder & add) {
         using json = nlohmann::json;
@@ -413,19 +413,21 @@ inline bool write_moves(const glb_file & target, const skeleton & to, const move
             move(to.nodes[j], "rotation", add(turns.data(), n * sizeof(turns[0]), 5126, "VEC4", n));
             if (holder < 0) { move(to.nodes[j], "translation", add(places.data(), n * sizeof(places[0]), 5126, "VEC3", n)); }
         }
-        about["animations"] = json::array({ { { "name", "motion" }, { "samplers", samplers }, { "channels", channels } } });
+        json all = json::array({ { { "name", name }, { "samplers", samplers }, { "channels", channels } } }); // the first is what a viewer plays
+        for (const auto & had : about.value("animations", json::array())) { if (had.value("name", "") != name) { all.push_back(had); } }
+        about["animations"] = all;
     });
 }
 
-// figure: a .glb with bones, motions: some with bones that move, all of one skeleton, and how long each goes on. out: the figure with these one after the other, in place of those it had
-inline bool write(const std::vector<std::string> & motions, const std::vector<float> & seconds, const std::string & figure_file, const std::string & out, bool clip = false) {
+// figure: a .glb with bones, motions: some with bones that move, all of one skeleton, and how long each goes on. out: the figure with these one after the other as its motion NAME
+inline bool write(const std::vector<std::string> & motions, const std::vector<float> & seconds, const std::string & figure_file, const std::string & out, bool clip = false, const std::string & name = "motion") {
     const glb_file target(figure_file);
     const auto from = skeleton_of(glb_file(motions.at(0))), to = skeleton_of(target);
     const auto who = figure_of(from);
     std::vector<moves> all;
     for (const auto & motion : motions) { all.push_back(moves_of(glb_file(motion), from, who.hips)); }
     const auto whole = joined(all, seconds, who.hips, who.ahead);
-    return write_moves(target, to, carried(from, whole, to, clip && begins_as(from, whole, to)), figure_of(to).hips, out);
+    return write_moves(target, to, carried(from, whole, to, clip && begins_as(from, whole, to)), figure_of(to).hips, out, name);
 }
 
 } // namespace mesh_move

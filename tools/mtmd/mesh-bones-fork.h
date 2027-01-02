@@ -301,6 +301,23 @@ struct glb_file {
         if (mesh.faces.empty()) { throw std::runtime_error("the .glb file holds no triangles: " + path); }
     }
 
+    // for who writes a page with it: how large it is, where it stands, what it can do
+    std::string told() const {
+        std::array<float, 3> least = { 1e30f, 1e30f, 1e30f }, most = { -1e30f, -1e30f, -1e30f };
+        for (const auto & v : mesh.vertices) { const auto g = glb_axes(v); for (int c = 0; c < 3; c++) { least[c] = std::min(least[c], g[c]); most[c] = std::max(most[c], g[c]); } }
+        char text[200];
+        std::snprintf(text, sizeof(text), "%.2f wide, %.2f high, %.2f deep, its lowest point at y = %.2f, its front looks along +z", most[0] - least[0], most[1] - least[1], most[2] - least[2], least[1]);
+        std::string res = text;
+        const auto all = about.value("animations", json::array());
+        for (size_t i = 0; i < all.size(); i++) {
+            float seconds = 0;
+            for (const auto & s : all[i].value("samplers", json::array())) { seconds = std::max(seconds, about.at("accessors").at(s.at("input").get<size_t>()).value("max", std::vector<float>{ 0 }).at(0)); }
+            std::snprintf(text, sizeof(text), " %.1f s", seconds);
+            res += (i ? ", '" : ", motions: '") + all[i].value("name", "") + "'" + text;
+        }
+        return res;
+    }
+
     // joints: where the file has them, as in mesh. skin: the weight of each bone for each vertex, bone by bone
     bool write(const std::string & path, const std::vector<std::array<float, 3>> & joints, const std::vector<int> & parents, const std::vector<std::vector<float>> & skin) const {
         return write_changed(path, [&](json & out, const adder & add) {

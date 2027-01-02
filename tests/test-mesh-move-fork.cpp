@@ -155,6 +155,11 @@ int main() {
     assert(length(two.hips[5] - two.hips[4]) < 0.05f && dot(two.hips[7] - two.hips[5], moved.turns[4][0] * vec{ 0, 0, 1 }) > 0.19f);       // from there on, where it looks
     for (size_t f = 1; f < two.times.size(); f++) { for (size_t j = 0; j < from.at.size(); j++) { assert(dot(two.turns[f][j] * vec{ 0, 1, 0 }, two.turns[f - 1][j] * vec{ 0, 1, 0 }) > 0.9f); } } // no jump
     assert(write({ b, b }, { 0, 0 }, b, d) && moves_of(glb_file(d), from, who.hips).times.size() == 10);
+    { // one motion more, the last one first; the same name again takes its place
+        const auto names = [&](const std::string & file) { std::string res; const glb_file f(file); for (const auto & x : f.about.at("animations")) { res += x["name"].get<std::string>() + " "; } return res; };
+        assert(write({ b }, { 0 }, a, d, false, "kick") && write({ b }, { 0 }, d, c) && names(d) == "kick " && names(c) == "motion kick ");
+        assert(write({ b }, { 0 }, c, d, false, "kick") && names(d) == "kick motion " && glb_file(d).told().find(", motions: 'kick' 0.1 s, 'motion' 0.1 s") != std::string::npos && moves_of(glb_file(d), from, who.hips).times.size() == 5);
+    }
     for (const auto & f : { a, b, c, d }) { std::filesystem::remove(f); }
     std::printf("ok\n");
     return 0;

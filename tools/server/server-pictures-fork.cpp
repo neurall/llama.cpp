@@ -286,6 +286,13 @@ std::vector<clip_frame> media_frames(const std::string & clip, const std::string
 }
 
 // sparky -p TEXT -o FILE answers one message: no page shows the clip, and no later message asks for its frames
+std::string media_about_fork(const std::string & path) {
+    const std::string end = path.size() > 4 ? path.substr(path.size() - 4) : "";
+    if (end == ".spz" || end == ".ply") { return "a scene or a thing made of Gaussians"; }
+    if (end != ".glb") { return ""; }
+    try { return glb_file(path).told(); } catch (const std::exception &) { return ""; }
+}
+
 static bool one_message() { return getenv("SPARKY_ONE_MESSAGE") != nullptr; }
 
 // Behind the answer: the frames of a clip, and the clip as a small moving picture for the page of a chat, which takes longer than the clip itself. Until both are there FILE.part tells
@@ -671,7 +678,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                     if (onto) {
                         std::error_code ec;
                         try {
-                            if (error.empty() && !mesh_move::write({ motion }, { 0.0f }, job->figure, params.media_path + file, /*clip=*/ true)) { error = "failed to write " + params.media_path + file; }
+                            if (error.empty() && !mesh_move::write({ motion }, { 0.0f }, job->figure, params.media_path + file, /*clip=*/ true, job->prompt.empty() ? "motion" : job->prompt)) { error = "failed to write " + params.media_path + file; }
                         } catch (...) { std::filesystem::remove(std::filesystem::u8path(motion), ec); throw; }
                         std::filesystem::remove(std::filesystem::u8path(motion), ec);
                         about += ", on the bones of the last object";
