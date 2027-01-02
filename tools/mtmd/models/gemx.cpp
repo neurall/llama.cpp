@@ -256,5 +256,5 @@ bool mtmd_gen_image_runner::make_motion(int width, int height, float fps, const 
     for (float c : tables.at("names")) { if (c == '\n') { names.emplace_back(); } else { names.back() += (char) c; } }
     names.erase(names.begin()); // what holds all of it
     LOG_INF("%s: %d frames, the person was hidden in %d of them, %.1f s of motion in %.1f s\n", __func__, n_read, n_lost, n_all / bm::fps, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
-    return bm::write_glb(path, body, moves, names);
+    return bm::write_glb(path, body, moves, names, { points.begin(), points.begin() + bm::n_points * 3 });
 }

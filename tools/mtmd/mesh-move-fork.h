@@ -35,6 +35,7 @@ struct moves {
     std::vector<float>            times;
     std::vector<std::vector<mat>> turns; // in the world, by frame and joint
     std::vector<vec>              hips;
+    std::vector<vec>              first; // each joint as the first picture of the clip shows it: across, up, how sure. None: not from a clip
 };
 
 inline skeleton skeleton_of(const glb_file & f) {
@@ -200,6 +201,10 @@ inline moves moves_of(const glb_file & f, const skeleton & s, int hips) {
     }
     const auto times = f.values_of(i_times, "SCALAR");
     moves res;
+    if (const auto & asset = about.at("asset"); asset.contains("extras") && asset["extras"].contains("first")) {
+        const auto seen = asset["extras"]["first"].get<std::vector<float>>();
+        if (seen.size() == s.at.size() * 3) { for (size_t j = 0; j < s.at.size(); j++) { res.first.push_back({ seen[j * 3], -seen[j * 3 + 1], seen[j * 3 + 2] }); } }
+    }
     for (size_t k = 0; k < times.n; k++) {
         float t;
         std::memcpy(&t, times.at + k * times.step, sizeof(t));

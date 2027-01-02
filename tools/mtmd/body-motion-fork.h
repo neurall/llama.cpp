@@ -554,7 +554,7 @@ inline void stand(moves & m, const body & b) {
 
 // body_t, moves_t: body and moves, or the same of another skeleton
 template <typename body_t, typename moves_t>
-bool write_glb(const std::string & path, const body_t & b, const moves_t & m, const std::vector<std::string> & names) {
+bool write_glb(const std::string & path, const body_t & b, const moves_t & m, const std::vector<std::string> & names, const std::vector<float> & first = {}) { // first: each joint as the first picture shows it, across, down, how sure
     using json = nlohmann::json;
     const int n_points = (int) b.parents.size();
     std::string bin;
@@ -620,7 +620,7 @@ bool write_glb(const std::string & path, const body_t & b, const moves_t & m, co
     const size_t i_faces = add(b.faces.data(), b.faces.size() * sizeof(b.faces[0]), 5125, "SCALAR", b.faces.size() * 3), i_back = add(back.data(), back.size() * sizeof(float), 5126, "MAT4", n_points);
     nodes.push_back({ { "name", "body" }, { "mesh", 0 }, { "skin", 0 } });
     const json out = {
-        { "asset", { { "version", "2.0" }, { "generator", "sparky" } } }, { "scene", 0 }, { "scenes", { { { "nodes", { 0, n_points } } } } }, { "nodes", nodes },
+        { "asset", { { "version", "2.0" }, { "generator", "sparky" }, { "extras", { { "first", first } } } } }, { "scene", 0 }, { "scenes", { { { "nodes", { 0, n_points } } } } }, { "nodes", nodes },
         { "meshes", { { { "primitives", { { { "attributes", { { "POSITION", i_at }, { "NORMAL", i_normals }, { "JOINTS_0", i_of }, { "WEIGHTS_0", i_weights } } }, { "indices", i_faces }, { "material", 0 } } } } } } },
         { "materials", { { { "pbrMetallicRoughness", { { "baseColorFactor", { 0.62, 0.66, 0.72, 1.0 } }, { "metallicFactor", 0.0 }, { "roughnessFactor", 0.7 } } } } } },
         { "skins", { { { "joints", joints }, { "inverseBindMatrices", i_back }, { "skeleton", 0 } } } }, { "animations", { { { "name", "motion" }, { "samplers", samplers }, { "channels", channels } } } },
