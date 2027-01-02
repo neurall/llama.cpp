@@ -1,3 +1,6 @@
+#include "http.h"
+#include "log.h"
+
 #include "cli-context.h"
 #include "cli-download-fork.h"
 #include "server-pictures-fork.h"
@@ -7,14 +10,30 @@
 
 namespace fs = std::filesystem;
 
+// without any program: what this one can do itself
+static bool fetch(const std::string & url, const fs::path & to, std::string & why) {
+    if (!cli_is_url(url)) { why = url + " is no address"; return false; }
+    int status = 0;
+    try {
+        auto [client, parts] = common_http_client(url);
+        client.set_read_timeout(60, 0);
+        std::ofstream out(to, std::ios::binary);
+        const auto got = client.Get(parts.path, httplib::Headers(), [&](const httplib::Response & r) { status = r.status; return status == 200 && out; }, [&](const char * data, size_t n) { return (bool) out.write(data, (std::streamsize) n); });
+        out.close();
+        if (got && out) { return true; }
+        why = url + ": " + (status && status != 200 ? "the server answers " + std::to_string(status) : !out ? "cannot write " + to.u8string() : "the download broke off");
+    } catch (const std::exception & e) { why = url + ": " + e.what(); }
+    return false;
+}
+
 // "": it did not work, why says so
 static std::string download(const cli_download & one, std::string & why) {
     std::string program = media_downloader(one.clip ? "dlv" : "dl"), to = cli_download_name(one.url, one.name);
-    if (program.empty()) { program = "curl -fsSL"; }
-    if (one.clip) { return media_download_by(program, one.url, fs::u8path(to).has_extension() ? to : to + ".mp4", nullptr, why); } // such a program may choose another ending
+    if (program.empty()) { const char * path = std::getenv("PATH"); program = cli_fetcher(path ? path : ""); }
+    if (one.clip && !program.empty()) { return media_download_by(program, one.url, fs::u8path(to).has_extension() ? to : to + ".mp4", nullptr, why); } // such a program may choose another ending
     std::error_code ec;
     const fs::path part = fs::u8path(to + ".part"); // a file of this name stays as it is until the new one is whole
-    const bool got = !media_download_by(program, one.url, part.u8string(), nullptr, why).empty();
+    const bool got = program.empty() ? fetch(one.url, part, why) : !media_download_by(program, one.url, part.u8string(), nullptr, why).empty();
     std::string start(512, '\0');
     {
         std::ifstream in(part, std::ios::binary);

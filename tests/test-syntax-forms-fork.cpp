@@ -244,6 +244,21 @@ static std::string downloads(const std::vector<std::string> & line) {
 
 int main() {
     int bad = 0;
+#ifndef _WIN32
+    { // curl before wget, whatever the order of the folders
+        namespace fs = std::filesystem;
+        const fs::path a = "test-fetch-a", b = "test-fetch-b";
+        fs::create_directories(a); fs::create_directories(b);
+        const std::string path = a.string() + "::" + b.string();
+        const std::string none = cli_fetcher(path);
+        std::ofstream(a / "wget").put(' ');
+        const std::string wget = cli_fetcher(path);
+        std::ofstream(b / "curl").put(' ');
+        const std::string curl = cli_fetcher(path);
+        fs::remove_all(a); fs::remove_all(b);
+        if (!none.empty() || wget != "wget -nv" || curl != "curl -fsSL") { printf("WRONG fetcher: '%s' '%s' '%s'\n", none.c_str(), wget.c_str(), curl.c_str()); bad++; }
+    }
+#endif
     const std::string u = "https://a.example/b/cat.png?x=1";
     const std::vector<std::pair<std::string, std::string>> fetched = {
         { downloads({ "sp", "-dl", u }), "sp < " + u },

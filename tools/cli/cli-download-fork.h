@@ -67,5 +67,22 @@ inline std::string cli_download_name(const std::string & url, const std::string 
     return name.empty() ? file : std::filesystem::u8path(name).has_extension() ? name : name + std::filesystem::u8path(file).extension().u8string();
 }
 
+// of curl and wget the first that is in one of the folders of PATH, with what it needs to follow an address and to fail on an error. "": neither
+inline std::string cli_fetcher(const std::string & path) {
+#ifdef _WIN32
+    const char between = ';', * ending = ".exe";
+#else
+    const char between = ':', * ending = "";
+#endif
+    for (const auto & [name, options] : { std::pair<std::string, std::string> { "curl", " -fsSL" }, { "wget", " -nv" } }) {
+        std::istringstream folders(path);
+        std::error_code ec;
+        for (std::string folder; std::getline(folders, folder, between);) {
+            if (!folder.empty() && std::filesystem::is_regular_file(std::filesystem::u8path(folder) / (name + ending), ec)) { return name + options; }
+        }
+    }
+    return "";
+}
+
 // fetches all of them and puts their names into the line. false: one of them failed, it was said why
 bool cli_downloads(std::vector<std::string> & args, std::vector<std::string> & files);

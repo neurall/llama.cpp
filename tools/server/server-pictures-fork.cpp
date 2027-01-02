@@ -134,7 +134,8 @@ std::string media_download_by(const std::string & program, const std::string & w
     std::vector<std::string> cmd;
     try { cmd = chat_words(program); } catch (const std::exception & e) { why = std::string("the program for downloads in config.ini: ") + e.what(); return ""; }
     if (cmd.empty() || what.empty() || what[0] == '-') { why = "nothing to fetch"; return ""; } // never an option of that program
-    cmd.insert(cmd.end(), { what, "-o", to });
+    const bool wget = std::filesystem::u8path(cmd[0]).stem() == "wget"; // its -o is a log
+    cmd.insert(cmd.end(), { what, wget ? "-O" : "-o", to });
     const auto began = fs::file_time_type::clock::now() - std::chrono::seconds(2);
     common_subproc proc;
     if (!proc.create(cmd, subprocess_option_search_user_path | subprocess_option_inherit_environment | subprocess_option_combined_stdout_stderr | subprocess_option_no_window)) {

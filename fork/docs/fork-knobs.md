@@ -54,7 +54,7 @@ All flags of llama.cpp are there too. Without a command, `--port`, `--host`, `--
 | `-ssep TEXT`, `--chat-separator` | `..` | what stands before and after a command. No spaces, no quotes, not a `-` at the start |
 | `--models-dir DIR` | none | folder of models for a server that is started without `-m` |
 | `-m NAME` | | a short name of `models.ini` instead of files, when no file has that name. With `-p` or `-img` what is missing is downloaded |
-| `dl = PROGRAM`, `dlv = PROGRAM` in `config.ini`, above the sections | `curl -fsSL` | what `-dl` and `-dlv` fetch files and clips with: it is started as `PROGRAM WHAT -o FILE`, options may stand behind its name. A page that is dropped on the chat goes to `dlv` too when it is set |
+| `dl = PROGRAM`, `dlv = PROGRAM` in `config.ini`, above the sections | `curl -fsSL`, else `wget -nv`, else Sparky itself | what `-dl` and `-dlv` fetch files and clips with: it is started as `PROGRAM WHAT -o FILE`, options may stand behind its name. A page that is dropped on the chat goes to `dlv` too when it is set |
 | `[NAME]` with `path = FOLDER, FOLDER` in `config.ini` | none | folders of a model that does not lie in the models folder; they are looked in too |
 | `--models-max N` | 4; no limit with `-sint` | most models loaded at the same time; `0` = no limit |
 | `--media-path DIR` | off | folder for pictures, clips and sounds that the server makes, and for files that requests name |
