@@ -153,6 +153,19 @@ int main() {
         const bool ok = s.chains.size() == 1 && s.chains.begin()->first == "MUL_MAT+SCALE+SIGMOID" && (int) (10 * s.share() + 0.5) == 583 && s.total == 144 &&
             share(true, nullptr, 1).share() == 0 && share(false, "by choice: slower", 1).share() == 0 && share(false, "a format", 1).share() > 40 &&
             due && !early && !b.due(0, g) && b.time_to_judge() && b.all(0, true).total == 8 * 48 && b.all(0, false).total == 0;
+        std::vector<ggml_cuda_chain_launch_fork> l;   // the same graph: one run of three kinds, twice, 14 us each, 4 of them to gain; its parts are not told apart from it
+        for (int i = 0; i < ggml_graph_n_nodes(g); i++) { l.push_back({ i, true, ggml_graph_node(g, i)->op == GGML_OP_MUL_MAT ? 10.0 : 2.0, { i } }); }
+        ggml_cuda_chain_table_fork t;
+        t.add(ggml_cuda_chain_table_fork(g, l), 5);
+        const auto r = t.longest_runs();
+        const bool table = r.size() == 1 && r[0].first == "MUL_MAT > SCALE > SIGMOID" && r[0].second.n == 10 && r[0].second.us == 140 && r[0].second.gain == 40;
+        for (auto & e : l) { if (ggml_graph_node(g, e.first)->op == GGML_OP_SCALE) { e.us = 8; } }   // two starts of 2 us and 2 x 512 bytes at 256 bytes/us: 8 us of the 10 beside the matmul
+        const auto w = ggml_cuda_chain_table_fork(g, l).longest_runs();
+        const bool gain = w.size() == 1 && w[0].second.us == 40 && w[0].second.gain == 16;
+        printf("  %-62s %s\n", "what one kernel for a run would save", gain ? "OK" : "FAILED");
+        bad += !gain;
+        printf("  %-62s %s\n", "the longest runs of kernels, their calls and time", table ? "OK" : "FAILED");
+        bad += !table;
         printf("  %-62s %s\n", "the share of chains that run as several kernels", ok ? "OK" : ("FAILED: " + s.line(0, "test")).c_str());
         bad += !ok;
         ggml_free(c);

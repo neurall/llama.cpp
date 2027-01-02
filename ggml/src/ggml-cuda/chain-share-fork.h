@@ -8,6 +8,7 @@
 #include "../ggml-impl.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -17,7 +18,7 @@
 #include <unordered_map>
 #include <vector>
 
-struct ggml_cuda_chain_launch_fork { int first; bool alone; double us; };   // its first node, no kernel for several nodes, its time on the card
+struct ggml_cuda_chain_launch_fork { int first; bool alone; double us; std::vector<int> nodes = {}; };   // its first node, no kernel for several nodes, its time on the card, all its nodes
 
 struct ggml_cuda_chain_share_fork {
     struct sum { double us = 0; int n = 0; };
@@ -104,9 +105,95 @@ struct ggml_cuda_chain_share_fork {
     }
 };
 
+// every run of launches along the data, each fed by the one before it and read by nobody else, with how often it came and its time: from each launch back to where the data comes from, up
+// to MOST launches. Matmuls and kernels for several nodes are links too, so a run can be a whole layer. No suffix tree: the runs are short, a table of all of them is small
+struct ggml_cuda_chain_table_fork {
+    static constexpr int MOST = 24;
+    struct sum { double n = 0, us = 0, gain = 0; };   // gain: what one kernel for all would save, expected
+    std::map<std::vector<std::string>, sum> runs;
+    double total = 0;
+
+    ggml_cuda_chain_table_fork() = default;
+    ggml_cuda_chain_table_fork(const ggml_cgraph * g, const std::vector<ggml_cuda_chain_launch_fork> & launches) {
+        const auto view = [](const ggml_tensor * t) { return t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE; };
+        std::unordered_map<const ggml_tensor *, int> node, at;
+        for (int i = 0; i < g->n_nodes; i++) { node[g->nodes[i]] = i; }
+        std::vector<int>         before(launches.size(), -1);
+        std::vector<double>      handed(launches.size(), 0);   // bytes of the result it takes from the launch before it
+        // one kernel for all saves a start per link, and the write and the read of what is handed on. Both from this graph: its shortest launch, and the best rate of a small kernel
+        double start = 0, rate = 0;
+        for (const auto & l : launches) {
+            if (l.us <= 0) { continue; }
+            start = start > 0 ? std::min(start, l.us) : l.us;
+            const ggml_tensor * t = g->nodes[l.first];
+            if (!l.alone || !ggml_cuda_chain_share_fork::small(t) || t->op == GGML_OP_SET_ROWS || t->op == GGML_OP_CPY) { continue; }
+            double bytes = (double) ggml_nbytes(t);
+            for (const ggml_tensor * s : t->src) { bytes += s ? (double) ggml_nbytes(s) : 0; }
+            rate = std::max(rate, bytes / l.us);
+        }
+        std::vector<std::string> kind(launches.size());
+        for (int k = 0; k < (int) launches.size(); k++) {
+            const std::vector<int> & own = launches[k].nodes;
+            for (int i : own) {
+                const ggml_tensor * t = g->nodes[i];
+                if (view(t)) { continue; }
+                at[t] = k;
+                kind[k] += (kind[k].empty() ? "" : "+") + std::string(ggml_op_desc(t));
+            }
+            if (own.size() > 1) { kind[k] = "[" + kind[k] + "]"; }
+            for (int i : own) {
+                for (const ggml_tensor * s : g->nodes[i]->src) {
+                    for (const ggml_tensor * t = s; t; t = t->src[0]) {
+                        const auto it = node.find(t);
+                        if (it == node.end() || ggml_node_get_use_count(g, it->second) != 1 || (t->flags & GGML_TENSOR_FLAG_OUTPUT)) { break; }
+                        if (view(t)) { continue; }
+                        const auto l = at.find(t);
+                        if (l != at.end() && l->second < k && l->second > before[k]) { before[k] = l->second; handed[k] = (double) ggml_nbytes(t); }   // of several the one that ran last
+                        break;
+                    }
+                }
+            }
+            total += launches[k].us;
+            std::vector<std::string> run;
+            double us = 0, longest = 0, saved = 0;
+            for (int j = k; j >= 0 && (int) run.size() < MOST; j = before[j]) {
+                run.insert(run.begin(), kind[j]);
+                us += launches[j].us;
+                longest = std::max(longest, launches[j].us);
+                if (run.size() > 1) { sum & s = runs[run]; s.n++; s.us += us; s.gain += std::min(saved, us - longest); }   // never under its slowest launch
+                saved += start + (rate > 0 ? 2 * handed[j] / rate : 0);
+            }
+        }
+    }
+    void add(const ggml_cuda_chain_table_fork & o, double calls) {
+        total += o.total * calls;
+        for (const auto & [run, s] : o.runs) { sum & t = runs[run]; t.n += s.n * calls; t.us += s.us * calls; t.gain += s.gain * calls; }
+    }
+    // the runs that repeat and are not part of a longer one that comes as often, most to gain first
+    std::vector<std::pair<std::string, sum>> longest_runs() const {
+        std::map<std::vector<std::string>, bool> part;
+        for (const auto & [run, s] : runs) {
+            if (run.size() < 3) { continue; }
+            for (const auto & shorter : { std::vector<std::string>(run.begin() + 1, run.end()), std::vector<std::string>(run.begin(), run.end() - 1) }) {
+                const auto it = runs.find(shorter);
+                if (it != runs.end() && it->second.n <= s.n * 1.001) { part[shorter] = true; }
+            }
+        }
+        std::vector<std::pair<std::string, sum>> r;
+        for (const auto & [run, s] : runs) {
+            if (s.n < 2 || part.count(run)) { continue; }
+            std::string name;
+            for (const auto & k : run) { name += (name.empty() ? "" : " > ") + k; }
+            r.push_back({ name, s });
+        }
+        std::sort(r.begin(), r.end(), [](const auto & a, const auto & b) { return a.second.gain > b.second.gain; });
+        return r;
+    }
+};
+
 // all graphs of a card: which call is timed, and the sum over what was
 struct ggml_cuda_chain_book_fork {
-    struct graph { int64_t calls = 0; int nodes = 0; bool timed = false, few = false; ggml_cuda_chain_share_fork share; };
+    struct graph { int64_t calls = 0; int nodes = 0; bool timed = false, few = false; ggml_cuda_chain_share_fork share; ggml_cuda_chain_table_fork table; };
     std::mutex mutex;
     std::map<std::pair<int, int64_t>, graph> graphs;
     int64_t calls = 0;
@@ -129,7 +216,7 @@ struct ggml_cuda_chain_book_fork {
         e.nodes = g->n_nodes;
         calls++;
     }
-    void timed(int device, const ggml_cgraph * g, ggml_cuda_chain_share_fork share) {
+    void timed(int device, const ggml_cgraph * g, ggml_cuda_chain_share_fork share, ggml_cuda_chain_table_fork table = {}) {
         int64_t rows = 0;
         for (int i = 0; i < g->n_nodes; i++) { const ggml_tensor * t = g->nodes[i]; if (ggml_cuda_chain_share_fork::heavy(t)) { rows = std::max(rows, t->src[1]->ne[1] * t->src[1]->ne[2]); } }
         std::lock_guard<std::mutex> lock(mutex);
@@ -137,6 +224,30 @@ struct ggml_cuda_chain_book_fork {
         e.timed = true;
         e.few   = rows <= 8;   // an answer's tokens and a draft's check; longer passes are judged for themselves, one would hide the other
         e.share = std::move(share);
+        e.table = std::move(table);
+    }
+    // GGML_CUDA_CHAIN_FILE=NAME: the table of every card and kind of pass into NAME.PID, lines "card pass calls us gain_us share% run", written anew each time
+    void write(int devices, int pid) {
+        static const char * name = getenv("GGML_CUDA_CHAIN_FILE");
+        if (!name || !*name) { return; }
+        std::string out;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (int d = 0; d < devices; d++) {
+                for (bool few : { true, false }) {
+                    ggml_cuda_chain_table_fork t;
+                    for (const auto & [k, e] : graphs) { if (k.first == d && e.timed && e.few == few) { t.add(e.table, (double) e.calls); } }
+                    const auto runs = t.longest_runs();
+                    for (size_t i = 0; i < runs.size() && i < 200; i++) {
+                        const auto & s = runs[i].second;
+                        char b[160];
+                        snprintf(b, sizeof b, "%d\t%s\t%.0f\t%.1f\t%.1f\t%.3f\t", d, few ? "short" : "long", s.n, s.us, s.gain, 100 * s.us / t.total);
+                        out += b + runs[i].first + "\n";
+                    }
+                }
+            }
+        }
+        if (FILE * f = fopen((std::string(name) + "." + std::to_string(pid)).c_str(), "w")) { fputs(out.c_str(), f); fclose(f); }
     }
     // enough to judge: at 8, 16, 32 ... calls, when most of the work was in graphs that were timed
     bool time_to_judge() {
