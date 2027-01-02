@@ -88,10 +88,14 @@ int llama_cli(int argc, char ** argv) {
     // fork: the model says what it makes. Pictures, clips and speech have options of their own
     // shortcut: a model named by -m only; one of -hf is not on the drive yet
     std::string why, out;
-    std::vector<char *> given(argv, argv + argc); // without -opn
-    const auto opens_at = std::find_if(given.begin() + 1, given.end(), [](const char * a) { return !strcmp(a, "-opn"); });
-    const bool opens = opens_at != given.end();
-    if (opens) { given.erase(opens_at); }
+    std::vector<char *> given(argv, argv + argc);
+    const auto said = [&](const char * name) { // takes it out of the line
+        const auto at = std::find_if(given.begin() + 1, given.end(), [&](const char * a) { return !strcmp(a, name); });
+        const bool is = at != given.end();
+        if (is) { given.erase(at); }
+        return is;
+    };
+    const bool opens_last = said("-opn1"), opens = said("-opn") && !opens_last;
     argc = (int) given.size();
     given.push_back(nullptr);
     argv = given.data();
@@ -104,7 +108,7 @@ int llama_cli(int argc, char ** argv) {
             const auto makes = mtmd_models_make(argv[i + 1]);
             if (makes != MTMD_MAKES_TEXT) {
                 const int res = makes == MTMD_MAKES_PICTURES ? llama_pictures(argc, argv) : llama_speech(argc, argv);
-                if (!res && opens && !out.empty()) { cli_open(out); }
+                if (!res && (opens || opens_last) && !out.empty()) { cli_open(out); }
                 return res;
             }
         }
@@ -146,6 +150,7 @@ int llama_cli(int argc, char ** argv) {
     ctx_cli.server_args = server_args;
     ctx_cli.jobs = jobs;
     ctx_cli.opens = opens;
+    ctx_cli.opens_last = opens_last;
 
     if (!ctx_cli.init()) {
         return 1;

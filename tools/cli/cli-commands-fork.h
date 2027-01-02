@@ -253,7 +253,7 @@ inline std::vector<cli_message> cli_cells(const std::string & text, std::string 
         if (!std::regex_search(line, m, start)) { return {}; }
         std::vector<std::string> args = chat_words(m.suffix().str());
         args.insert(args.begin(), "sp");
-        args.erase(std::remove(args.begin(), args.end(), "-opn"), args.end()); // the chat shows what is made
+        args.erase(std::remove_if(args.begin(), args.end(), [](const std::string & a) { return a == "-opn" || a == "-opn1"; }), args.end()); // the chat shows what is made
         args = cli_bare_prompts(args);
         size_t at = 0;
         std::vector<cli_message> jobs = cli_messages_of(args, why);

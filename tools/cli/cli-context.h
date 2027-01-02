@@ -39,7 +39,7 @@ struct cli_context {
 
     std::optional<std::ofstream> output_file;
 
-    bool opens = false; // fork: -opn, each file that is made opens in the program the system has for it
+    bool opens = false, opens_last = false; // fork: -opn, each file that is made opens in the program the system has for it, -opn1: only the last one, for no system can take the one before it away
     std::vector<cli_message> jobs; // fork: several commands in one line, one after the other
     std::vector<std::string> server_args; // fork: not empty: one message with chat commands, the server starts with these
 
@@ -62,6 +62,7 @@ struct cli_context {
 private:
     int run_message();
     int run_job(const cli_message & job);
+    std::string last_file; // what was made last
     std::vector<std::pair<std::string, std::string>> made; // name in the line, file
     std::vector<std::pair<int, std::string>> pictures; // the last one of each job, and of which command: a clip starts from them when it is given none
     std::vector<std::string> before_job;               // of them, for the job that runs: those of the command before it
