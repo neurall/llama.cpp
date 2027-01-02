@@ -185,6 +185,10 @@ int main() {
     { // one motion more, the last one first; the same name again takes its place
         const auto names = [&](const std::string & file) { std::string res; const glb_file f(file); for (const auto & x : f.about.at("animations")) { res += x["name"].get<std::string>() + " "; } return res; };
         assert(write({ b }, { 0 }, a, d, false, "kick") && write({ b }, { 0 }, d, c) && names(d) == "kick " && names(c) == "motion kick ");
+        for (const char * name : { "punch with the left", "k" }) { // longer and shorter than the one before
+            assert(name_motion(c, name) && names(c).rfind(name, 0) == 0 && moves_of(glb_file(c), from, who.hips).times.size() == moves_of(glb_file(d), from, who.hips).times.size());
+        }
+        assert(name_motion(c, "motion") && names(c) == "motion kick ");
         assert(write({ b }, { 0 }, c, d, false, "kick") && names(d) == "kick motion " && glb_file(d).told().find(", motions: 'kick' 0.1 s, 'motion' 0.1 s") != std::string::npos && moves_of(glb_file(d), from, who.hips).times.size() == 5);
     }
     for (const auto & f : { a, b, c, d }) { std::filesystem::remove(f); }

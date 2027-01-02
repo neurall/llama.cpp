@@ -438,7 +438,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             if (job->larger.compare(0, 5, "data:") != 0 && !media_kind(job->larger)) { throw std::invalid_argument("this model needs a picture (one that makes it larger, also a clip), as data: or by the name it got here"); }
             if (asks.load()) { job->prompt = picture_prompt_of(body); }
             job->figure = media_last(body, "object").first;
-            if (!job->figure.empty()) { try { job->named = string_strip(picture_prompt_of(body)); } catch (const std::invalid_argument &) {} } // ani(kick): this model reads no text, it is the name of the motion
+            { try { job->named = string_strip(picture_prompt_of(body)); } catch (const std::invalid_argument &) {} } // ani(kick): this model reads no text, it is the name of the motion
         } else {
             job->prompt = picture_prompt_asked(body);
             job->edit   = body.contains("edit");
@@ -763,6 +763,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                         changed.notify_all();
                         return !job->stop && !stopping.load();
                     }, job->boxes, job->prompt, &gp);
+                    if (!onto && error.empty() && mtmd_gen_object_motion_only(run.ctx.get()) && !job->named.empty() && !mesh_move::name_motion(motion, job->named)) { error = "failed to write " + motion; }
                     if (onto) {
                         std::error_code ec;
                         try {

@@ -463,4 +463,9 @@ inline bool write(const std::vector<std::string> & motions, const std::vector<fl
     return write_moves(target, to, carried(from, whole, to, clip && begins_as(from, whole, to)), figure_of(to).hips, out, name);
 }
 
+// another name for the one motion of a .glb
+inline bool name_motion(const std::string & path, const std::string & name) {
+    return glb_file(path).write_changed(path, [&](nlohmann::json & about, const glb_file::adder &) { about.at("animations").at(0)["name"] = name; });
+}
+
 } // namespace mesh_move
