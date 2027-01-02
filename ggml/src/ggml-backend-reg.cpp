@@ -230,15 +230,6 @@ struct ggml_backend_registry {
             return true;
         });
         std::stable_partition(devices.begin(), devices.end(), [](ggml_backend_dev_t d) { return ggml_backend_dev_type(d) != GGML_BACKEND_DEVICE_TYPE_CPU; });
-        // GGML_FIRST_CARD=CUDA1: this card stands first, for a program that computes on one card beside others that have the first one
-        if (const char * first = std::getenv("GGML_FIRST_CARD")) {
-            std::stable_partition(devices.begin(), devices.end(), [first](ggml_backend_dev_t d) { return std::string(ggml_backend_dev_name(d)) == first; });
-        }
-        // GGML_FULL_CARDS=CUDA1,CUDA2: other programs left no room there, not even for a context: to this one they do not exist
-        if (const char * full = std::getenv("GGML_FULL_CARDS")) {
-            const std::string names = std::string(",") + full + ",";
-            devices.erase(std::remove_if(devices.begin(), devices.end(), [&](ggml_backend_dev_t d) { return names.find(std::string(",") + ggml_backend_dev_name(d) + ",") != std::string::npos; }), devices.end());
-        }
     }
 
     void register_device(ggml_backend_dev_t device) {
@@ -248,9 +239,19 @@ struct ggml_backend_registry {
             }
         }
 
+        const std::string name = ggml_backend_dev_name(device);
+        // GGML_FULL_CARDS=CUDA1,CUDA2: other programs left no room there, not even for a context: to this one they do not exist
+        if (const char * full = std::getenv("GGML_FULL_CARDS")) {
+            if ((std::string(",") + full + ",").find("," + name + ",") != std::string::npos) { return; }
+        }
 #ifndef NDEBUG
         GGML_LOG_DEBUG("%s: registered device %s (%s)\n", __func__, ggml_backend_dev_name(device), ggml_backend_dev_description(device));
 #endif
+        // GGML_FIRST_CARD=CUDA1: this card stands first, for a program that computes on one card beside others that have the first one
+        if (const char * first = std::getenv("GGML_FIRST_CARD"); first && name == first) {
+            devices.insert(devices.begin(), device);
+            return;
+        }
         devices.push_back(device);
     }
 
