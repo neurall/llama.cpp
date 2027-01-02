@@ -120,20 +120,20 @@ curl http://127.0.0.1:9931/v1/chat/completions -H "Content-Type: application/jso
 <!-- chat -->
 ## One chat, every kind of model
 
-Draw, describe, erase, replace, make a clip and search it, in one conversation. Every model gets what the others made.
+The figures, moves and the place for a robot fighting game, from nothing but sentences. Every model gets what the others made.
 
 | you | Sparky |
 |---|---|
-| `sdxl --seed 7. a red fox sitting in the snow, a big blue ball beside it on the left, forest behind` | <img src="fork/docs/img/chat-1.jpg" width="240"> |
-| `g4. Describe the picture in one sentence.` | A red fox sits in a snowy forest with a large blue ball beside it on the right. |
-| Where is the ball? Answer with one box only: left%,top%,right%,bottom% of the picture. | [602, 625, 902, 854] |
-| `sdxl --mask 58%,58%,94%,90%. smooth snow, forest behind` | <img src="fork/docs/img/chat-2.jpg" width="240"> |
-| `g4. Is there still a ball in the picture? Yes or no.` | No |
-| `sdxl --mask 58%,58%,94%,90%. an old wooden barrel standing in the snow` | <img src="fork/docs/img/chat-3.jpg" width="240"> |
-| `g4. Describe the picture in one sentence.` | A red fox stands in a snowy forest next to an old wooden barrel. |
-| `ltx23 --video-frames 97. A red fox sits in the snow. Then it jumps up and runs out of the picture to the right.` | <img src="fork/docs/img/chat-4.webp" width="240"> |
-| `g4. What happens in the clip? One sentence.` | A red fox sits in a snowy forest before jumping up and running out of the frame to the right. |
-| In which frame does the fox start to run? | The fox starts to run in frame 77. |
+| `fl2. red toy robot` | <img src="fork/docs/img/game-robot.jpg" width="200"> |
+| `ltx25 --seconds 3. the toy robot walks forward on the spot, step by step, full body, feet visible, the camera stands still` | <img src="fork/docs/img/game-robot-walk.webp" width="200"> |
+| `fl2 upscale removebg t3d rig. red toy robot` | <img src="fork/docs/img/game-robot-bones.jpg" width="200"><br>a 3D object with bones |
+| `fl2 -wh 640x640. man in grey tracksuit and white shoes stands upright, arms at his sides, full body, front view, empty grey studio` | the start picture for his moves |
+| `ltx25 --seconds 3. the man does a high kung fu kick with his right leg, full body in view, fixed camera` | <img src="fork/docs/img/game-man-kick.webp" width="200"> |
+| `ani(kick)` | <img src="fork/docs/img/game-robot-kick.webp" width="200"><br>the robot does what the man did |
+| `ltx25 --seconds 3. the man punches forward with his right fist, then his left fist, kung fu, full body in view, fixed camera` | the next clip of him |
+| `ani(punch)` | <img src="fork/docs/img/game-robot-punch.webp" width="200"><br>one more motion in the same object |
+| `fl2 -wh 2048x1024. 360 degree equirectangular panorama of an asian restaurant interior, red lanterns, wooden tables along the walls, free wooden floor in the middle` | <img src="fork/docs/img/game-restaurant.jpg" width="320"> |
+| `gs` | the place as a 3D scene to look around in |
 
 [All commands of a chat](fork/docs/features.md#commands-in-a-chat)
 
