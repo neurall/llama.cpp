@@ -9,7 +9,7 @@
 
 // unpacks what gzip_fork writes: blocks with codes of their own
 static std::string gunzip(const std::string & in) {
-    size_t at = 80; // bits; the head has 10 bytes
+    size_t at = in.at(3) == 16 ? 8 * (in.find('\0', 10) + 1) : 80; // bits; the head has 10 bytes, a text may follow
     const auto bits = [&](int n) { uint32_t v = 0; for (int i = 0; i < n; i++, at++) { v |= (uint32_t) ((uint8_t) in.at(at / 8) >> at % 8 & 1) << i; } return v; };
     const auto symbol = [&](const std::vector<uint8_t> & len) {
         int code = 0, first = 0, before = 0;
@@ -147,6 +147,24 @@ int main() {
     { auto huge = good; huge.replace(huge.find("vertex 3"), 8, "vertex 9999999999999999999"); assert(refused(huge)); }
     { const auto spz = gunzip(splats_to_spz(splats_of_ply(ply_of(2, 45, [](size_t, const std::string &) { return NAN; })))); assert(spz.size() == 16 + 2 * 65); } // no crash, nothing undefined
     { const auto spz = gunzip(splats_to_spz(splats_of_ply(ply_of(0, 0, one)))); assert(spz.size() == 16); }
+    { // a room seen from its middle, 1.5 above the floor: the file tells where the floor lies and how far nothing stands on it; a thing beside the middle has only its size
+        const auto room = [](float aside) {
+            return splats_of_ply(ply_of(40000, 0, [aside](size_t i, const std::string & what) {
+                const double up = 1 - 2 * (i + 0.5) / 40000, round = i * 2.399963, flat = std::sqrt(1 - up * up);
+                const double d[3] = { flat * std::cos(round), up, flat * std::sin(round) };
+                double far = std::min({ 3 / std::max(1e-9, std::fabs(d[0])), 3 / std::max(1e-9, std::fabs(d[2])), d[1] > 0 ? 2 / std::max(1e-9, d[1]) : 1.5 / std::max(1e-9, -d[1]) });
+                if (far * flat > 1 && far * d[1] < -0.75) { far = std::min(far, std::max(1 / flat, 0.75 / -d[1])); } // tables all around, one away
+                return (float) (what == "x" ? far * d[0] + aside : what == "y" ? far * d[1] : what == "z" ? far * d[2] : 1.0);
+            }));
+        };
+        const auto told = splats_told(room(0));
+        assert(told.find("its floor at y = -1.50") != std::string::npos && told.find("y from -1.50 to 2.00") != std::string::npos);
+        assert(std::fabs(std::stof(told.substr(told.find("free of things up to ") + 21)) - 1.0f) < 0.05f);
+        const auto file = splats_to_spz(room(0));
+        assert(spz_told(file.substr(0, 400)) == told && spz_told("").empty() && spz_told(std::string("\x1f\x8b\x08\0\0\0\0\0\0\xff..", 12)).empty());
+        const auto thing = splats_told(room(4));
+        assert(!thing.empty() && thing.find("floor") == std::string::npos);
+    }
     std::printf("OK\n");
     return 0;
 }

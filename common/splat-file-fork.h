@@ -129,7 +129,42 @@ inline splats_fork splats_of_ply(const std::string & file) {
     return res;
 }
 
-// version 3 of the format, the axes stay as they are
+// for who writes a page with it: how large it is, and of a place around its middle where the floor lies and how far nothing stands on it
+inline std::string splats_told(const splats_fork & s) {
+    if (s.n < 100) { return ""; }
+    std::array<std::array<float, 2>, 3> box; // without the farthest hundredth on each side, single ones fly far away
+    for (int c = 0; c < 3; c++) {
+        std::vector<float> v(s.n);
+        for (size_t i = 0; i < s.n; i++) { v[i] = std::isfinite(s.places[3 * i + c]) ? s.places[3 * i + c] : 0.0f; }
+        for (const int side : { 0, 1 }) { const size_t at = side ? s.n - 1 - s.n / 100 : s.n / 100; std::nth_element(v.begin(), v.begin() + at, v.end()); box[c][side] = v[at]; }
+    }
+    const float high = box[1][1] - box[1][0];
+    std::array<size_t, 8> parts = {};
+    std::vector<float> away; // of what stands on the floor, as high as a person reaches
+    for (size_t i = 0; i < s.n; i++) {
+        const float * p = &s.places[3 * i];
+        parts[(p[0] > 0) + 2 * (p[1] > 0) + 4 * (p[2] > 0)]++;
+        if (p[1] > box[1][0] + 0.1f * high && p[1] < box[1][0] + 0.6f * high) { away.push_back(std::hypot(p[0], p[2])); }
+    }
+    char text[240];
+    std::snprintf(text, sizeof(text), "x from %.2f to %.2f, y from %.2f to %.2f, z from %.2f to %.2f", box[0][0], box[0][1], box[1][0], box[1][1], box[2][0], box[2][1]);
+    std::string res = text;
+    if (*std::max_element(parts.begin(), parts.end()) < 1.05 * *std::min_element(parts.begin(), parts.end()) && !away.empty()) { // as thick in every direction: made of a panorama
+        std::nth_element(away.begin(), away.begin() + away.size() / 200, away.end());
+        std::snprintf(text, sizeof(text), ", a place all around (0, 0, 0), its floor at y = %.2f, free of things up to %.2f from the middle", box[1][0], away[away.size() / 200]);
+        res += text;
+    }
+    return res;
+}
+
+// what the header of a .spz says of it, "" when nothing
+inline std::string spz_told(const std::string & file) {
+    if (file.size() < 12 || file.compare(0, 2, "\x1f\x8b") != 0 || file[3] != 16) { return ""; }
+    const size_t end = file.find('\0', 10);
+    return end == std::string::npos ? "" : file.substr(10, end - 10);
+}
+
+// version 3 of the format, the axes stay as they are. What splats_told() says stands in the comment that a gzip header has room for
 inline std::string splats_to_spz(const splats_fork & s) {
     const auto byte = [](float v) { return (char) (uint8_t) (v > 0.0f ? std::min(std::round(v), 255.0f) : 0.0f); }; // a NaN is 0
     float farthest = 0.0f;
@@ -168,5 +203,10 @@ inline std::string splats_to_spz(const splats_fork & s) {
         const float v = std::isfinite(s.sh[i]) ? std::clamp(s.sh[i], -2.0f, 2.0f) : 0.0f;
         out += (char) (uint8_t) std::clamp(((int) std::round(v * 128.0f) + 128 + step / 2) / step * step, 0, 255);
     }
-    return gzip_fork(out);
+    std::string file = gzip_fork(out);
+    if (const std::string told = splats_told(s); !told.empty()) {
+        file[3] = 16;
+        file.insert(10, told + '\0');
+    }
+    return file;
 }

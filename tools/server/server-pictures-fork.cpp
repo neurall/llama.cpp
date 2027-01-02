@@ -8,6 +8,7 @@
 #include "upscale-file-fork.h"
 #include "server-cut-fork.h"
 #include "mesh-move-fork.h"
+#include "splat-file-fork.h"
 
 #include <random>
 #include <atomic>
@@ -288,9 +289,16 @@ std::vector<clip_frame> media_frames(const std::string & clip, const std::string
 // sparky -p TEXT -o FILE answers one message: no page shows the clip, and no later message asks for its frames
 std::string media_about_fork(const std::string & path) {
     const std::string end = path.size() > 4 ? path.substr(path.size() - 4) : "";
-    if (end == ".spz" || end == ".ply") { return "a scene or a thing made of Gaussians"; }
-    if (end != ".glb") { return ""; }
-    try { return glb_file(path).told(); } catch (const std::exception &) { return ""; }
+    try {
+        if (end == ".glb") { return glb_file(path).told(); }
+        if (end == ".ply") { return "Gaussians, " + splats_told(splats_of_ply(media_read(path))); }
+        if (end == ".spz") {
+            std::string head(400, '\0');
+            std::ifstream(std::filesystem::u8path(path), std::ios::binary).read(&head[0], head.size());
+            return "Gaussians, " + spz_told(head);
+        }
+    } catch (const std::exception &) {}
+    return "";
 }
 
 static bool one_message() { return getenv("SPARKY_ONE_MESSAGE") != nullptr; }
