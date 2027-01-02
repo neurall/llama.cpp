@@ -1,6 +1,6 @@
 #pragma once
 // fork: several models of a chat server loaded at once. A model takes all of the cards when it is alone. When another is asked for and both fit, the new one starts
-// with a share and leaves the first its place: from then on both stay. What does not fit makes the one that was used longest ago go
+// with a share and leaves the first its place: from then on both stay. What does not fit makes the one that is used least go. One that still runs out of memory gets twice the room, and its request is made again
 
 #include <algorithm>
 #include <numeric>
@@ -9,12 +9,25 @@
 
 struct place_model {
     std::string name;
-    long long last_used = 0;
+    long long last_used = 0; // ms
     bool busy = false;
     std::vector<double> need;  // GiB it takes on each card
     std::vector<double> share; // what it was started with, empty = all there was: it holds that until it goes
     double ram = 0;
+    double uses = 1; // requests since the server runs
 };
+
+// who goes first: the fewest uses for the time since the last one
+inline bool place_goes_before(const place_model & a, const place_model & b, long long now) {
+    const auto waits = [&](const place_model & m) { return (double) std::max(1LL, now - m.last_used); };
+    return a.uses * waits(b) != b.uses * waits(a) ? a.uses * waits(b) < b.uses * waits(a) : a.last_used < b.last_used;
+}
+
+// does a model say in its log that the card had no room? It counts only when the model then failed
+inline bool place_no_room(const std::string & line) {
+    for (const char * said : { "NO ROOM ON THE CARD", "out of memory", "failed to allocate", "sim-vram: " }) { if (line.find(said) != std::string::npos) { return true; } }
+    return false;
+}
 
 struct place_plan {
     std::vector<std::string> unload;
@@ -46,7 +59,7 @@ inline place_need place_need_of(double size, bool pictures, double took_vram, do
 }
 
 // room: models that may run beside it, < 0 = any number
-inline place_plan place_for(const std::vector<double> & cards, std::vector<place_model> running, const place_need & need, double ram_free = 1e9, int room = -1) {
+inline place_plan place_for(const std::vector<double> & cards, std::vector<place_model> running, const place_need & need, double ram_free = 1e9, int room = -1, long long now = 0) {
     const auto sum = [](const std::vector<double> & v) { return std::accumulate(v.begin(), v.end(), 0.0); };
     const auto left = [&](bool held) { // of each card beside those that stay: by what they need, or by what they hold
         std::vector<double> res = cards;
@@ -61,7 +74,8 @@ inline place_plan place_for(const std::vector<double> & cards, std::vector<place
     const auto roomy = [&](const std::vector<double> & v) { return need.card <= 0 || v.empty() || v[0] >= std::min(need.most, cards[0]) / 2; };
     const auto holds_more = [&](const place_model & m) { return !m.busy && sum(m.share) > 2 * sum(m.need); };
     place_plan plan;
-    std::sort(running.begin(), running.end(), [](const place_model & a, const place_model & b) { return a.last_used < b.last_used; });
+    for (const auto & m : running) { now = std::max(now, m.last_used + 1); }
+    std::sort(running.begin(), running.end(), [&](const place_model & a, const place_model & b) { return place_goes_before(a, b, now); });
     while (!running.empty()) {
         if (enough(left(false)) && need.ram <= ram_free && (room < 0 || (int) running.size() <= room)) { break; }
         const auto oldest = std::find_if(running.begin(), running.end(), [](const place_model & m) { return !m.busy; });

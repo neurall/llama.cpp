@@ -1191,7 +1191,7 @@ async function run(words, added = [], name = pick.value, fields = {}, since = sa
     load_end(now_runs);
     const leaves = retaken && !answer && seen.seen();
     if (leaves) seen.leave(); else seen.end();
-    const drew = !wrong && /media\?file=(picture|clip)-/.test(answer);
+    const drew = !wrong && /media\?file=(picture|clip)-/.test(answer) && !/\.(glb|spz)\b/.test(answer); // an object at the end of a chain stays: the next words make something new
     if (own && id === as && !retaken) {
         if (wrong && older && !ear) own.seed ??= fields.seed; // the picture before it still stands and can be changed
         else if (drew && !ear && text.value.trim()) add(own.hint = add(place.parentNode, 'div'), 'span', 'Change the words to change it. Enter keeps it.').parentNode.className = 'live';

@@ -94,6 +94,18 @@ int main() {
         q = place_for(two, { draws, moves, clips }, place_need_of(files, true, 0, 0, 47.2), 182);
         assert(!q.unload.empty() && !q.share.empty() && q.share[0] >= PLACE_STREAMED + PLACE_BESIDE - 0.1);
     }
+    // the one used least goes: many uses keep a model longer than one that was asked for once a little later
+    place_model often { "often", 1000, false, { 10, 10 }, { 11, 11 }, 0, 20 }, once { "once", 50000, false, { 10, 10 }, { 11, 11 }, 0, 1 };
+    q = place_for(two, { often, once }, { 20, 20, 0 }, 200, -1, 60000);
+    assert(!q.unload.empty() && q.unload[0] == "once");
+    once.uses = often.uses; // the same number of uses: the older one
+    assert(place_for(two, { often, once }, { 20, 20, 0 }, 200, -1, 60000).unload[0] == "often");
+    assert(place_no_room("E NO ROOM ON THE CARD beside other models for the work memory of the distances") && !place_no_room("CPU FALLBACK: slow"));
+    // out of memory twice: it needs the whole card, everybody goes and it gets no share, which means all
+    auto more = place_need_of(1.4, true, 0, 0, 47.2);
+    more.vram = more.card = 24;
+    q = place_for(two, { often, once }, more);
+    assert(q.unload.size() == 2 && q.share.empty());
     // what a model took the last time counts more than its files; a picture network streams
     assert(place_need_of(20, false, 7, 1, 23.6).vram == 7 && place_need_of(20, true, 7, 1, 23.6).card == PLACE_STREAMED + PLACE_BESIDE && place_need_of(30, false, 0, 0, 23.6).ram > 6);
     printf("ok\n");

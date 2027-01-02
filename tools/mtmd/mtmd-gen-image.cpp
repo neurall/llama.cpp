@@ -3209,6 +3209,10 @@ bool mtmd_gen_image_runner::enter_choice() {
         n_chunks = c.n_chunks;
         const bool with_weights = pooled && !layered && c.weights;
         if (c.cpu) {
+            if (stage.i_choice > 0 && std::getenv("SPARKY_ROOM_BESIDE")) { // other models of the server can go: it reads this line and asks again
+                LOG_ERR("NO ROOM ON THE CARD beside other models for the work memory of the %s\n", part.name);
+                throw std::runtime_error("no room on the card beside other models");
+            }
             drop_home();
             card.lift();
             LOG_ERR("CPU FALLBACK: the card has no room for the work memory of the %s: slow\n", part.name);

@@ -204,6 +204,7 @@ private:
         if (stream == SERVER_SUBPROC_STDERR) {
             LOGV(LOG_LEVEL_WARN, "[%5d] %s", c.port, line.c_str()); // forward log; the command line shows it with -v only
             if (c.role != SERVER_ROLE_MEASURE) {
+                if (place_no_room(line)) { std::lock_guard<std::mutex> lk(models.mutex); models.place_said.insert(c.name); }
                 models.on_child_log(c.name, line);
             }
         } else if (string_starts_with(line, CMD_CHILD_TO_ROUTER_STATE)) {
@@ -1457,6 +1458,28 @@ void server_models::place_fork(const std::string & name) {
     while (!place_once_fork(name)) { SRV_INF("%s: a model that had to go is asked again, the place is looked for anew\n", name.c_str()); }
 }
 
+bool server_models::place_more_fork(const std::string & name, int port, const std::function<bool()> & should_stop) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(200)); // its log comes by another way than its answer
+    {
+        std::lock_guard<std::mutex> one(place_mutex);
+        std::lock_guard<std::mutex> lk(mutex);
+        const auto it = mapping.find(name);
+        if (it == mapping.end() || !place_said.count(name)) { return false; }
+        if (port > 0 && it->second.meta.is_running() && it->second.meta.port != port) { return true; } // another request had it started again already
+        const auto share = place_share.find(name);
+        if (share == place_share.end() || share->second.empty()) { return false; } // it had all that there is
+        place_said.erase(name);
+        place_short[name] = 2 * std::max(share->second[0], place_short.count(name) ? place_short[name] / 2 : 0.0);
+        SRV_WRN("%s: %.1f GiB of the first card were not enough, it gets %.1f or more and its request is made again: the models used least go\n", name.c_str(), share->second[0], place_short[name]);
+    }
+    while (!unload_idle_fork(name)) {
+        if (should_stop && should_stop()) { return false; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    wait(name, [](const server_model_meta & m) { return !m.is_running(); });
+    return true;
+}
+
 // looks and stops under one lock: a request that arrived after the plan was made is never cut off
 bool server_models::unload_idle_fork(const std::string & name) {
     std::lock_guard<std::mutex> lk(mutex);
@@ -1482,6 +1505,7 @@ bool server_models::place_once_fork(const std::string & name) {
     std::vector<place_model> running;
     for (const auto & [meta, held] : now.models) {
         place_model m { meta.name, meta.last_used };
+        m.uses = (double) std::max<int64_t>(1, meta.uses);
         {
             std::lock_guard<std::mutex> lk(mutex);
             m.busy = !mapping[meta.name].can_evict();
@@ -1514,8 +1538,9 @@ bool server_models::place_once_fork(const std::string & name) {
     for (const double c : cards) { all_cards += c; }
     const auto took = place_took.find(name);
     const bool ran = took != place_took.end();
-    const auto need = place_need_of(size, mtmd_models_make(files) == MTMD_MAKES_PICTURES, ran ? took->second.first : 0, ran ? took->second.second : 0, all_cards);
-    const auto plan = place_for(cards, running, need, now.ram_free, base_params.models_max > 0 ? base_params.models_max - 1 : -1);
+    auto need = place_need_of(size, mtmd_models_make(files) == MTMD_MAKES_PICTURES, ran ? took->second.first : 0, ran ? took->second.second : 0, all_cards);
+    if (const auto it = place_short.find(name); it != place_short.end()) { for (double * n : { &need.vram, &need.most, &need.card }) { *n = std::max(*n, it->second); } }
+    const auto plan = place_for(cards, running, need, now.ram_free, base_params.models_max > 0 ? base_params.models_max - 1 : -1, ggml_time_ms());
     for (const auto & other : plan.unload) {
         SRV_INF("%s goes, %s needs %.1f GiB of the cards and %.1f GiB of RAM, %.1f GiB of RAM are free\n", other.c_str(), name.c_str(), need.vram, need.ram, now.ram_free);
         if (!unload_idle_fork(other)) { return false; }
@@ -2896,6 +2921,7 @@ void server_models::load(const std::string & name, const load_options & opts) {
             for (const double s : it->second) { mib += (mib.empty() ? "" : ",") + std::to_string((long long) (s * 1024)); }
             set_child_env(child_env, "GGML_SIM_VRAM_MB", mib);
             set_child_env(child_env, "GGML_SIM_SHARED", "1"); // its own use counts, not that of the others
+            set_child_env(child_env, "SPARKY_ROOM_BESIDE", "1"); // without room it stops and says so: others can go
         }
 
         if (opts.role == SERVER_ROLE_DOWNLOAD) {
@@ -3633,6 +3659,7 @@ std::unique_ptr<server_models::request_guard> server_models::acquire_request(con
     }
     if (update_last_used) {
         it->second.meta.last_used = ggml_time_ms();
+        it->second.meta.uses++;
     }
     return std::make_unique<request_guard>(*this, name, it->second, waited);
 }
@@ -4490,7 +4517,7 @@ void server_models_routes::init_routes() {
         return chat_act(std::move(got), json_value(body, "stream", false), shown, find, run);
     };
 
-    this->proxy_post = [this](const server_http_req & req) {
+    this->proxy_post = [this](const server_http_req & req) -> server_http_res_ptr {
         std::string method = "POST";
         json body = json::parse(req.body);
         std::string name = json_value(body, "model", std::string());
@@ -4507,7 +4534,15 @@ void server_models_routes::init_routes() {
         uint64_t ticket = models.conv_models.remember(conv_id, name);
         // a dead socket must not cancel a session request, only a stop does (checked right below)
         auto should_stop = ticket == 0 ? req.should_stop : nullptr;
-        auto guard = models.acquire_request(name, autoload, true, should_stop);
+        constexpr int most_tries = 5; // each has twice the room of the one before, from 4.5 GiB that is more than any card
+        int tries = 0;
+        const auto acquire = [this, name, autoload, should_stop, most_tries](int & tries) {
+            while (true) {
+                try { return models.acquire_request(name, autoload, true, should_stop); }
+                catch (const std::runtime_error &) { if (!autoload || ++tries >= most_tries || !models.place_more_fork(name, 0, should_stop)) { throw; } }
+            }
+        };
+        auto guard = acquire(tries);
         if (ticket != 0 && !models.conv_models.alive(conv_id, ticket)) {
             SRV_INF("request for conv_id=%s cancelled while model name=%s was loading\n",
                     conv_id.c_str(), name.c_str());
@@ -4519,7 +4554,57 @@ void server_models_routes::init_routes() {
         // client may have dropped during the wait (page reload) and the session buffer must
         // still receive the generation for a later resume
         bool detached = guard->waited && ticket != 0;
-        return models.proxy_request(req, method, std::move(guard), detached);
+        if (!autoload || !common_chat_commands_fork()) { return models.proxy_request(req, method, std::move(guard), detached); }
+        // out of memory beside other models: these go and the request is made again, also when its answer has begun
+        struct again : server_http_res {
+            server_http_res_ptr now;
+            int port = 0;
+            void on_complete() override { if (now) { now->on_complete(); } }
+        };
+        auto res = std::make_unique<again>();
+        const auto ask = [this, req, method, detached](again & r, std::unique_ptr<server_models::request_guard> g) {
+            r.port = g->port;
+            r.now = models.proxy_request(req, method, std::move(g), detached);
+        };
+        const auto stops = detached ? std::function<bool()>() : req.should_stop;
+        ask(*res, std::move(guard));
+        while (res->now->status >= 500) {
+            std::string all = res->now->data;
+            for (bool go = res->now->is_stream(); go;) { std::string part; go = res->now->next(part); all += part; }
+            res->now->data = all;
+            res->now->next = nullptr;
+            const int port = res->port;
+            auto failed = std::move(res->now); // it holds the model
+            auto plain = std::make_unique<server_http_res>();
+            plain->status = failed->status; plain->data = failed->data; plain->headers = failed->headers; plain->content_type = failed->content_type;
+            failed->on_complete();
+            failed.reset();
+            if (++tries >= most_tries || !models.place_more_fork(name, port, stops)) { return plain; }
+            ask(*res, acquire(tries));
+        }
+        res->status = res->now->status; res->data = res->now->data; res->headers = res->now->headers; res->content_type = res->now->content_type;
+        if (res->now->is_stream()) {
+            res->next = [this, r = res.get(), ask, acquire, name, stops, tries, most_tries](std::string & out) mutable {
+                const bool go = r->now->next(out);
+                if (out.compare(0, 9, "data: {\"e") != 0 || out.find("\"error\"") == std::string::npos || ++tries >= most_tries) { return go; }
+                const int port = r->port;
+                r->now->on_complete();
+                auto rest = std::make_unique<server_http_res>();
+                rest->next = [](std::string &) { return false; };
+                r->now = std::move(rest); // the model is free
+                if (!models.place_more_fork(name, port, stops)) { return false; } // the error stays in out
+                try { ask(*r, acquire(tries)); } catch (const std::exception &) { return false; }
+                if (r->now->status != 200) {
+                    std::string all;
+                    for (bool more = r->now->is_stream(); more;) { std::string part; more = r->now->next(part); all += part; }
+                    out = "data: " + all + "\n\ndata: [DONE]\n\n";
+                    return false;
+                }
+                out = ": again\n\n"; // a comment of the stream
+                return true;
+            };
+        }
+        return server_http_res_ptr(std::move(res));
     };
 
     this->post_router_models_load = [this](const server_http_req & req) {
