@@ -19,7 +19,7 @@ The first milestones: Kimi K3.1 Pro reads its prompt **52 times faster** than in
 <!-- chat -->
 ## One chat, every kind of model
 
-The figures, moves and the place for a robot fighting game, from nothing but sentences. Every model gets what the others made. `img` is the picture model that you set in `models.ini`, here `img=fl2`.
+The figures, moves and the place for a robot fighting game, from nothing but sentences. Every model gets what the others made. `img` is a short name for a picture model, here `img=fl2` in `models.ini`; the exact model, `fl2. red toy robot`, works the same.
 
 | you | Sparky |
 |---|---|
