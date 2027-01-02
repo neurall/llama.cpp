@@ -1,55 +1,43 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 580" width="1200" height="580" role="img" aria-label="What Sparky does: scales dense and expert models with your GPUs">
-<defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#a3e635"/><stop offset="1" stop-color="#10b981"/></linearGradient><linearGradient id="b" x1="0" x2="1"><stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/></linearGradient></defs>
-<rect width="1200" height="580" rx="24" fill="#0f172a"/>
-<text x="36" y="58" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="33" fill="#fff" font-weight="700" text-anchor="start">Scales dense and MoE models with your GPUs</text>
-<text x="36" y="92" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="19" fill="#a3e635" font-weight="600" text-anchor="start">Especially models that do not fit in VRAM. From 2 GB cards up.</text>
-<rect x="24" y="116" width="1152" height="150" rx="16" fill="#1e293b"/>
-<text x="44" y="152" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="21" fill="#fff" font-weight="700" text-anchor="start">Wan 2.2 14B makes clips on small cards</text>
-<text x="44" y="176" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#94a3b8" font-weight="400" text-anchor="start">an RTX 3090 held to each size; the layers that do not fit come from RAM; time of one step</text>
-<rect x="44" y="192" width="216" height="58" rx="9" fill="#0f172a"/>
-<text x="152" y="216" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="18" fill="#a3e635" font-weight="700" text-anchor="middle">24 GB</text>
-<text x="152" y="240" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" fill="#e2e8f0" font-weight="500" text-anchor="middle">9.26 s</text>
-<rect x="268" y="192" width="216" height="58" rx="9" fill="#0f172a"/>
-<text x="376" y="216" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="18" fill="#a3e635" font-weight="700" text-anchor="middle">6 GB</text>
-<text x="376" y="240" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" fill="#e2e8f0" font-weight="500" text-anchor="middle">9.24 s</text>
-<rect x="492" y="192" width="216" height="58" rx="9" fill="#0f172a"/>
-<text x="600" y="216" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="18" fill="#a3e635" font-weight="700" text-anchor="middle">4 GB</text>
-<text x="600" y="240" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" fill="#e2e8f0" font-weight="500" text-anchor="middle">9.21 s</text>
-<rect x="716" y="192" width="216" height="58" rx="9" fill="#0f172a"/>
-<text x="824" y="216" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="18" fill="#a3e635" font-weight="700" text-anchor="middle">3 GB</text>
-<text x="824" y="240" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" fill="#e2e8f0" font-weight="500" text-anchor="middle">9.26 s</text>
-<rect x="940" y="192" width="216" height="58" rx="9" fill="#0f172a"/>
-<text x="1048" y="216" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="18" fill="#a3e635" font-weight="700" text-anchor="middle">2 GB</text>
-<text x="1048" y="240" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" fill="#e2e8f0" font-weight="500" text-anchor="middle">10.31 s</text>
-<rect x="24" y="282" width="376" height="112" rx="16" fill="#1e293b"/>
-<rect x="24" y="302" width="5" height="72" rx="2" fill="url(#b)"/>
-<text x="46" y="320" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="20" fill="#fff" font-weight="700" text-anchor="start">From 2 GB of VRAM</text>
-<text x="46" y="348" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">Pictures and clips on small,</text>
-<text x="46" y="371" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">old and laptop cards</text>
-<rect x="412" y="282" width="376" height="112" rx="16" fill="#1e293b"/>
-<rect x="412" y="302" width="5" height="72" rx="2" fill="url(#b)"/>
-<text x="434" y="320" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="20" fill="#fff" font-weight="700" text-anchor="start">Dense models on several GPUs</text>
-<text x="434" y="348" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">All GPUs share each clip, fitting or not;</text>
-<text x="434" y="371" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">stable-diffusion.cpp uses one by default</text>
-<rect x="800" y="282" width="376" height="112" rx="16" fill="#1e293b"/>
-<rect x="800" y="302" width="5" height="72" rx="2" fill="url(#b)"/>
-<text x="822" y="320" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="20" fill="#fff" font-weight="700" text-anchor="start">Automatic context</text>
-<text x="822" y="348" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">No -c: it grows with the chat,</text>
-<text x="822" y="371" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">shrinks to Q8 when VRAM is short</text>
-<rect x="24" y="408" width="376" height="112" rx="16" fill="#1e293b"/>
-<rect x="24" y="428" width="5" height="72" rx="2" fill="url(#b)"/>
-<text x="46" y="446" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="20" fill="#fff" font-weight="700" text-anchor="start">Paged KV cache</text>
-<text x="46" y="474" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">Users share one growing cache,</text>
-<text x="46" y="497" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">each reads only its own rows</text>
-<rect x="412" y="408" width="376" height="112" rx="16" fill="#1e293b"/>
-<rect x="412" y="428" width="5" height="72" rx="2" fill="url(#b)"/>
-<text x="434" y="446" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="20" fill="#fff" font-weight="700" text-anchor="start">Prompt caching</text>
-<text x="434" y="474" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">The same start of a prompt</text>
-<text x="434" y="497" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">is computed once</text>
-<rect x="800" y="408" width="376" height="112" rx="16" fill="#1e293b"/>
-<rect x="800" y="428" width="5" height="72" rx="2" fill="url(#b)"/>
-<text x="822" y="446" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="20" fill="#fff" font-weight="700" text-anchor="start">One memory pool</text>
-<text x="822" y="474" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">Models stay loaded until</text>
-<text x="822" y="497" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15.5" fill="#cbd5e1" font-weight="400" text-anchor="start">something needs the room</text>
-<text x="36" y="554" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#94a3b8" font-weight="400" text-anchor="start">Conditions of the measurement: fork/docs/perf-history.md</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 258" width="1200" height="258" role="img" aria-label="What Sparky does: scales dense and expert models with your GPUs">
+<defs><linearGradient id="b" x1="0" x2="1"><stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/></linearGradient></defs>
+<rect x="0" y="0" width="1200" height="258" rx="18" fill="#0f172a"/>
+<text x="24" y="36" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="25" fill="#fff" font-weight="700" text-anchor="start">Scales dense and MoE models with your GPUs</text>
+<text x="1176" y="36" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" fill="#a3e635" font-weight="600" text-anchor="end">Especially models that do not fit in VRAM</text>
+<rect x="16" y="52" width="1168" height="44" rx="10" fill="#1e293b"/>
+<text x="32" y="80" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="18" fill="#fff" font-weight="700" text-anchor="start">Wan 2.2 14B, one step on a card of</text>
+<rect x="362" y="58" width="156" height="32" rx="7" fill="#0f172a"/>
+<text x="440" y="80" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" text-anchor="middle"><tspan fill="#a3e635" font-weight="700">24 GB</tspan><tspan fill="#e2e8f0" dx="9">9.26 s</tspan></text>
+<rect x="526" y="58" width="156" height="32" rx="7" fill="#0f172a"/>
+<text x="604" y="80" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" text-anchor="middle"><tspan fill="#a3e635" font-weight="700">6 GB</tspan><tspan fill="#e2e8f0" dx="9">9.24 s</tspan></text>
+<rect x="690" y="58" width="156" height="32" rx="7" fill="#0f172a"/>
+<text x="768" y="80" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" text-anchor="middle"><tspan fill="#a3e635" font-weight="700">4 GB</tspan><tspan fill="#e2e8f0" dx="9">9.21 s</tspan></text>
+<rect x="854" y="58" width="156" height="32" rx="7" fill="#0f172a"/>
+<text x="932" y="80" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" text-anchor="middle"><tspan fill="#a3e635" font-weight="700">3 GB</tspan><tspan fill="#e2e8f0" dx="9">9.26 s</tspan></text>
+<rect x="1018" y="58" width="156" height="32" rx="7" fill="#0f172a"/>
+<text x="1096" y="80" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" text-anchor="middle"><tspan fill="#a3e635" font-weight="700">2 GB</tspan><tspan fill="#e2e8f0" dx="9">10.31 s</tspan></text>
+<rect x="16" y="104" width="384" height="58" rx="10" fill="#1e293b"/>
+<rect x="16" y="115" width="4" height="36" rx="2" fill="url(#b)"/>
+<text x="34" y="129" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="18" fill="#fff" font-weight="700" text-anchor="start">From 2 GB of VRAM</text>
+<text x="34" y="150" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" fill="#cbd5e1" font-weight="400" text-anchor="start">Pictures and clips on small, old and laptop cards</text>
+<rect x="408" y="104" width="384" height="58" rx="10" fill="#1e293b"/>
+<rect x="408" y="115" width="4" height="36" rx="2" fill="url(#b)"/>
+<text x="426" y="129" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="18" fill="#fff" font-weight="700" text-anchor="start">Dense models on several GPUs</text>
+<text x="426" y="150" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" fill="#cbd5e1" font-weight="400" text-anchor="start">All GPUs share each clip, fitting or not</text>
+<rect x="800" y="104" width="384" height="58" rx="10" fill="#1e293b"/>
+<rect x="800" y="115" width="4" height="36" rx="2" fill="url(#b)"/>
+<text x="818" y="129" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="18" fill="#fff" font-weight="700" text-anchor="start">Automatic context</text>
+<text x="818" y="150" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" fill="#cbd5e1" font-weight="400" text-anchor="start">Grows with the chat, Q8 when VRAM is short</text>
+<rect x="16" y="170" width="384" height="58" rx="10" fill="#1e293b"/>
+<rect x="16" y="181" width="4" height="36" rx="2" fill="url(#b)"/>
+<text x="34" y="195" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="18" fill="#fff" font-weight="700" text-anchor="start">Paged KV cache</text>
+<text x="34" y="216" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" fill="#cbd5e1" font-weight="400" text-anchor="start">Users share one cache, each reads its own rows</text>
+<rect x="408" y="170" width="384" height="58" rx="10" fill="#1e293b"/>
+<rect x="408" y="181" width="4" height="36" rx="2" fill="url(#b)"/>
+<text x="426" y="195" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="18" fill="#fff" font-weight="700" text-anchor="start">Prompt caching</text>
+<text x="426" y="216" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" fill="#cbd5e1" font-weight="400" text-anchor="start">The same start of a prompt is computed once</text>
+<rect x="800" y="170" width="384" height="58" rx="10" fill="#1e293b"/>
+<rect x="800" y="181" width="4" height="36" rx="2" fill="url(#b)"/>
+<text x="818" y="195" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="18" fill="#fff" font-weight="700" text-anchor="start">One memory pool</text>
+<text x="818" y="216" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" fill="#cbd5e1" font-weight="400" text-anchor="start">Models stay loaded until the room is needed</text>
+<text x="24" y="249" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" fill="#94a3b8" font-weight="400" text-anchor="start">An RTX 3090 held to each size; the layers that do not fit come from RAM. Conditions: fork/docs/perf-history.md</text>
 </svg>
