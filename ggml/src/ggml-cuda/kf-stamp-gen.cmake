@@ -3,6 +3,7 @@
 # ggml/src that these include, but for the ones of the host alone), so a commit that does not touch them keeps it and an uncommitted edit changes it. Line ends are normalized (a Windows checkout
 # has CRLF): Linux and Windows trees of the same code have the same stamp. Writes OUT/kf-stamp.h and OUT/kf-stamp.txt only when the stamp changed,
 # so kfile-fork.cpp is compiled again only then.
+cmake_minimum_required(VERSION 3.15...3.31)   # IN_LIST and POP_FRONT in a script: an older cmake needs it said
 file(GLOB_RECURSE _f RELATIVE ${ROOT} ${ROOT}/ggml/src/ggml-cuda/*.cu ${ROOT}/ggml/src/ggml-cuda/*.cuh ${ROOT}/ggml/src/ggml-cuda/*.h ${ROOT}/ggml/include/*.h)
 set(_host ggml-backend-dl.h ggml-backend-impl.h ggml-evlog-fork.h ggml-kernel-counts-fork.h ggml-module-dir-fork.h ggml-streams-fork.h)   # the host's own: no kernel reads them
 set(_todo ${_f})
