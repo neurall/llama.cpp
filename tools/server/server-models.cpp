@@ -4415,6 +4415,12 @@ void server_models_routes::init_routes() {
                 std::string rest = t->get<std::string>();
                 chain = chat_chain_of(rest, [&](const std::string & w) { return chat_named(w, there, {}); });
                 if (chain.empty()) { continue; }
+                chain = chat_with_larger(chain, [&](const std::string & w) {
+                    const std::string name = models_alias(w);
+                    for (const auto & l : there) { if (l.acronym == name) { return l.type; } }
+                    for (const auto & e : chat_known_models()) { if (e.acronym == models_known_name(name)) { return e.type; } }
+                    return std::string();
+                });
                 chain[0].text = rest;
                 *t = chain[0].message();
                 m = one["messages"][0];

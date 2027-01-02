@@ -95,7 +95,7 @@ inline json picture_flags_of(int & argc, char ** argv) {
             throw std::invalid_argument(flag + " needs a value");
         }
         const std::string value = argv[i];
-        if (it->second == "sampling_method" || it->second == "scheduler" || it->second == "negative_prompt") {
+        if (it->second == "sampling_method" || it->second == "scheduler" || it->second == "negative_prompt" || it->second == "up") {
             res[it->second] = value;
             continue;
         }

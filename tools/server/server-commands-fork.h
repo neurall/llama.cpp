@@ -244,6 +244,20 @@ inline std::vector<chat_step> chat_chain_of(std::string & text, const std::funct
         if (text[i] == ' ' || text[i] == '\t' || text[i] == '\r') { i++; continue; }
         chat_step step;
         for (; i < text.size() && std::isalnum((unsigned char) text[i]); i++) { step.name += (char) std::tolower((unsigned char) text[i]); }
+        if (step.name.empty() && res.size() == 1 && !brackets && text[i] == '-') { // fl2 -up 2x -w 512. a fox: two steps, so it is read as one of brackets
+            std::string rest = text, command;
+            if (!chat_line_command(rest, command, named)) { return {}; }
+            const auto words = chat_words(command);
+            const auto up = std::find_if(words.begin(), words.end(), [](const std::string & w) { return w == "--up" || w == "-gup"; });
+            if (words.size() % 2 == 0 || up == words.end()) { return {}; }
+            for (size_t k = 1; k < words.size(); k += 2) {
+                std::string value = words[k + 1];
+                if (words[k] == "--image") { std::replace(value.begin(), value.end(), ',', ';'); }
+                res[0].values.push_back({ words[k] == "-gup" ? "up" : words[k].substr(words[k].find_first_not_of('-')), value });
+            }
+            text = rest;
+            return res;
+        }
         if (step.name.empty() || res.size() == 8 || named(step.name + ".") != 1) { return {}; }
         if (i < text.size() && text[i] == '(') {
             i = chat_step_brackets(text, i, step, named);
@@ -714,9 +728,13 @@ inline chat_fault chat_wrong(const std::string & text, const std::function<int(c
     size_t i = std::min(text.find_first_not_of(" \t\r\n"), text.size());
     if (i + 1 < text.size() && text[i] == '.' && std::isalpha((unsigned char) text[i + 1])) { i++; }
     const size_t line = std::min(text.find('\n', i), text.size());
-    const auto pair_wrong = [](const std::string & option, const std::string & value) -> std::string {
+    const auto pair_wrong = [&](const std::string & option, const std::string & value) -> std::string {
         std::string w, h;
         if (option == "-wh" || option == "--wh") { return picture_sizes(value, w, h) ? "" : "-wh takes the width and the height, 512x512"; }
+        if (chat_step larger; option == "--up" || option == "-gup") {
+            if (!chat_up_of(value, larger)) { return "-up takes how many times larger, the model for it, or both: 2x, up2, up2,4x"; }
+            return named(larger.name + ".") == 1 ? "" : "no model is called " + larger.name + (chat_near(larger.name, names).empty() ? "" : ", is it " + chat_near(larger.name, names) + "?");
+        }
         if (!chat_option_known(option)) { return option + " is no switch here"; }
         chat_state none;
         try { chat_apply(none, { option, value }); } catch (const std::exception & e) { return e.what(); }
@@ -742,7 +760,7 @@ inline chat_fault chat_wrong(const std::string & text, const std::function<int(c
             if (end < line && !strchr(" \t\r.", text[end])) { return { "a space or a dot has to follow the bracket )", text.substr(from, std::min(text.find_first_of(" \t", end), line) - from), from }; }
             for (auto [key, value] : step.values) {
                 if (key == "img" || key == "image" || key == "fromto") { std::replace(value.begin(), value.end(), ';', ','); }
-                const std::string why = key == "fromto" && std::count(value.begin(), value.end(), ',') != 1 ? "fromto takes two pictures, A;B" : pair_wrong(chat_short_option("--" + key), value);
+                const std::string why = key == "fromto" && std::count(value.begin(), value.end(), ',') != 1 ? "fromto takes two pictures, A;B" : pair_wrong(key == "gup" ? "-gup" : chat_short_option("--" + key), value);
                 if (!why.empty()) { return { why, text.substr(from, end - from), from }; }
             }
             i = end;
@@ -758,7 +776,7 @@ inline chat_fault chat_wrong(const std::string & text, const std::function<int(c
         i = std::min(text.find_first_of(space, i), line);
         const std::string option = text.substr(from, i - from);
         if (option.size() > 1 && option.back() == '.') { const std::string bare = option.substr(0, option.size() - 1); return { chat_option_known(chat_short_option(bare)) ? bare + " needs a value" : bare + " is no switch here", bare, from }; }
-        if (option != "-wh" && !chat_option_known(chat_short_option(option))) { return { option + " is no switch here", option, from }; }
+        if (option != "-wh" && option != "-gup" && !chat_option_known(chat_short_option(option))) { return { option + " is no switch here", option, from }; }
         i = std::min(text.find_first_not_of(space, i), line);
         if (i == line) { return { option + " needs a value", option, from }; }
         const size_t value = i;

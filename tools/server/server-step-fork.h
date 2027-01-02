@@ -23,7 +23,7 @@ inline const std::map<std::string, std::string> & picture_flag_fields() {
     static const std::map<std::string, std::string> fields = {
         { "-W", "width" }, { "--width", "width" }, { "-H", "height" }, { "--height", "height" }, { "--steps", "steps" }, { "-g", "cfg_scale" }, { "--cfg-scale", "cfg_scale" },
         { "-S", "flow_shift" }, { "--flow-shift", "flow_shift" }, { "--sampling-method", "sampling_method" }, { "--scheduler", "scheduler" },
-        { "--negative-prompt", "negative_prompt" }, { "--video-frames", "video_frames" }, { "--fps", "fps" }, { "--seconds", "seconds" }, { "--scale", "scale" }, { "--strength", "strength" },
+        { "--negative-prompt", "negative_prompt" }, { "--video-frames", "video_frames" }, { "--fps", "fps" }, { "--seconds", "seconds" }, { "--scale", "scale" }, { "--strength", "strength" }, { "--up", "up" },
     };
     return fields;
 }
@@ -173,6 +173,40 @@ struct chat_step {
         return !res.empty() ? std::string(common_chat_separator_fork()) + "-m " + name + res + common_chat_separator_fork() + " " + text : text.empty() ? name + "." : name + ". " + text;
     }
 };
+// up=2x, up=up2, up=up2,4x: what the step makes is made larger by a step of its own behind it. false: it is neither a size nor a word
+inline bool chat_up_of(const std::string & value, chat_step & step) {
+    static const std::regex size("^x?([1-9])x?$"), word("^[A-Za-z][A-Za-z0-9_-]*$");
+    step = {};
+    step.name = "upscale";
+    std::istringstream all(value);
+    bool any = false;
+    for (std::string part; std::getline(all, part, ',');) {
+        part = string_strip(part);
+        std::smatch m;
+        if (std::regex_match(part, m, size)) { step.values = { { "scale", m[1] } }; } else if (std::regex_match(part, word)) { step.name = part; } else { return false; }
+        any = true;
+    }
+    return any;
+}
+// type: what a model is for. gup, given for the whole line, is for those that make pictures and clips and have no such step behind them
+inline std::vector<chat_step> chat_with_larger(const std::vector<chat_step> & chain, const std::function<std::string(const std::string &)> & type) {
+    std::vector<chat_step> res;
+    const auto is = [&](size_t i, const char * what) { return i < chain.size() && type(chain[i].name).rfind(what, 0) == 0; };
+    for (size_t i = 0; i < chain.size(); i++) {
+        chat_step step = chain[i], larger;
+        bool add = false;
+        for (size_t k = step.values.size(); k-- > 0;) {
+            const auto [key, value] = step.values[k];
+            if (key != "up" && key != "gup") { continue; }
+            if (key == "up" || ((is(i, "Pictures and clips") || is(i, "Clips")) && !is(i + 1, "Larger"))) { add = chat_up_of(value, larger); }
+            step.values.erase(step.values.begin() + k);
+        }
+        res.push_back(step);
+        if (add) { res.push_back(larger); }
+    }
+    return res;
+}
+
 // What stands in the brackets at i, by commas: the model that does it when the first is the name of one, w=512 is a switch of it, all else is its text. Quotes are for a text with brackets, or one that is
 // the name of a model. Returns where they end, behind them, npos: they do not close in this line
 inline size_t chat_step_brackets(const std::string & text, size_t i, chat_step & step, const std::function<int(const std::string &)> & named = nullptr) {

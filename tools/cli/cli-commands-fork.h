@@ -165,7 +165,7 @@ inline std::vector<std::string> cli_switches_in(const std::vector<std::string> &
     for (size_t i = 0; i < args.size(); i++) {
         const std::string of_all = picture_flag_of_all(args, i);
         if (of_all == "-seed") { res.insert(res.end(), { "--seed", args[++i] }); continue; }
-        if (!of_all.empty()) { put(all, of_all, args[i + 1]); i++; continue; }
+        if (!of_all.empty()) { put(all, of_all, args[i + 1]); if (all.back().first == "up") { all.back().first = "gup"; } i++; continue; }
         if (picture_flag_at(args, i)) { put(own, args[i], args[i + 1]); i++; continue; }
         const bool pair = i + 1 < args.size() && (i == at || args[i] == "-p" || args[i] == "--prompt");
         if (i == at) { at = res.size() + 1; i++; res.insert(res.end(), { args[i - 1], args[i] }); continue; }
@@ -189,7 +189,7 @@ inline std::vector<std::string> cli_switches_in(const std::vector<std::string> &
         }
         const auto has = [&](const list & in, const std::string & key) { return std::any_of(in.begin(), in.end(), [&](const auto & v) { return v.first == key; }); };
         list given = k == 0 ? own : list();
-        for (const auto & v : all) { if (!has(given, v.first) && !has(step.values, v.first)) { given.push_back(v); } }
+        for (const auto & v : all) { const std::string one = v.first == "gup" ? "up" : v.first; if (!has(given, one) && !has(step.values, one)) { given.push_back(v); } }
         for (const auto & [key, value] : given) { inside += (inside.empty() ? "" : ", ") + key + "=" + (value.find_first_of(" \t,()") == std::string::npos ? value : "\"" + value + "\""); }
         if (!inside.empty()) { made += "(" + inside + ")"; }
     }

@@ -38,7 +38,8 @@ static std::string chat(const std::string & message) {
     static const std::set<std::string> known = words();
     const auto named = [](std::string w) { if (!w.empty() && w.back() == '.') { w.pop_back(); } return w == "pixel" ? 2 : known.count(w) ? 1 : 0; };
     std::string text = message, res;
-    for (const auto & e : chat_chain_of(text, named)) {
+    const auto type = [](const std::string & w) { return std::string(w == "fl2" || w == "img" || w == "vid" || w == "kr2" ? "Pictures and clips" : w == "upscale" || w == "up2" ? "Larger pictures and clips" : "3D objects"); };
+    for (const auto & e : chat_with_larger(chat_chain_of(text, named), type)) {
         res += (res.empty() ? "" : " + ") + e.name + (e.text.empty() ? "" : "(" + e.text + ")");
         for (const auto & [k, v] : e.values) { res += " " + k + "=" + v; }
     }
@@ -125,6 +126,9 @@ static const forms TERMINAL = {
     { "sp -m \"fl2 upscale(scale=4) removebg\" -gscale 2 -steps 8 -p robot", "fl2(steps=8, scale=2) upscale(scale=4) removebg(scale=2). robot" },
     { "sp -m img cat,dog -wh 100,300 -w 100 -h 200 -m fl2 car -wh 300x500", "img(width=100, height=200). cat ; img(width=100, height=200). dog ; fl2(width=300, height=500). car" },
     { "sp -m fl2 cat -m kr2 dog -gwh 512x768", "fl2(width=512, height=768). cat ; kr2(width=512, height=768). dog" },
+    { "sp -m img cat -up 2x -m fl2 dog", "img(up=2x). cat ; fl2. dog" },
+    { "sp -m img cat,dog -m vid \"it runs\" -gup 2x", "img(gup=2x). cat ; img(gup=2x). dog ; vid(gup=2x). it runs" },
+    { "sp -m img cat -up 4x -m vid \"it runs\" -gup up2,2x", "img(up=4x). cat ; vid(gup=\"up2,2x\"). it runs" },
     { "sp -m q4 -seed 3 -p hi", "q4(seed=3). hi" },
     { "sp -m upscale -img fox -scale 4", "upscale(scale=4) [fox]" },
     { "sp -m fl2 --negative-prompt \"grey, dull\" -p fox", "fl2(negative-prompt=\"grey, dull\"). fox" },
@@ -164,6 +168,13 @@ static const forms CHAT = {
     { "fl2 -wh 300x500. a fox", "fl2 width=300 height=500 | a fox" },
     { "fl2 -wh 300,500. a fox", "fl2 width=300 height=500 | a fox" },
     { "fl2(wh=300x500). a fox", "fl2 width=300 height=500 | a fox" },
+    { "fl2 -up 2x. a fox", "fl2 + upscale scale=2 | a fox" },
+    { "fl2 -gup up2 -w 512. a fox", "fl2 width=512 + up2 | a fox" },
+    { "fl2(up=2x). a fox", "fl2 + upscale scale=2 | a fox" },
+    { "fl2(gup=\"up2,4x\"). a fox", "fl2 + up2 scale=4 | a fox" },
+    { "fl2(gup=2x) removebg(gup=2x) t3d(gup=2x). robot", "fl2 + upscale scale=2 + removebg + t3d | robot" },
+    { "fl2(gup=2x) upscale(gup=2x). robot", "fl2 + upscale | robot" },
+    { "fl2 -img a.png,b.png -up 2x. both", "fl2 image=a.png;b.png + upscale scale=2 | both" },
     { "upscale -scale 4", "upscale scale=4 | " },
     { "fl2(cfg=3, scale=2). a fox", "fl2 cfg-scale=3 scale=2 | a fox" },
     { ".fl2 a fox", "fl2 | a fox" },
@@ -209,6 +220,8 @@ static const forms WRONG = {
     { "fl2 --width. a fox", "--width needs a value @ --width" },
     { "fl2 -h big. a fox", "--height needs a whole number, got 'big' @ -h big" },
     { "fl2 -wh 300. a fox", "-wh takes the width and the height, 512x512 @ -wh 300" },
+    { "fl2 -up big2big!. a fox", "-up takes how many times larger, the model for it, or both: 2x, up2, up2,4x @ -up big2big!" },
+    { "fl2(up=upscal). a fox", "no model is called upscal, is it upscale? @ fl2(up=upscal)" },
     { "fl2 --width", "--width needs a value @ --width" },
     { "fl2 -img \"a b.png. make it white", "the quote is not closed @ \"a b.png. make it white" },
     { "ltx25 -fromto a. it melts", "-fromto takes two pictures, A,B @ -fromto a" },

@@ -93,7 +93,7 @@ path = /disk3/text-encoders
 
 `img`, `vid`, `mus`, `fx`, `tts`, `upscale`, `removebg`, `t3d`, `gs`, `rig` and `ani` are tasks. Which model does each of them stands under `[alias]` in `models.ini`, and you can change it there.
 
-Switches go to the model in front of them: `-wh 512x768` or `-w 512 -h 768`, `-steps 8`, `-seed 3`, `-seconds 5`, `-scale 4`, `-cfg 3.5`. With a g they go to every model of the line: `-gwh 512x768`, `-gseed 3`. When something is written wrong, the line says what and where, and nothing runs.
+Switches go to the model in front of them: `-wh 512x768` or `-w 512 -h 768`, `-steps 8`, `-seed 3`, `-seconds 5`, `-scale 4`, `-cfg 3.5`. `-up 2x` makes the result larger, and may name the model for it: `-up up2,4x`. With a g they go to every model of the line: `-gwh 512x768`, `-gseed 3`, `-gup 2x`. When something is written wrong, the line says what and where, and nothing runs.
 
 Brackets give a step another model, its switches and a text of its own: `img(fl2, w=512, h=512)`, `fl2(seed=3, a red fox)`, `vid(a cat jumps, seconds=3)`. In a terminal the whole of it stands in quotes.
 
