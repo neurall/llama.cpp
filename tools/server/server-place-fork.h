@@ -3,6 +3,7 @@
 // with a share and leaves the first its place: from then on both stay. What does not fit makes the one that is used least go. One that still runs out of memory gets twice the room, and its request is made again
 
 #include <algorithm>
+#include <cmath>
 #include <numeric>
 #include <string>
 #include <vector>
@@ -27,6 +28,17 @@ inline bool place_goes_before(const place_model & a, const place_model & b, long
 inline bool place_no_room(const std::string & line) {
     for (const char * said : { "NO ROOM ON THE CARD", "out of memory", "failed to allocate", "sim-vram: " }) { if (line.find(said) != std::string::npos) { return true; } }
     return false;
+}
+
+// where the weights of a model are, for the corner of the chat page: GiB and layers' worth of them at each place (RAM, then the cards), what is at none of them is on the drive
+struct place_where { double gib = 0; int layers = 0; };
+inline std::vector<place_where> place_layers(const std::vector<double> & held, double all, int n_layer) {
+    std::vector<place_where> res;
+    double left = all;
+    const auto add = [&](double n) { res.push_back({ n, n >= 0.05 && all > 0 && n_layer > 0 ? std::clamp((int) std::lround(n_layer * n / all), 1, n_layer) : 0 }); };
+    for (const double n : held) { add(n); left -= n; }
+    add(all > 0 ? std::max(0.0, left) : 0);
+    return res;
 }
 
 struct place_plan {

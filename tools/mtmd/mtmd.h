@@ -599,6 +599,8 @@ typedef bool (*mtmd_gen_live_callback)(int32_t step, int32_t n_steps, int32_t wi
 // for the requests from now on, NULL: none
 // other programs want the card while nothing is made: the network leaves it, its next use sends the weights from RAM again
 MTMD_API void mtmd_gen_rest(mtmd_context * ctx);
+// the layers of the network and the bytes of all its weights, 0 = none
+MTMD_API int mtmd_gen_layers(const mtmd_context * ctx, size_t * bytes);
 MTMD_API void mtmd_gen_live(mtmd_context * ctx, mtmd_gen_live_callback callback, void * user_data);
 
 // this model makes a 3D object from a picture

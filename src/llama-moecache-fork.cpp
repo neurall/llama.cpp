@@ -16128,6 +16128,20 @@ LLAMA_API void llama_layer_pool_close_fork(void) {
     for (auto & [dev, sets] : g_net) { for (auto & g : sets) { net_drop(g); } }
     g_net.clear();
 }
+// what the card pools of a network that is no text model hold, for its /moe/stats: [{"dev":"CUDA0","gib":8.0,"weights":5.1,"free":2.0}]
+LLAMA_API std::string llama_pool_held_fork();
+LLAMA_API std::string llama_pool_held_fork() {
+    std::string s;
+    if (!g_open) { return "[]"; }
+    std::lock_guard<llama_checked_mutex> lk(g_open->mtx);
+    for (const auto & ap : g_open->alias) {
+        size_t room = 0, free = 0, all = 0;
+        for (const int32_t o : g_open->pool[(size_t) ap.pcls].owner) { all++; room += o == -2 || o == -3 || o == POOLX_ROOM; free += o == -1; }
+        const double G = 1073741824.0 / ap.B;
+        s += format("%s{\"dev\":\"%s\",\"gib\":%.3f,\"weights\":%.3f,\"free\":%.3f}", s.empty() ? "" : ",", ggml_backend_dev_name(ap.dev), all / G, (all - room - free) / G, free / G);
+    }
+    return "[" + s + "]";
+}
 // The model waits and others want the card: true = every piece of its pools that holds nothing goes back to the driver, false = they come back, as many as the driver has. Bytes that
 // moved. The caller has lifted its networks: weights go and come again from RAM
 LLAMA_API size_t llama_pool_rest_fork(bool rest);
@@ -27378,6 +27392,7 @@ std::string llama_moe_cache_map_json_fork() {
                     if (o == -2) { k = lo < ap.mirror_b ? 0 : 1; }
                     else if (o == -3) { k = lo < ring_hi ? 2 : 3; }
                     else if (o == POOLX_ROOM) { k = 8; }   // CUDA's room: the driver's kernels and recorded graphs
+                    else if (o == POOLX_DENSE) { k = 9; }
                     else if (o >= 0 && ps.tens) { k = 9; }   // a dense weight that came to the card for the answer
                     else if (o >= 0) {
                         const layer_state & ls = csl(mc, (size_t) o);

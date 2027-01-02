@@ -3930,6 +3930,8 @@ bool mtmd_gen_image_upscale_how(mtmd_context * ctx, int32_t factor, float change
     return ctx->gen_image->upscale_how(factor, change);
 }
 
+int mtmd_gen_layers(const mtmd_context * ctx, size_t * bytes) { return ctx->gen_image ? ctx->gen_image->layers_of(*bytes) : 0; }
+
 void mtmd_gen_rest(mtmd_context * ctx) { if (ctx->gen_image) { ctx->gen_image->rest(); } }
 
 void mtmd_gen_live(mtmd_context * ctx, mtmd_gen_live_callback callback, void * user_data) {

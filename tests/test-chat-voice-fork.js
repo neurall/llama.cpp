@@ -18,6 +18,8 @@ for(const w of ['a fox (small). in snow','hello','fl2 is a model, why','what doe
 const cmp=(w,ok,types)=>{const r=new Function('type_of',part('function compared(','\n}\n')+'return compared;')(n=>types[n]||'')(w,[]);if(!!r!==ok){bad++;console.log('WRONG compared',w,r)}};
 const T={fl2:'Pictures and clips',kr2:'Pictures and clips',upscale:'Larger pictures and clips',hat:'Larger pictures and clips',removebg:'Pictures without background',t3d:'3D objects',rig:'Rig',q4:'Text',g4:'Text, reads pictures or sound'};
 cmp('fl2 kr2. a fox',true,T);cmp('fl2 kr2 --seed 7. a fox',true,T);cmp('hat upscale',true,T);cmp('q4 g4. what is a fox',true,T);cmp('fl2 upscale removebg t3d rig. red toy robot',false,T);cmp('fl2 removebg. a fox',false,T);cmp('fl2. a fox',false,T);
+const begins=new Function('known',part('function begins(','\n}\n')+'return begins;')(()=>[['ani','gem'],['fl2','flux'],['gs','mnd'],['img','kr2']]);
+for(const [w,n] of [['ani(kick)','ani'],['fl2(w=512, h=512). a fox','fl2'],['img(fl2, w=512). a fox','img'],['gs','gs'],['fl2. a fox','fl2'],['fl2 -wh 640x640. a fox','fl2'],['.ani(kick)','ani'],['a fox','' ],['fl2 is a model','']]){const r=begins(w);if(r!==n){bad++;console.log('WRONG begins',w,r)}}
 const shown=require('fs').readFileSync(__dirname+'/../README.md','utf8').split('## Chat examples')[1].split('```')[1].split('\n').slice(1,-1).map(l=>l.split(/ {2,}/)[0]);
 for(const w of shown)c(w,names.find(n=>w.split(/[\s.(]/)[0]===n)||'');
 if(shown.length<15){bad++;console.log('WRONG: the README shows',shown.length)}

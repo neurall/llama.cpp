@@ -1475,6 +1475,7 @@ struct ggml_backend_cuda_buffer_context {
     // what lies before the room is mapped in pieces: those that nobody uses go back to the driver while the model waits (ggml_backend_cuda_pieces_fork)
     static constexpr size_t PIECE = (size_t) 64 << 20; // suspect: smaller ones give more back and take longer to map, 350 of them are a card
     std::vector<uint8_t> piece_mapped;
+    size_t driver_free = 0; // what the driver had free before the first piece went: kernels loaded on first use need it again when the pieces come back
     size_t piece_bytes(size_t i) const { return std::min(PIECE, vmm_size - room_max - i * PIECE); }
 
 #ifdef GGML_USE_HIP
@@ -2520,11 +2521,14 @@ static size_t ggml_backend_cuda_pieces_fork(ggml_backend_buffer_t buf, uint8_t *
     if (c->vmm_size == 0) { return 0; }
     *piece = c->PIECE;
     ggml_cuda_set_device(c->device);
+    size_t free = 0, total = 0;
+    if (std::find(c->piece_mapped.begin(), c->piece_mapped.end(), 0) == c->piece_mapped.end()) { CUDA_CHECK(cudaMemGetInfo(&c->driver_free, &total)); }
     for (const bool map : { false, true }) { // first what goes: it makes room
         for (size_t i = 0; i < std::min(n, c->piece_mapped.size()); ++i) {
             if ((want[i] != 0) != map || (c->piece_mapped[i] != 0) == map) { continue; }
             const CUdeviceptr at = (CUdeviceptr) c->dev_ptr + i * c->PIECE;
-            if (map && !ggml_cuda_room_map(c->device, at, c->piece_bytes(i))) { want[i] = 0; continue; }
+            if (map) { CUDA_CHECK(cudaMemGetInfo(&free, &total)); }
+            if (map && (free < c->driver_free + c->piece_bytes(i) || !ggml_cuda_room_map(c->device, at, c->piece_bytes(i)))) { want[i] = 0; continue; }
             { std::lock_guard<std::mutex> lk(g_room_mtx); c->piece_mapped[i] = map; }
             if (!map) { CU_CHECK(cuMemUnmap(at, c->piece_bytes(i))); }
         }

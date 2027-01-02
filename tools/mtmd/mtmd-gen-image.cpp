@@ -2290,6 +2290,21 @@ void mtmd_gen_image_runner::end() {
     }
 }
 
+int mtmd_gen_image_runner::layers_of(size_t & bytes) const {
+    std::map<std::string, std::set<int>> rows;
+    bytes = 0;
+    for (const auto & [name, t] : model.cbx_tensors) {
+        bytes += ggml_nbytes(t);
+        for (size_t at = name.find('.'); at != std::string::npos; at = name.find('.', at + 1)) {
+            const std::string before = name.substr(0, at + 1);
+            if (const int il = llama_layer_of_name_fork(name, before); il >= 0) { rows[before].insert(il); break; }
+        }
+    }
+    size_t n = 0;
+    for (const auto & [before, row] : rows) { n = std::max(n, row.size()); }
+    return (int) n;
+}
+
 void mtmd_gen_image_runner::rest() {
     leave();
     drop_home();

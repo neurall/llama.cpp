@@ -36,6 +36,7 @@ void common_dense_cache_fork(const common_params & params); // common.cpp
 LLAMA_API bool llama_model_to_ram_fork(const llama_model * model); // src/llama-model.cpp
 LLAMA_API bool llama_model_to_card_fork(const llama_model * model);
 LLAMA_API size_t llama_pool_rest_fork(bool rest); // src/llama-moecache-fork.cpp
+LLAMA_API std::string llama_pool_held_fork();
 
 inline bool write_pam(const char * path, int w, int h, const unsigned char * rgba) {
     FILE * f = std::fopen(path, "wb");

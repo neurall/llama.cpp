@@ -411,6 +411,8 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
     std::condition_variable changed;
     std::deque<std::shared_ptr<work>> queue;
     std::shared_ptr<work> made_now;
+    std::atomic<int> n_layer { 0 };
+    std::atomic<size_t> weights { 0 };
     std::atomic<bool> stopping { false }, changes { false }, clips { false }, upscales { false }, moves { false }, asks { false }; // asks: a mesh and a sentence
 
     shutdown_handler = [&](int) {
@@ -541,7 +543,12 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         if (mine) { made_now->enough = true; }
         return ok({ {"success", mine} });
     }));
-    http.get("/moe/stats", wrap([ok](const server_http_req &) { return ok(server_moe_stats_fork()); })); // .. stats .. of a chat
+    http.get("/moe/stats", wrap([&, ok](const server_http_req &) {
+        json told = server_moe_stats_fork();
+        told["open"] = json::parse(llama_pool_held_fork());
+        told["server"] = { {"n_layer", n_layer.load()}, {"weights", weights.load()} };
+        return ok(told);
+    })); // .. stats .. of a chat
     http.get("/media", wrap([&params](const server_http_req & req) { return media_page_fork(params, req); }));
     for (const char * path : { "/health", "/v1/health" }) {
         http.get(path, health);
@@ -583,6 +590,9 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             changes  = run.edits() && !mtmd_gen_image_takes_refs(run.ctx.get()); // FLUX.2 makes a new picture when none is attached, but for edt and -edit
             upscales = mtmd_gen_image_upscale_factor(run.ctx.get()) > 1 || (mtmd_support_gen_object(run.ctx.get()) && !mtmd_gen_object_told(run.ctx.get()));
             clips = mtmd_gen_video_takes_first(run.ctx.get());
+            size_t bytes = 0;
+            n_layer = mtmd_gen_layers(run.ctx.get(), &bytes);
+            weights = bytes;
             moves = mtmd_gen_object_told(run.ctx.get());
             asks  = mtmd_gen_object_moves(run.ctx.get());
             http.is_ready.store(true);

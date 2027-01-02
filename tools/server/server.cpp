@@ -692,6 +692,11 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
             res->data = list.dump();
             return res;
         }));
+        ctx.get ("/moe/load",             ex_wrapper([&params, &models_routes](const server_http_req &) { // how busy the computer is, where the layers are
+            auto res = std::make_unique<server_http_res>();
+            res->data = models_routes->models.load_fork(params).dump();
+            return res;
+        }));
         ctx.get ("/moe/settings",         ex_wrapper(models_routes->settings_fork));
         ctx.post("/moe/settings",         ex_wrapper(models_routes->settings_fork));
         ctx.post("/moe/line",             ex_wrapper(models_routes->line_fork));

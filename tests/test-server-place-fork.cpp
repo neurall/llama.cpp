@@ -107,6 +107,14 @@ int main() {
         q = place_best(two, { clips }, place_need_of(5, false, 0, 0, 47.2), 182);
         assert(q.only && q.first == 1); // text that fits there
     }
+    { // 40 layers of 20 GiB: a copy in RAM of what may leave the card, 15 on the card; half in RAM and a quarter on the card: the last quarter is on the drive
+        auto w = place_layers({ 20, 15, 0 }, 20, 40);
+        assert(w.size() == 4 && w[0].layers == 40 && w[1].layers == 30 && w[2].layers == 0 && w[3].gib == 0 && w[3].layers == 0);
+        w = place_layers({ 10, 5 }, 20, 40);
+        assert(w[0].layers == 20 && w[1].layers == 10 && w[2].gib == 5 && w[2].layers == 10);
+        w = place_layers({ 0.1, 3 }, 0, 0); // it does not tell its size
+        assert(w[1].gib == 3 && w[1].layers == 0 && w[2].gib == 0);
+    }
     // text beside makers of pictures that wait: it fits on one card and takes that alone, the one with more room; the next picture model then computes on the other
     {
         place_model rests { "fl2", 2, false, { 1.5, 0.8 }, { 1.5, 0.8 }, 8 };

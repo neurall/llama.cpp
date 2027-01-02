@@ -1314,6 +1314,7 @@ struct chat_memory {
     std::vector<card_memory> cards;
     double ram_free = 0, ram_all = 0;
     std::vector<std::pair<server_model_meta, std::map<std::string, double>>> models; // "CUDA0", "RAM"
+    std::map<std::string, json> told; // by model: its /moe/stats
     std::map<std::string, std::map<std::string, double>> spare; // by model: what it holds of a card and has no use for now
 };
 // 0000:41:00.0 and 00000000:41:00.0
@@ -1325,19 +1326,20 @@ static chat_memory chat_memory_now(const std::vector<server_model_meta> & all, c
     constexpr double GIB = 1024.0 * 1024 * 1024;
     chat_memory res;
     std::string said, free_now;
-    run_ffmpeg({ "nvidia-smi", "--query-gpu=pci.bus_id,memory.free,pcie.link.gen.max,pcie.link.width.max", "--format=csv,noheader,nounits" }, free_now);
+    run_ffmpeg({ "nvidia-smi", "--query-gpu=pci.bus_id,memory.free,pcie.link.gen.max,pcie.link.width.max,utilization.gpu", "--format=csv,noheader,nounits" }, free_now);
     // true: nvidia-smi tells of every card
     const auto tell_free = [&](std::vector<card_memory> & cards) {
         size_t n = 0;
         for (const auto & line : string_split<std::string>(free_now, '\n')) {
             char bus[32] = {};
-            double free = 0;
+            double free = 0, busy = -1;
             int gen = 0, width = 0;
-            if (sscanf(line.c_str(), "%31[^,], %lf, %d, %d", bus, &free, &gen, &width) != 4 || strlen(bus) < 12) { continue; }
+            if (sscanf(line.c_str(), "%31[^,], %lf, %d, %d, %lf", bus, &free, &gen, &width, &busy) < 4 || strlen(bus) < 12) { continue; }
             for (auto & c : cards) {
                 if (!same_bus(c.bus, bus)) { continue; }
                 n++;
                 c.free = free / 1024;
+                c.busy = busy;
                 if (c.slot.empty()) { c.slot = string_format("x%dg%d", width, gen); } // Windows does not tell it
             }
         }
@@ -1405,6 +1407,7 @@ static chat_memory chat_memory_now(const std::vector<server_model_meta> & all, c
         if (now.is_object() && now.contains("bandwidth") && now["bandwidth"].is_object()) {
             for (const auto & l : now["bandwidth"]["links"]) { for (auto & card : res.cards) { if (card.device == l["dev"].get<std::string>()) { card.gbs = std::max(card.gbs, l["max_gbs"].get<double>()); } } }
         }
+        res.told[meta.name] = now;
         res.models.push_back({ meta, held });
     }
     // what is not free and no model told of: of the only one, else of those that run, by what they told
@@ -1450,6 +1453,67 @@ tray_memory server_models::tray_memory_fork(const common_params & params) {
         res.models.push_back(std::move(m));
     }
     return res;
+}
+
+// percent of all threads since the last look, -1 = the first or not known
+static double cpu_busy() {
+    static std::mutex one;
+    static uint64_t idle_was = 0, all_was = 0;
+    uint64_t idle = 0, all = 0;
+#if defined(_WIN32)
+    FILETIME i, k, u;
+    if (!GetSystemTimes(&i, &k, &u)) { return -1; }
+    const auto n = [](const FILETIME & t) { return (uint64_t) t.dwHighDateTime << 32 | t.dwLowDateTime; };
+    idle = n(i); all = n(k) + n(u); // the kernel's time holds the idle one
+#else
+    std::ifstream f("/proc/stat");
+    std::string word;
+    if (!(f >> word) || word != "cpu") { return -1; }
+    uint64_t v = 0;
+    for (int at = 0; at < 8 && f >> v; at++) { all += v; idle += at == 3 || at == 4 ? v : 0; }
+#endif
+    std::lock_guard<std::mutex> lk(one);
+    const double res = all_was > 0 && all > all_was ? 100.0 * (1.0 - (double) (idle - idle_was) / (all - all_was)) : -1;
+    idle_was = idle;
+    all_was  = all;
+    return res;
+}
+
+json server_models::load_fork(const common_params & params) {
+    const auto now   = chat_memory_now(get_all_meta(), bin_path);
+    const auto there = models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()));
+    constexpr double GIB = 1024.0 * 1024 * 1024;
+    std::vector<double> cached(now.cards.size() + 1, 0.0); // what the pools hold: RAM, then the cards
+    json models = json::array();
+    for (const auto & [meta, held] : now.models) {
+        const auto of = now.told.find(meta.name);
+        const json told = of != now.told.end() && of->second.is_object() ? of->second : json::object(), server = json_value(told, "server", json::object());
+        const auto at = [&](const std::string & dev) { const auto it = held.find(dev); return it == held.end() ? 0.0 : it->second; };
+        const json map = told.contains("map") && told["map"].is_object() ? told["map"] : json::object(), open = json_value(told, "open", json::array());
+        const double all = json_value(server, "weights", 0.0) / GIB;
+        std::vector<double> has = { at("RAM") };
+        if (map.contains("ram")) { has[0] = map["ram"]["gib"].get<double>() - map["ram"]["gb"]["f"].get<double>(); }
+        for (const auto & c : now.cards) {
+            double n = at(c.device);
+            for (const auto & o : open) { if (json_value(o, "dev", std::string()) == c.device) { n = json_value(o, "weights", 0.0); } }
+            if (open.empty() && map.contains("cards")) {
+                for (const auto & m : map["cards"]) { if (m["dev"] == c.device) { const auto & g = m["gb"]; n = 0; for (const char * k : { "m", "E", "e", "D" }) { n += g[k].get<double>(); } } }
+            }
+            has.push_back(n);
+        }
+        if (all > 0) { for (auto & n : has) { n = std::min(n, all); } } // a process holds more than weights
+        for (size_t i = 0; i < has.size(); i++) { cached[i] += has[i]; }
+        json where = json::array();
+        for (const auto & w : place_layers(has, all, json_value(server, "n_layer", 0))) { where.push_back({ {"gib", w.gib}, {"layers", w.layers} }); }
+        models.push_back({ {"name", chat_name_of(meta, there)}, {"where", where} });
+    }
+    const auto part = [](double n, double all) { return all > 0 ? std::clamp(n / all, 0.0, 1.0) : 0.0; };
+    json places = json::array({ { {"name", "RAM"}, {"busy", cpu_busy()}, {"used", part(now.ram_all - now.ram_free, now.ram_all)}, {"cached", part(cached[0], now.ram_all)} } });
+    for (size_t i = 0; i < now.cards.size(); i++) {
+        const auto & c = now.cards[i];
+        places.push_back({ {"name", "GPU" + std::to_string(i + 1)}, {"busy", c.busy}, {"used", part(c.all - c.free, c.all)}, {"cached", part(cached[i + 1], c.all)} });
+    }
+    return { {"places", places}, {"models", models} };
 }
 
 // makes a place for a model that is loaded next: which others go, and what it may take of each card

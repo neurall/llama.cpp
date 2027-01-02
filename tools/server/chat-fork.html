@@ -122,6 +122,12 @@ audio { display: none; }
 #mic[aria-pressed=true] { border-color: var(--mark); color: var(--mark); }
 #mic.talk { background: var(--mark); color: var(--back); }
 #doing progress { width: 100%; height: .35rem; accent-color: var(--mark); }
+#load { position: fixed; top: 1.6rem; left: .6rem; z-index: 0; max-width: calc(50vw - 25.5rem); font-size: .55rem; line-height: 1.3; opacity: .35; pointer-events: none; font-variant-numeric: tabular-nums; }
+#load p { display: grid; grid-template-columns: 1.9rem 1.6rem 3rem; align-items: center; margin: 0; }
+#load i { display: block; height: 2px; margin: 1px 0; background: linear-gradient(to right, var(--of) var(--at), var(--line) 0); }
+#load div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 72rem) { #load div { display: none; } } /* no room beside the chat */
+@media (max-width: 62rem) { #load { display: none; } }
 #version { display: block; padding: .5rem; opacity: .6; }
 #doing, #heard { max-width: 50rem; width: 100%; margin: 0 auto; padding: .4rem 1.2rem 0; font-size: .8rem; opacity: .75; white-space: pre-wrap; max-height: 6rem; overflow: auto; }
 .page { width: calc(100vw - 3rem); margin: .4rem 0 .4rem calc(50% - 50vw + 1.5rem); white-space: normal; }
@@ -339,6 +345,7 @@ form:has(> #meadow) { position: relative; }
 <nav><button id="light" title="Dark or light" aria-label="Dark or light">◐</button><button id="list" title="Chats" aria-label="Chats">+</button></nav>
 <dialog id="chats" aria-label="Chats" closedby="any"><button id="fresh">+ New chat</button><div id="past"></div><small id="version"></small></dialog>
 <button type="button" id="dog" title="Support" aria-label="Support this project">♥</button>
+<div id="load" aria-hidden="true"></div>
 <main id="chat" aria-live="polite"></main>
 <section id="paint" aria-label="Drawing" hidden><div id="tools"></div><div id="board"><canvas id="sheet" tabindex="0" aria-label="Drawing"></canvas></div></section>
 <div id="given"></div>
@@ -980,7 +987,7 @@ async function retake(other) { // other: with another seed
 function kept_drawing() { clearTimeout(rest); drawing?.hint?.remove(); drawing = null; }
 // the command that the words begin with: "sd", "models"
 function begins(words) {
-    const [, dot, first] = /^\s*(\.?)(@?[\w-]+)/.exec(words) || [], name = first?.toLowerCase(), ends = /^\s*\.?@?[\w-]+(?:(?:\s[^\n]*?)?\.(?=\s|$)|$)/.test(words);
+    const [, dot, first] = /^\s*(\.?)(@?[\w-]+)/.exec(words) || [], name = first?.toLowerCase(), ends = /^\s*\.?@?[\w-]+(?:\([^\n]*?\))?(?:(?:\s[^\n]*?)?\.(?=\s|$)|$)/.test(words.trim());
     return name && (dot || (ends && known().some(([n, long]) => n.split(' ')[0] === name || long.split(' ')[0] === name))) ? name : '';
 }
 function tweaked() {
@@ -2333,6 +2340,31 @@ $('dog').onclick = () => { tell_goal(gifts.about); $('gifts').showModal(); $('gi
 
 const QUANT = / (i?q\d\w*|b?f\d+)$/i, family = m => (m.title || '').replace(QUANT, ''), bits = m => +/\d+/.exec(QUANT.exec(m.title)?.[1])?.[0] || 0;
 const option_of = m => (m.below ? '\u00a0\u00a0\u00a0└ ' + line_of({ ...m, title: QUANT.exec(m.title)?.[1] || m.title }) : m.group.split(' ')[0] + ' ' + line_of(m)) + (m.here ? '' : ' ↓');
+// below the heart, hardly visible: load, how full the memory is (blue) and what of it holds weights (green), and where the layers of each model are
+async function tell_load() {
+    const since = performance.now();
+    if (!document.hidden && $('load').offsetParent !== undefined && getComputedStyle($('load')).display !== 'none') {
+        const got = await ask('moe/load').catch(() => null), now = got?.ok ? await got.json().catch(() => null) : null;
+        if (got?.status === 404) return;
+        if (now) {
+            const g = n => (n < 9.95 ? n.toFixed(1).replace('.0', '') : Math.round(n)) + 'g', names = [...now.places.map(p => p.name), 'SSD'];
+            $('load').replaceChildren(...now.places.map(p => {
+                const row = document.createElement('p');
+                add(row, 'span', p.name === 'RAM' ? 'CPU' : p.name);
+                add(row, 'span', p.busy < 0 ? '' : Math.round(p.busy) + '%');
+                const bars = add(row, 'span');
+                for (const [of, at] of [['#4f8ef7', p.used], ['#3fb968', p.cached]]) add(bars, 'i').style.cssText = `--of: ${of}; --at: ${100 * at}%`;
+                return row;
+            }), ...now.models.map(m => {
+                const row = document.createElement('div');
+                row.textContent = m.name + ' ' + m.where.map((w, i) => w.gib >= .05 && `${names[i]} ${w.layers ? w.layers + 'L ' : ''}${g(w.gib)}`).filter(Boolean).join(' · ');
+                return row;
+            }));
+        }
+    }
+    setTimeout(tell_load, Math.max(2000, 10 * (performance.now() - since))); // a computer that answers slowly is asked less
+}
+tell_load();
 // the status line tells what is loaded and what it holds: "RAM 2g GPU 23g"
 function tell_held() {
     ask('moe/loaded').then(got => got.ok ? got.json() : null).then(all => {

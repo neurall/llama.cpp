@@ -153,6 +153,7 @@ struct card_memory {
     double free, all; // GiB
     std::string device, bus, slot; // CUDA0, 0000:41:00.0, x16g4
     double gbs = 0; // GB/s measured by a model that runs
+    double busy = -1; // percent, -1 = not told
 };
 std::string link_name(const std::string & slot, double gbs); // "PCIe 4.0 x16, 31.5 GB/s, 26.4 measured"
 std::vector<card_memory> cards_of(const std::string & said); // what --list-devices prints; a card once, by the first backend that has it
