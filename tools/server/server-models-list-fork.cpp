@@ -1301,12 +1301,12 @@ std::string models_profiles(const std::string & name) {
 shown_at models_shown_at(const std::string & type, const std::string & name) {
     static const std::vector<std::pair<std::string, std::string>> groups = { { "Text", "💬 Text" }, { "Text, reads pictures or sound", "💬 Text" }, { "Text, no chat", "💬 Text" }, { "Pictures and clips", "🎨 Pictures" }, { "Clips", "🎬 Clips" },
         { "Listening", "🎤 Listening" }, { "Speech", "🔊 Speech" }, { "Music", "🎵 Music" }, { "3D objects", "🧊 3D" }, { "Rig", "🦴 Rig" }, { "Animate", "🏃 Animate" }, { "Larger pictures and clips", "🔍 Upscalers" },
-        { "Pictures without background", "🪄 Pictures without background" } };
+        { "Pictures without background", "🪄 Pictures without background" }, { "Text encoders", "🔤 Text encoders" } };
     const std::string plain = plainly(name);
     const auto known = std::find_if(g_popular.begin(), g_popular.end(), [&](const std::string & p) { return plain.find(p) != std::string::npos; });
     static const std::regex listens("[- ]asr\\b|transcribe|whisper"); // no file says that it only writes down what it hears
-    static const std::regex bones("skintokens|grpo-1400"), moves("gem-x|animateanymesh|hy-motion"); // 3D models that give a mesh its bones, and those that make it move
-    const std::string kind = type == TYPES[1] && std::regex_search(plain, listens) ? "Listening" : type != TYPES[8] ? type : std::regex_search(plain, bones) ? "Rig" : std::regex_search(plain, moves) ? "Animate" : type;
+    static const std::regex bones("skintokens|grpo-1400"), moves("gem-x|animateanymesh|hy-motion"), encodes("encoder|\\bu?m?t5"); // 3D models that give a mesh its bones, and those that make it move
+    const std::string kind = type == TYPES[1] && std::regex_search(plain, listens) ? "Listening" : type == TYPES[7] && std::regex_search(plain, encodes) ? "Text encoders" : type != TYPES[8] ? type : std::regex_search(plain, bones) ? "Rig" : std::regex_search(plain, moves) ? "Animate" : type;
     const auto it = std::find_if(groups.begin(), groups.end(), [&](const auto & g) { return g.first == kind; });
     return { std::max<size_t>(2, it - groups.begin()), (size_t) (known - g_popular.begin()), it == groups.end() ? type : it->second }; // all kinds of text are one group
 }
