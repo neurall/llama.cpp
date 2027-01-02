@@ -1629,7 +1629,7 @@ const char * ggml_cuda_fuse_no_kernel_fork(const ggml_tensor * a, const ggml_ten
     }
     if (a->op == GGML_OP_NORM) {
         const ggml_tensor * w = out->src[0] == a ? out->src[1] : out->src[0];
-        return !ggml_is_vector(w) ? "a layer norm with a weight of its own for each head" : nullptr;
+        return w && !ggml_is_vector(w) ? "a layer norm with a weight of its own for each head" : nullptr; // none: what follows the norm takes it alone
     }
     if (a->op != GGML_OP_MUL_MAT && a->op != GGML_OP_MUL_MAT_ID) {
         return nullptr;
