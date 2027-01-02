@@ -27,7 +27,7 @@ sp -m q4 -p "write a story"                                                    #
 sp -m img -p "a red fox sitting in the snow" -o fox                            # picture, by the model behind img in models.ini
 sp -m fl2 -p "a red fox sitting in the snow" -o fox                            # the same by a model that you name
 sp -m fl2 -wh 512x512 -p "a red fox sitting in the snow" -o fox                # the same with a size
-sp -m fl2 -img fox -p "make the fox white" -o white                            # edit a picture
+sp -m edt -img fox -p "make the fox white" -o white                            # edit a picture
 sp -m fl2 -img fox,robot -p "both sit side by side on a green sofa" -o both    # several pictures in one
 sp -m upscale -img fox -o big                                                  # make a picture 2 times larger
 sp -m removebg -img fox -o cut                                                 # remove the background
@@ -54,7 +54,8 @@ q4. write a story                                     a model by its short name,
 and now a shorter one                                 the next message goes to the same model
 fl2. a red fox sitting in the snow                    picture
 fl2 -wh 512x512. a red fox sitting in the snow        the same with a size
-fl2. make the fox white                               changes the last picture, or one that you drop on the page
+edt. make the fox white                               changes the last picture, or one that you drop on the page
+fl3 -edit "make the fox white"                        the same by a model that you name
 upscale                                               makes the last picture 2 times larger
 removebg                                              takes its background off
 t3d                                                   3D object from it

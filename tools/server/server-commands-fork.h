@@ -62,7 +62,7 @@ inline const char * chat_model_option(const std::string & arg) {
 
 // files for a model that sees or hears, as llama-cli takes them, and the frames of the last clip as pictures
 inline bool chat_media_option(const std::string & arg) {
-    return arg == "--image" || arg == "--audio" || arg == "--video" || arg == "--mask" || arg == "--extract" || arg == "extract" || arg == "--frame" || arg == "frame";
+    return arg == "--image" || arg == "--audio" || arg == "--video" || arg == "--mask" || arg == "--edit" || arg == "--extract" || arg == "extract" || arg == "--frame" || arg == "frame";
 }
 
 inline const std::map<std::string, std::string> & chat_number_options() {
@@ -100,6 +100,7 @@ inline void chat_apply(chat_state & state, std::vector<std::string> words) {
             }
             if (arg == "--audio") { now.fields["voice_file"] = argv[i + 1]; } // a model that speaks keeps this voice for the messages that follow
             if (arg == "--mask") { now.media.push_back(json::array({ "mask", argv[i + 1] })); continue; } // a box has commas
+            if (arg == "--edit") { now.media.push_back(json::array({ "edit", argv[i + 1] })); continue; } // words have commas too
             for (const auto & file : string_split<std::string>(argv[i + 1], ',')) { now.media.push_back(json::array({ arg.substr(2), file })); }
             continue;
         }

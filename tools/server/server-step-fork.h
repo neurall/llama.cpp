@@ -31,7 +31,7 @@ inline const std::map<std::string, std::string> & picture_flag_fields() {
 // the short forms: -img, -w, -h, -cfg, and one dash for two in all of the table
 inline std::string chat_short_option(const std::string & word) {
     static const std::map<std::string, std::string> shorts = { { "-img", "--image" }, { "--img", "--image" }, { "-fromto", "--image" }, { "--fromto", "--image" }, { "-w", "--width" }, { "-h", "--height" },
-        { "-cfg", "--cfg-scale" }, { "--cfg", "--cfg-scale" }, { "--w", "--width" }, { "--h", "--height" } }; // -seed stays: --seed is for the whole program
+        { "-cfg", "--cfg-scale" }, { "-edit", "--edit" }, { "--cfg", "--cfg-scale" }, { "--w", "--width" }, { "--h", "--height" } }; // -seed stays: --seed is for the whole program
     const auto it = shorts.find(word);
     return it != shorts.end() ? it->second : word.size() > 2 && word[0] == '-' && word[1] != '-' && picture_flag_fields().count("-" + word) ? "-" + word : word;
 }
@@ -81,7 +81,7 @@ inline std::vector<std::string> picture_sizes_apart(const std::vector<std::strin
 
 // is this a switch of such a model in a line of a terminal? -h is the height before a number, else the help
 inline bool picture_flag_at(const std::vector<std::string> & args, size_t i) {
-    return i + 1 < args.size() && (picture_flag_fields().count(chat_short_option(args[i])) || args[i] == "-seed") && (args[i] != "-h" || (!args[i + 1].empty() && std::isdigit((unsigned char) args[i + 1][0])));
+    return i + 1 < args.size() && (picture_flag_fields().count(chat_short_option(args[i])) || args[i] == "-seed" || chat_short_option(args[i]) == "--edit") && (args[i] != "-h" || (!args[i + 1].empty() && std::isdigit((unsigned char) args[i + 1][0])));
 }
 
 // -widht 512: a switch that is none of them, but near to one. "": there is none

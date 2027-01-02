@@ -79,6 +79,15 @@ inline std::string voice_of(const json & body) {
     return "";
 }
 
+// what a picture is made from: the message, with the words of -edit "make it white" in front of it
+inline std::string picture_prompt_asked(const json & body) {
+    const std::string edit = json_value(body, "edit", std::string());
+    if (edit.empty()) { return picture_prompt_of(body); }
+    std::string more;
+    try { more = string_strip(picture_prompt_of(body)); } catch (const std::invalid_argument &) {} // -edit was all that it said
+    return edit + (more.empty() ? "" : " " + more);
+}
+
 // takes the picture options out of the arguments of the server, as the request fields they mean: they are what a request without that field gets
 inline json picture_flags_of(int & argc, char ** argv) {
     const auto & fields = picture_flag_fields();
@@ -499,18 +508,7 @@ inline std::vector<std::string> picture_inputs_of(const json & body, bool change
     return given.empty() && changes && !before.empty() ? std::vector<std::string> { before } : given;
 }
 
-// do these words change a picture ("make the fox white", "add a hat") or describe a new one ("a white fox", "make a picture of a fox")? For a network that does both
-// shortcut: English verbs at the beginning; words of another language draw a new picture, and one that is attached is changed by any words
-inline bool picture_words_change(const std::string & prompt) {
-    static const std::regex does("^\\s*(please\\s+|now\\s+|then\\s+|and\\s+)*(make|turn|give|let|put|add|remove|delete|erase|replace|change|swap|recolor|recolour|color|colour|move|rotate|flip|crop|fix|keep|dress|blur|brighten|darken)\\s+(\\S+)", std::regex::icase);
-    std::smatch m;
-    if (!std::regex_search(prompt, m, does)) { return false; }
-    const auto low = [](std::string s) { for (auto & c : s) { c = (char) std::tolower((unsigned char) c); } return s; };
-    const std::string verb = low(m[2]), next = low(m[3]);
-    return verb != "make" || !(next == "a" || next == "an" || next == "me" || next == "some" || next == "another" || next == "one"); // make a fox: a new one
-}
-
-// the last picture of a chat, no frame of a clip: a clip without a picture of its own starts from it, and words that change something change it. After media_feed, "" = none
+// the last picture of a chat, no frame of a clip: a clip without a picture of its own starts from it, and edt or -edit changes it. After media_feed, "" = none
 inline std::string picture_before(const json & body) {
     std::string res;
     for (const auto & m : json_value(body, "messages", json::array())) {
@@ -586,6 +584,7 @@ inline void media_feed(json & body, const std::vector<std::string> & takes, cons
         m.erase("media_fork");
         for (const auto & given : own) {
             const std::string kind = given.at(0).get<std::string>(), file = given.at(1).get<std::string>();
+            if (kind == "edit") { if (last) { body["edit"] = file; } continue; } // the words of -edit
             if (kind == "mask") { // a file, a box or a word: of this message alone
                 if (!last) { continue; }
                 if (std::find(takes.begin(), takes.end(), "image") == takes.end()) { throw std::invalid_argument("--mask is for a model that makes pictures"); }
