@@ -1256,7 +1256,7 @@ static void test_separate_files_object(testing & t) {
         one("rig-bones", { { "model.transformer.model.decoder.embed_positions.weight", { 6, 128 } }, { "model.transformer.model.decoder.embed_tokens.weight", { 4, 128 } }, { "model.mesh_encoder.encoder.input_proj.weight", { 8, 54 } } });
         one("rig-skin", { { "model.voxel_skin_embed.weight", { 16, 1 } }, { "model.skinweight_pred.net.0.weight", { 8, 16 } }, { "model.mesh_encoder.embedding.stem.conv.weight", { 2, 5, 5, 5, 9 } } });
         const std::string rig = files[n_before] + "," + files[n_before + 1];
-        t.assert_true("UniRig is two files", mtmd_models_object(rig) && parts_refused(files[n_before]) && parts_refused(files[n_before + 1]));
+        t.assert_true("UniRig is two files", mtmd_models_object(rig) && mtmd_models_bones(rig) && parts_refused(files[n_before]) && parts_refused(files[n_before + 1]));
         {
             const mtmd_parts parts = mtmd_parts_open(rig);
             const ggml_tensor * k = ggml_get_tensor(parts.meta.get(), "v.gen.rig_skin.mesh_encoder.embedding.stem.conv.weight");

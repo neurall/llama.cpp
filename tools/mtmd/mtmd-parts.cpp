@@ -690,6 +690,11 @@ std::string mtmd_object_part(const std::string & path) {
     } catch (const std::exception &) { return ""; }
 }
 
+bool mtmd_models_bones(const std::string & list) {
+    const auto paths = split_list(list);
+    return std::any_of(paths.begin(), paths.end(), [](const std::string & path) { const std::string part = mtmd_object_part(path); return part == "bones" || part.rfind("rig_", 0) == 0; });
+}
+
 bool mtmd_models_motion(const std::string & list) {
     const auto paths = split_list(list);
     return std::any_of(paths.begin(), paths.end(), [](const std::string & path) { return mtmd_object_part(path).rfind("body_", 0) == 0; });
@@ -3467,7 +3472,7 @@ static mtmd_parts open_model(const std::vector<std::string> & paths, const std::
     mtmd_parts res;
     if (mtmd_models_motion(list)) { return open_body(paths, list); }
     if (mtmd_models_told(list)) { return open_told(paths, list); }
-    if (std::any_of(paths.begin(), paths.end(), [](const std::string & path) { return mtmd_object_part(path).rfind("rig_", 0) == 0; })) { return open_rig(paths, list); }
+    if (mtmd_models_bones(list) && mtmd_object_part(paths[0]) != "bones") { return open_rig(paths, list); }
     if (mtmd_models_object(list)) { return open_object(paths); }
     if (mtmd_models_upscale(list)) {
         if (paths.size() == 1) {
