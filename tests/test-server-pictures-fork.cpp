@@ -53,6 +53,22 @@ int main() {
         const auto side = [](double w, double h, bool tall) { return picture_side((tall ? h : w) * picture_scale(w, h, 768, 512), 32); };
         assert(side(1024, 1024, false) == side(1024, 1024, true) && std::abs(side(1024, 1024, false) - 627) <= 32 && side(1536, 1024, false) == 768 && side(1536, 1024, true) == 512 && side(512, 1024, true) > side(512, 1024, false));
     }
+    { // a quiet voice and a loud one come out alike, a pause counts for nothing, nothing goes past the end
+        const auto voice = [](double high, bool click) {
+            std::string w("RIFF....WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\xff\xff\xff\xff", 44);
+            for (int i = 0; i < 16000; i++) { const int v = i < 8000 ? (int) std::lround(32000 * (click && i == 99 ? 1 : high * std::sin(i * 0.3))) : 0; w += (char) (v & 255); w += (char) (v >> 8 & 255); }
+            return w;
+        };
+        const auto loud = [](const std::string & w, double & most) {
+            double sum = 0; most = 0;
+            for (int i = 0; i < 8000; i++) { const double v = (int16_t) ((uint8_t) w[44 + 2 * i] | (uint8_t) w[45 + 2 * i] << 8) / 32768.0; sum += v * v; most = std::max(most, std::fabs(v)); }
+            return 10 * std::log10(sum / 8000);
+        };
+        double most = 0;
+        for (const double high : { 0.02, 0.2, 0.9 }) { auto w = voice(high, false); wav_even(w); assert(std::fabs(loud(w, most) + 18) < 0.3 && most < 0.98); }
+        auto w = voice(0.02, true); wav_even(w); loud(w, most); assert(most < 0.98);
+        for (std::string same : { voice(0, false), std::string("RIFF"), std::string("{}"), std::string() }) { auto x = same; wav_even(x); assert(x == same); }
+    }
     { // a sound may be shorter than a second
         char self[] = "x", flag[] = "--seconds", value[] = "1.5", * argv[] = { self, flag, value, nullptr };
         int argc = 3;

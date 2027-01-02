@@ -346,6 +346,42 @@ inline std::string media_page_rules(const json & body, const std::function<std::
     return res;
 }
 
+// Makes every voice about as loud as the others: a .wav of 16 bits, its spoken parts at -18 dB of the loudest that there is, and no value past the end. Anything else and silence stay as they are
+inline void wav_even(std::string & wav) {
+    const auto number = [&](size_t at, int n) { uint32_t v = 0; for (int i = 0; i < n; i++) { v |= (uint32_t) (uint8_t) wav[at + i] << 8 * i; } return v; };
+    if (wav.size() < 44 || wav.compare(0, 4, "RIFF") != 0 || wav.compare(8, 4, "WAVE") != 0) { return; }
+    size_t at = 12, from = 0, n = 0, part = 0;
+    for (; at + 8 <= wav.size() && !from; at += 8 + (size_t) number(at + 4, 4) + number(at + 4, 4) % 2) {
+        if (wav.compare(at, 4, "fmt ") == 0 && at + 24 <= wav.size()) {
+            if (number(at + 8, 2) != 1 || number(at + 22, 2) != 16) { return; }
+            part = std::max<size_t>(1, (size_t) number(at + 12, 4) * number(at + 10, 2) / 50); // 20 ms of all channels
+        } else if (wav.compare(at, 4, "data") == 0) {
+            from = at + 8;
+            n = std::min<size_t>(number(at + 4, 4), wav.size() - from) / 2; // a stream does not know its length
+        }
+    }
+    if (!part || !n) { return; }
+    const auto value = [&](size_t i) { return (int16_t) number(from + 2 * i, 2) / 32768.0; };
+    std::vector<double> loud;
+    double most = 0, sum = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (i % part == 0) { loud.push_back(0); }
+        const double v = value(i);
+        loud.back() += v * v / part;
+        most = std::max(most, std::fabs(v));
+    }
+    const double top = *std::max_element(loud.begin(), loud.end());
+    size_t n_spoken = 0;
+    for (const double v : loud) { if (v > top / 300) { sum += v; n_spoken++; } } // not the pauses: 25 dB below the loudest part
+    if (most < 1e-3) { return; }
+    const double gain = std::min(0.97 / most, std::pow(10, -18 / 20.0) / std::sqrt(sum / n_spoken));
+    for (size_t i = 0; i < n; i++) {
+        const int v = (int) std::lround(value(i) * gain * 32768);
+        wav[from + 2 * i] = (char) (v & 255);
+        wav[from + 2 * i + 1] = (char) (v >> 8 & 255);
+    }
+}
+
 // a data: address that holds a .glb, whatever it calls itself: the command line says "image" of every file
 inline bool media_is_mesh(const std::string & url) { return url.find(";base64,Z2xURg") != std::string::npos; } // "glTF"
 

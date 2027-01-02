@@ -2704,6 +2704,7 @@ static server_http_res_ptr chat_speak(const common_params & params, server_http_
         more = got->next(piece);
         sound += piece;
     }
+    wav_even(sound);
     auto res = std::make_unique<server_http_res>();
     std::string text;
     if (got->status != 200 || sound.compare(0, 4, "RIFF") != 0) {
