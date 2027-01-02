@@ -5116,10 +5116,9 @@ struct mtmd_model_loader {
             const int64_t t_alloc = ggml_time_us();
             auto ahead = model.modality == MTMD_MODALITY_GEN_IMAGE && !no_alloc && ggml_backend_buft_is_host(buft) ? mtmd_ahead_take(fname) : nullptr;
             if (ahead) {
-                // the file lies in RAM as it is, or will soon
-                char * base = (char *) ggml_get_first_tensor(ahead->ctx.get())->data;
+                // what is used of the files lies in RAM, or will soon
                 for (ggml_tensor * t = ggml_get_first_tensor(model.ctx_data.get()); t; t = ggml_get_next_tensor(model.ctx_data.get(), t)) {
-                    ggml_backend_tensor_alloc(ahead->buf.get(), t, base + tensor_offset.at(t->name));
+                    ggml_backend_tensor_alloc(ahead->buf.get(), t, ahead->place(tensor_offset.at(t->name)));
                 }
                 model.buf     = std::move(ahead->buf);
                 model.reading = ahead->reading;

@@ -999,6 +999,30 @@ void mtmd_parts::mixed::add_to(std::vector<uint8_t> & data) const {
     ggml_quantize_chunk(type, w.data(), data.data(), 0, n_rows, n_row, nullptr);
 }
 
+std::vector<mtmd_parts::piece> mtmd_parts::pieces() const {
+    std::map<size_t, size_t> used; // offset, size
+    for (ggml_tensor * t = ggml_get_first_tensor(meta.get()); t; t = ggml_get_next_tensor(meta.get(), t)) {
+        size_t & n = used[offsets.at(t->name)];
+        n = std::max(n, ggml_nbytes(t));
+    }
+    std::vector<piece> res;
+    size_t i_file = 0, was_file = 0;
+    bool was_made = true;
+    for (const auto & [at, n] : used) {
+        while (i_file + 1 < files.size() && files[i_file + 1].at <= at) { i_file++; }
+        const bool is_made = converted.count(at) > 0;
+        if (!is_made && !was_made && i_file == was_file && at <= res.back().at + res.back().size + (1 << 20)) { // one read, a small gap goes along
+            res.back().size = std::max(res.back().size, at + n - res.back().at);
+        } else {
+            const size_t end = res.empty() ? 0 : res.back().to + res.back().size;
+            res.push_back({ at, n, end + (at + GRID - end % GRID) % GRID });
+        }
+        was_made = is_made;
+        was_file = i_file;
+    }
+    return res;
+}
+
 void mtmd_parts::read(const std::vector<std::pair<ggml_tensor *, size_t>> & tensors, ggml_backend_dev_t dev) const {
     std::vector<std::vector<std::pair<ggml_tensor *, size_t>>> of_file(files.size());
     std::vector<std::pair<ggml_tensor *, const made *>> to_convert;

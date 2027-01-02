@@ -1,5 +1,4 @@
 #include "mtmd-stage-card.h"
-#include "mtmd-parts.h"
 
 #include "../../ggml/src/ggml-read-fork.h"
 #include "../../src/llama-layerlist-fork.h"
@@ -396,6 +395,12 @@ mtmd_ahead::~mtmd_ahead() {
     }
 }
 
+char * mtmd_ahead::place(size_t offset) const {
+    const auto next = std::upper_bound(pieces.begin(), pieces.end(), offset, [](size_t o, const mtmd_parts::piece & p) { return o < p.at; });
+    GGML_ASSERT(next != pieces.begin() && offset < (next - 1)->at + (next - 1)->size);
+    return base + (next - 1)->to + (offset - (next - 1)->at);
+}
+
 LLAMA_API void llama_pins_media_fork(size_t bytes); // llama-moecache-fork.cpp
 void mtmd_ahead_start(const std::string & path, size_t ram_free, size_t n_text) {
     auto a = std::make_unique<mtmd_ahead>();
@@ -410,18 +415,15 @@ void mtmd_ahead_start(const std::string & path, size_t ram_free, size_t n_text) 
     llama_pins_media_fork(std::min(n_weights, ram_free) + n_text); // shortcut: the program for one picture model; a server that loads one later has no such room, for weights beyond 100 GiB
     ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
     ggml_backend_buffer_type_t buft = dev ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
-    if (!buft || a->parts->size > ram_free) {
+    a->pieces = a->parts->pieces();
+    a->size   = a->pieces.empty() ? 0 : a->pieces.back().to + a->pieces.back().size;
+    if (!buft || a->size == 0 || a->size > ram_free) {
         return;
     }
-    a->size = a->parts->size;
-    // each file as it is, and behind them the converted tensors
     std::vector<std::pair<ggml_tensor *, size_t>> all;
-    a->ctx.reset(ggml_init({ ggml_tensor_overhead() * (a->parts->files.size() + a->parts->converted.size()), nullptr, true }));
-    for (const auto & f : a->parts->files) {
-        all.emplace_back(ggml_new_tensor_1d(a->ctx.get(), GGML_TYPE_I8, f.size), f.at);
-    }
-    for (const auto & [at, m] : a->parts->converted) {
-        all.emplace_back(ggml_new_tensor_1d(a->ctx.get(), GGML_TYPE_I8, m.size()), at);
+    a->ctx.reset(ggml_init({ ggml_tensor_overhead() * a->pieces.size(), nullptr, true }));
+    for (const auto & p : a->pieces) {
+        all.emplace_back(ggml_new_tensor_1d(a->ctx.get(), GGML_TYPE_I8, p.size), p.at);
     }
     auto placed = std::make_shared<std::promise<bool>>();
     a->placed  = placed->get_future().share();
@@ -433,10 +435,11 @@ void mtmd_ahead_start(const std::string & path, size_t ram_free, size_t n_text) 
             return;
         }
         char * base = (char *) GGML_PAD((uintptr_t) ggml_backend_buffer_get_base(a->buf.get()), direct_align());
-        for (const auto & [t, at] : all) {
-            t->buffer = a->buf.get();
-            t->data   = base + at;
+        for (size_t i = 0; i < all.size(); i++) {
+            all[i].first->buffer = a->buf.get();
+            all[i].first->data   = base + a->pieces[i].to;
         }
+        a->base = base;
         placed->set_value(true);
         const int64_t t1 = ggml_time_us();
         a->parts->read(all, dev);

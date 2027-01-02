@@ -916,6 +916,40 @@ static std::vector<float> values_of(const mtmd_parts & parts, const std::string 
     return res;
 }
 
+// what is read ahead: every tensor with its values, and nothing that no tensor uses. slack: bytes beyond the tensors, without the page that each piece may lose
+static bool pieces_right(const mtmd_parts & parts, size_t slack) {
+    const auto pieces = parts.pieces();
+    size_t n_weights = 0;
+    std::vector<uint8_t> room(pieces.back().to + pieces.back().size + 4096);
+    uint8_t * base = (uint8_t *) GGML_PAD((uintptr_t) room.data(), 4096);
+    ggml_backend_buffer_ptr buf(ggml_backend_cpu_buffer_from_ptr(base, room.size() - (base - room.data())));
+    ggml_context_ptr ctx(ggml_init({ (pieces.size() + 1) * ggml_tensor_overhead(), nullptr, true }));
+    std::vector<std::pair<ggml_tensor *, size_t>> all;
+    for (size_t i = 0; i < pieces.size(); i++) {
+        const auto & p = pieces[i];
+        if (p.to % 4096 != p.at % 4096 || (i > 0 && p.to < pieces[i - 1].to + pieces[i - 1].size)) { return false; }
+        ggml_tensor * x = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I8, p.size);
+        x->buffer = buf.get();
+        x->data   = base + p.to;
+        all.emplace_back(x, p.at);
+    }
+    ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    parts.read(all, cpu);
+    for (ggml_tensor * m = ggml_get_first_tensor(parts.meta.get()); m; m = ggml_get_next_tensor(parts.meta.get(), m)) {
+        const size_t at = parts.offsets.at(m->name), n = ggml_nbytes(m);
+        n_weights += n;
+        const auto p = std::find_if(pieces.begin(), pieces.end(), [&](const auto & q) { return q.at <= at && at + n <= q.at + q.size; });
+        if (p == pieces.end()) { return false; }
+        ggml_context_ptr one(ggml_init({ n + 2 * ggml_tensor_overhead() + 64, nullptr, false }));
+        ggml_tensor * x = ggml_dup_tensor(one.get(), m);
+        ggml_backend_buffer_ptr own(ggml_backend_cpu_buffer_from_ptr(ggml_get_mem_buffer(one.get()), ggml_get_mem_size(one.get())));
+        x->buffer = own.get();
+        parts.read({ { x, at } }, cpu);
+        if (std::memcmp(x->data, base + p->to + (at - p->at), n) != 0) { return false; }
+    }
+    return pieces.back().to + pieces.back().size <= n_weights + 4096 * pieces.size() + slack;
+}
+
 static bool parts_refused(const std::string & list) {
     try {
         mtmd_parts_open(list);
@@ -1713,6 +1747,7 @@ static void test_loras(testing & t) {
     }
     const auto none = mtmd_parts_open(model);
     t.assert_true("no LoRA, nothing to mix", none.mixes.empty());
+    t.assert_true("RAM holds a GGUF once, with its LoRAs", pieces_right(none, 1 << 16) && pieces_right(mtmd_parts_open(model + "," + first), 1 << 16));
     check("without a LoRA", none, "v.gen.dit.blocks.0.ffn.0.weight", 0.0f, 128, 0.0f);
     {
         const auto parts = mtmd_parts_open(model + "," + dir + "first:0.8," + second); // the ending may be left out
@@ -1982,6 +2017,7 @@ static void test_separate_files(testing & t) {
         t.assert_true("one scale", close_to(l, 0, 3.0f) && close_to(l, 1, 6.0f) && close_to(l, 128 * 255 + 1, 6.0f));
         t.assert_true("a scale for each row", close_to(h, 0, 1.0f) && close_to(h, 128 * 255 + 1, 512.0f));
         t.assert_true("what embeds the text", close_to(e, 8 * 127, 3.0f));
+        t.assert_true("RAM holds what is converted once", pieces_right(st, 1 << 16));
         t.assert_true("no scale is a tensor of the model", !ggml_get_tensor(st.meta.get(), "v.gen.dit.blocks.0.ffn.0.scale_weight") && !ggml_get_tensor(st.meta.get(), "v.gen.dit.scaled_fp8"));
         t.assert_true("int8 with a scale for each row", write(high8, "", true, "I8") && close_to(values_of(mtmd_parts_open(high8 + "," + vae), "v.gen.dit_high.blocks.0.ffn.0.weight"), 128 * 9 + 1, 20.0f));
         {   // all in fp8 without a scale, the small tensors too

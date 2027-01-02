@@ -2,6 +2,7 @@
 
 #include "mtmd-stage.h"
 #include "mtmd-model.h"
+#include "mtmd-parts.h"
 #include "mtmd-subcontext.h"
 
 #include <future>
@@ -94,16 +95,19 @@ private:
 // fills tensors from the model file, past the page cache: pairs of a tensor and its offset in the file. Throws when the file cannot be read
 void mtmd_read_from_drive(const std::string & path, std::vector<std::pair<ggml_tensor *, size_t>> tensors, ggml_backend_dev_t dev);
 
-// The weights of a picture model on their way into pinned RAM while something else starts (the text encoder and its pool): its files as they are.
+// The weights of a picture model on their way into pinned RAM while something else starts (the text encoder and its pool): what is used of its files, and the converted tensors.
 // mtmd_model_load takes them for the same file and gives each tensor its place in `buf`
 struct mtmd_ahead {
     std::string path;
-    std::shared_ptr<struct mtmd_parts> parts;
-    size_t size = 0;
+    std::shared_ptr<mtmd_parts> parts;
+    std::vector<mtmd_parts::piece> pieces;
+    size_t size = 0;  // of all pieces
+    char * base = nullptr;
     ggml_context_ptr ctx;
     ggml_backend_buffer_ptr buf;
     std::shared_future<bool> placed; // buf is there, or no memory for it
     std::shared_future<void> reading;
+    char * place(size_t offset) const; // of a tensor with that offset in parts
     ~mtmd_ahead();
 };
 // ram_free: what the weights may take; a larger file is not read ahead

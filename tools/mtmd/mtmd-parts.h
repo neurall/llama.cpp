@@ -61,6 +61,10 @@ struct mtmd_parts {
 
     // fills tensors past the page cache: pairs of a tensor and its offset. Throws when a file cannot be read
     void read(const std::vector<std::pair<ggml_tensor *, size_t>> & tensors, ggml_backend_dev_t dev) const;
+
+    // what of all this has to lie in RAM: each converted tensor, and the stretches of the files that are used as they are. What is converted is not there a second time
+    struct piece { size_t at, size, to; };      // at: offset as above, to: its place when only the pieces lie there, on the same page grid
+    std::vector<piece> pieces() const;          // by offset
 };
 
 // The name that a tensor has here: ggml holds 63 characters, published models have longer ones. A longer one keeps its begin, its layer number and its end around a sum of the rest,
