@@ -120,7 +120,7 @@ int main() {
         ggml_free(c);
     }
     {   // no kernel made: a speedup to be had is told loudly, a choice is not
-        ggml_context * c = ggml_init({ 1 << 16, nullptr, true });
+        ggml_context * c = ggml_init({ 1 << 20, nullptr, true });
         ggml_cuda_fuse_miss_fork m(ggml_new_graph(c));
         m.sized["a: two formats"].n = 4;
         m.sized["b: by choice: slower"].n = 1;
