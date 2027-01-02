@@ -29028,6 +29028,7 @@ void llama_cpu_rows_pick_now_fork(const llama_model * model, ggml_backend_t cpu,
 static thread_local int64_t t_bell_fetch_us = 0;   // the misses' fetch of this thread's last bell_pool_serve call, for the bell time line
 static std::atomic<int64_t> g_bell_fetch_oom{0};   // fetch threads that ran out of heap (bell_pool_serve); the bell time line reports it
 static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n, bool reading) {   // reading: the drive still reads some of these experts (bell_need without the wait)
+    if (cpu_gpu_shape_on()) { return false; }   // the pool's kernels are the processor's own (bell_pool_type): only the CPU graph sums in the card's order
     bellpool * pool = bell_pool();
     if (!pool) { return false; }
     if (c.pool_ok < 0) {
