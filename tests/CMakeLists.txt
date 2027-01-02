@@ -428,6 +428,10 @@ add_test(NAME test-kernel-stamp-fork COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_S
     target_include_directories(test-server-commands-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/server ${PROJECT_SOURCE_DIR}/tools/mtmd ${PROJECT_SOURCE_DIR}/tools/cli)
     target_link_libraries(test-server-commands-fork PRIVATE server-context mtmd)
     target_compile_definitions(test-server-commands-fork PRIVATE TEACH_RULES_FILE="${PROJECT_SOURCE_DIR}/tools/server/rules.ini")
+    llama_build_and_test(test-syntax-forms-fork.cpp LABEL behavior) # every form of a command, in a terminal and in a chat
+    target_include_directories(test-syntax-forms-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/server ${PROJECT_SOURCE_DIR}/tools/mtmd ${PROJECT_SOURCE_DIR}/tools/cli)
+    target_link_libraries(test-syntax-forms-fork PRIVATE server-context mtmd)
+    target_compile_definitions(test-syntax-forms-fork PRIVATE KNOWN_MODELS_FILE="${PROJECT_SOURCE_DIR}/tools/server/models.ini" README_FILE="${PROJECT_SOURCE_DIR}/README.md")
     llama_build_and_test(test-json-schema-to-grammar.cpp  LABEL behavior)
 
     if (NOT GGML_BACKEND_DL)

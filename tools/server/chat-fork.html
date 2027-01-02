@@ -730,10 +730,11 @@ async function ask(url, body, signal) {
     return got;
 }
 
+const without_brackets = words => words.replace(/\((?:"[^"\n]*"|[^)"\n])*\)/g, ''); // fl2(w=512, a fox. in snow)
 // a name that is typed goes before the one that is picked, and is picked from then on. The server keeps the model of a chat, so a name is sent when it changes
 function command(words) {
     const dot = /^\.(?=[a-z])/i.test(words); // ".sd a fox", ".models": a command follows
-    const [typed, ...more] = dot && names.includes(words.slice(1).toLowerCase().split(/[\s.]/)[0]) ? [words.slice(1).toLowerCase().split(/[\s.]/)[0]] : words.toLowerCase().split('\n')[0].replace(/\([^)]*\)/g, '').split(/\.| -/)[0].trim().split(/ +/); // fl2(w=512, a fox. in snow)
+    const [typed, ...more] = dot && names.includes(words.slice(1).toLowerCase().split(/[\s.]/)[0]) ? [words.slice(1).toLowerCase().split(/[\s.]/)[0]] : without_brackets(words).toLowerCase().split('\n')[0].split(/\.| -/)[0].trim().split(/ +/);
     if (names.includes(typed) && more.every(w => loras.includes(w) || names.includes(w))) { // one, or several one after the other
         told = typed;
         // one that only works on the last picture is not picked: the next words are for the model before it
@@ -1538,7 +1539,7 @@ function profiles_of(name, usual) { // [title, { name: settings }]
 const upscalers = () => models.filter(m => m.type.startsWith('Larger'));
 const type_of = name => models.find(m => m.name === name)?.type || '';
 // the model that the message is for: the name in front of it, else the one that is picked
-function meant() { const m = /^\s*\.?(@?[\w-]+)(?:(?:\s[^\n]*?)?\.(?=\s|$)|(?:\s+-[^\n]*)?\s*$)/.exec(text.value)?.[1].toLowerCase(); return names.includes(m) ? m : pick.value; }
+function meant() { const m = /^\s*\.?(@?[\w-]+)(?:(?:\s[^\n]*?)?\.(?=\s|$)|(?:\s+-[^\n]*)?\s*(?:\n|$))/.exec(without_brackets(text.value))?.[1].toLowerCase(); return names.includes(m) ? m : pick.value; }
 function choose(name, key, value) {
     choose_all(name, { [key]: value });
 }
