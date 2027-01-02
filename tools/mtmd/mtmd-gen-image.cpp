@@ -679,6 +679,10 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
         : model(model), backends(backends), n_threads(n_threads), card(backends), stages(card) {
     for (ggml_backend_t b : backends.ptrs) {
         mtmd_no_recording(b);
+        // a product with a weight in RAM is computed on the card whatever its number of rows is: the sound of a clip of one second has 27, and the usual limit of 32 took it to the CPU
+        ggml_backend_dev_t dev = ggml_backend_get_device(b);
+        ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+        if (auto fn = reg ? (void (*)(int)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_fork_offload_min_fork") : nullptr) { fn(1); }
     }
     if (is_upscaler() && !is_supir()) { // no picture from noise and text: only upscale() runs
         n_channels = is_kandinsky_sr() || is_seedvr2() ? 16 : 48;
