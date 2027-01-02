@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <functional>
 #include <map>
 #include <random>
 #include <stdexcept>
@@ -302,62 +303,69 @@ struct glb_file {
 
     // joints: where the file has them, as in mesh. skin: the weight of each bone for each vertex, bone by bone
     bool write(const std::string & path, const std::vector<std::array<float, 3>> & joints, const std::vector<int> & parents, const std::vector<std::vector<float>> & skin) const {
+        return write_changed(path, [&](json & out, const adder & add) {
+            const size_t first = out["nodes"].size();
+            std::vector<size_t> bones;
+            for (size_t i = 0; i < joints.size(); i++) {
+                const auto g = glb_axes(joints[i]);
+                const auto p = parents[i] >= 0 ? glb_axes(joints[parents[i]]) : std::array<float, 3>{ 0, 0, 0 };
+                out["nodes"].push_back({ { "name", "bone_" + std::to_string(i) }, { "translation", { g[0] - p[0], g[1] - p[1], g[2] - p[2] } } });
+                bones.push_back(first + i);
+                if (parents[i] >= 0) { out["nodes"][first + parents[i]]["children"].push_back(first + i); }
+                else { out["scenes"][out.value("scene", 0)]["nodes"].push_back(first + i); }
+            }
+            std::map<size_t, size_t> meshes; // of a node: its own copy, for a mesh may stand in several places
+            for (size_t k = 0; k < pieces.size(); k++) {
+                const auto & p = pieces[k];
+                if (!meshes.count(p.node)) {
+                    std::vector<float> back; // from where the mesh stands to each bone
+                    for (const auto & joint : joints) {
+                        turn t = stands.at(p.node);
+                        const auto g = glb_axes(joint);
+                        for (int c = 0; c < 3; c++) { t[12 + c] -= g[c]; }
+                        back.insert(back.end(), t.begin(), t.end());
+                    }
+                    const size_t i_back = add(back.data(), back.size() * sizeof(float), 5126, "MAT4", joints.size());
+                    out["skins"].push_back({ { "joints", bones }, { "inverseBindMatrices", i_back }, { "skeleton", first } });
+                    const json copy = out["meshes"][p.mesh];
+                    out["meshes"].push_back(copy);
+                    meshes[p.node] = out["meshes"].size() - 1;
+                    out["nodes"][p.node]["mesh"] = out["meshes"].size() - 1;
+                    out["nodes"][p.node]["skin"] = out["skins"].size() - 1;
+                }
+                std::vector<std::array<uint16_t, 4>> of(p.n);
+                std::vector<std::array<float, 4>>    weights(p.n);
+                for (size_t i = 0; i < p.n; i++) {
+                    of[i] = {}; weights[i] = {};
+                    for (size_t b = 0; b < skin.size(); b++) { // the four largest
+                        float    w = skin[b][p.first + i];
+                        uint16_t j = (uint16_t) b;
+                        for (int c = 0; c < 4; c++) { if (w > weights[i][c]) { std::swap(w, weights[i][c]); std::swap(j, of[i][c]); } }
+                    }
+                    const float sum = weights[i][0] + weights[i][1] + weights[i][2] + weights[i][3];
+                    if (!(sum > 1e-8f)) { weights[i] = { 1, 0, 0, 0 }; of[i] = {}; continue; }
+                    for (int c = 0; c < 4; c++) { weights[i][c] /= sum; if (weights[i][c] == 0.0f) { of[i][c] = 0; } }
+                }
+                const size_t i_of = add(of.data(), of.size() * sizeof(of[0]), 5123, "VEC4", p.n), i_weights = add(weights.data(), weights.size() * sizeof(weights[0]), 5126, "VEC4", p.n);
+                auto & has = out["meshes"][meshes[p.node]]["primitives"][p.primitive]["attributes"];
+                has["JOINTS_0"]  = i_of;
+                has["WEIGHTS_0"] = i_weights;
+            }
+        });
+    }
+
+    // the file with more in it: change() gets what the file says of itself, and a function that adds numbers and gives their place among the "accessors"
+    using adder = std::function<size_t(const void * data, size_t size, int type, const char * shape, size_t n)>;
+    bool write_changed(const std::string & path, const std::function<void(json & out, const adder & add)> & change) const {
         json out = about;
         std::string to = bin;
-        auto add = [&](const void * data, size_t size, int type, const char * shape, size_t n) {
+        change(out, [&](const void * data, size_t size, int type, const char * shape, size_t n) {
             to.resize((to.size() + 3) / 4 * 4, '\0');
             out["bufferViews"].push_back({ { "buffer", 0 }, { "byteOffset", to.size() }, { "byteLength", size } });
             to.append((const char *) data, size);
             out["accessors"].push_back({ { "bufferView", out["bufferViews"].size() - 1 }, { "componentType", type }, { "count", n }, { "type", shape } });
             return out["accessors"].size() - 1;
-        };
-        const size_t first = out["nodes"].size();
-        std::vector<size_t> bones;
-        for (size_t i = 0; i < joints.size(); i++) {
-            const auto g = glb_axes(joints[i]);
-            const auto p = parents[i] >= 0 ? glb_axes(joints[parents[i]]) : std::array<float, 3>{ 0, 0, 0 };
-            out["nodes"].push_back({ { "name", "bone_" + std::to_string(i) }, { "translation", { g[0] - p[0], g[1] - p[1], g[2] - p[2] } } });
-            bones.push_back(first + i);
-            if (parents[i] >= 0) { out["nodes"][first + parents[i]]["children"].push_back(first + i); }
-            else { out["scenes"][out.value("scene", 0)]["nodes"].push_back(first + i); }
-        }
-        std::map<size_t, size_t> meshes; // of a node: its own copy, for a mesh may stand in several places
-        for (size_t k = 0; k < pieces.size(); k++) {
-            const auto & p = pieces[k];
-            if (!meshes.count(p.node)) {
-                std::vector<float> back; // from where the mesh stands to each bone
-                for (const auto & joint : joints) {
-                    turn t = stands.at(p.node);
-                    const auto g = glb_axes(joint);
-                    for (int c = 0; c < 3; c++) { t[12 + c] -= g[c]; }
-                    back.insert(back.end(), t.begin(), t.end());
-                }
-                const size_t i_back = add(back.data(), back.size() * sizeof(float), 5126, "MAT4", joints.size());
-                out["skins"].push_back({ { "joints", bones }, { "inverseBindMatrices", i_back }, { "skeleton", first } });
-                const json copy = out["meshes"][p.mesh];
-                out["meshes"].push_back(copy);
-                meshes[p.node] = out["meshes"].size() - 1;
-                out["nodes"][p.node]["mesh"] = out["meshes"].size() - 1;
-                out["nodes"][p.node]["skin"] = out["skins"].size() - 1;
-            }
-            std::vector<std::array<uint16_t, 4>> of(p.n);
-            std::vector<std::array<float, 4>>    weights(p.n);
-            for (size_t i = 0; i < p.n; i++) {
-                of[i] = {}; weights[i] = {};
-                for (size_t b = 0; b < skin.size(); b++) { // the four largest
-                    float    w = skin[b][p.first + i];
-                    uint16_t j = (uint16_t) b;
-                    for (int c = 0; c < 4; c++) { if (w > weights[i][c]) { std::swap(w, weights[i][c]); std::swap(j, of[i][c]); } }
-                }
-                const float sum = weights[i][0] + weights[i][1] + weights[i][2] + weights[i][3];
-                if (!(sum > 1e-8f)) { weights[i] = { 1, 0, 0, 0 }; of[i] = {}; continue; }
-                for (int c = 0; c < 4; c++) { weights[i][c] /= sum; if (weights[i][c] == 0.0f) { of[i][c] = 0; } }
-            }
-            const size_t i_of = add(of.data(), of.size() * sizeof(of[0]), 5123, "VEC4", p.n), i_weights = add(weights.data(), weights.size() * sizeof(weights[0]), 5126, "VEC4", p.n);
-            auto & has = out["meshes"][meshes[p.node]]["primitives"][p.primitive]["attributes"];
-            has["JOINTS_0"]  = i_of;
-            has["WEIGHTS_0"] = i_weights;
-        }
+        });
         to.resize((to.size() + 3) / 4 * 4, '\0');
         out["buffers"][0]["byteLength"] = to.size();
         std::string text = out.dump();
@@ -373,7 +381,6 @@ struct glb_file {
         return f.good();
     }
 
-private:
     using turn = std::array<float, 16>; // column by column
     std::map<size_t, turn> stands; // of each node with a mesh
 
@@ -385,7 +392,7 @@ private:
         if (a.contains("sparse") || !a.contains("bufferView") || a.at("type") != shape) { throw std::runtime_error("the .glb file keeps its triangles in a way that is not supported"); }
         const auto & view = about.at("bufferViews").at(a.at("bufferView").get<size_t>());
         const int type = a.at("componentType");
-        const size_t size = (type == 5126 || type == 5125 ? 4 : type == 5123 || type == 5122 ? 2 : 1) * (std::string(shape) == "VEC3" ? 3 : 1);
+        const size_t size = (type == 5126 || type == 5125 ? 4 : type == 5123 || type == 5122 ? 2 : 1) * (std::string(shape) == "VEC3" ? 3 : std::string(shape) == "VEC4" ? 4 : std::string(shape) == "MAT4" ? 16 : 1);
         const size_t from = view.value("byteOffset", (size_t) 0) + a.value("byteOffset", (size_t) 0), step = view.value("byteStride", size), n = a.at("count");
         if (view.value("buffer", 0) != 0 || step < size || from > bin.size() || n == 0 || n > UINT32_MAX || (n - 1) > (bin.size() - from) / step || (n - 1) * step + size > bin.size() - from) {
             throw std::runtime_error("the .glb file points outside of itself");
@@ -393,6 +400,7 @@ private:
         return { bin.data() + from, step, n, type };
     }
 
+private:
     void walk(size_t i, const turn & above, int deep) {
         const auto & node = about.at("nodes").at(i);
         if (deep > 256) { throw std::runtime_error("the parts of the .glb file hold each other"); }

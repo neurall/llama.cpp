@@ -7,6 +7,7 @@
 #include "server-common.h"
 #include "server-http.h"
 #include "server-picture-request-fork.h"
+#include "server-step-fork.h"
 
 #include <cstring>
 #include <filesystem>
@@ -255,24 +256,31 @@ inline int chat_line_command(std::string & text, std::string & command, const st
 }
 
 // "kr2 up2 rmb t3d rig. a cyborg": several short names and nothing else in front of the dot (or alone on the line) work one after the other, each on what the one before it made.
-// The first one gets the text. Empty: no chain
-inline std::vector<std::string> chat_chain_of(std::string & text, const std::function<int(const std::string &)> & named) {
+// The first one gets the text. NAME("text") gives a text to any of them, in these quotes, single ones or none, and one alone may have it too. NAME(h="x", seed=3, "text"): values for it, h is the
+// model that does it, the others are its switches
+inline std::vector<chat_step> chat_chain_of(std::string & text, const std::function<int(const std::string &)> & named) {
     const size_t start = text.find_first_not_of(" .\t\r\n");
     if (start == std::string::npos || !named) { return {}; }
-    const size_t end = std::min(text.find_first_of(".\n", start), text.size());
-    if (end + 1 < text.size() && text[end] == '.' && !std::isspace((unsigned char) text[end + 1])) { return {}; }
-    std::vector<std::string> res;
-    std::string word;
-    for (size_t i = start; i <= end; i++) {
-        const unsigned char c = i < end ? text[i] : ' ';
-        if (std::isalnum(c)) { word += (char) std::tolower(c); continue; }
-        if (c != ' ' && c != '\t' && c != '\r') { return {}; }
-        if (word.empty()) { continue; }
-        if (res.size() == 8 || named(word + ".") != 1) { return {}; }
-        res.push_back(std::exchange(word, ""));
+    std::vector<chat_step> res;
+    bool brackets = false;
+    size_t i = start;
+    while (i < text.size() && text[i] != '.' && text[i] != '\n') {
+        if (text[i] == ' ' || text[i] == '\t' || text[i] == '\r') { i++; continue; }
+        chat_step step;
+        for (; i < text.size() && std::isalnum((unsigned char) text[i]); i++) { step.name += (char) std::tolower((unsigned char) text[i]); }
+        if (step.name.empty() || res.size() == 8 || named(step.name + ".") != 1) { return {}; }
+        if (i < text.size() && text[i] == '(') {
+            i = chat_step_brackets(text, i, step);
+            if (i == std::string::npos || named(step.name + ".") != 1) { return {}; }
+            brackets = true;
+        }
+        if (i < text.size() && !strchr(" \t\r\n.", text[i])) { return {}; }
+        res.push_back(step);
     }
-    if (res.size() < 2) { return {}; }
-    text = end < text.size() ? text.substr(std::min(text.find_first_not_of(" \t\r\n", end + 1), text.size())) : "";
+    if (i + 1 < text.size() && text[i] == '.' && !std::isspace((unsigned char) text[i + 1])) { return {}; }
+    if (res.size() < 2 && !brackets) { return {}; }
+    text = i < text.size() ? text.substr(std::min(text.find_first_not_of(" \t\r\n", i + 1), text.size())) : "";
+    if (const std::string first = std::exchange(res[0].text, ""); !first.empty()) { text = first + (text.empty() ? "" : " " + text); }
     return res;
 }
 
@@ -705,8 +713,20 @@ inline bool chat_teach_far(std::string & text, const std::string & sep, const st
 
 // -m WORD on the command line, or several words with spaces: the first one that names no model, "" when all do. Such a message must not go to a text model
 inline std::string chat_word_unknown(const std::string & words, const std::function<int(const std::string &)> & named) {
-    std::istringstream in(words);
-    for (std::string w; in >> w;) { if (!named(w + ".") && !named(w)) { return w; } }
+    if (std::string text = words; !chat_chain_of(text, named).empty()) { return ""; }
+    for (size_t i = 0; i < words.size();) {
+        chat_step step;
+        for (; i < words.size() && !strchr(" \t\r\n(", words[i]); i++) { step.name += words[i]; }
+        for (const bool brackets = i < words.size() && words[i] == '(';;) { // its name, then the one that h= gives
+            if (!step.name.empty() && !named(step.name + ".") && !named(step.name)) { return step.name; }
+            if (!brackets || words[i] != '(') { break; }
+            const size_t end = chat_step_brackets(words, i, step);
+            if (end == std::string::npos) { return words.substr(i); }
+            i = end;
+            if (i == words.size()) { if (!named(step.name + ".") && !named(step.name)) { return step.name; } break; }
+        }
+        i = std::min(words.find_first_not_of(" \t\r\n", i), words.size());
+    }
     return "";
 }
 

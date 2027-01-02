@@ -2,6 +2,8 @@
 // fork: -p without a model is read like a message of the chat page: sparky -p "draw a fox", sparky -p "sdxl. a red fox". The server with all its models
 // runs for this one message, text goes to the terminal and what is made into the folder one stands in (another one: --media-path, a name: -o)
 
+#include "../server/server-step-fork.h"
+
 #include <cstring>
 #include <string>
 #include <vector>
@@ -39,7 +41,13 @@ inline std::string cli_model_word(const std::vector<std::string> & args, size_t 
         if (args[at] == "-p" || args[at] == "--prompt") { at++; continue; }
         if (args[at] != "-m" && args[at] != "--model") { continue; }
         const std::string & word = args[at + 1];
-        return word.empty() || word[0] == '-' || word.find_first_of("./\\,:") != std::string::npos ? "" : word;
+        std::string names; // without what stands in brackets, ani("walk, then sit")
+        chat_step step;
+        for (size_t i = 0; i < word.size();) {
+            const size_t end = word[i] == '(' ? chat_step_brackets(word, i, step) : std::string::npos;
+            if (end != std::string::npos) { i = end; } else { names += word[i++]; }
+        }
+        return names.empty() || names[0] == '-' || names.find_first_of("./\\,:") != std::string::npos ? "" : word;
     }
     return "";
 }
@@ -47,7 +55,7 @@ inline std::string cli_model_word(const std::vector<std::string> & args, size_t 
 inline std::vector<std::string> cli_word_message(const std::vector<std::string> & args, size_t at) {
     std::vector<std::string> res;
     std::string text = args[at + 1];
-    bool asks = false;
+    bool asks = text.find('(') != std::string::npos; // kr2("a fox")
     for (size_t i = 0; i < args.size(); i++) {
         if (i == at) { i++; continue; }
         if ((args[i] == "-p" || args[i] == "--prompt") && i + 1 < args.size()) { text += ". " + args[++i]; asks = true; continue; }

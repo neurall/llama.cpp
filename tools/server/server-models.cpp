@@ -2221,8 +2221,8 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             if (mtmd_models_make(files) == MTMD_MAKES_PICTURES) {
                 body["media_url"] = media_url_fork(params, req);
                 if (json_value(body, "by", std::string()).empty() || mtmd_models_upscale(files)) { body["by"] = chat_name_of(*meta, models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()))); }
-                if (mtmd_models_upscale(files) || (mtmd_models_object(files) && !mtmd_models_told(files))) { // up2. alone is a request: it takes the last picture or clip
-                    const bool bones = mtmd_models_bones(files), motion = mtmd_models_motion(files);
+                if (mtmd_models_upscale(files) || mtmd_models_object(files)) { // up2. alone is a request: it takes the last picture or clip
+                    const bool told = mtmd_models_told(files), bones = told || mtmd_models_bones(files), motion = mtmd_models_motion(files); // told: an object with bones moves so, without one a figure of its own
                     auto [file, made_here] = bones || motion ? media_last(body, bones ? "object" : "video") : media_to_enlarge(body);
                     const json * words = mtmd_object_part(files).rfind("cutter", 0) == 0 ? chat_last_text(body) : nullptr; // "brn2. the red fox": that one stays, without words the main thing
                     if (const std::string thing = words ? string_strip(words->get<std::string>()) : ""; !thing.empty() && !file.empty()) {
@@ -2243,7 +2243,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                         body["larger"] = file;
                         return nullptr;
                     }
-                    if (!c.only) { throw std::invalid_argument(bones ? "there is no 3D object in this chat for this model" : motion ? "there is no clip of a person in this chat for this model" : "there is no picture or clip in this chat for this model"); }
+                    if (!c.only && !told) { throw std::invalid_argument(bones ? "there is no 3D object in this chat for this model" : motion ? "there is no clip of a person in this chat for this model" : "there is no picture or clip in this chat for this model"); }
                 }
             } else {
                 // a question about frames: those that the answer names are shown below it
@@ -4323,7 +4323,7 @@ void server_models_routes::init_routes() {
         };
         { // a chain of names: the first one answers, the others follow. In what was said before, the first one stands for all of them
             const auto there = models_find(model_folders_looked(chat_models_dir(params), chat_download_folders()));
-            std::vector<std::string> chain;
+            std::vector<chat_step> chain;
             for (auto & m : body["messages"]) {
                 if (json_value(m, "role", std::string()) != "user") { continue; }
                 json one = { {"messages", json::array({ m })} };
@@ -4332,7 +4332,8 @@ void server_models_routes::init_routes() {
                 std::string rest = t->get<std::string>();
                 chain = chat_chain_of(rest, [&](const std::string & w) { return chat_named(w, there, {}); });
                 if (chain.empty()) { continue; }
-                *t = chain[0] + (rest.empty() ? "." : ". " + rest);
+                chain[0].text = rest;
+                *t = chain[0].message();
                 m = one["messages"][0];
             }
             if (!chain.empty() && !of_model) {
@@ -4342,7 +4343,7 @@ void server_models_routes::init_routes() {
                 auto first = post_chat_fork(one);
                 if (first->status != 200) { return first; }
                 std::vector<std::pair<std::string, std::string>> rest;
-                for (size_t i = 1; i < chain.size(); i++) { rest.push_back({ chain[i] + ".", "" }); }
+                for (size_t i = 1; i < chain.size(); i++) { rest.push_back({ chain[i].message(), "" }); }
                 const auto next = [rest](const std::string & said) { return media_names(said, true).empty() ? std::vector<std::pair<std::string, std::string>>() : rest; };
                 return chat_act(std::move(first), json_value(body, "stream", false), shown, next, run, /*chain=*/ true);
             }

@@ -7,6 +7,7 @@
 #include "server-picture-request-fork.h"
 #include "upscale-file-fork.h"
 #include "server-cut-fork.h"
+#include "mesh-move-fork.h"
 
 #include <random>
 #include <atomic>
@@ -351,7 +352,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
     std::condition_variable changed;
     std::deque<std::shared_ptr<work>> queue;
     std::shared_ptr<work> made_now;
-    std::atomic<bool> stopping { false }, changes { false }, upscales { false };
+    std::atomic<bool> stopping { false }, changes { false }, upscales { false }, moves { false };
 
     shutdown_handler = [&](int) {
         stopping.store(true);
@@ -376,6 +377,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             if (job->larger.compare(0, 5, "data:") != 0 && !media_kind(job->larger)) { throw std::invalid_argument("this model needs a picture (one that makes it larger, also a clip), as data: or by the name it got here"); }
         } else {
             job->prompt = picture_prompt_of(body);
+            if (moves.load()) { job->larger = json_value(body, "larger", media_last(body, "object").first); } // what moves as the sentence says
         }
         for (const auto & b : json_value(body, "boxes", json::array())) { job->boxes.push_back({ b.at(0).get<double>(), b.at(1).get<double>(), b.at(2).get<double>(), b.at(3).get<double>() }); }
         job->o      = picture_options_of(body, g_defaults);
@@ -498,6 +500,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         if (started) {
             changes  = run.edits();
             upscales = mtmd_gen_image_upscale_factor(run.ctx.get()) > 1 || (mtmd_support_gen_object(run.ctx.get()) && !mtmd_gen_object_told(run.ctx.get()));
+            moves = mtmd_gen_object_told(run.ctx.get());
             http.is_ready.store(true);
             install_signals();
             for (const auto & address : http.listening_addresses) {
@@ -537,6 +540,12 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 mtmd_gen_live(run.ctx.get(), job->looks_on ? look : nullptr, (void *) &looker);
                 if (job->stop) { throw std::runtime_error("stopped"); }
                 if (run.o.seed == UINT32_MAX) { run.o.seed = std::random_device{}(); } // told below the picture: the same one can be made again
+                const auto made_of = [&](const std::string & done, const std::string & end) {
+                    namespace fs = std::filesystem;
+                    const fs::path source = fs::u8path(job->larger);
+                    return source.parent_path() != fs::u8path(params.media_path + "x").parent_path() ? "" :
+                        media_made_of(source.filename().u8string(), done, end, [&](const std::string & n) { return fs::exists(fs::u8path(params.media_path + n)); });
+                };
                 const auto draw = [&]() {
                 run.o.images = job->pictures;
                 run.o.mask   = job->mask;
@@ -545,6 +554,12 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 std::vector<unsigned char> out;
                 const bool music = mtmd_support_gen_music(run.ctx.get());
                 const bool told = mtmd_gen_object_told(run.ctx.get());
+                bool onto = false; // the last object of the chat moves, not the figure of the model
+                if (told && !job->larger.empty()) {
+                    const glb_file object(job->larger);
+                    onto = object.about.contains("skins");
+                    if (onto) { mesh_move::figure_of(mesh_move::skeleton_of(object)); } // says now what would not go
+                }
                 file = told ? media_new_name("object-", (job->by + ".glb").c_str(), media_words(job->prompt, "")) : media_new_name(run.file_kind(gp.n_frames).first, (job->by + run.file_kind(gp.n_frames).second).c_str(), media_words(job->prompt, music ? "" : string_format("%dx%d", gp.width, gp.height)));
                 std::chrono::steady_clock::time_point second;
                 int n_steps = 0;
@@ -557,11 +572,34 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                     changed.notify_all();
                     return !job->stop && !stopping.load();
                 };
-                const bool made = told ? run.tell(job->prompt, params.media_path + file, step) : run.make(job->prompt, out, step);
+                if (onto) { if (const std::string name = made_of(job->by, ".glb"); !name.empty()) { file = name; } }
+                const auto parts = told ? mesh_move::parts_of(job->prompt) : std::vector<mesh_move::part>();
+                std::vector<std::string> motions; // of each part, until they are one
+                std::vector<float> seconds;
+                const auto make_motion = [&]() {
+                    if (!onto && parts.size() == 1 && parts[0].seconds == 0) { return run.tell(job->prompt, params.media_path + file, step); }
+                    for (const auto & p : parts) {
+                        if (p.seconds > 0) {
+                            std::lock_guard<std::mutex> lock(mutex);
+                            job->told += p.text + string_format(", %g s\n", p.seconds);
+                            run.o.n_frames = std::max(20, (int) std::lround(p.seconds * 30)); // the shortest that it can, cut later
+                        }
+                        motions.push_back(params.media_path + file + "." + std::to_string(motions.size()) + ".motion");
+                        seconds.push_back(p.seconds);
+                        if (!run.tell(p.text, motions.back(), step)) { return false; }
+                    }
+                    return mesh_move::write(motions, seconds, onto ? job->larger : motions[0], params.media_path + file);
+                };
+                const auto clear_motions = [&]() { for (const auto & m : motions) { std::error_code ec; std::filesystem::remove(std::filesystem::u8path(m), ec); } };
+                bool made = false;
+                try { made = told ? make_motion() : run.make(job->prompt, out, step); } catch (...) { clear_motions(); throw; }
+                clear_motions();
                 about = "seed " + std::to_string(run.o.seed) + ", " + std::to_string(n_steps) + " steps";
                 if (!made) {
                     error = job->stop ? "stopped" : std::string(told ? "the motion" : "the picture") + " was not made, the server's log says why";
-                } else if (!told) {
+                } else if (told) {
+                    if (!onto && !job->larger.empty()) { about += "\n\nthe object has no bones and stays as it is: give it some first, `rig.`"; }
+                } else {
                     size_t n_samples = 0;
                     int32_t rate = 0;
                     const float * sound = mtmd_gen_image_sound(run.ctx.get(), 0, &n_samples, &rate);
@@ -578,12 +616,6 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                         if (gp.n_frames > 1 && !music && !one_message()) { beside = write_beside(params.media_path + file, gp.n_frames); preview = true; } // waits here for those of the last clip
                     }
                 }
-                };
-                const auto made_of = [&](const std::string & done, const std::string & end) {
-                    namespace fs = std::filesystem;
-                    const fs::path source = fs::u8path(job->larger);
-                    return source.parent_path() != fs::u8path(params.media_path + "x").parent_path() ? "" :
-                        media_made_of(source.filename().u8string(), done, end, [&](const std::string & n) { return fs::exists(fs::u8path(params.media_path + n)); });
                 };
                 const auto enlarge = [&]() {
                     int n_frames = 1;
@@ -615,7 +647,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                         return !job->stop && !stopping.load();
                     }, job->boxes);
                 };
-                if (job->larger.empty()) { draw(); } else if (mtmd_support_gen_object(run.ctx.get())) { build(); } else { enlarge(); }
+                if (job->larger.empty() || mtmd_gen_object_told(run.ctx.get())) { draw(); } else if (mtmd_support_gen_object(run.ctx.get())) { build(); } else { enlarge(); }
             } catch (const std::exception & e) {
                 error = e.what();
             }
