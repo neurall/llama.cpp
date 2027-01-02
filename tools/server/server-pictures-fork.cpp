@@ -284,6 +284,9 @@ std::vector<clip_frame> media_frames(const std::string & clip, const std::string
     return res;
 }
 
+// sparky -p TEXT -o FILE answers one message: no page shows the clip, and no later message asks for its frames
+static bool one_message() { return getenv("SPARKY_ONE_MESSAGE") != nullptr; }
+
 // Behind the answer: the frames of a clip, and the clip as a small moving picture for the page of a chat, which takes longer than the clip itself. Until both are there FILE.part tells
 // everyone who asks for them, a router in another process too, that they come
 static std::future<void> write_beside(const std::string & clip, int n_frames) {
@@ -562,7 +565,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                     int32_t rate = 0;
                     const float * sound = mtmd_gen_image_sound(run.ctx.get(), 0, &n_samples, &rate);
                     const std::string made_so = job->prompt + "\nSteps: " + std::to_string(n_steps) + ", Seed: " + std::to_string(run.o.seed) + string_format(", Size: %dx%d", gp.width, gp.height) + ", Model: " + name;
-                    if (!write_result(params.media_path + file, gp.width, gp.height, gp.n_frames, run.o.fps > 0 ? run.o.fps : mtmd_gen_video_fps(run.ctx.get()), out.data(), sound, n_samples, rate, made_so) || !std::filesystem::exists(std::filesystem::u8path(params.media_path + file))) {
+                    if (!write_result(params.media_path + file, gp.width, gp.height, gp.n_frames, run.o.fps > 0 ? run.o.fps : mtmd_gen_video_fps(run.ctx.get()), out.data(), sound, n_samples, rate, made_so, !one_message()) || !std::filesystem::exists(std::filesystem::u8path(params.media_path + file))) {
                         error = "failed to write " + params.media_path + file + (gp.n_frames > 1 && !music ? " (a clip needs ffmpeg)" : "");
                     } else {
                         if (!run.mask.empty()) { // can be given again: --mask mask-X.png
@@ -571,7 +574,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                             const std::string name = media_new_name("mask-", ".png");
                             if (write_png(params.media_path + name, gp.width, gp.height, grey.data())) { mask = "\n\nmask: " + media_answer(job->url, name); }
                         }
-                        if (gp.n_frames > 1 && !music) { beside = write_beside(params.media_path + file, gp.n_frames); preview = true; } // waits here for those of the last clip
+                        if (gp.n_frames > 1 && !music && !one_message()) { beside = write_beside(params.media_path + file, gp.n_frames); preview = true; } // waits here for those of the last clip
                     }
                 }
                 };
@@ -597,7 +600,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                         return !job->stop && !stopping.load();
                     });
                     about = std::to_string(mtmd_gen_image_upscale_factor(run.ctx.get())) + " times larger";
-                    if (error.empty() && preview) { beside = write_beside(params.media_path + file, n_frames); }
+                    if (error.empty() && preview && !one_message()) { beside = write_beside(params.media_path + file, n_frames); }
                 };
                 const auto build = [&]() {
                     const bool cut = mtmd_gen_object_cuts_only(run.ctx.get());
@@ -622,7 +625,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             SRV_INF("%s%s in %.2f s\n", (params.media_path + file).c_str(), error.empty() ? "" : (" FAILED: " + error).c_str(), seconds);
             std::lock_guard<std::mutex> lock(mutex);
             job->seconds = job->enough ? 0 : seconds;
-            job->file  = error.empty() ? media_answer(job->url, file, preview) + "\n\n" + about + mask : "";
+            job->file  = error.empty() ? media_answer(job->url, file, preview && !one_message()) + "\n\n" + about + mask : "";
             job->error = error;
             job->done  = true;
             changed.notify_all();
