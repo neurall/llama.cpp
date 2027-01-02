@@ -150,6 +150,22 @@ static bool matches(std::string arg, const command & cmd) {
 int main(int argc, char ** argv) {
     progname = argv[0];
 
+    // fork: before any backend loads, its kernels are read while it loads. Child processes inherit it
+    for (int i = 1; i + 1 < argc; i++) {
+        if (const std::string a = argv[i]; a == "-kernelsdir" || a == "--kernels-dir") {
+            const std::string dir = argv[i + 1];
+            if (!std::ifstream(dir + "/nv/kernels.idx") && !std::ifstream(dir + "/amd/kernels.idx")) {
+                fprintf(stderr, "error: %s %s: no kernels there (neither nv/kernels.idx nor amd/kernels.idx)\n", a.c_str(), dir.c_str());
+                return 1;
+            }
+#ifdef _WIN32
+            _putenv_s("GGML_KERNELS_DIR", dir.c_str());
+#else
+            setenv("GGML_KERNELS_DIR", dir.c_str(), 1);
+#endif
+        }
+    }
+
     // alone, by its own name: the server without a model, a chat names one
     const std::string self = argc > 0 ? std::string(argv[0]).substr(std::string(argv[0]).find_last_of("/\\") + 1) : "";
     static char chat_commands[] = "-sint";

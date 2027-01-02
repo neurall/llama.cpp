@@ -2831,6 +2831,11 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_MOE_EXPERT_CACHE"));
     add_opt(common_arg(
+        {"-kernelsdir", "--kernels-dir"}, "DIR",
+        "the kernels of the graphics cards from this folder (nv and amd in it) in place of the folder kernels beside the program: to try another set of kernels",
+        [](common_params &, const std::string &) {} // app/llama.cpp reads it: the backends are loaded before the options are
+    ));
+    add_opt(common_arg(
         {"--multissd"}, "DIR[:SHARE],...",
         "the model's files also in these directories, on other drives, under their names and sizes: whole, or trimmed to a share of every layer's experts (sparse files, "
         "fork/run.py ssd place writes them; SHARE is the placement's, optional: by default each drive's share of the summed read speed). Every expert read then goes, "

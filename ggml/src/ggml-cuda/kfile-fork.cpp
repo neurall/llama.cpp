@@ -173,6 +173,7 @@ struct tu {                     // one .cu file's registration, held until its E
 
 struct kfiles {
     bool                                                      on = false;
+    bool                                                      any = false;   // files of other device code too: asked for by name
     std::filesystem::path                                     nv;
     std::vector<std::string>                                  archs;      // the architecture folders present (sm86, sm120a, ...)
     std::unordered_map<std::string, ggml_kf_block>            packed;     // the folders in kernels.zst: a release's form, unpacked at a card's first start
@@ -194,7 +195,15 @@ struct kfiles {
         }
         const std::string dir = ggml_module_dir_fork();
         nv = std::filesystem::path(dir) / "kernels" / KF_KIND;
+        any = off && strcmp(off, "any") == 0;
         std::error_code ec;
+        if (const char * set = getenv("GGML_KERNELS_DIR"); set && *set) {   // -kernelsdir: another set of kernels, e.g. one under test, whatever device code it is of
+            const std::filesystem::path other = std::filesystem::path(set) / KF_KIND;
+            any |= std::filesystem::is_directory(other, ec);
+            if (std::filesystem::is_directory(other, ec)) {
+                nv = other;
+            }
+        }
         if (!std::filesystem::is_directory(nv, ec)) {
 #ifdef GGML_KF_SHARED   // a kernel-file build embeds only compute_75 PTX at -O1: without its folder it ran slow and aborted later on a pool assert (the 8 GB laptop)
             if (!(off && strcmp(off, "debug") == 0)) {
@@ -239,7 +248,9 @@ struct kfiles {
             e.names.push_back(name); // different OSes spell it differently (x, l), so each keeps its own
         }
         // files of other device code: same kernel names, other parameter layouts (wrong results, not an error), so the embedded images
-        if (rev != GGML_KF_REV && !(off && strcmp(off, "any") == 0)) {
+        if (rev != GGML_KF_REV && any) {
+            fprintf(stderr, KF_LOG ": TEST KERNELS from %s: device code %s, this build is %s\n", nv.string().c_str(), rev.empty() ? "unknown" : rev.c_str(), *GGML_KF_REV ? GGML_KF_REV : "unknown");
+        } else if (rev != GGML_KF_REV) {
 #ifdef GGML_KF_HOST_ONLY   // a host-only library (run.py xwin) has no embedded images to fall back to: every launch would fail with an invalid image
             fprintf(stderr, KF_LOG ": kernel files in %s are of device code %s, this build is %s and has no embedded images: install the kernels of this build "
                     "(GGML_CUDA_KERNEL_FILES=any loads them anyway)\n", nv.string().c_str(), rev.empty() ? "unknown" : rev.c_str(), *GGML_KF_REV ? GGML_KF_REV : "unknown");
@@ -553,7 +564,7 @@ void ggml_kf_flush_fork() {
     std::string              said;
     const char * mode = getenv("GGML_CUDA_KERNEL_FILES");
     // a folder of another release: same kernel names, other parameters (wrong results, not an error). A new release unzipped over an old one leaves the old one's folder
-    if (!(mode && strcmp(mode, "any") == 0)) {
+    if (!k.any) {
         for (size_t i = 0; i < k.archs.size();) {
             const std::string rev = ggml_kf_folder_rev((k.nv / k.archs[i]).string());
             if (rev == GGML_KF_REV) { ++i; continue; }
