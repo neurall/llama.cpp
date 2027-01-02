@@ -177,6 +177,14 @@ inline std::vector<float> object_front(const unsigned char * rgba, int w, int h,
         known[i] = p[3] > 204;
         for (int c = 0; known[i] && c < 3; c++) { res[3 * (size_t) i + c] = p[c] / 255.0f; }
     }
+    for (int k = 0; k < n / 64; k++) { // the rim has some of the background in it
+        const auto before = known;
+        for (int i = 0; i < n * n; i++) {
+            const int x = i % n, y = i / n;
+            if (x == 0 || y == 0 || x == n - 1 || y == n - 1 || !before[i - 1] || !before[i + 1] || !before[i - n] || !before[i + n]) { known[i] = 0; }
+        }
+        if (std::find(known.begin(), known.end(), 1) == known.end()) { known = before; break; } // all of it is rim
+    }
     for (bool more = true; more;) {
         more = false;
         const auto before = known;

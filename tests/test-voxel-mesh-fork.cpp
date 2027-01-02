@@ -60,6 +60,15 @@ static void picture() {
         assert(front.size() == 192 && is(0, 0, 1, 0) && is(7, 3, 1, 0) && is(0, 4, 0, 1) && is(3, 7, 0, 1));
         assert(is(4, 7, 0, 1) && is(7, 7, 0, 1)); // what is not there has the colour beside it
         assert(object_front(std::vector<unsigned char>(16, 0).data(), 2, 2, 8).empty());
+        std::vector<unsigned char> rimmed; // red with a green rim, as thin as what a cut leaves of the background: nothing of it is shown
+        for (int i = 0; i < 100 * 100; i++) {
+            const bool rim = i % 100 == 0 || i % 100 == 99 || i / 100 == 0 || i / 100 == 99;
+            for (int v : { rim ? 0 : 255, rim ? 255 : 0, 0, 255 }) { rimmed.push_back((unsigned char) v); }
+        }
+        const auto clean = object_front(rimmed.data(), 100, 100, 128);
+        for (size_t i = 0; i < clean.size(); i += 3) { assert(clean[i] == 1.0f && clean[i + 1] == 0.0f); }
+        const auto line = object_front(std::vector<unsigned char>(4, 255).data(), 1, 1, 128);
+        assert(line.size() == 128 * 128 * 3 && line[0] == 1.0f);
     }
     {   // a blue background that gets lighter downwards behind a thing that is red with a white half
         const int w = 100, h = 80;
