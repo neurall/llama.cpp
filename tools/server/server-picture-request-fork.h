@@ -349,6 +349,17 @@ inline std::string media_page_rules(const json & body) {
     return res;
 }
 
+// a picture, clip or .glb inside a part of a message: { kind, data: }, as the command line and programs send them. Both "" = none
+inline std::pair<std::string, std::string> media_in_part(const json & part) {
+    const auto at = [&](const char * key, const char * name) { return json_value(json_value(part, key, json::object()), name, std::string()); };
+    if (std::string clip = at("input_video", "data"); !clip.empty()) { // base64 alone is allowed too
+        return { "video", clip.compare(0, 5, "data:") == 0 || clip.find("://") != std::string::npos ? clip : "data:video/any;base64," + clip };
+    }
+    const std::string url = at("image_url", "url");
+    if (url.empty()) { return {}; }
+    return { url.find(";base64,Z2xURg") != std::string::npos ? "object" : "image", url }; // "glTF"
+}
+
 // the last clip ("video") or sound ("audio") of a chat and whether it was made here. Before media_feed, which takes the links out
 inline std::pair<std::string, bool> media_last(const json & body, const char * kind) {
     std::pair<std::string, bool> res;
@@ -361,7 +372,12 @@ inline std::pair<std::string, bool> media_last(const json & body, const char * k
             for (const auto & name : media_names(text, true)) { if (std::strcmp(media_kind(name), kind) == 0) { res = { name, true }; } }
         };
         if (content.is_string()) { look(content.get<std::string>()); }
-        if (content.is_array())  { for (const auto & part : content) { look(json_value(part, "text", std::string())); } }
+        if (content.is_array())  {
+            for (const auto & part : content) {
+                look(json_value(part, "text", std::string()));
+                if (const auto in = media_in_part(part); in.first == kind) { res = { in.second, false }; }
+            }
+        }
     }
     return res;
 }
@@ -382,10 +398,7 @@ inline std::pair<std::string, bool> media_to_enlarge(const json & body) {
         if (!content.is_array()) { continue; }
         for (const auto & part : content) {
             look(json_value(part, "text", std::string()));
-            for (const auto & [key, at] : { std::make_pair("image_url", "url"), std::make_pair("input_video", "data") }) {
-                const std::string data = json_value(json_value(part, key, json::object()), at, std::string());
-                if (!data.empty()) { res = { data, false }; }
-            }
+            if (const auto in = media_in_part(part); in.first == "image" || in.first == "video") { res = { in.second, false }; }
         }
     }
     return res;

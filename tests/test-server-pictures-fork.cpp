@@ -268,6 +268,14 @@ int main() {
         b["messages"].push_back(said("user", ""));
         b["messages"].back()["media_fork"] = json::array({ json::array({ "video", "/x/clip.mkv" }), json::array({ "extract", "1" }) });
         assert(media_to_enlarge(b) == std::make_pair(std::string("/x/clip.mkv"), false));
+        {   // as the command line sends a clip and a .glb: inside the message, a clip as base64 alone
+            const auto one = [&](const char * type, const char * name, const char * data) {
+                return json{ {"messages", json::array({ { {"role", "user"}, {"content", json::array({ { {"type", type}, {type, { {name, data} }} }, { {"type", "text"}, {"text", "gem."} } })} } })} };
+            };
+            const json clip = one("input_video", "data", "AAAA"), thing = one("image_url", "url", "data:image/unknown;base64,Z2xURgIA");
+            assert(media_last(clip, "video") == std::make_pair(std::string("data:video/any;base64,AAAA"), false) && media_to_enlarge(clip) == media_last(clip, "video"));
+            assert(media_last(thing, "object") == std::make_pair(std::string("data:image/unknown;base64,Z2xURgIA"), false) && media_to_enlarge(thing).first.empty() && media_last(clip, "object").first.empty());
+        }
     }
     std::printf("ok\n");
     return 0;
