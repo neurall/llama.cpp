@@ -192,7 +192,7 @@ int main() {
         const std::string file = "test-models-config.ini";
         { std::ofstream f(file); f << "models-dir = /a\ndl = fetch --small\npath = /no\n\n[q4]\npath = /b/q4 , /c\nctx = 1\n[fl2]\n ; path = /x\npath=/b/q4\n"; }
         assert((models_config_folders(file) == std::vector<std::string> { "/b/q4", "/c" }) && models_config_folders("no-such-file.ini").empty());
-        assert(models_config_dl(file) == "fetch --small" && models_config_dl("no-such-file.ini").empty());
+        assert(models_config_value(file, "dl") == "fetch --small" && models_config_value(file, "ctx").empty() && models_config_value("no-such-file.ini", "dl").empty());
         models_config_use(file);
         assert((model_folders_looked("/a,/c", {}) == std::vector<std::string> { "/a", "/c", "/b/q4" }));
         models_config_use("no-such-file.ini");

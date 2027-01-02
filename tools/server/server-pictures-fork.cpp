@@ -127,18 +127,18 @@ json media_take(const common_params & params, std::string data, const std::strin
     return { {"kind", kind}, {"name", name}, {"title", title} };
 }
 
-std::string media_download_by(const std::string & what, const std::string & to, const std::function<bool()> & should_stop, std::string & why) {
+std::string media_downloader(const char * key) { return models_config_value((get_server_exec_path().parent_path() / "config.ini").u8string(), key); }
+
+std::string media_download_by(const std::string & program, const std::string & what, const std::string & to, const std::function<bool()> & should_stop, std::string & why) {
     namespace fs = std::filesystem;
-    const std::string program = models_config_dl((get_server_exec_path().parent_path() / "config.ini").u8string());
-    if (program.empty()) { why = what + " is not a file. dl = PROGRAM in config.ini names a program that can fetch it"; return ""; }
     std::vector<std::string> cmd;
-    try { cmd = chat_words(program); } catch (const std::exception & e) { why = std::string("dl in config.ini: ") + e.what(); return ""; }
+    try { cmd = chat_words(program); } catch (const std::exception & e) { why = std::string("the program for downloads in config.ini: ") + e.what(); return ""; }
     if (cmd.empty() || what.empty() || what[0] == '-') { why = "nothing to fetch"; return ""; } // never an option of that program
     cmd.insert(cmd.end(), { what, "-o", to });
     const auto began = fs::file_time_type::clock::now() - std::chrono::seconds(2);
     common_subproc proc;
     if (!proc.create(cmd, subprocess_option_search_user_path | subprocess_option_inherit_environment | subprocess_option_combined_stdout_stderr | subprocess_option_no_window)) {
-        why = "the program of dl in config.ini does not start: " + cmd[0];
+        why = "this program for downloads does not start: " + cmd[0];
         return "";
     }
     std::atomic<bool> done { false };
@@ -164,14 +164,18 @@ std::string media_download_by(const std::string & what, const std::string & to, 
 // the clip that a page shows. The kind is "": there is none, or nothing here can fetch it
 static json media_take_page(const common_params & params, const std::string & url, const std::function<bool()> & should_stop) {
     if (!given_page(url)) { return { {"kind", ""} }; }
+    const std::string program = media_downloader("dlv");
+    if (program.empty()) { return { {"kind", ""} }; }
     std::string why;
-    const std::string file = media_download_by(url, params.media_path + media_new_name("given-", ".mp4", "page"), should_stop, why);
+    const std::string file = media_download_by(program, url, params.media_path + media_new_name("given-", ".mp4", "page"), should_stop, why);
     if (file.empty()) { SRV_INF("%s\n", why.c_str()); return { {"kind", ""} }; }
     std::ifstream in(std::filesystem::u8path(file), std::ios::binary);
     std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     in.close();
     std::error_code ec;
     std::filesystem::remove(std::filesystem::u8path(file), ec);
+    const std::string kind = given_kind(data);
+    if (kind.empty() || kind == "text") { return { {"kind", ""} }; } // only what is seen or heard: the words of a page could be of one inside of this network
     return media_take(params, std::move(data), url, "");
 }
 

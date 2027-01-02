@@ -1276,7 +1276,7 @@ async function picture(file) {
     }
     return new Promise((done, bad) => { const r = new FileReader(); r.onload = () => done(r.result); r.onerror = bad; r.readAsDataURL(file); });
 }
-// a clip, a sound, a text or a link: the server keeps it, or reads it and gives the text back. A page gives its clip where dl = in config.ini names a program for it
+// a clip, a sound, a text or a link: the server keeps it, or reads it and gives the text back. A page gives its clip where dlv = in config.ini names a program for it
 async function taken(what) {
     const link = typeof what === 'string', own = link && new URL(what, location.href), name = own && own.origin === location.origin && own.searchParams.get('file');
     let got = name ? { kind: /^(picture|mask)/.test(name) ? 'image' : /^sound/.test(name) ? 'audio' : /\.(mp4|gif)$/.test(name) ? 'video' : '', name: name.replace(/\.gif$/, '.mp4') } : null;

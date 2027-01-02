@@ -28,8 +28,8 @@ std::vector<std::string> models_up(const std::string & from);
 // the folders that config.ini names for single models: [q4] path = /other/disk/qwen4, several behind commas. After models_config_use they are looked in too
 std::vector<std::string> models_config_folders(const std::string & file);
 void models_config_use(const std::string & file);
-// dl = PROGRAM above its sections: what fetches a clip that is no file. "": none is set
-std::string models_config_dl(const std::string & file);
+// a key above its sections: dl = PROGRAM fetches a file, dlv = PROGRAM a clip. "": it is not there
+std::string models_config_value(const std::string & file, const std::string & key);
 std::vector<std::string> model_folders_looked(const std::string & list, const std::vector<std::string> & downloads, const std::string & from = ".");
 
 // bytes of a file with all its shards

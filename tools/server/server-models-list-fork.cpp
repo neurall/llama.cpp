@@ -146,13 +146,13 @@ std::vector<std::string> models_config_folders(const std::string & file) {
     return res;
 }
 
-std::string models_config_dl(const std::string & file) {
+std::string models_config_value(const std::string & file, const std::string & key) {
     std::ifstream f(fs::u8path(file));
     for (std::string line; std::getline(f, line);) {
         line = string_strip(line);
         if (!line.empty() && line[0] == '[' && line != "[*]" && line != "[default]") { break; }
         const size_t eq = line.find('=');
-        if (eq != std::string::npos && string_strip(line.substr(0, eq)) == "dl") { return string_strip(line.substr(eq + 1)); }
+        if (eq != std::string::npos && string_strip(line.substr(0, eq)) == key) { return string_strip(line.substr(eq + 1)); }
     }
     return "";
 }

@@ -179,7 +179,7 @@ int main(int argc, char ** argv) {
     // fork: -dl URL NAME: the files are fetched first, the rest of the line finds them
     static std::vector<std::string> fetched;
     static std::vector<char *> fetched_argv;
-    if (argv != alone && argc > 1 && argv[1][0] == '-' && std::any_of(argv + 1, argv + argc, [](const char * a) { return !std::strcmp(a, "-dl") || !std::strcmp(a, "--dl"); })) {
+    if (argv != alone && argc > 1 && argv[1][0] == '-' && std::any_of(argv + 1, argv + argc, [](const char * a) { return cli_is_download(a); })) {
         fetched.assign(argv, argv + argc);
         std::vector<std::string> files;
         if (!cli_downloads(fetched, files)) { return 1; }

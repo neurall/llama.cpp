@@ -256,9 +256,9 @@ int main() {
         { downloads({ "sp", "-dl", "a robot that dances", "dance" }), "sp < a robot that dances as dance" },
         { downloads({ "sp", "-dl", "-m", "fl2" }), "! -dl needs an address" },
         { downloads({ "sp", "-dl" }), "! -dl needs an address" },
-        { cli_download_name(u, "", ""), "cat.png" }, { cli_download_name(u, "my", "image/jpeg"), "my.png" }, { cli_download_name(u, "my.jpg", ""), "my.jpg" },
-        { cli_download_name("https://a.example/get?id=7", "my", "image/jpeg; charset=x"), "my.jpg" }, { cli_download_name("https://a.example/", "", "video/mp4"), "download.mp4" },
-        { cli_download_name("https://a.example/%2e%2e%2fx%2Fy.mp4", "", ""), "_x_y.mp4" }, { cli_type_ending("text/html"), "" },
+        { downloads({ "sp", "-dlv", u, "cat", "-m", "ani" }), "sp -img FILE -m ani < " + u + " as cat" },
+        { cli_download_name(u, ""), "cat.png" }, { cli_download_name(u, "my"), "my.png" }, { cli_download_name(u, "my.jpg"), "my.jpg" }, { cli_download_name("https://a.example/get?id=7", "my"), "my" },
+        { cli_download_name("https://a.example/", ""), "download" }, { cli_download_name("https://a.example/%2e%2e%2fx%2Fy.mp4", ""), "_x_y.mp4" }, { cli_download_name("a robot", "dance"), "dance" },
         { picture_flag_wrong({ "sp", "-m", "fl2", "-widht", "512", "cat" }), "-widht is no switch here, is it -width?" }, { picture_flag_wrong({ "sp", "-m", "fl2", "-width", "512", "-lv", "3", "cat" }), "" },
     };
     for (const auto & [is, should] : fetched) { if (is != should) { printf("WRONG -dl\n   is  %s\n   not %s\n", is.c_str(), should.c_str()); bad++; } }

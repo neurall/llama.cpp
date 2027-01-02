@@ -1,6 +1,3 @@
-#include "http.h"
-#include "log.h"
-
 #include "cli-context.h"
 #include "cli-download-fork.h"
 #include "server-pictures-fork.h"
@@ -10,63 +7,40 @@
 
 namespace fs = std::filesystem;
 
-// "": it did not work, it was said why
-static std::string from_page(const std::string & what, const std::string & name) {
-    std::string why, to = name.empty() ? cli_url_file(cli_is_url(what) ? what : "x://x/" + what) : name;
-    if (!fs::u8path(to).has_extension()) { to += ".mp4"; }
-    const std::string file = media_download_by(what, to, nullptr, why);
-    if (file.empty()) { fprintf(stderr, "error: %s\n", why.c_str()); }
-    return file;
-}
-
-static std::string download(const std::string & url, const std::string & name) {
-    if (!cli_is_url(url)) { return from_page(url, name); }
-    std::string type, part, res;
-    std::ofstream out;
-    int status = 0;
-    bool page = false;
-    try {
-        auto [client, parts] = common_http_client(url);
-        client.set_read_timeout(60, 0);
-        const auto got = client.Get(parts.path, { { "User-Agent", "Mozilla/5.0" } }, [&](const httplib::Response & r) {
-            status = r.status;
-            type = r.get_header_value("Content-Type");
-            page = type.rfind("text/html", 0) == 0;
-            if (status != 200 || page) { return false; }
-            res = cli_download_name(url, name, type);
-            part = res + ".part"; // a file of this name stays as it is until the new one is whole
-            out.open(fs::u8path(part), std::ios::binary);
-            return (bool) out;
-        }, [&](const char * data, size_t n) { return (bool) out.write(data, n); });
-        const bool written = out.is_open();
-        out.close();
-        if (written && got && out) {
-            std::error_code ec;
-            fs::rename(fs::u8path(part), fs::u8path(res), ec);
-            if (!ec) { return res; }
-        }
-        if (written) { std::error_code ec; fs::remove(fs::u8path(part), ec); }
-        // such sites refuse programs, or show a page
-        if (page || (status >= 400 && cli_type_ending(type).empty() && !fs::u8path(cli_url_file(url)).has_extension())) { return from_page(url, name); }
-        fprintf(stderr, "error: %s: %s\n", url.c_str(), status && status != 200 ? ("the server answers " + std::to_string(status)).c_str() :
-                !part.empty() && !written ? ("cannot write " + part).c_str() : "the download broke off");
-    } catch (const std::exception & e) {
-        fprintf(stderr, "error: %s: %s\n", url.c_str(), e.what());
+// "": it did not work, why says so
+static std::string download(const cli_download & one, std::string & why) {
+    std::string program = media_downloader(one.clip ? "dlv" : "dl"), to = cli_download_name(one.url, one.name);
+    if (program.empty()) { program = "curl -fsSL"; }
+    if (one.clip) { return media_download_by(program, one.url, fs::u8path(to).has_extension() ? to : to + ".mp4", nullptr, why); } // such a program may choose another ending
+    std::error_code ec;
+    const fs::path part = fs::u8path(to + ".part"); // a file of this name stays as it is until the new one is whole
+    const bool got = !media_download_by(program, one.url, part.u8string(), nullptr, why).empty();
+    std::string start(512, '\0');
+    {
+        std::ifstream in(part, std::ios::binary);
+        in.read(start.data(), (std::streamsize) start.size());
+        start.resize((size_t) in.gcount());
     }
-    return "";
+    const bool page = start.find("<html") != std::string::npos || start.find("<!doctype html") != std::string::npos || start.find("<!DOCTYPE html") != std::string::npos;
+    if (got && page && fs::u8path(to).extension().u8string().rfind(".htm", 0) != 0) { why = one.url + " is a page and not a file. -dlv fetches the clip of a page, with the program of dlv = in config.ini"; }
+    if (why.empty() && !fs::u8path(to).has_extension()) { to += start.rfind("\x89PNG", 0) == 0 ? ".png" : start.rfind("\xff\xd8", 0) == 0 ? ".jpg" : start.compare(0, 4, "glTF") == 0 ? ".glb" : start.find("ftyp") == 4 ? ".mp4" : start.rfind("RIFF", 0) == 0 && start.find("WAVE") == 8 ? ".wav" : start.find("WEBP") == 8 ? ".webp" : ""; }
+    if (why.empty()) { fs::rename(part, fs::u8path(to), ec); }
+    if (ec) { why = "cannot write " + to; }
+    if (!why.empty()) { fs::remove(part, ec); return ""; }
+    return to;
 }
 
 bool cli_downloads(std::vector<std::string> & args, std::vector<std::string> & files) {
     std::string why;
     const auto all = cli_downloads_of(args, why);
-    if (!why.empty()) { fprintf(stderr, "error: %s. Nothing was run.\n", why.c_str()); return false; }
     for (const auto & one : all) {
-        const std::string file = download(one.url, one.name);
-        if (file.empty()) { return false; }
+        const std::string file = download(one, why);
+        if (file.empty()) { break; }
         printf("%s\n", file.c_str());
         fflush(stdout);
         if (one.file != std::string::npos) { args[one.file] = file; }
         files.push_back(file);
     }
-    return true;
+    if (!why.empty()) { fprintf(stderr, "error: %s\nNothing was run.\n", why.c_str()); }
+    return why.empty();
 }
