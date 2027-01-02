@@ -383,7 +383,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         const auto keep = [&](const std::string & url) {
             const size_t data = url.find(";base64,");
             if (url.compare(0, 5, "data:") != 0 || data == std::string::npos) { throw std::invalid_argument("a picture comes as data:, not by its address"); }
-            const std::string file = params.media_path + (url.compare(0, 11, "data:model/") == 0 ? media_new_name("object-", ".glb") : media_new_name("picture-", ".png"));
+            const std::string file = params.media_path + (media_is_mesh(url) ? media_new_name("object-", ".glb") : media_new_name("picture-", ".png"));
             std::ofstream out(std::filesystem::u8path(file), std::ios::binary);
             out << base64::decode(url.substr(data + 8));
             if (!out) { throw std::runtime_error("failed to write " + file); }

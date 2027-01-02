@@ -553,6 +553,64 @@ static void gs_term_q4_K(const void * xb, const block_q8_0 * y8, int iqs, float 
     *tb = 1.0f;
 }
 
+static void gs_term_q5_K(const void * xb, const block_q8_0 * y8, int iqs, float * ta, float * tb) {
+    const block_q5_K * x = xb;
+    int v[2], h[2], u[4];
+    float d8[2];
+    const int bq8_offset = 2*((iqs/2)/4);
+    const uint8_t * q4 = x->qs + 16*bq8_offset + 4*((iqs/2)%4);
+    memcpy(&v[0], q4, 4); memcpy(&v[1], q4 + 16, 4);
+    h[0] = gs_int(x->qh, (iqs/2)%4) >> bq8_offset;
+    h[1] = gs_int(x->qh, (iqs/2)%4 + 4) >> bq8_offset;
+    const uint16_t * scales = (const uint16_t *) x->scales;
+    const int j = bq8_offset/2, jm = j & 1;
+    const uint32_t s0 = scales[jm + 0], s2 = scales[jm + 2], s4 = scales[jm + 4];
+    const uint32_t hi = (uint32_t) -(int32_t) (j >= 2);
+    uint16_t aux[2];
+    aux[0] = (uint16_t) (((s0 & 0x3f3f) & ~hi) | ((((s4 >> 0) & 0x0f0f) | ((s0 & 0xc0c0) >> 2)) & hi));
+    aux[1] = (uint16_t) (((s2 & 0x3f3f) & ~hi) | ((((s4 >> 4) & 0x0f0f) | ((s2 & 0xc0c0) >> 2)) & hi));
+    const uint8_t * sc = (const uint8_t *) aux;
+    const uint8_t * m  = sc + 2;
+    for (int i = 0; i < 2; i++) {
+        const block_q8_0 * yi = y8 + bq8_offset + i;
+        d8[i] = GGML_CPU_FP16_TO_FP32(yi->d);
+        u[2*i + 0] = gs_int(yi->qs, (iqs/2)%4);
+        u[2*i + 1] = gs_int(yi->qs, (iqs/2)%4 + 4);
+    }
+    float sumf_d = 0.0f, sumf_m = 0.0f;
+    for (int i = 0; i < 2; i++) {
+        const int v0i = ((v[0] >> (4*i)) & 0x0F0F0F0F) | (((h[0] >> i) << 4) & 0x10101010);
+        const int v1i = ((v[1] >> (4*i)) & 0x0F0F0F0F) | (((h[1] >> i) << 4) & 0x10101010);
+        const int dot1 = gs_dp4a(v1i, u[2*i + 1], gs_dp4a(v0i, u[2*i + 0], 0));
+        const int dot2 = gs_dp4a(0x01010101, u[2*i + 1], gs_dp4a(0x01010101, u[2*i + 0], 0));
+        sumf_d = fmaf(d8[i], (float) (dot1*sc[i]), sumf_d);
+        sumf_m = fmaf(d8[i], (float) (dot2*m[i]),  sumf_m);
+    }
+    *ta = gs_dm_combine(GGML_CPU_FP16_TO_FP32(x->d), sumf_d, GGML_CPU_FP16_TO_FP32(x->dmin), sumf_m);
+    *tb = 1.0f;
+}
+
+static void gs_term_q6_K(const void * xb, const block_q8_0 * y8, int iqs, float * ta, float * tb) {
+    const block_q6_K * x = xb;
+    const int half = iqs/16, in = iqs%16;   // QI6_K/2 = 16
+    const block_q8_0 * yb = y8 + 4*half + in/8;
+    const int8_t * scales = x->scales + 8*half + in/4;
+    float sumf = 0.0f;
+    for (int i = 0; i < 2; i++) {
+        int sumi = 0;
+        for (int j = 0; j < 2; j++) {
+            const int vil = (gs_int(x->ql, iqs + j) >> (4*i)) & 0x0F0F0F0F;
+            const int vih = (((gs_int(x->qh, 8*half + iqs%8 + j) >> (2*(in/8))) >> (4*i)) << 4) & 0x30303030;
+            const int u = gs_int(yb[2*i].qs, iqs%8 + j);
+            sumi = gs_dp4a(vil | vih,  u, sumi);
+            sumi = gs_dp4a(0xE0E0E0E0, u, sumi);
+        }
+        sumf = fmaf(GGML_CPU_FP16_TO_FP32(yb[2*i].d), (float) (sumi * scales[4*i]), sumf);
+    }
+    *ta = GGML_CPU_FP16_TO_FP32(x->d);
+    *tb = sumf;
+}
+
 // type, K-block bytes, Q8_0 blocks per K-block, threads per K-block (qi/vdr), vdr, warps, fused add
 void ggml_vec_dot_iq4_nl_q8_0_gpu_shape(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy) {
     gs_dot(n/QK4_NL, sizeof(block_iq4_nl), 1, 2, 2, 4, 1, gs_term_iq4_nl, vx, vy, s);
@@ -643,6 +701,12 @@ void ggml_vec_dot_q3_K_q8_0_gpu_shape(int n, float * GGML_RESTRICT s, const void
 void ggml_vec_dot_q4_K_q8_0_gpu_shape(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy) {
     gs_dot(n/QK_K, sizeof(block_q4_K), 8, 16, 2, 4, 1, gs_term_q4_K, vx, vy, s);
 }
+void ggml_vec_dot_q5_K_q8_0_gpu_shape(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy) {
+    gs_dot(n/QK_K, sizeof(block_q5_K), 8, 16, 2, 4, 1, gs_term_q5_K, vx, vy, s);
+}
+void ggml_vec_dot_q6_K_q8_0_gpu_shape(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy) {
+    gs_dot(n/QK_K, sizeof(block_q6_K), 8, 16, 2, 4, 1, gs_term_q6_K, vx, vy, s);
+}
 
 // the dot product the switch puts in place of a type's own (as a ggml_vec_dot_t), or NULL: its activation is then always the Q8_0 row of quantize_row_q8_0_gpu_shape
 #define GS_VEC_DOT(name, inner) \
@@ -661,6 +725,8 @@ GS_VEC_DOT(gs_vec_dot_iq4_xs,  ggml_vec_dot_iq4_xs_q8_0_gpu_shape)
 GS_VEC_DOT(gs_vec_dot_q2_K,    ggml_vec_dot_q2_K_q8_0_gpu_shape)
 GS_VEC_DOT(gs_vec_dot_q3_K,    ggml_vec_dot_q3_K_q8_0_gpu_shape)
 GS_VEC_DOT(gs_vec_dot_q4_K,    ggml_vec_dot_q4_K_q8_0_gpu_shape)
+GS_VEC_DOT(gs_vec_dot_q5_K,    ggml_vec_dot_q5_K_q8_0_gpu_shape)
+GS_VEC_DOT(gs_vec_dot_q6_K,    ggml_vec_dot_q6_K_q8_0_gpu_shape)
 
 void * ggml_cpu_gpu_shape_vec_dot(enum ggml_type type) {
     switch (type) {
@@ -675,6 +741,8 @@ void * ggml_cpu_gpu_shape_vec_dot(enum ggml_type type) {
         case GGML_TYPE_Q2_K:    return (void *) gs_vec_dot_q2_K;
         case GGML_TYPE_Q3_K:    return (void *) gs_vec_dot_q3_K;
         case GGML_TYPE_Q4_K:    return (void *) gs_vec_dot_q4_K;
+        case GGML_TYPE_Q5_K:    return (void *) gs_vec_dot_q5_K;
+        case GGML_TYPE_Q6_K:    return (void *) gs_vec_dot_q6_K;
         default:                return NULL;
     }
 }
