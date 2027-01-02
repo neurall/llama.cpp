@@ -401,6 +401,8 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         std::atomic<bool> stop { false }; // nobody waits for it any more
         std::atomic<bool> enough { false }; // what there is now is good
         bool looks_on = false; // the page wants to see it grow
+        bool rest = false; // no work: the memory of the card goes to other models
+        size_t freed = 0;
         json live;             // how it looks now, null: no news
         bool done = false;
         double seconds = 0;    // it took, 0: it was ended before its last step
@@ -522,6 +524,16 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         };
         return res;
     });
+    http.post("/moe/rest", wrap([&, ok](const server_http_req &) { // the server wants the card for another model
+        auto job = std::make_shared<work>();
+        job->rest = true;
+        std::unique_lock<std::mutex> lock(mutex);
+        if (!queue.empty() || (made_now && !made_now->done)) { return ok({ {"success", false} }); }
+        queue.push_back(job);
+        changed.notify_all();
+        changed.wait(lock, [&] { return job->done || stopping.load(); });
+        return ok({ {"success", job->done}, {"freed", job->freed} });
+    }));
     http.post("/moe/enough", wrap([&, ok](const server_http_req & req) { // the picture whose answer has this id: no more steps, what there is now is decoded
         const std::string id = json_value(json::parse(req.body), "id", std::string());
         std::lock_guard<std::mutex> lock(mutex);
@@ -600,6 +612,18 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 job = queue.front();
                 queue.pop_front();
             }
+            if (job->rest) {
+                std::unique_lock<std::mutex> lock(mutex);
+                if (queue.empty()) { // who asked is waiting for work meanwhile: not now
+                    lock.unlock();
+                    try { job->freed = run.rest(); } catch (const std::exception & e) { SRV_ERR("rest: %s\n", e.what()); }
+                    lock.lock();
+                }
+                job->done = true;
+                changed.notify_all();
+                continue;
+            }
+            run.wake();
             const auto t0 = std::chrono::steady_clock::now();
             std::string file, error, mask, about;
             bool preview = false;

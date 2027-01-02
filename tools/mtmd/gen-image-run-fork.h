@@ -35,6 +35,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
 void common_dense_cache_fork(const common_params & params); // common.cpp
 LLAMA_API bool llama_model_to_ram_fork(const llama_model * model); // src/llama-model.cpp
 LLAMA_API bool llama_model_to_card_fork(const llama_model * model);
+LLAMA_API size_t llama_pool_rest_fork(bool rest); // src/llama-moecache-fork.cpp
 
 inline bool write_pam(const char * path, int w, int h, const unsigned char * rgba) {
     FILE * f = std::fopen(path, "wb");
@@ -247,6 +248,19 @@ struct gen_image_run {
             chat.reset();
             model = nullptr;
         }
+    }
+
+    bool rests = false;
+    // the model waits: its memory on the card goes to the others, all but what the program itself needs. Bytes
+    size_t rest() {
+        if (rests) { return 0; }
+        rests = true;
+        mtmd_gen_rest(ctx.get());
+        if (chat && !away) { text_to_ram(); }
+        return llama_pool_rest_fork(true);
+    }
+    void wake() {
+        if (std::exchange(rests, false)) { llama_pool_rest_fork(false); }
     }
 
     gen_image_run() = default;

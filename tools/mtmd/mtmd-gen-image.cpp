@@ -2290,6 +2290,15 @@ void mtmd_gen_image_runner::end() {
     }
 }
 
+void mtmd_gen_image_runner::rest() {
+    leave();
+    drop_home();
+    split.reset();
+    cards.reset();
+    card.close();
+    settled = false;
+}
+
 void mtmd_gen_image_runner::drop_home() {
     if (home) {
         card.share(0);

@@ -1458,6 +1458,26 @@ void server_models::place_fork(const std::string & name) {
     while (!place_once_fork(name)) { SRV_INF("%s: a model that had to go is asked again, the place is looked for anew\n", name.c_str()); }
 }
 
+void server_models::place_rest_fork(const std::string & name) {
+    for (const auto & meta : get_all_meta()) {
+        if (!meta.is_running() || meta.status == SERVER_MODEL_STATUS_LOADING || meta.name == name || place_rests.count(meta.name)) { continue; }
+        {
+            std::lock_guard<std::mutex> lk(mutex);
+            const auto it = mapping.find(meta.name);
+            if (it == mapping.end() || !it->second.can_evict()) { continue; } // it works
+        }
+        httplib::Client cli(CHILD_ADDR, meta.port);
+        cli.set_connection_timeout(2);
+        cli.set_read_timeout(20);
+        const auto r = cli.Post("/moe/rest", "{}", "application/json");
+        if (!r || r->status != 200) { continue; } // a model that cannot
+        const json said = json::parse_no_throw(r->body);
+        if (!said.is_object() || !json_value(said, "success", false)) { continue; }
+        place_rests.insert(meta.name);
+        SRV_INF("%s waits and gave %.1f GiB of the cards to %s\n", meta.name.c_str(), json_value(said, "freed", 0.0) / 1024 / 1024 / 1024, name.c_str());
+    }
+}
+
 bool server_models::place_more_fork(const std::string & name, int port, const std::function<bool()> & should_stop) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200)); // its log comes by another way than its answer
     {
@@ -1467,12 +1487,13 @@ bool server_models::place_more_fork(const std::string & name, int port, const st
         if (it == mapping.end() || !place_said.count(name)) { return false; }
         if (port > 0 && it->second.meta.is_running() && it->second.meta.port != port) { return true; } // another request had it started again already
         const auto share = place_share.find(name);
-        if (share == place_share.end() || share->second.empty()) { return false; } // it had all that there is
+        const bool whole = share == place_share.end() || share->second.empty();
+        if (whole && std::none_of(mapping.begin(), mapping.end(), [&](const auto & m) { return m.first != name && m.second.meta.is_running(); })) { return false; } // it had all that there is
         place_said.erase(name);
         const size_t on = place_first.count(name) ? (size_t) std::atoi(place_first[name].c_str() + place_first[name].find_first_of("0123456789")) : 0; // CUDA1
-        const double had = share->second[on < share->second.size() ? on : 0];
+        const double had = whole ? 1e3 : share->second[on < share->second.size() ? on : 0]; // whole: all that the others left, so now they go
         place_short[name] = 2 * std::max(had, place_short.count(name) ? place_short[name] / 2 : 0.0);
-        SRV_WRN("%s: %.1f GiB of its card were not enough, it gets %.1f or more and its request is made again: the models used least go\n", name.c_str(), had, place_short[name]);
+        SRV_WRN("%s: %s of its card was not enough, its request is made again with more: the models used least go\n", name.c_str(), whole ? "what the others left" : string_format("%.1f GiB", had).c_str());
     }
     while (!unload_idle_fork(name)) {
         if (should_stop && should_stop()) { return false; }
@@ -1502,6 +1523,8 @@ bool server_models::place_once_fork(const std::string & name) {
     if (std::none_of(all.begin(), all.end(), [&](const server_model_meta & m) { return m.is_running() && m.name != name; })) { return true; }
     // what a model that is still loading will take is not known: it could take the room that is given away here
     for (const auto & m : all) { if (m.name != name) { wait(m.name, [](const server_model_meta & o) { return o.status != SERVER_MODEL_STATUS_LOADING; }); } }
+    place_rests.erase(name);
+    place_rest_fork(name);
     const auto now = chat_memory_now(get_all_meta(), bin_path);
     std::vector<double> cards;
     for (const auto & c : now.cards) { cards.push_back(c.all); }
@@ -1514,12 +1537,12 @@ bool server_models::place_once_fork(const std::string & name) {
             m.busy = !mapping[meta.name].can_evict();
         }
         for (const auto & c : now.cards) { const auto it = held.find(c.device); m.need.push_back(it == held.end() ? 0 : it->second); }
-        m.share = place_share[meta.name];
+        m.share = place_rests.count(meta.name) ? m.need : place_share[meta.name]; // at rest it holds no more than it needs for that
         double sum = 0;
         for (const double n : m.need) { sum += n; }
         if (const auto it = held.find("RAM"); it != held.end()) { m.ram = it->second; }
         // with a share of the cards it took what it got, not what it needs
-        if (auto & took = place_took[meta.name]; m.share.empty() || sum > took.first) { took = { sum, m.ram }; }
+        if (auto & took = place_took[meta.name]; (m.share.empty() && !place_rests.count(meta.name)) || sum > took.first) { took = { sum, m.ram }; }
         // started without a share it does not always hold all there was: a small one leaves the rest free, and stays
         if (const auto sp = now.spare.find(meta.name); m.share.empty() && sp != now.spare.end()) {
             m.share = m.need;
@@ -2923,13 +2946,15 @@ void server_models::load(const std::string & name, const load_options & opts) {
             set_child_env(child_env, "LLAMA_ARG_DEVICE", "none");
             set_child_env(child_env, "LLAMA_ARG_MMPROJ_OFFLOAD", "0");
         }
+        if (opts.role == SERVER_ROLE_INSTANCE && common_chat_commands_fork() && std::any_of(mapping.begin(), mapping.end(), [&](const auto & m) { return m.first != name && m.second.meta.is_running(); })) {
+            set_child_env(child_env, "SPARKY_ROOM_BESIDE", "1"); // without room it stops and says so: others can go
+        }
         if (const auto it = place_first.find(name); it != place_first.end() && opts.role == SERVER_ROLE_INSTANCE) { set_child_env(child_env, "GGML_FIRST_CARD", it->second); }
         if (const auto it = place_share.find(name); it != place_share.end() && opts.role == SERVER_ROLE_INSTANCE && !it->second.empty()) {
             std::string mib;
             for (const double s : it->second) { mib += (mib.empty() ? "" : ",") + std::to_string((long long) (s * 1024)); }
             set_child_env(child_env, "GGML_SIM_VRAM_MB", mib);
             set_child_env(child_env, "GGML_SIM_SHARED", "1"); // its own use counts, not that of the others
-            set_child_env(child_env, "SPARKY_ROOM_BESIDE", "1"); // without room it stops and says so: others can go
         }
 
         if (opts.role == SERVER_ROLE_DOWNLOAD) {
@@ -4570,7 +4595,11 @@ void server_models_routes::init_routes() {
             void on_complete() override { if (now) { now->on_complete(); } }
         };
         auto res = std::make_unique<again>();
-        const auto ask = [this, req, method, detached](again & r, std::unique_ptr<server_models::request_guard> g) {
+        const auto ask = [this, req, method, detached, name](again & r, std::unique_ptr<server_models::request_guard> g) {
+            {
+                std::lock_guard<std::mutex> one(models.place_mutex);
+                if (models.place_rests.erase(name)) { models.place_rest_fork(name); } // it takes its memory back: the others that wait give theirs
+            }
             r.port = g->port;
             r.now = models.proxy_request(req, method, std::move(g), detached);
         };

@@ -597,6 +597,8 @@ MTMD_API int32_t mtmd_gen_image_upscale(mtmd_context * ctx, int32_t width, int32
 // decoded and is the result
 typedef bool (*mtmd_gen_live_callback)(int32_t step, int32_t n_steps, int32_t width, int32_t height, int32_t n, const unsigned char * data, void * user_data);
 // for the requests from now on, NULL: none
+// other programs want the card while nothing is made: the network leaves it, its next use sends the weights from RAM again
+MTMD_API void mtmd_gen_rest(mtmd_context * ctx);
 MTMD_API void mtmd_gen_live(mtmd_context * ctx, mtmd_gen_live_callback callback, void * user_data);
 
 // this model makes a 3D object from a picture

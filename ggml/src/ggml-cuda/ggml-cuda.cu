@@ -1472,6 +1472,10 @@ struct ggml_backend_cuda_buffer_context {
     // vmm_size 0: a cudaMalloc buffer
     size_t vmm_size = 0, vmm_gran = 0, room_max = 0, room = 0;
     std::vector<uint8_t> room_mapped;
+    // what lies before the room is mapped in pieces: those that nobody uses go back to the driver while the model waits (ggml_backend_cuda_pieces_fork)
+    static constexpr size_t PIECE = (size_t) 64 << 20; // suspect: smaller ones give more back and take longer to map, 350 of them are a card
+    std::vector<uint8_t> piece_mapped;
+    size_t piece_bytes(size_t i) const { return std::min(PIECE, vmm_size - room_max - i * PIECE); }
 
 #ifdef GGML_USE_HIP
     // hipMemcpyAsync() from pageable memory keeps the source range mapped for DMA.
@@ -1786,7 +1790,10 @@ static bool ggml_cuda_room_hit(const void * p, size_t n, size_t * at) {
     const uintptr_t a = (uintptr_t) p;
     for (const auto * c : g_room_bufs) {
         const uintptr_t b = (uintptr_t) c->dev_ptr, r0 = b + (c->vmm_size - c->room_max);
-        if (a + n <= r0 || a >= b + c->vmm_size) { continue; }
+        if (a + n <= b || a >= b + c->vmm_size) { continue; }
+        for (size_t i = a > b ? (a - b) / c->PIECE : 0; i < c->piece_mapped.size() && b + i * c->PIECE < a + n; ++i) {
+            if (!c->piece_mapped[i]) { *at = (size_t) (a - b); return true; }
+        }
         for (size_t i = 0; i < c->room_mapped.size(); ++i) {
             const uintptr_t c0 = r0 + i * c->vmm_gran;
             if (!c->room_mapped[i] && a < c0 + c->vmm_gran && a + n > c0) { *at = (size_t) (a - b); return true; }
@@ -2194,7 +2201,9 @@ static void ggml_cuda_room_free(ggml_backend_cuda_buffer_context & c) {
     for (size_t i = 0; i < c.room_mapped.size(); ++i) {
         if (c.room_mapped[i]) { (void) cuMemUnmap(ggml_cuda_room_chunk(c, i), c.vmm_gran); }
     }
-    if (c.vmm_size > c.room_max) { (void) cuMemUnmap((CUdeviceptr) c.dev_ptr, c.vmm_size - c.room_max); }
+    for (size_t i = 0; i < c.piece_mapped.size(); ++i) {
+        if (c.piece_mapped[i]) { (void) cuMemUnmap((CUdeviceptr) c.dev_ptr + i * c.PIECE, c.piece_bytes(i)); }
+    }
     (void) cuMemAddressFree((CUdeviceptr) c.dev_ptr, c.vmm_size);
 }
 
@@ -2225,7 +2234,9 @@ static ggml_backend_buffer_t ggml_backend_cuda_room_buffer_fork(ggml_backend_buf
     ctx->vmm_gran = g;
     ctx->room_max = rmx;
     ctx->room_mapped.assign(rmx / g, 0);
-    const bool ok = vsz == rmx || ggml_cuda_room_map(device, va, vsz - rmx);
+    ctx->piece_mapped.assign((vsz - rmx + ctx->PIECE - 1) / ctx->PIECE, 0);
+    bool ok = true;
+    for (size_t i = 0; ok && i < ctx->piece_mapped.size(); ++i) { ctx->piece_mapped[i] = ok = ggml_cuda_room_map(device, va + i * ctx->PIECE, ctx->piece_bytes(i)); }
     // the chunks from the lowest up: one the driver cannot back (VRAM taken since the sizing) leaves it and those above it unmapped, CUDA's room from the start
     // (the caller marks their blocks), never a pool lost for a few MiB
     for (size_t i = 0; ok && i < ctx->room_mapped.size(); ++i) {
@@ -2235,6 +2246,7 @@ static ggml_backend_buffer_t ggml_backend_cuda_room_buffer_fork(ggml_backend_buf
         ctx->room_mapped[i] = 1;
     }
     if (!ok) {
+        for (size_t i = 0; i < ctx->piece_mapped.size(); ++i) { if (ctx->piece_mapped[i]) { (void) cuMemUnmap(va + i * ctx->PIECE, ctx->piece_bytes(i)); } }
         (void) cuMemAddressFree(va, vsz);
         ctx->vmm_size = 0;
         ctx->dev_ptr  = nullptr;
@@ -2500,8 +2512,28 @@ static size_t ggml_backend_cuda_set_room_fork(ggml_backend_buffer_t buf, size_t 
     c->room = r * g;
     return c->room;
 }
+// the pieces before the room: want[i] 1 = mapped, 0 = given back to the driver; written back as it is then (the driver can have no memory for one). Returns their number, n 0: a
+// question only. *piece: their bytes. Nobody uses the bytes of a piece that goes: the caller waited for the card
+static size_t ggml_backend_cuda_pieces_fork(ggml_backend_buffer_t buf, uint8_t * want, size_t n, size_t * piece) {
+    if (buf == nullptr || buf->iface.free_buffer != ggml_backend_cuda_buffer_free_buffer) { return 0; }
+    auto * c = (ggml_backend_cuda_buffer_context *) buf->context;
+    if (c->vmm_size == 0) { return 0; }
+    *piece = c->PIECE;
+    ggml_cuda_set_device(c->device);
+    for (const bool map : { false, true }) { // first what goes: it makes room
+        for (size_t i = 0; i < std::min(n, c->piece_mapped.size()); ++i) {
+            if ((want[i] != 0) != map || (c->piece_mapped[i] != 0) == map) { continue; }
+            const CUdeviceptr at = (CUdeviceptr) c->dev_ptr + i * c->PIECE;
+            if (map && !ggml_cuda_room_map(c->device, at, c->piece_bytes(i))) { want[i] = 0; continue; }
+            { std::lock_guard<std::mutex> lk(g_room_mtx); c->piece_mapped[i] = map; }
+            if (!map) { CU_CHECK(cuMemUnmap(at, c->piece_bytes(i))); }
+        }
+    }
+    return c->piece_mapped.size();
+}
 #else
 static void ggml_cuda_room_free(ggml_backend_cuda_buffer_context & c) { GGML_UNUSED(c); }
+static size_t ggml_backend_cuda_pieces_fork(ggml_backend_buffer_t, uint8_t *, size_t, size_t *) { return 0; }
 static ggml_backend_buffer_t ggml_backend_cuda_room_buffer_fork(ggml_backend_buffer_type_t buft, size_t size, size_t * room_max, size_t * gran, size_t * vsize) {
     GGML_UNUSED(buft); GGML_UNUSED(size); GGML_UNUSED(room_max); GGML_UNUSED(gran); GGML_UNUSED(vsize);
     return nullptr;
@@ -9190,6 +9222,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_device_wait_fork") == 0) {
         return (void *)ggml_backend_cuda_device_wait_fork;
+    }
+    if (strcmp(name, "ggml_backend_cuda_pieces_fork") == 0) {
+        return (void *)ggml_backend_cuda_pieces_fork;
     }
     if (strcmp(name, "ggml_backend_cuda_room_buffer_fork") == 0) {
         return (void *)ggml_backend_cuda_room_buffer_fork;

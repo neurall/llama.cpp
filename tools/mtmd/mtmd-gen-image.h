@@ -1442,6 +1442,7 @@ struct mtmd_gen_image_runner {
     int  text_most() const { return is_ltx() ? mtmd_graph_ltx::n_text : mtmd_graph_wan::n_text; } // rows of a prompt that a video model reads
     int  text_width() const { return is_ace() ? (int) model.cbx_tensors.at("v.gen.dit.condition_embedder.weight")->ne[0] : is_ltx() || is_h3() ? model.hparams.n_embd : model.hparams.projection_dim; } // of the rows that the network reads
     bool is_flux()  const { return model.proj_type == PROJECTOR_TYPE_FLUX2; }
+    void rest(); // nothing of it stays on the card until it is asked again
     bool takes_refs() const { return is_flux() || is_ideogram(); } // reads given pictures beside the prompt and the one it makes
     bool is_flux3() const { return is_flux() && model.cbx_tensors.count("v.gen.dit.emb_in.image.weight") > 0; }
     bool is_krea()  const { return model.proj_type == PROJECTOR_TYPE_KREA2; }

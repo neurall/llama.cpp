@@ -3930,6 +3930,8 @@ bool mtmd_gen_image_upscale_how(mtmd_context * ctx, int32_t factor, float change
     return ctx->gen_image->upscale_how(factor, change);
 }
 
+void mtmd_gen_rest(mtmd_context * ctx) { if (ctx->gen_image) { ctx->gen_image->rest(); } }
+
 void mtmd_gen_live(mtmd_context * ctx, mtmd_gen_live_callback callback, void * user_data) {
     if (!ctx->gen_image) { return; }
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);

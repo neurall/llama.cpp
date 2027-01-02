@@ -359,6 +359,8 @@ private:
     void place_fork(const std::string & name);
     std::map<std::string, std::string> place_first; // the card that a model of pictures computes on when it is not the first, CUDA1
     std::map<std::string, double> place_short; // GiB of its card that a model needs after it ran out of memory with less
+    std::set<std::string> place_rests; // models that gave their free memory of the cards back while they wait
+    void place_rest_fork(const std::string & name); // all others that wait do so
     std::set<std::string> place_said; // models whose log said that the card had no room
     bool place_more_fork(const std::string & name, int port, const std::function<bool()> & should_stop); // it failed for lack of room beside others: it stops and gets more the next time. false: that was not why
     bool place_once_fork(const std::string & name); // false: a model that had to go got a request in between, the plan is made anew

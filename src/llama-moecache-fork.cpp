@@ -16128,6 +16128,52 @@ LLAMA_API void llama_layer_pool_close_fork(void) {
     for (auto & [dev, sets] : g_net) { for (auto & g : sets) { net_drop(g); } }
     g_net.clear();
 }
+// The model waits and others want the card: true = every piece of its pools that holds nothing goes back to the driver, false = they come back, as many as the driver has. Bytes that
+// moved. The caller has lifted its networks: weights go and come again from RAM
+LLAMA_API size_t llama_pool_rest_fork(bool rest);
+LLAMA_API size_t llama_pool_rest_fork(bool rest) {
+    typedef size_t (*pieces_t)(ggml_backend_buffer_t, uint8_t *, size_t, size_t *);
+    static std::map<ggml_backend_dev_t, std::vector<int32_t>> away; // blocks without memory
+    std::lock_guard<std::recursive_mutex> lk(g_net_mtx);
+    if (!g_open) { return 0; }
+    if (rest) { llama_layer_pool_close_fork(); }
+    size_t moved = 0;
+    std::lock_guard<llama_checked_mutex> lk2(g_open->mtx);
+    for (auto & ap : g_open->alias) {
+        auto fn = (pieces_t) llama_fork_proc_dev(ap.dev, "ggml_backend_fork_pieces_fork");
+        size_t piece = 0;
+        const size_t n = fn ? fn(ap.buf, nullptr, 0, &piece) : 0;
+        if (n == 0) { continue; }
+        auto & ps = g_open->pool[(size_t) ap.pcls];
+        auto & gone = away[ap.dev];
+        const size_t per = piece / ap.B, main = ap.room_base > 0 ? ap.room_base / ap.B : ps.owner.size();
+        std::vector<uint8_t> want(n, 1), was(n, 1);
+        for (const int32_t b : gone) { was[(size_t) b / per] = 0; }
+        if (rest) {
+            open_wait_of(ap.dev)(llama_fork_dev_index(ap.dev));
+            want = was;
+            std::vector<int32_t> take;
+            for (size_t i = 0; i < n && (i + 1) * per <= main; ++i) {
+                if (!was[i] || std::any_of(ps.owner.begin() + i * per, ps.owner.begin() + (i + 1) * per, [](int32_t o) { return o != -1; })) { continue; }
+                want[i] = 0;
+                for (size_t b = i * per; b < (i + 1) * per; ++b) { take.push_back((int32_t) b); }
+            }
+            poolx_zone_take(ps, take, nullptr, [](int32_t, int32_t) {}, [](int32_t) {}, POOLX_ROOM);
+            gone.insert(gone.end(), take.begin(), take.end());
+            fn(ap.buf, want.data(), n, &piece);
+            moved += take.size() * ap.B;
+        } else if (!gone.empty()) {
+            fn(ap.buf, want.data(), n, &piece);
+            std::vector<int32_t> give, still;
+            for (const int32_t b : gone) { (want[(size_t) b / per] ? give : still).push_back(b); }
+            moved += poolx_zone_give(ps, give, POOLX_ROOM) * ap.B;
+            gone = still;
+        }
+        LLAMA_LOG_WARN("pool: %s: %s: %s\n", ggml_backend_dev_name(ap.dev), rest ? "the model waits, free memory goes to the others" : gone.empty() ? "the model works again, its memory is back" :
+                ("the model works again, others keep " + std::to_string(gone.size() * ap.B >> 20) + " MiB").c_str(), open_pool_map(ps.owner).c_str());
+    }
+    return moved;
+}
 // the list cut into sets: a stage's weights (one layer number of the list) in the list's order, NET_SET_MAX at most
 static std::vector<net_set> net_sets_of(const llama_layer_list_fork & ll, ggml_backend_dev_t dev, std::vector<int> & il) {
     ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
