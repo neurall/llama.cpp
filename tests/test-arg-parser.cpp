@@ -1,3 +1,4 @@
+#include "llama-fork.h"
 #include "arg.h"
 #include "common.h"
 #include "download.h"
@@ -607,6 +608,24 @@ static void test(void) {
     printf("test-arg-parser: skip on windows build\n");
 #else
     printf("test-arg-parser: test environment variables (valid + invalid usages)\n\n");
+
+    // the two networks of a model and their LoRAs, in any order with -m
+    argv = {"binary_name", "-mh", "h.st", "-m", "vae.st", "-ml", "l.st", "-lorah", "C:\\x\\a.st:0.5,b.st", "-loral", "c.st"};
+    params = common_params();
+    assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), params, LLAMA_EXAMPLE_SERVER));
+    assert(params.model.path == "vae.st,h.st,l.st" && params.lora_adapters.size() == 3 && params.lora_adapters[0].path == "C:\\x\\a.st" && params.lora_adapters[0].scale == 0.5f && params.lora_adapters[1].scale == 1.0f);
+
+    for (const char * key : { "model-high", "model-low", "lora-high", "lora-low" }) { llama_moe_set_opt(key, ""); } // they are of the whole process
+
+    setenv("LLAMA_API_KEY", "secret", true);
+    argv = {"binary_name"};
+    params = common_params();
+    assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), params, LLAMA_EXAMPLE_SERVER));
+    assert(params.api_keys == std::vector<std::string>{ "secret" });
+    argv = {"binary_name", "--api-key", "other", "-noapikey"};
+    params = common_params();
+    assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), params, LLAMA_EXAMPLE_SERVER));
+    assert(params.api_keys.empty() && !getenv("LLAMA_API_KEY"));
 
     setenv("LLAMA_ARG_THREADS", "blah", true);
     argv = {"binary_name"};

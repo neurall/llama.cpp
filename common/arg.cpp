@@ -4021,6 +4021,20 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_API_KEY"));
+    add_opt(common_arg( // fork
+        {"-noapikey", "--no-api-key"},
+        "ask for no API key, also when LLAMA_API_KEY or a key file is set: for tests in your own network. Everybody who reaches the server can use it",
+        [](common_params & params) {
+            params.api_keys.clear();
+            for (const char * key : { "LLAMA_API_KEY", "LLAMA_ARG_API_KEY_FILE" }) { // the processes of the models read them too
+#ifdef _WIN32
+                _putenv_s(key, "");
+#else
+                unsetenv(key);
+#endif
+            }
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}));
     add_opt(common_arg(
         {"--api-key-file"}, "FNAME",
         "path to file containing API keys, one per line; lines starting with a hash are treated as comments (default: none)",
