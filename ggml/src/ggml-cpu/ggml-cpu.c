@@ -447,6 +447,10 @@ static inline ggml_vec_dot_t ggml_cpu_vec_dot_of(enum ggml_type type) {
     if (ggml_cpu_gpu_shape()) {
         ggml_vec_dot_t f = (ggml_vec_dot_t) ggml_cpu_gpu_shape_vec_dot(type);
         if (f) { return f; }
+        static int told[GGML_TYPE_COUNT]; // equal bits are promised and not given: say so, once a format
+        if (ggml_is_quantized(type) && !__atomic_exchange_n(&told[type], 1, __ATOMIC_RELAXED)) {
+            GGML_LOG_WARN("the processor has no sums in the card's order for %s: runs can differ in their last bits\n", ggml_type_name(type));
+        }
     }
     return type_traits_cpu[type].vec_dot;
 }
