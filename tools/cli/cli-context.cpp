@@ -454,8 +454,12 @@ bool cli_context::generate_completion(generated_content & content_out, cli_timin
 // one message, its answer, and the name of -o for what was made
 int cli_context::run_message() {
     add_system_prompt();
-    for (const auto & file : params.image) {
-        if (!stage_media_file(file, media_type_from_ext(file))) {
+    for (const auto & given : params.image) {
+        const bool ref = given.rfind(CLI_REF, 0) == 0;
+        const std::string file = media_on_disk(ref ? given.substr(strlen(CLI_REF)) : given);
+        const bool there = stage_media_file(file, media_type_from_ext(file));
+        if (there && ref) { impl->pending_media.back()["ref"] = true; }
+        if (!there) {
             ui::show_error(string_format("file does not exist or cannot be opened: '%s'", file.c_str()));
             return 1;
         }
@@ -467,6 +471,7 @@ int cli_context::run_message() {
     if (!params.out_file.empty()) {
         const std::string made = cli_file_for(media.files, params.out_file);
         std::error_code ec;
+        if (std::filesystem::u8path(params.out_file).extension().empty()) { params.out_file += std::filesystem::u8path(made).extension().u8string(); } // -o fox: fox.png
         if (!made.empty()) { std::filesystem::rename(std::filesystem::u8path(params.media_path + made), std::filesystem::u8path(params.out_file), ec); }
         if (made.empty() || ec) {
             ui::show_error(string_format("nothing was written to '%s': %s", params.out_file.c_str(), made.empty() ? "no file of this kind was made" : ec.message().c_str()));

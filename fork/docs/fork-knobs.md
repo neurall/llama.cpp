@@ -107,6 +107,7 @@ For `sparky -m FILES -p "..."` when FILES are those of a picture model. Size, st
 | `--rng cuda\|std_default` | `cuda` | random number generator |
 | `--lora A,B`, `--lora-scaled A:0.8,B:1` | | LoRAs, and LoRAs with a strength |
 | `-img FILE`, `--image` | | a picture for the model, or several with commas between them: FLUX.2 and the models that edit change one or put several together, LTX 2.5, LTX 2.3 and Wan 2.2 make a clip from the first to the second one. The others start from the last one |
+| `-ref FILE`, `-refs`, `--ref` | | pictures that the model looks at while it makes another one, several with commas between them. They stand apart from `-img`, which a clip starts and ends with. A model that reads no references says so. In brackets: `NAME(img=a;b, refs=c;d, text)`. The ending may be left out after `-img`, `-ref` and `-o`: `fox` finds `fox.png`, `fox.jpg`, `fox.jpeg` or `fox.webp` |
 | `-i FILE`, `--strength F` | 0.75 | a picture to start from (for a clip its first frame), and how far it is changed, 0 to 1 |
 | `--mask M` | | the part of the picture that is drawn again: a picture (white = again), a box `left,top,right,bottom` in pixels or %, or `auto` with an editing model |
 | `-r FILE`, `--ref-image` | | a picture to edit; the model needs its vision file in `-m` |

@@ -44,21 +44,21 @@ sparky -m model.gguf -p "write a story"                                         
 sparky -m model.gguf --port 8080                                                   # server for one model
 sparky -m q4 -p "write a story"                                                    # the same with a short name instead of files
 sparky -m img -p "a red fox sitting in the snow" -o fox.png                        # picture, by the model behind img in models.ini
-sparky -m fl2 -p "a red fox sitting in the snow" -o fox.png                        # the same by a model that you name
-sparky -m "img(fl2, w=512, h=512)" -p "a red fox sitting in the snow" -o fox.png    # the same with a size, or "fl2(w=512, h=512)"
-sparky -m fl2 -img fox.png -p "make the fox white" -o white.png                    # edit a picture
-sparky -m fl2 -img fox.png,robot.png -p "both sit side by side on a green sofa" -o both.png   # several pictures in one
-sparky -m upscale -img fox.png -o big.png                                          # make a picture 2 times larger
-sparky -m removebg -img fox.png -o cut.png                                         # remove the background
-sparky -m t3d -img fox.png -o fox.glb                                              # 3D object from a picture
-sparky -m vid -p "a red fox runs through deep snow" -o run.mp4                     # clip from text
-sparky -m w22t -img fox.png -p "the fox stands up and walks away" -o walk.mp4      # clip from a picture
-sparky -m ltx25 -img snow.png,summer.png -p "the snow melts into a summer meadow" -o melt.mp4   # clip from one picture to another
-sparky -m mus -p "calm piano with soft rain" -o rain.wav                           # music
-sparky -m fx -p "a door creaks open, then footsteps" -o door.wav                   # sounds
-sparky -m tts -p "The red fox sits in the snow." -o fox.wav                        # speech
-sparky -m "fl2 upscale removebg t3d rig" -p "red toy robot"              # one after the other: picture, larger, background off, 3D object, bones
-sparky -m "fl2 upscale removebg t3d rig vid(a man does a kung fu kick, full body) ani" -p "red toy robot"   # a clip of a man, and the robot does the same
+sparky -m fl2 -p "a red fox sitting in the snow" -o fox                             # the same by a model that you name
+sparky -m "img(fl2, w=512, h=512)" -p "a red fox sitting in the snow" -o fox        # the same with a size, or "fl2(w=512, h=512)"
+sparky -m fl2 -img fox -p "make the fox white" -o white                             # edit a picture
+sparky -m fl2 -img fox,robot -p "both sit side by side on a green sofa" -o both     # several pictures in one
+sparky -m upscale -img fox -o big                                                   # make a picture 2 times larger
+sparky -m removebg -img fox -o cut                                                  # remove the background
+sparky -m t3d -img fox -o fox                                                       # 3D object from a picture
+sparky -m vid -p "a red fox runs through deep snow" -o run                          # clip from text
+sparky -m w22t -img fox -p "the fox stands up and walks away" -o walk               # clip from a picture
+sparky -m ltx25 -img snow,summer -p "the snow melts into a summer meadow" -o melt   # clip from one picture to another
+sparky -m mus -p "calm piano with soft rain" -o rain                                # music
+sparky -m fx -p "a door creaks open, then footsteps" -o door                        # sounds
+sparky -m tts -p "The red fox sits in the snow." -o fox                             # speech
+sparky -m "fl2 upscale removebg t3d rig" -p "red toy robot"                         # one after the other: picture, larger, background off, 3D object, bones
+sparky -m "fl2 upscale removebg t3d rig vid(a man does a kung fu kick, full body) ani" -p "red toy robot"  # a clip of a man, and the robot does the same
 ```
 
 `-m` takes files, as it always did in llama.cpp, or a short name. A file comes first. When there is no file of that name, Sparky looks the name up in `models.ini` and finds its files in your models folder. What is missing is downloaded when its licence allows that. `sparky -p mls` lists the names.

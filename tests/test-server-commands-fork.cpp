@@ -305,6 +305,17 @@ int main() {
         assert(line("sd.fox") == "2[sd]fox" && line("sd. a fox. It runs.") == "2[sd]a fox. It runs." && line("  Sd.fox") == "2[sd]fox" && line("35b.hi") == "2[35b]hi");
         assert(line("sd") == "1[sd]" && line("sd.") == "1[sd]" && line("sd\ncat") == "1[sd]cat" && line("sd.\r\n\r\ncat") == "1[sd]cat" && line("sd px. a fox") == "2[sd px]a fox" && line("sd px.fox") == "2[sd px]fox");
         assert(line("sd --seed 7.fox") == "2[sd --seed 7]fox" && line("sd --cfg-scale 3.5. fox") == "2[sd --cfg-scale 3.5]fox" && line("sd --mask 5%,7%,9%,9%.fox") == "2[sd --mask 5%,7%,9%,9%]fox");
+        {   // -img: start and stop, -ref: what the model looks at. In brackets a ; between the files
+            chat_state st;
+            chat_apply(st, chat_words("-img a,b.jpg -ref c,d"));
+            assert(st.media == json::parse(R"([["image","a"],["image","b.jpg"],["ref","c"],["ref","d"]])"));
+            std::string chain = "vid(img=a;b, refs=c;d, a fox runs)";
+            const auto steps = chat_chain_of(chain, [](const std::string & w) { return w == "vid." ? 1 : 0; });
+            assert(steps.size() == 1 && steps[0].message().find("--img a,b --refs c,d") != std::string::npos);
+            const char * args[] = { "sparky", "-p", "x", "-ref", "c,d", "-img", "a" };
+            const auto told = cli_message_of(7, args);
+            assert(told.refs == std::vector<std::string> { "c,d" } && told.media == std::vector<std::string> { "a" });
+        }
         assert(line("sd -img a.png,n:\\d\\b.jpg. a fox") == "2[sd -img a.png,n:\\d\\b.jpg]a fox"); // several pictures, one of them from a Windows drive
         assert(line("sd --image /a/b.png. a fox") == "2[sd --image /a/b.png]a fox" && line("sd --image ../b.v2.png. a fox") == "2[sd --image ../b.v2.png]a fox" && line("--image \"/a. b/c.png\". What?") == "2[--image \"/a. b/c.png\"]What?");
         assert(line("--temp 0.2. hi") == "2[--temp 0.2]hi" && line("-m /m/x-1.5.gguf. Hello") == "2[-m /m/x-1.5.gguf]Hello" && line("https://h.co/a/x.gguf. Hello") == "2[https://h.co/a/x.gguf]Hello");
@@ -500,7 +511,7 @@ int main() {
             got += t.take("", true);
             assert(got == "Here [1] it is! \xe2\x9c\x93\npicture-1.png\n\nseed 7, see [this](https://e.org) and [open" && t.files == std::vector<std::string> { "picture-1.png" });
         }
-        assert(cli_file_for({ "a.png", "b.png", "c.wav" }, "x/fox.png") == "b.png" && cli_file_for({ "a.png" }, "fox.mp4").empty() && cli_file_for({ "a.png" }, "fox").empty());
+        assert(cli_file_for({ "a.png", "b.png", "c.wav" }, "x/fox.png") == "b.png" && cli_file_for({ "a.png" }, "fox.mp4").empty() && cli_file_for({ "a.png", "b.png" }, "../fox") == "b.png" && cli_file_for({}, "fox").empty()); // without an ending: what was made last
     }
     {   // what a model or a person writes never makes the search for commands fail: each text of up to 5 of these pieces, where no word, some words or every word is a name
         const std::vector<std::string> pieces = { "sd", "\"", "'", ". ", ".", " ", "\n\n", "Hi", "--seed", "-n 7", "mls", "https://e.org/a.gguf", ",", "\\" };

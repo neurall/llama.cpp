@@ -334,6 +334,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
     struct work {
         std::string prompt, id, url;
         std::vector<std::string> pictures; // it changes or starts from
+        std::vector<std::string> refs;     // it looks at
         std::vector<picture_box> boxes;    // what a background remover keeps of it, none: the main thing
         std::string by;                    // "_up2": the short name of this model for the name of the file
         std::string larger;                // the picture or clip for an upscaler, a name made here or data:
@@ -401,6 +402,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             job->larger = params.media_path + job->larger;
         } else {
             for (const auto & url : picture_inputs_of(body, changes.load() || !job->mask.empty())) { job->pictures.push_back(keep(url)); }
+            for (const auto & url : picture_refs_of(body)) { job->refs.push_back(keep(url)); }
         }
         if (job->mask.compare(0, 5, "data:") == 0) { job->mask = job->mask_file = keep(job->mask); }
         else if (job->mask.find_first_not_of("0123456789.,%") != std::string::npos && job->mask != "auto") { throw std::invalid_argument("--mask takes a picture, a box left,top,right,bottom or auto"); }
@@ -559,6 +561,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 const auto made_of = [&](const std::string & done, const std::string & end) { return made_from(job->larger, done, end); };
                 const auto draw = [&]() {
                 run.o.images = job->pictures;
+                run.o.ref_images = job->refs;
                 run.o.mask   = job->mask;
                 run.place_images();
                 const auto gp = run.make_params();
@@ -679,6 +682,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             }
             run.o = own;
             if (!job->mask_file.empty()) { job->pictures.push_back(job->mask_file); }
+            job->pictures.insert(job->pictures.end(), job->refs.begin(), job->refs.end());
             for (const auto & f : job->pictures) { std::error_code ec; std::filesystem::remove(std::filesystem::u8path(f), ec); } // copies of what came with the request
             const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             SRV_INF("%s%s in %.2f s\n", (params.media_path + file).c_str(), error.empty() ? "" : (" FAILED: " + error).c_str(), seconds);

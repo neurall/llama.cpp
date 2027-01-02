@@ -8,10 +8,13 @@
 #include <string>
 #include <vector>
 
+constexpr const char * CLI_REF = "ref="; // in front of a file of -ref, in the list of all files
+
 struct cli_message {
     bool        on = false; // no model is named
     std::string text, out;
     std::vector<std::string> media;  // --image, --audio, --video, as given
+    std::vector<std::string> refs;   // -ref
     std::vector<std::string> server; // options for the server and its models
 };
 
@@ -23,10 +26,10 @@ inline cli_message cli_message_of(int argc, const char * const * argv) {
         const auto is = [&](std::initializer_list<const char *> names) { for (const char * n : names) { if (arg == n) { return true; } } return false; };
         if (is({ "-m", "--model", "-mh", "-ml", "-hf", "-hfr", "--hf-repo", "-mu", "--model-url", "-dr", "--docker-repo", "--server-base", "-h", "--help", "--usage" })) { return {}; }
         if (is({ "-st", "--single-turn" })) { continue; }
-        const bool prompt = is({ "-p", "--prompt" }), out = is({ "-o", "--output", "--output-file" }), media = is({ "-img", "--image", "--audio", "--video" });
-        if ((prompt || out || media) && i + 1 < argc) {
+        const bool prompt = is({ "-p", "--prompt" }), out = is({ "-o", "--output", "--output-file" }), media = is({ "-img", "--image", "--audio", "--video" }), ref = is({ "-ref", "-refs", "--ref", "--refs" });
+        if ((prompt || out || media || ref) && i + 1 < argc) {
             const std::string value = argv[++i];
-            if (prompt) { res.text = value; asks = true; } else if (out) { res.out = value; } else { res.media.push_back(value); }
+            if (prompt) { res.text = value; asks = true; } else if (out) { res.out = value; } else if (ref) { res.refs.push_back(value); } else { res.media.push_back(value); }
             continue;
         }
         res.server.push_back(arg);
@@ -60,7 +63,7 @@ inline std::vector<std::string> cli_word_message(const std::vector<std::string> 
         if (i == at) { i++; continue; }
         if ((args[i] == "-p" || args[i] == "--prompt") && i + 1 < args.size()) { text += ". " + args[++i]; asks = true; continue; }
         const bool picture = args[i] == "-i" || args[i] == "--init-img" || args[i] == "-img" || args[i] == "--image";
-        asks = asks || picture;
+        asks = asks || picture || chat_short_option(args[i]) == "--ref";
         res.push_back(picture ? "--image" : args[i]);
     }
     if (!asks) { return {}; }
@@ -114,8 +117,8 @@ struct cli_media_text {
 
 // -o fox.png: the last file of this kind that was made gets the name. "": none was
 inline std::string cli_file_for(const std::vector<std::string> & files, const std::string & out) {
-    const size_t dot = out.rfind('.');
-    const std::string kind = dot == std::string::npos ? "" : out.substr(dot);
+    const std::string kind = std::filesystem::u8path(out).extension().u8string();
+    if (!files.empty() && kind.empty()) { return files.back(); } // -o fox: the last one, with its own ending
     for (size_t i = files.size(); i-- > 0 && !kind.empty();) {
         if (files[i].size() > kind.size() && files[i].compare(files[i].size() - kind.size(), kind.size(), kind) == 0) { return files[i]; }
     }

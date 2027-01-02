@@ -62,7 +62,7 @@ inline const char * chat_model_option(const std::string & arg) {
 
 // files for a model that sees or hears, as llama-cli takes them, and the frames of the last clip as pictures
 inline bool chat_media_option(const std::string & arg) {
-    return arg == "--image" || arg == "--audio" || arg == "--video" || arg == "--mask" || arg == "--extract" || arg == "extract" || arg == "--frame" || arg == "frame";
+    return arg == "--image" || arg == "--ref" || arg == "--audio" || arg == "--video" || arg == "--mask" || arg == "--extract" || arg == "extract" || arg == "--frame" || arg == "frame";
 }
 
 inline const std::map<std::string, std::string> & chat_number_options() {
@@ -84,7 +84,7 @@ inline std::vector<std::string> chat_words(const std::string & line) {
             quote = quote ? 0 : c;
             open  = true;
         } else if (!quote && (c == ' ' || c == '\t' || c == '\n' || c == '\r')) {
-            if (open) { res.push_back(word == "-img" ? "--image" : word); }
+            if (open) { res.push_back(chat_short_option(word)); }
             word.clear();
             open = false;
         } else {
@@ -93,7 +93,7 @@ inline std::vector<std::string> chat_words(const std::string & line) {
         }
     }
     if (quote) { throw std::invalid_argument("a quote is not closed"); }
-    if (open)  { res.push_back(word == "-img" ? "--image" : word); }
+    if (open)  { res.push_back(chat_short_option(word)); }
     return res;
 }
 
@@ -364,7 +364,7 @@ inline std::vector<std::string> chat_lists(const std::vector<std::string> & word
         const std::string option = words[i++];
         res.push_back(option);
         const char * model = chat_model_option(option);
-        const bool list = option == "--image" || option == "--audio" || option == "--video" || (model && (!strcmp(model, "-m") || !strncmp(model, "--lora", 6) || !strncmp(model, "-lora", 5)));
+        const bool list = option == "--image" || option == "--ref" || option == "--audio" || option == "--video" || (model && (!strcmp(model, "-m") || !strncmp(model, "--lora", 6) || !strncmp(model, "-lora", 5)));
         std::string value;
         while (list && i < words.size() && (words[i].empty() || words[i][0] != '-')) { add(value, words[i++]); }
         if (!value.empty()) { res.push_back(value); }

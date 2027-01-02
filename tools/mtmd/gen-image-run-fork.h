@@ -272,13 +272,14 @@ struct gen_image_run {
 
     // changes a picture as the prompt says. The others take one to start from (mtmd_helper_gen_image)
     bool edits() const {
-        if (mtmd_gen_image_takes_refs(ctx.get())) { return o.strength < 0; } // with a strength it starts from the picture
+        if (mtmd_gen_image_takes_refs(ctx.get())) { return o.strength < 0 || !o.ref_images.empty(); } // with a strength it starts from the picture
         return !mtmd_support_gen_video(ctx.get()) && mtmd_gen_image_reads_layers(ctx.get()) == 0 && !mtmd_gen_image_has_text_encoder(ctx.get()) && mtmd_support_vision(ctx.get());
     }
 
     // --image means the same for every model: one that edits changes them, one whose clips have a given last frame goes from the first to the last one, the others start from the last one. Before make_params: an edited picture keeps its size,
     // one with a mask too
     void place_images() {
+        if (!o.ref_images.empty() && !edits()) { throw std::invalid_argument("this model does not read references (-ref), it starts from a picture (-img)"); }
         if (!o.images.empty() && !edits()) { // what was given last counts, for a clip between two pictures both do
             if (o.images.size() > 2) { LOG_WRN("%d pictures: this model does not read those in between\n", (int) o.images.size()); }
             if (o.images.size() > 1 && o.end_img.empty() && mtmd_gen_video_takes_end(ctx.get())) { o.end_img = o.images.back(); }
@@ -289,7 +290,7 @@ struct gen_image_run {
         if (!o.mask.empty() && mtmd_support_gen_video(ctx.get()))   { throw std::invalid_argument("a mask is for pictures, this model makes clips"); }
         if (o.mask == "auto" && !edits())                           { throw std::invalid_argument("--mask auto needs a model that edits pictures: it keeps what the edit did not change"); }
         if (edits()) {
-            o.ref_images.insert(o.ref_images.end(), o.images.begin(), o.images.end());
+            o.ref_images.insert(o.ref_images.begin(), o.images.begin(), o.images.end());
         } else if (!o.images.empty() && o.init_img.empty()) {
             o.init_img = o.images[0];
         }

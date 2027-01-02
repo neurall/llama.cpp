@@ -28,6 +28,12 @@ int main() {
     assert(picture_prompt_of(chat) == "a red fox");
     const auto o = picture_options_of(chat, {});
     {   // the same words make the same picture: seed 0 when none is given, -1 draws one, and a mesh is no picture to start from
+        const json both = json::parse(R"({"messages":[{"role":"user","content":[{"type":"image_url","ref":true,"image_url":{"url":"data:image/any;base64,r"}},{"type":"image_url","image_url":{"url":"data:image/any;base64,s"}},{"type":"text","text":"a kick"}]}]})");
+        assert(picture_inputs_of(both, true) == std::vector<std::string> { "data:image/any;base64,s" } && picture_refs_of(both) == std::vector<std::string> { "data:image/any;base64,r" });
+        const std::string at = (std::filesystem::temp_directory_path() / "sparky-ending").u8string();
+        std::ofstream(at + ".jpg") << "x";
+        assert(media_on_disk(at) == at + ".jpg" && media_on_disk(at + ".jpg") == at + ".jpg" && media_on_disk(at + "-none") == at + "-none");
+        std::filesystem::remove(at + ".jpg");
         const json none = json::parse(R"({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:model/gltf-binary;base64,Z2xURg=="}},{"type":"text","text":"a kick"}]}]})");
         assert(picture_options_of(none, {}).seed == 0 && picture_inputs_of(none, true).empty());
     }

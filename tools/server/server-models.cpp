@@ -1968,7 +1968,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
         }
         const auto look_at = [&](const std::string & file, bool made_here) { // the bytes of a picture that a chat names
             const size_t inside = file.compare(0, 5, "data:") == 0 ? file.find(";base64,") : std::string::npos;
-            return inside != std::string::npos ? base64::decode(file.substr(inside + 8)) : made_here ? media_read(params.media_path + file) : chat_media_allowed(file, local, readable) ? media_read(file) : "";
+            return inside != std::string::npos ? base64::decode(file.substr(inside + 8)) : made_here ? media_read(params.media_path + file) : chat_media_allowed(media_on_disk(file), local, readable) ? media_read(media_on_disk(file)) : "";
         };
         const auto find_boxes = [&](const std::string & thing, const std::string & data, int w, int h, const std::string & with_box) {
             std::vector<listed_model> seeing;
@@ -2183,7 +2183,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             }
             if (sound.empty() && !c.only) {
                 const auto [file, made_here] = media_last(body, "audio");
-                sound = made_here ? media_read(params.media_path + file) : chat_media_allowed(file, local, readable) ? media_read(file) : "";
+                sound = made_here ? media_read(params.media_path + file) : chat_media_allowed(media_on_disk(file), local, readable) ? media_read(media_on_disk(file)) : "";
                 if (sound.empty()) { throw std::invalid_argument("there is no sound in this chat to write down"); }
             }
             if (sound.empty()) { return say(string_format("Ready in %.1f s: ", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()) + ear); }
@@ -2235,7 +2235,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                     }
                     if (!file.empty() && !made_here && file.compare(0, 5, "data:") != 0) {
                         // shortcut: the whole file goes to the model in the request, a clip of some GB would need its path there
-                        const std::string data = chat_media_allowed(file, local, readable) ? media_read(file) : "";
+                        const std::string data = chat_media_allowed(media_on_disk(file), local, readable) ? media_read(media_on_disk(file)) : "";
                         if (data.empty()) { throw std::invalid_argument("there is no file " + file); }
                         file = (bones ? "data:model/gltf-binary;base64," : "data:image/any;base64,") + base64::encode(data);
                     }
@@ -2262,7 +2262,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
                 }
             }
             const auto read = [&](const std::string & file, bool made_here) {
-                return made_here ? media_read(params.media_path + file) : chat_media_allowed(file, local, readable) ? media_read(file) : "";
+                return made_here ? media_read(params.media_path + file) : chat_media_allowed(media_on_disk(file), local, readable) ? media_read(media_on_disk(file)) : "";
             };
             media_feed(body, json_value(meta->architecture, "input_modalities", std::vector<std::string>()), read, frames);
             const std::string dropped = given_voice(body), voice = dropped.empty() ? json_value(body, "voice_file", std::string()) : dropped;
