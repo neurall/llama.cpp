@@ -44,6 +44,39 @@ sp -m "fl2 upscale removebg t3d rig" -p "red toy robot"                        #
 sp -m "fl2 upscale removebg t3d rig vid(a man does a kung fu kick, full body) ani" -p "red toy robot"  # a clip of a man, and the robot does the same
 ```
 
+## Chat examples
+
+Name the model in the message, or pick it beside Enter. This works in every OpenAI-compatible chat program too. Sparky finds models in the folder it was started from, loads a file you name, or downloads one.
+
+```text
+mls                                                   what is here
+q4. write a story                                     a model by its short name, a dot, then what you want
+and now a shorter one                                 the next message goes to the same model
+fl2. a red fox sitting in the snow                    picture
+fl2(w=512, h=512). a red fox sitting in the snow      the same with a size
+fl2. make the fox white                               changes the last picture, or one that you drop on the page
+upscale                                               makes the last picture 2 times larger
+removebg                                              takes its background off
+t3d                                                   3D object from it
+rig                                                   bones for the object
+vid. the fox stands up and walks away                 clip from the last picture
+ani                                                   the object does what the person in the clip does
+mus. calm piano with soft rain                        music
+fx. a door creaks open, then footsteps                sounds
+tts. The red fox sits in the snow.                    speech
+fl2 upscale removebg t3d rig. red toy robot           one after the other, each on what the one before it made
+-m /models/model.gguf. Hello                          a model by its file
+https://huggingface.co/….gguf. Hello                  downloads it, then answers
+```
+
+A line of the command line examples with short names can be pasted here as it is. Each of its commands becomes a cell that waits with a circle. They run from the top, and × takes one out:
+
+```text
+sp -m fl2 -p cat,dog -img cat,dog -p "the cat chases the dog"
+```
+
+## Short names, steps and files
+
 `-m` takes files, as it always did in llama.cpp, or a short name. A file comes first. When there is no file of that name, Sparky looks the name up in `models.ini` and finds its files in your models folder. What is missing is downloaded when its licence allows that. `sp -p mls` lists the names.
 
 Short names are made for people with many models in many folders: nobody has to remember paths or which files belong together. A model that lies somewhere else gets its folders in `config.ini` beside the program:
@@ -115,37 +148,6 @@ curl http://127.0.0.1:9931/v1/chat/completions -H "Content-Type: application/jso
 ```
 
 </details>
-
-## Chat examples
-
-Name the model in the message, or pick it beside Enter. This works in every OpenAI-compatible chat program too. Sparky finds models in the folder it was started from, loads a file you name, or downloads one.
-
-```text
-mls                                                   what is here
-q4. write a story                                     a model by its short name, a dot, then what you want
-and now a shorter one                                 the next message goes to the same model
-fl2. a red fox sitting in the snow                    picture
-fl2(w=512, h=512). a red fox sitting in the snow      the same with a size
-fl2. make the fox white                               changes the last picture, or one that you drop on the page
-upscale                                               makes the last picture 2 times larger
-removebg                                              takes its background off
-t3d                                                   3D object from it
-rig                                                   bones for the object
-vid. the fox stands up and walks away                 clip from the last picture
-ani                                                   the object does what the person in the clip does
-mus. calm piano with soft rain                        music
-fx. a door creaks open, then footsteps                sounds
-tts. The red fox sits in the snow.                    speech
-fl2 upscale removebg t3d rig. red toy robot           one after the other, each on what the one before it made
--m /models/model.gguf. Hello                          a model by its file
-https://huggingface.co/….gguf. Hello                  downloads it, then answers
-```
-
-A line of the command line examples with short names can be pasted here as it is. Each of its commands becomes a cell that waits with a circle. They run from the top, and × takes one out:
-
-```text
-sp -m fl2 -p cat,dog -img cat,dog -p "the cat chases the dog"
-```
 
 <!-- chat -->
 ## One chat, every kind of model
