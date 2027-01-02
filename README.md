@@ -43,16 +43,19 @@ sparky -m model.gguf                                                            
 sparky -m model.gguf -p "write a story"                                            # one answer
 sparky -m model.gguf --port 8080                                                   # server for one model
 sparky -m q4 -p "write a story"                                                    # the same with a short name instead of files
-sparky -m fl2 -p "a red fox sitting in the snow" -o fox.png                        # picture
+sparky -m img -p "a red fox sitting in the snow" -o fox.png                        # picture, by the model behind img in models.ini
+sparky -m fl2 -p "a red fox sitting in the snow" -o fox.png                        # the same by a model that you name
 sparky -m fl2 --image fox.png -p "make the fox white" -o white.png                 # edit a picture
 sparky -m upscale --image fox.png -o big.png                                       # make a picture 2 times larger
 sparky -m removebg --image fox.png -o cut.png                                      # remove the background
 sparky -m t3d --image fox.png -o fox.glb                                           # 3D object from a picture
-sparky -m w22t -p "a red fox runs through deep snow" -o run.mp4                    # clip from text
+sparky -m vid -p "a red fox runs through deep snow" -o run.mp4                     # clip from text
 sparky -m w22t --image fox.png -p "the fox stands up and walks away" -o walk.mp4   # clip from a picture
-sparky -m as15 -p "calm piano with soft rain" -o rain.wav                          # music
-sparky -m kkr -p "The red fox sits in the snow." -o fox.wav                        # speech
-sparky -m "kr2 upscale removebg t3d rig" -p "a cyborg"                             # one after the other: picture, larger, background off, 3D object, bones
+sparky -m mus -p "calm piano with soft rain" -o rain.wav                           # music
+sparky -m fx -p "a door creaks open, then footsteps" -o door.wav                   # sounds
+sparky -m tts -p "The red fox sits in the snow." -o fox.wav                        # speech
+sparky -m "img upscale removebg t3d rig" -p "cyborg robot front view"              # one after the other: picture, larger, background off, 3D object, bones
+sparky -m "img upscale removebg t3d rig ani('1walk 3stop 1turnheadleft45deg 3wavehandleft 2sit 3dance')" -p "cyborg robot front view"   # and it moves: walks 1 second, stops for 3, ...
 ```
 
 `-m` takes files, as it always did in llama.cpp, or a short name. A file comes first. When there is no file of that name, Sparky looks the name up in `models.ini` and finds its files in your models folder. What is missing is downloaded when its licence allows that. `sparky -p mls` lists the names.
@@ -66,14 +69,18 @@ models-dir = /models
 path = /disk2/flux, /disk3/text-encoders
 ```
 
-Several names work one after the other, each on what the one before it made, in the chat too: `kr2 upscale removebg t3d rig. a cyborg`. Every step stays as a file of its own in the folder you are in, named by what was done:
+`img`, `vid`, `mus`, `fx`, `tts`, `upscale`, `removebg`, `t3d`, `rig` and `ani` are tasks. Which model does each of them stands under `[alias]` in `models.ini`, and you can change it there.
+
+Brackets give a step its own text and switches, and `h` picks another model for it: `img(h="fl2", seed=3, "a red fox")`, `ani(h="hym", "walk")`.
+
+Several names work one after the other, each on what the one before it made, in the chat too: `img upscale removebg t3d rig. cyborg robot front view`. Every step stays as a file of its own in the folder you are in, named by what was done:
 
 ```
-picture-cyborg-1024x1024-20270102-001500-0a1b2c3d_kr2.png
-picture-cyborg-1024x1024-20270102-001500-0a1b2c3d_kr2_x2_up2.png
-picture-cyborg-1024x1024-20270102-001500-0a1b2c3d_kr2_x2_up2_nobg.png
-picture-cyborg-1024x1024-20270102-001500-0a1b2c3d_kr2_x2_up2_nobg_t3d.glb
-picture-cyborg-1024x1024-20270102-001500-0a1b2c3d_kr2_x2_up2_nobg_t3d_rig.glb
+picture-cyborg-robot-front-view-1024x1024-20270102-001500-0a1b2c3d_img.png
+picture-cyborg-robot-front-view-1024x1024-20270102-001500-0a1b2c3d_img_x2_up2.png
+picture-cyborg-robot-front-view-1024x1024-20270102-001500-0a1b2c3d_img_x2_up2_nobg.png
+picture-cyborg-robot-front-view-1024x1024-20270102-001500-0a1b2c3d_img_x2_up2_nobg_t3d.glb
+picture-cyborg-robot-front-view-1024x1024-20270102-001500-0a1b2c3d_img_x2_up2_nobg_t3d_rig.glb
 ```
 
 The switches are the same as in `llama-cli` and `llama-server`, just in one program: with `--port` or without any switch it is the server.
