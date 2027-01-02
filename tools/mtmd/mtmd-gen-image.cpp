@@ -3386,18 +3386,20 @@ mtmd_gen_image_layout mtmd_gen_image_runner::layout_of(const std::vector<int32_t
         return mtmd_gen_image_layout_build(slots, sizes);
     }
     if (sizes.size() > 1 && !takes_refs()) {
-        throw std::runtime_error("pictures to edit are not supported with FLUX.3, Krea 2, Z-Image, MOSS-Image and Stable Diffusion");
+        throw std::runtime_error("pictures to edit are not supported with Krea 2, Z-Image, MOSS-Image and Stable Diffusion");
     }
     if (takes_refs()) {
         auto of_all = (is_ideogram() ? mtmd_gen_image_layout_ideogram : mtmd_gen_image_layout_refs)((int) slots.size(), sizes);
         of_all.cols = sizes.back().second;
+        if (is_flux3()) { // all positions count in halves, and a given picture stands before the text: at -1, -2, ...
+            for (int & place : of_all.pos[2]) { place *= 2; }
+            for (size_t i = 0; i < of_all.which.size(); i++) { if (of_all.which[i] > 0) { of_all.pos[2][i] = -of_all.which[i] / 5; of_all.n_given++; } }
+            of_all.which.clear();
+        }
         return of_all;
     }
     auto res = (is_ming() ? mtmd_gen_image_layout_ming : is_z_image() ? mtmd_gen_image_layout_z_image : is_moss_image() ? mtmd_gen_image_layout_moss_image : mtmd_gen_image_layout_flux)((int) slots.size(), sizes[0].first, sizes[0].second);
     res.cols = sizes[0].second;
-    if (is_flux3()) {
-        for (int & place : res.pos[2]) { place *= 2; } // all positions count in halves
-    }
     return res;
 }
 

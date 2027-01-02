@@ -3652,6 +3652,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     runner.sounds.clear();
 
     auto encode = [&](const mtmd_bitmap * bmp, std::vector<float> & latent, int n_grey = 0, const mtmd_bitmap * end = nullptr) {
+        GGML_ASSERT(!end || n_grey > 0); // the last frame stands behind grey ones
         const size_t n = (size_t) mtmd_bitmap_get_nx(bmp) * mtmd_bitmap_get_ny(bmp);
         std::vector<uint8_t> pixels(n * 4 * (end ? 2 : 1), 255); // shortcut: a bitmap has no alpha channel, input pictures are opaque
         for (size_t j = 0; j < pixels.size() / 4; j++) {
@@ -3698,7 +3699,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         given.insert(given.end(), one.begin(), one.end());
     }
     std::vector<float> init; // latent of the picture to start from
-    if (input->init_image && !encode(input->init_image, init, runner.n_seen > 0 ? params->n_frames - 1 : 0, params->n_frames > 1 ? input->end_image : nullptr)) {
+    if (input->init_image && !encode(input->init_image, init, runner.n_seen > 0 ? params->n_frames - 1 : 0, runner.n_seen > 0 && params->n_frames > 1 ? input->end_image : nullptr)) { // LTX reads its last picture alone
         return 2;
     }
     std::vector<float> seen; // what the network reads beside each noisy token: which frames are known, and the latent of a clip with only those

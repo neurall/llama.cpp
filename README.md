@@ -57,7 +57,7 @@ sparky -m ltx25 -img snow,summer -p "the snow melts into a summer meadow" -o mel
 sparky -m mus -p "calm piano with soft rain" -o rain                                # music
 sparky -m fx -p "a door creaks open, then footsteps" -o door                        # sounds
 sparky -m tts -p "The red fox sits in the snow." -o fox                             # speech
-sparky -m fl2 -p "cat" -p "dog" -ref cat,dog -p "the cat chases the dog"            # several commands in one line, each can use what the ones before it made
+sparky -m fl2 -p cat,dog -ref cat,dog -p "the cat chases the dog"                   # several commands in one line, each can use what the ones before it made
 sparky -m "fl2 upscale removebg t3d rig" -p "red toy robot"                         # one after the other: picture, larger, background off, 3D object, bones
 sparky -m "fl2 upscale removebg t3d rig vid(a man does a kung fu kick, full body) ani" -p "red toy robot"  # a clip of a man, and the robot does the same
 ```
@@ -80,13 +80,13 @@ Brackets give a step another model, its switches and a text of its own: `img(fl2
 Several names work one after the other, each on what the one before it made, in the chat too: `fl2 upscale removebg t3d rig. red toy robot`. Every step stays as a file of its own in the folder you are in, named by what was done:
 
 ```
-picture-red-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2.png
-picture-red-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2_x2_up2.png
-picture-red-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2_x2_up2_nobg.png
-picture-red-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2_x2_up2_nobg_t3d.glb
-picture-red-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2_x2_up2_nobg_t3d_rig.glb
-clip-man-does-kung-fu-kick-full-body-768x512-20270102-001700-1b2c3d4e_ltx25.mp4
-picture-red-toy-robot-1024x1024-20270102-001500-0a1b2c3d_fl2_x2_up2_nobg_t3d_rig_ani.glb
+fl2_1_red-toy-robot.png
+fl2_1_red-toy-robot_x2_up2.png
+fl2_1_red-toy-robot_x2_up2_nobg.png
+fl2_1_red-toy-robot_x2_up2_nobg_t3d.glb
+fl2_1_red-toy-robot_x2_up2_nobg_t3d_rig.glb
+vid_1_man-does-kung-fu-kick-full-body.mp4
+fl2_1_red-toy-robot_x2_up2_nobg_t3d_rig_ani.glb
 ```
 
 `ani` takes a figure with bones and a clip of a person, and the figure does what the person does (NVIDIA GEM-X). The clip comes from `vid`, or it is one of your own.

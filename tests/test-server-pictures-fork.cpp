@@ -34,6 +34,12 @@ int main() {
         std::ofstream(at + ".jpg") << "x";
         assert(media_on_disk(at) == at + ".jpg" && media_on_disk(at + ".jpg") == at + ".jpg" && media_on_disk(at + "-none") == at + "-none");
         std::filesystem::remove(at + ".jpg");
+        const auto folder = std::filesystem::temp_directory_path() / "sparky-names";
+        std::filesystem::create_directories(folder);
+        for (const char * f : { "fl2_1_cat.png", "fl2_2_dog.png", "fl2_2_dog.mp4", "fl2_2_dog.txt" }) { std::ofstream(folder / f) << "x"; }
+        const auto found = [&](const char * said) { return std::filesystem::u8path(media_on_disk((folder / said).u8string())).filename().u8string(); };
+        assert(found("fl2_2") == "fl2_2_dog.png" && found("cat") == "fl2_1_cat.png" && found("dog.mp4") == "fl2_2_dog.mp4" && found("bird") == "bird");
+        std::filesystem::remove_all(folder);
         const json none = json::parse(R"({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:model/gltf-binary;base64,Z2xURg=="}},{"type":"text","text":"a kick"}]}]})");
         assert(picture_options_of(none, {}).seed == 0 && picture_inputs_of(none, true).empty());
     }

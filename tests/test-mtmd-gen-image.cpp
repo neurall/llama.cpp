@@ -2407,16 +2407,17 @@ static void test_flux_network_in_pieces(testing & t) {
 }
 
 struct small_flux3 : small_network {
-    int n_text, n_image;
+    int n_text, n_image, n_given = 0;
 
     small_flux3(int n_embd, int n_ff, int n_early, int n_both, int n_text, int n_image) : small_network(n_embd, n_embd / 128, n_early + n_both, false), n_text(n_text), n_image(n_image) {
         add("emb_in.image.weight", 16, n_embd);
+        add("emb_in.image_cond.weight", 16, n_embd);
         add("txt_in.weight", 8, n_embd);
         for (const char * name : { "time_in", "ref_time_in" }) {
             add(name + std::string(".in_layer.weight"), 256, n_embd);
             add(name + std::string(".out_layer.weight"), n_embd, n_embd);
         }
-        for (const char * name : { "early_stream_modulations.image", "early_stream_modulations.txt", "single_stream_modulations.image", "single_stream_modulations.txt" }) {
+        for (const char * name : { "early_stream_modulations.image", "early_stream_modulations.image_cond", "single_stream_modulations.image_cond", "early_stream_modulations.txt", "single_stream_modulations.image", "single_stream_modulations.txt" }) {
             add(name + std::string(".lin.weight"), n_embd, 3 * n_embd);
         }
         add("final_layer.image.adaLN_modulation.1.weight", n_embd, 2 * n_embd);
@@ -2433,6 +2434,7 @@ struct small_flux3 : small_network {
         for (int il = 0; il < n_early; il++) {
             block("txt_mode_blocks." + std::to_string(il));
             block("content_mode_blocks.image." + std::to_string(il));
+            block("content_mode_blocks.image_cond." + std::to_string(il));
         }
         for (int il = 0; il < n_both; il++) {
             block("single_blocks." + std::to_string(il));
@@ -2441,6 +2443,7 @@ struct small_flux3 : small_network {
     std::vector<float> run(int n_chunks, int from = 0, int to = 1, const std::vector<int> & borders = {}) {
         mtmd_graph_flux3 g(model, weights);
         g.n_chunks = n_chunks;
+        g.n_given = n_given;
         return compute(g, [&] { return g.build_velocity(n_text, n_image, to - from); }, from, to, borders);
     }
 };
@@ -2453,6 +2456,16 @@ static void test_flux3_network_in_pieces(testing & t) {
     for (int n : { 2, 4, 16 }) {
         w.same(t, "in " + std::to_string(n) + " pieces", first, w.run(n));
     }
+    w.n_given = 7;
+    const auto with = w.run(1), with_second = w.run(1, 1, 2);
+    t.assert_true("given pictures change it", with != first);
+    auto with_both = with;
+    with_both.insert(with_both.end(), with_second.begin(), with_second.end());
+    for (int n : { 2, 5 }) { w.same(t, "given pictures in " + std::to_string(n) + " pieces", with, w.run(n)); }
+    for (const auto & borders : std::vector<std::vector<int>>{ {}, { 32, 64 }, { 15, 64 }, { 5, 17, 64 } }) {
+        w.same(t, "given pictures, two passes, " + std::to_string(borders.size()) + " GPUs", with_both, w.run(3, 0, 2, borders));
+    }
+    w.n_given = 0;
     auto both = first;
     both.insert(both.end(), second.begin(), second.end());
     for (const auto & borders : std::vector<std::vector<int>>{ {}, { 32, 64 }, { 12, 64 }, { 7, 64 }, { 20, 64 }, { 45, 64 }, { 5, 37, 64 }, { 9, 12, 40, 64 } }) { // inside the text, behind it, inside the picture

@@ -57,7 +57,7 @@ struct mtmd_gen_image_layout {
     int n_prefix = 0;            // tokens before the picture to make
     int cols     = 0;            // of the picture to make, for a network of convolutions
     std::vector<int32_t> which;  // of FLUX.2, for each token: 10, 20, ... = of the first, the second, ... given picture, else 0. Empty: none is given
-    int n_given  = 0;            // of Ideogram: tokens of the given pictures, the first ones behind the text. Each holds 2 x 2 latent tokens
+    int n_given  = 0;            // of Ideogram and FLUX.3: tokens of the given pictures, the first ones behind the text. Those of Ideogram hold 2 x 2 latent tokens
 
     int n_tokens() const { return (int) pos[0].size(); }
 };
@@ -412,7 +412,7 @@ struct mtmd_graph_rows : mtmd_gen_image_graph {
 
     mtmd_graph_rows(const mtmd_model & model, const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights), model(model) {}
 
-    int  n_given = 0;         // Ideogram: of the rows of the picture, those of given ones (mtmd_gen_image_layout::n_given)
+    int  n_given = 0;         // Ideogram, FLUX.3: of the rows of the picture, those of given ones (mtmd_gen_image_layout::n_given)
     bool given = false;       // FLUX.2: pictures are given, "inp_pos_3" says which (mtmd_gen_image_layout::which)
     std::vector<int> n_texts; // rows of text of each pass: a prompt and what the picture must not show are seldom of one length. Empty: as many as the graph is built for
 
@@ -420,6 +420,7 @@ protected:
     struct piece_t { // rows of one pass, counted from the first one of the lane
         int pass, from, to;
         bool image; // of the picture, else of the text. Not set where both are treated alike
+        bool given = false;                          // of a given picture, where those are treated in another way (n_given)
         ggml_tensor * x = nullptr;                   // these rows as the last addition left them
         ggml_tensor * q = nullptr, * mlp = nullptr;  // of the layer that is built. mlp: what else it needs behind the attention
     };
@@ -448,7 +449,7 @@ protected:
     int  row_of(const lane_t & l, const piece_t & c) const;                            // the first one, in the input of its kind
     ggml_tensor * turned(const lane_t & l, const piece_t & c, ggml_tensor * x, const int dims[3], float base, float scale = 1.0f) const;
     void keep(lane_t & l, piece_t & c, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const; // of a piece, for the attention of all lanes. q: nullptr where nobody reads the result
-    void attend(lane_t & l, const std::function<void(piece_t & c, ggml_tensor * out)> & then, bool apart = false) const; // apart: text sees text and the picture itself, in pieces of one kind
+    void attend(lane_t & l, const std::function<void(piece_t & c, ggml_tensor * out)> & then, bool apart = false) const; // apart: text sees text, the given pictures themselves and the picture itself, in pieces of one kind
     void add(piece_t & c, ggml_tensor * more) const;
     void middle(size_t i_lane, int il, int last, ggml_tensor ** more = nullptr); // more: other rows of this width that the layers change
     ggml_tensor * of_lanes(int first, int end, ggml_tensor * lane_t::* which) const; // these rows of the keys or values of all lanes
@@ -1441,7 +1442,7 @@ struct mtmd_gen_image_runner {
     int  text_most() const { return is_ltx() ? mtmd_graph_ltx::n_text : mtmd_graph_wan::n_text; } // rows of a prompt that a video model reads
     int  text_width() const { return is_ace() ? (int) model.cbx_tensors.at("v.gen.dit.condition_embedder.weight")->ne[0] : is_ltx() || is_h3() ? model.hparams.n_embd : model.hparams.projection_dim; } // of the rows that the network reads
     bool is_flux()  const { return model.proj_type == PROJECTOR_TYPE_FLUX2; }
-    bool takes_refs() const { return (is_flux() && !is_flux3()) || is_ideogram(); } // reads given pictures beside the prompt and the one it makes
+    bool takes_refs() const { return is_flux() || is_ideogram(); } // reads given pictures beside the prompt and the one it makes
     bool is_flux3() const { return is_flux() && model.cbx_tensors.count("v.gen.dit.emb_in.image.weight") > 0; }
     bool is_krea()  const { return model.proj_type == PROJECTOR_TYPE_KREA2; }
     bool is_ideogram() const { return model.proj_type == PROJECTOR_TYPE_IDEOGRAM4; }

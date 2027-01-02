@@ -5,13 +5,45 @@
 #include "../server/server-step-fork.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
+#include <functional>
 #include <initializer_list>
+#include <map>
+#include <regex>
 #include <string>
 #include <utility>
 #include <vector>
 
 constexpr const char * CLI_REF = "ref="; // in front of a file of -ref, in the list of all files
+
+// -m q4: a short name of the list instead of files, or several that work one after the other, -m "kr2 up2 rmb t3d". "": files, or nothing
+inline std::string cli_model_word(const std::vector<std::string> & args, size_t & at) {
+    for (at = 1; at + 1 < args.size(); at++) {
+        if (args[at] == "-p" || args[at] == "--prompt") { at++; continue; }
+        if (args[at] != "-m" && args[at] != "--model") { continue; }
+        const std::string & word = args[at + 1];
+        std::string names; // without what stands in brackets, ani("walk, then sit")
+        chat_step step;
+        for (size_t i = 0; i < word.size();) {
+            const size_t end = word[i] == '(' ? chat_step_brackets(word, i, step) : std::string::npos;
+            if (end != std::string::npos) { i = end; } else { names += word[i++]; }
+        }
+        return names.empty() || names[0] == '-' || names.find_first_of("./\\,:") != std::string::npos ? "" : word;
+    }
+    return "";
+}
+// -p cat,dog or "happy cat",dog: one prompt each. A shell takes the quotes away, so a comma with a space behind it belongs to the text: "a man kicks, full body". Nothing but plain words is cut
+inline std::vector<std::string> cli_prompts_of(const std::string & said) {
+    std::vector<std::string> res = { "" };
+    for (size_t i = 0; i < said.size(); i++) {
+        const unsigned char c = said[i];
+        if (!std::isalnum(c) && c < 0x80 && !std::strchr(" ,-'", c)) { return { said }; } // code, numbers with a point, a list for a program
+        const bool between = i > 0 && i + 1 < said.size() && !std::strchr(" ,", said[i - 1]) && !std::strchr(" ,", said[i + 1]) && !(std::isdigit((unsigned char) said[i - 1]) && std::isdigit((unsigned char) said[i + 1]));
+        if (c == ',' && between) { res.emplace_back(); } else { res.back() += said[i]; }
+    }
+    return res;
+}
 
 // -m fl2 -p cat -p dog -m kr2 -ref cat,dog -p "cat chases dog": one job after another, each is a line of its own. A job has one -m and one -p, the next of either begins another one. What is given
 // between two prompts is for the second, -o is for the job before it. A prompt without a -m goes to the model before it. What is no part of a job is for all of them
@@ -35,8 +67,15 @@ inline std::vector<std::vector<std::string>> cli_jobs(const std::vector<std::str
             continue;
         }
         if (prompt && jobs.back().prompt) { const auto same = jobs.back().model; jobs.emplace_back(); jobs.back().model = same; give(jobs.back(), next); }
-        jobs.back().prompt = jobs.back().prompt || prompt;
-        jobs.back().given.insert(jobs.back().given.end(), pair.begin(), pair.end());
+        size_t at = 0;
+        std::vector<std::string> texts = { pair[1] };
+        if (prompt && !jobs.back().model.empty() && !cli_model_word({ "", "-m", jobs.back().model[1] }, at).empty()) { texts = cli_prompts_of(pair[1]); }
+        const job before = jobs.back(); // what is given to one of them is given to all
+        for (size_t k = 0; k < texts.size(); k++) {
+            if (k > 0) { jobs.push_back(before); }
+            jobs.back().prompt = jobs.back().prompt || prompt;
+            jobs.back().given.insert(jobs.back().given.end(), { pair[0], texts[k] });
+        }
     }
     give(jobs.back(), next);
     std::vector<std::vector<std::string>> res;
@@ -76,22 +115,6 @@ inline cli_message cli_message_of(int argc, const char * const * argv) {
     return res;
 }
 
-// -m q4: a short name of the list instead of files, or several that work one after the other, -m "kr2 up2 rmb t3d". "": files, or nothing
-inline std::string cli_model_word(const std::vector<std::string> & args, size_t & at) {
-    for (at = 1; at + 1 < args.size(); at++) {
-        if (args[at] == "-p" || args[at] == "--prompt") { at++; continue; }
-        if (args[at] != "-m" && args[at] != "--model") { continue; }
-        const std::string & word = args[at + 1];
-        std::string names; // without what stands in brackets, ani("walk, then sit")
-        chat_step step;
-        for (size_t i = 0; i < word.size();) {
-            const size_t end = word[i] == '(' ? chat_step_brackets(word, i, step) : std::string::npos;
-            if (end != std::string::npos) { i = end; } else { names += word[i++]; }
-        }
-        return names.empty() || names[0] == '-' || names.find_first_of("./\\,:") != std::string::npos ? "" : word;
-    }
-    return "";
-}
 // with a prompt or a picture it is the message "q4. prompt", and what is missing is downloaded. Empty: it stays a model for a chat or a server
 inline std::vector<std::string> cli_word_message(const std::vector<std::string> & args, size_t at) {
     std::vector<std::string> res;
@@ -135,15 +158,52 @@ inline std::vector<cli_message> cli_messages_of(const std::vector<std::string> &
     return res;
 }
 
-// a file as a job names it: one that a job before it made, by its name of -o or by its prompt, or one on the disk
+// a file as a job names it: one that a job before it made, by its name of -o, by its prompt or by its file, fl2_2, else one on the disk
 inline std::string cli_made_of(const std::vector<std::pair<std::string, std::string>> & made, const std::string & name) {
     for (size_t i = made.size(); i-- > 0;) { if (made[i].first == name) { return made[i].second; } }
-    return name;
+    const std::string there = media_on_disk(name, true);
+    std::error_code ec;
+    for (const int least : { 2, 1 }) {
+        for (size_t i = made.size(); i-- > 0;) { if (media_named(std::filesystem::u8path(made[i].second).stem().u8string(), name) >= least) { return made[i].second; } }
+        if (std::filesystem::exists(std::filesystem::u8path(there), ec)) { return there; }
+    }
+    return media_on_disk(name);
 }
+
+// What the server made gets a short name here: the command, which one of its files in this line it is and the words of the prompt, fl2_2_red-fox.png. What a later step makes of it only adds to that:
+// fl2_2_red-fox_x2_up2.png. A file of an earlier line stays: there(name) says that one begins so, then the next one is fl2_2_red-fox_2.png
+struct cli_names {
+    std::map<std::string, int> counts;        // of each command
+    std::map<std::string, std::string> short_of; // what stands for the long start of a name
+
+    std::string of(const std::string & file, const std::string & command, const std::function<bool(const std::string &)> & there) {
+        static const std::regex made("^([a-z]+)-(.*?)-?((?:[0-9]+x[0-9]+)-)?([0-9]{8}-[0-9]{6}-[0-9a-f]{8}(?:-[0-9]{1,4})?)((?:_[0-9a-z]{1,16})*)(\\.[a-z0-9]+)$");
+        std::smatch m;
+        if (!std::regex_match(file, m, made)) { return file; }
+        std::string done = m[5];
+        const std::string start = file.substr(0, file.size() - done.size() - m[6].length());
+        auto it = short_of.find(start);
+        if (it == short_of.end()) {
+            const size_t end = done.find('_', 1);
+            const std::string by = done.empty() ? command.empty() ? m[1].str() : command : done.substr(1, end == std::string::npos ? end : end - 1);
+            const std::string name = by + "_" + std::to_string(++counts[by]) + (m[2].length() ? "_" + m[2].str() : "");
+            std::string free = name;
+            for (int i = 2; there(free); i++) { free = name + "_" + std::to_string(i); }
+            it = short_of.emplace(start, free).first;
+            commands[start] = done.empty() ? "" : "_" + by;
+        }
+        const std::string & by = commands[start];
+        if (!by.empty() && done.compare(0, by.size(), by) == 0) { done.erase(0, by.size()); }
+        return it->second + done + m[6].str();
+    }
+private:
+    std::map<std::string, std::string> commands;
+};
 
 // a streamed answer for the terminal: a link to a file that was made becomes the name of the file, the picture above it goes
 struct cli_media_text {
     std::vector<std::string> files; // named so far
+    std::function<std::string(const std::string &)> shown_as; // empty: as they are
     std::string rest;
 
     std::string take(const std::string & piece, bool last = false) {
@@ -178,7 +238,7 @@ struct cli_media_text {
                 continue;
             }
             files.push_back(file);
-            res += file;
+            res += shown_as ? shown_as(file) : file;
             rest.erase(0, end + 1);
         }
         return res;

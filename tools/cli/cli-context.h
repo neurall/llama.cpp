@@ -60,6 +60,9 @@ private:
     int run_message();
     int run_job(const cli_message & job);
     std::vector<std::pair<std::string, std::string>> made; // name in the line, file
+    cli_names names;
+    std::string command; // of the job
+    std::string name_of(const std::string & file);
     std::vector<std::string> copied; // have the name of -o too, and go at the end
     cli_media_text media;
 

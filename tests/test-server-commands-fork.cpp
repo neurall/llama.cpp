@@ -508,10 +508,25 @@ int main() {
         assert(m.size() == 4 && m[0].out == "x" && m[0].media.empty() && m[1].media == (list { "x", "y" }) && m[2].goes_on && m[2].text == "up2" && m[3].goes_on && m[3].out == "z");
         m = of({ "-m", "up2", "-img", "a", "-m", "vid", "-img", "b", "-p", "runs" });
         assert(m.size() == 2 && m[0].text == "up2" && m[0].media == (list { "a" }) && !m[0].goes_on && m[1].text == "vid. runs" && m[1].media == (list { "b" }));
+        m = of({ "-m", "fl2", "-img", "x", "-p", "happy cat,dog", "-o", "last" });
+        assert(m.size() == 2 && m[0].text == "fl2. happy cat" && m[1].text == "fl2. dog" && m[0].media == (list { "x" }) && m[1].media == (list { "x" }) && m[0].out.empty() && m[1].out == "last");
+        for (const char * one : { "a man kicks, full body", "{\"a\":1,\"b\":2}", "1,2", "cat,", "a\nb,c", "say x.y,z" }) { assert(cli_prompts_of(one) == list { one }); }
+        assert(of({ "-m", "a.gguf", "-p", "cat,dog" }).empty() && why.empty() && of({ "-p", "fl2. cat,dog" }).empty() && why.empty());
         m = of({ "-m", "fl2(a fox)", "-m", "ani(walk)" });
         assert(m.size() == 2 && !m[0].goes_on && m[1].goes_on && m[1].text == "ani(walk)");
         assert(of({ "-m", "fl2", "-p", "cat", "-img", "a" }).empty() && why.empty() && of({ "-m", "a.gguf", "-p", "x" }).empty() && why.empty()); // one job
         assert(of({ "-m", "a.gguf", "-p", "x", "-p", "y" }).empty() && !why.empty() && of({ "-m", "up2", "-m", "fl2", "-p", "y" }).empty() && !why.empty());
+        cli_names names;
+        std::vector<std::string> disk;
+        const auto name = [&](const std::string & file, const std::string & by) { return names.of(file, by, [&](const std::string & start) { return std::find(disk.begin(), disk.end(), start) != disk.end(); }); };
+        assert(name("picture-cat-1024x1024-20270102-101149-9f6ad9ab_fl2.png", "fl2") == "fl2_1_cat.png" && name("picture-red-dog-1024x1024-20270102-101150-9f6ad9ac_fl2.png", "fl2") == "fl2_2_red-dog.png");
+        assert(name("picture-red-dog-1024x1024-20270102-101150-9f6ad9ac_fl2_x2_up2_nobg.png", "x") == "fl2_2_red-dog_x2_up2_nobg.png" && name("clip-runs-768x512-20270102-100106-f4fccc54_vid.mp4", "vid") == "vid_1_runs.mp4");
+        disk = { "kr2_1_cat" };
+        assert(name("picture-cat-20270102-101149-9f6ad9ab.png", "kr2") == "kr2_1_cat_2.png" && name("sound-20270102-101149-9f6ad9ab.wav", "mus") == "mus_1.wav" && name("mine.png", "x") == "mine.png");
+        assert(media_named("fl2_2_red-dog", "fl2_2") == 2 && media_named("fl2_2_red-dog", "Red dog") == 2 && media_named("fl2_2_red-dog", "dog") == 1 && media_named("fl2_12_cat", "fl2_1") == 0 && media_named("fl2_1_cat_2", "fl2_2") == 0);
+        assert(media_named("fl2_1_hot-dogs", "dog") == 0 && media_named("fox", "fox") == 3);
+        const std::vector<std::pair<std::string, std::string>> line_made = { { "", "fl2_1_cat.png" }, { "cat", "fl2_1_cat.png" }, { "", "fl2_2_red-dog.png" }, { "red dog", "fl2_2_red-dog.png" } };
+        assert(cli_made_of(line_made, "fl2_2") == "fl2_2_red-dog.png" && cli_made_of(line_made, "fl2_1") == "fl2_1_cat.png" && cli_made_of(line_made, "dog") == "fl2_2_red-dog.png");
         assert(cli_made_of({ { "cat", "1.png" }, { "cat", "2.png" } }, "cat") == "2.png" && cli_made_of({}, "cat") == "cat");
     }
     {   // its options and what the terminal shows of the answer

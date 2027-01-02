@@ -35,9 +35,11 @@ std::vector<mtmd_graph_rows::piece_t> mtmd_graph_rows::cut(const lane_t & l, int
         int pass = 0;
         while (a >= first_of(pass + 1)) { pass++; }
         const bool image = a >= first_of(pass) + n_texts[pass];
-        const int  b = std::min({ l.to, apart && !image ? first_of(pass) + n_texts[pass] : first_of(pass + 1), a + size });
+        const int  picture = first_of(pass) + n_texts[pass];
+        const bool given = image && a < picture + n_given;
+        const int  b = std::min({ l.to, apart && !image ? picture : apart && given ? picture + n_given : first_of(pass + 1), a + size });
         piece_t c = {};
-        c.pass = pass; c.from = a - l.from; c.to = b - l.from; c.image = image;
+        c.pass = pass; c.from = a - l.from; c.to = b - l.from; c.image = image; c.given = apart && given;
         res.push_back(c);
         a = b;
     }
@@ -120,7 +122,7 @@ void mtmd_graph_rows::attend(lane_t & l, const std::function<void(piece_t & c, g
     // the keys or values of all rows that a piece sees, from each lane that has some
     auto seen_by = [&](const piece_t & c, ggml_tensor * lane_t::* which) {
         const int picture = first_of(c.pass) + n_texts[c.pass];
-        const int first = apart && c.image ? picture : first_of(c.pass), end = apart && !c.image ? picture : first_of(c.pass + 1);
+        const int first = !apart || !c.image ? first_of(c.pass) : c.given ? picture : picture + n_given, end = !apart ? first_of(c.pass + 1) : !c.image ? picture : c.given ? picture + n_given : first_of(c.pass + 1);
         return ggml_permute(ctx0, of_lanes(first, end, which), 0, 2, 1, 3);
     };
     ggml_tensor * k = nullptr, * v = nullptr;
@@ -129,7 +131,7 @@ void mtmd_graph_rows::attend(lane_t & l, const std::function<void(piece_t & c, g
         if (!c.q) {
             continue;
         }
-        if (!same || c.pass != same->pass || (apart && c.image != same->image)) {
+        if (!same || c.pass != same->pass || (apart && (c.image != same->image || c.given != same->given))) {
             k = seen_by(c, &lane_t::k);
             v = seen_by(c, &lane_t::v);
             same = &c;
@@ -488,7 +490,7 @@ ggml_cgraph * mtmd_graph_flux3::build_velocity(int n_text, int n_image, int n_pa
     using vectors = std::array<ggml_tensor *, 3>; // shift, scale + 1 and gate
     struct mods_t {
         ggml_tensor * time;
-        vectors early[2], both[2]; // of the text, of the picture
+        vectors early[3], both[3]; // of the text, of the picture, of the given ones
     };
     std::vector<mods_t> ms(ls.size());
 
@@ -516,16 +518,17 @@ ggml_cgraph * mtmd_graph_flux3::build_velocity(int n_text, int n_image, int n_pa
                 return linear(name + ".out_layer", ggml_silu(ctx0, linear(name + ".in_layer", t)));
             };
             ggml_tensor * end = embedded("ref_time_in", 2);
-            for (int image = 0; image < 2; image++) {
-                m.time = ggml_silu(ctx0, ggml_add(ctx0, embedded("time_in", image ? 0 : 1), end)); // that of the picture stays
+            for (int image : { 0, 2, 1 }) {
+                if (image == 2 && n_given == 0) { continue; }
+                m.time = ggml_silu(ctx0, ggml_add(ctx0, embedded("time_in", image == 1 ? 0 : 1), end)); // that of the picture stays
                 for (const bool early : { true, false }) {
-                    ggml_tensor * y = linear(std::string(early ? "early_stream_modulations." : "single_stream_modulations.") + (image ? "image" : "txt") + ".lin", m.time);
+                    ggml_tensor * y = linear(std::string(early ? "early_stream_modulations." : "single_stream_modulations.") + (image == 2 ? "image_cond" : image ? "image" : "txt") + ".lin", m.time);
                     (early ? m.early : m.both)[image] = { part(y, 0), part(y, 1), part(y, 2) };
                 }
             }
             lane_begins(l, from, to, inp_pos);
             for (auto & c : l.pieces) {
-                c.x = linear(c.image ? "emb_in.image" : "txt_in", rows(c.image ? inp_x : inp_text, row_of(l, c), row_of(l, c) + c.to - c.from));
+                c.x = linear(c.given ? "emb_in.image_cond" : c.image ? "emb_in.image" : "txt_in", rows(c.image ? inp_x : inp_text, row_of(l, c), row_of(l, c) + c.to - c.from));
             }
             in_new_pieces(l, true);
         });
@@ -541,14 +544,14 @@ ggml_cgraph * mtmd_graph_flux3::build_velocity(int n_text, int n_image, int n_pa
             continue;
         }
         const bool early = il < n_early;
-        auto name = [&](const piece_t & c) { return early ? (c.image ? "content_mode_blocks.image." : "txt_mode_blocks.") + std::to_string(il) : "single_blocks." + std::to_string(il - n_early); };
-        auto mods = [&](size_t j, const piece_t & c) -> const vectors & { return (early ? ms[j].early : ms[j].both)[c.image]; };
+        auto name = [&](const piece_t & c) { return early ? (c.given ? "content_mode_blocks.image_cond." : c.image ? "content_mode_blocks.image." : "txt_mode_blocks.") + std::to_string(il) : "single_blocks." + std::to_string(il - n_early); };
+        auto mods = [&](size_t j, const piece_t & c) -> const vectors & { return (early ? ms[j].early : ms[j].both)[c.given ? 2 : c.image]; };
         for (size_t j = 0; j < ls.size(); j++) {
             on_lane(j, [&](int, int) { // all cards compute this part before one reads what the others made
                 lane_t & l = ls[j];
                 l.k = l.v = nullptr;
                 for (auto & c : l.pieces) {
-                    const bool is_read = il < last || c.image; // behind the last layer nobody reads the text
+                    const bool is_read = il < last || (c.image && !c.given); // behind the last layer nobody reads the text and the given pictures
                     const std::string of = name(c);
                     ggml_tensor * h = modulate(c.x, mods(j, c)[0], mods(j, c)[1]);
                     ggml_tensor * qkv = has("dit." + of + ".qkv.weight") ? linear(of + ".qkv", h) : nullptr; // in one matrix or in three

@@ -9,6 +9,7 @@
 #include <functional>
 #include <regex>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -18,13 +19,56 @@ inline std::string chat_short_option(const std::string & word) {
     return word == "-img" || word == "--img" ? "--image" : word == "-ref" || word == "-refs" || word == "--refs" ? "--ref" : word;
 }
 
-// -img fox: fox.png or fox.jpg, whichever is there. A name that is there as it stands, or not at all, stays as it is
-inline std::string media_on_disk(const std::string & file) {
-    std::error_code ec;
-    if (!std::filesystem::exists(std::filesystem::u8path(file), ec)) {
-        for (const char * end : { ".png", ".jpg", ".jpeg", ".webp" }) { if (std::filesystem::exists(std::filesystem::u8path(file + end), ec)) { return file + end; } }
+// the words of a prompt that stand in a file's name, so that a game made from the files says what each one is: "A red fox, sitting." and "512x512" are red-fox-sitting-512x512
+inline std::string media_words(const std::string & prompt, const std::string & size = "") {
+    static constexpr size_t most = 40;
+    std::string res, word;
+    for (const char c : prompt + " ") {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) { word += c; continue; }
+        if (c >= 'A' && c <= 'Z') { word += (char) (c - 'A' + 'a'); continue; }
+        if (res.size() + word.size() + 1 > most) { break; }
+        if (!word.empty() && word != "a" && word != "an" && word != "the") { res += (res.empty() ? "" : "-") + word; }
+        word.clear();
     }
-    return file;
+    return res + (res.empty() || size.empty() ? "" : "-") + size;
+}
+
+// how well a word names a file without its ending, fl2_2_red-fox: 3 it is the name, 2 parts of it (fl2_2, red-fox), 1 words of it (fox), 0 not at all. A prompt counts as its words
+inline int media_named(const std::string & stem, const std::string & said) {
+    std::string word = said.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") == std::string::npos ? said : media_words(said);
+    if (stem == said || stem == word) { return 3; }
+    if (word.empty()) { return 0; }
+    const auto has = [](const std::string & all, const std::string & part, char end) { return (end + all + end).find(end + part + end) != std::string::npos; };
+    if (has(stem, word, '_')) { return 2; }
+    std::string all = stem;
+    std::replace(all.begin(), all.end(), '_', '-');
+    std::replace(word.begin(), word.end(), '_', '-');
+    return has(all, word, '-');
+}
+
+// -img fox: fox.png or fox.jpg, whichever is there, else the file of the folder that the word names best, pictures before all others and then the newest. A name that is there as it stands, or nowhere,
+// stays as it is
+inline std::string media_on_disk(const std::string & file, bool as_named = false) {
+    namespace fs = std::filesystem;
+    static const std::vector<std::string> ends = { ".png", ".jpg", ".jpeg", ".webp", ".mp4", ".webm", ".mov", ".glb", ".wav", ".mp3" };
+    std::error_code ec;
+    const fs::path path = fs::u8path(file);
+    if (file.empty() || fs::exists(path, ec)) { return file; }
+    for (const auto & end : ends) { if (fs::exists(fs::u8path(file + end), ec)) { return file + end; } }
+    const std::string asked = path.extension().u8string();
+    const bool has_end = std::find(ends.begin(), ends.end(), asked) != ends.end();
+    const std::string word = has_end ? path.stem().u8string() : path.filename().u8string();
+    std::string res = file;
+    std::tuple<int, int, fs::file_time_type> best = { 0, 0, {} };
+    for (fs::directory_iterator it(path.has_parent_path() ? path.parent_path() : fs::path("."), ec), last; !as_named && !ec && it != last; it.increment(ec)) {
+        const auto end = std::find(ends.begin(), ends.end(), it->path().extension().u8string());
+        if (end == ends.end() || (has_end && *end != asked)) { continue; }
+        std::error_code none;
+        const int fits = media_named(it->path().stem().u8string(), word);
+        const std::tuple<int, int, fs::file_time_type> of = { fits, end - ends.begin() < 4, it->last_write_time(none) };
+        if (fits > 0 && of > best) { best = of; res = (path.has_parent_path() ? it->path() : it->path().filename()).u8string(); }
+    }
+    return res;
 }
 
 // one model of a chain and what it is given in brackets, chat_chain_of()

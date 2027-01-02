@@ -178,20 +178,6 @@ inline const char * media_kind(const std::string & name) {
     return nullptr;
 }
 
-// the words of a prompt that stand in a file's name, so that a game made from the files says what each one is: "A red fox, sitting." and "512x512" are red-fox-sitting-512x512
-inline std::string media_words(const std::string & prompt, const std::string & size = "") {
-    static constexpr size_t most = 40;
-    std::string res, word;
-    for (const char c : prompt + " ") {
-        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) { word += c; continue; }
-        if (c >= 'A' && c <= 'Z') { word += (char) (c - 'A' + 'a'); continue; }
-        if (res.size() + word.size() + 1 > most) { break; }
-        if (!word.empty() && word != "a" && word != "an" && word != "the") { res += (res.empty() ? "" : "-") + word; }
-        word.clear();
-    }
-    return res + (res.empty() || size.empty() ? "" : "-") + size;
-}
-
 // What a file or a link that was dropped on the page is, by how it begins: "image", "audio", "video", "text", "" for everything else. said: what the browser or the web server calls it
 inline std::string given_kind(const std::string & data, const std::string & said = "") {
     const auto at = [&](size_t i, const char * what) { return data.compare(i, std::strlen(what), what) == 0; };
