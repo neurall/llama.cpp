@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
-#include <set>
 #include <stdexcept>
 
 static void forget_places(ggml_context * ctx) {
@@ -126,28 +125,13 @@ bool mtmd_stage_card::lay(const mtmd_model & model, const std::vector<std::vecto
     const auto own = weights_of(model, prefixes[i]);
     const size_t kept = parts.count("kept") ? bytes("kept") : 0;
 
-    // the matrices that the stage multiplies with a few rows only (a time embedding), however large they are themselves
-    std::set<const ggml_tensor *> few;
-    for (const auto & build : builds) {
-        ggml_cgraph * gf = build();
-        for (int n = 0; n < ggml_graph_n_nodes(gf); n++) {
-            const ggml_tensor * op = ggml_graph_node(gf, n);
-            if (op->op == GGML_OP_MUL_MAT && ggml_nrows(op->src[1]) < 32) { few.insert(op->src[0]->view_src ? op->src[0]->view_src : op->src[0]); }
-        }
-    }
-    bool small_here = true; // one of these, or a weight of a few rows, in RAM would take its operation to the CPU
+    // a weight in RAM is no reason to refuse: its operation is computed on the card all the same (the runner lifts the limit of rows), the weight is sent for it
     auto look = [&]() {
-        whole = small_here = true;
-        for (const ggml_tensor * t : own) {
-            if (ggml_backend_buffer_is_host(t->buffer)) {
-                whole      = false;
-                small_here = small_here && std::max(t->ne[1], t->ne[3]) >= 32 && !few.count(t);
-            }
-        }
+        whole = std::none_of(own.begin(), own.end(), [](const ggml_tensor * t) { return ggml_backend_buffer_is_host(t->buffer); });
     };
     if (is_laid) {
         look();
-        if ((whole || (laid_for == i && small_here)) && kept + measure(builds) <= front) {
+        if ((whole || laid_for == i) && kept + measure(builds) <= front) {
             return true;
         }
         lift();
@@ -168,8 +152,7 @@ bool mtmd_stage_card::lay(const mtmd_model & model, const std::vector<std::vecto
     list.ram_fixed = true;
     size_t left = room > l.front + weights ? room - l.front - weights : 0;
     for (size_t j = 0; j < prefixes.size(); j++) {
-        auto next = weights_of(model, prefixes[(i + j) % prefixes.size()]);
-        std::stable_partition(next.begin(), next.end(), [&](const ggml_tensor * t) { return few.count(t) > 0; }); // what comes first has a place first
+        const auto next = weights_of(model, prefixes[(i + j) % prefixes.size()]);
         if (j > 0) { // a part of another stage would be sent for nothing: that stage lays its weights out again unless it finds all of them
             size_t bytes = 0;
             for (const ggml_tensor * t : next) {
@@ -198,9 +181,6 @@ bool mtmd_stage_card::lay(const mtmd_model & model, const std::vector<std::vecto
         laid_for = i;
         front    = llama_layer_pool_front_fork(device()); // what the weights leave free, at least l.front
         look();
-        if (!small_here) {
-            break;
-        }
         const size_t need = kept + measure(builds);
         if (need <= front) {
             return true;

@@ -3244,6 +3244,7 @@ bool mtmd_gen_image_runner::enter_choice() {
             drop_home();
             card.lift();
             LOG_ERR("CPU FALLBACK: the card has no room for the work memory of the %s: slow\n", part.name);
+            if (const char * strict = std::getenv("LLAMA_STRICT_FORK"); strict && std::atoi(strict) != 0) { GGML_ABORT("CPU FALLBACK, see the line above (LLAMA_STRICT_FORK)"); }
         }
 
         mtmd_stage s;
