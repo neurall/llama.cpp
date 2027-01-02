@@ -107,6 +107,23 @@ int main() {
         bad += !ok;
         ggml_free(c);
     }
+    {   // a split that begins with the gate of an FFN: its up and the GLU stay with it, with a bias each too; an up that reads a moved view, or a GLU of something else, does not
+        ggml_context * c = ggml_init({ 1 << 20, nullptr, true });
+        const auto mm = [&](ggml_tensor * x) { return ggml_mul_mat(c, ggml_new_tensor_2d(c, GGML_TYPE_Q8_0, 64, 64), x); };
+        ggml_tensor * x = vec(c), * y = vec(c), * v = ggml_view_1d(c, ggml_new_tensor_1d(c, F, 64), 64, 0);
+        ggml_tensor * gate = mm(x), * up = mm(x), * glu = ggml_glu_split(c, gate, up, GGML_GLU_OP_SWIGLU), * down = mm(glu);
+        const size_t plain = ggml_cuda_lead_fork(gate, { up, glu, down }, { v }, { gate, up, glu, down, v });
+        ggml_tensor * gb = ggml_add(c, gate, ggml_new_tensor_1d(c, F, 64)), * ub = ggml_add(c, up, ggml_new_tensor_1d(c, F, 64)), * glub = ggml_glu_split(c, gb, ub, GGML_GLU_OP_SWIGLU);
+        const size_t bias = ggml_cuda_lead_fork(gate, { gb, up, ub, glub }, { v }, { gate, gb, up, ub, glub, v });
+        ggml_tensor * other = mm(y), * glu2 = ggml_glu_split(c, gate, other, GGML_GLU_OP_SWIGLU), * upv = ggml_mul_mat(c, ggml_view_2d(c, ggml_new_tensor_2d(c, F, 64, 64), 64, 64, 256, 0), x);
+        ggml_tensor * gluv = ggml_glu_split(c, gate, upv, GGML_GLU_OP_SWIGLU);
+        const size_t inputs = ggml_cuda_lead_fork(gate, { other, glu2 }, { v }, { gate, other, glu2, v });
+        const size_t moved = ggml_cuda_lead_fork(gate, { upv, gluv }, { upv->src[0] }, { gate, upv, gluv, upv->src[0] });
+        const bool ok = plain == 2 && bias == 4 && inputs == 0 && moved == 0;
+        printf("  %-62s %s\n", "a gate at the front keeps its up and the GLU", ok ? "OK" : "FAILED");
+        bad += !ok;
+        ggml_free(c);
+    }
     {   // a split that begins with a rope: its write to the KV stays behind it, though the KV's view moves to the front; a view of memory that the graph still has to find does not allow it
         ggml_context * c = ggml_init({ 1 << 20, nullptr, true });
         ggml_tensor * kv = ggml_new_tensor_2d(c, F, 256, 8), * v = ggml_view_2d(c, kv, 256, 4, kv->nb[1], 0), * rows = ggml_new_tensor_1d(c, GGML_TYPE_I64, 1);

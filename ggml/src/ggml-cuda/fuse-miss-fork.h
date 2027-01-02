@@ -164,11 +164,21 @@ struct ggml_cuda_fuse_miss_fork {
     }
 };
 
-// fork: how many of the nodes behind the first one stay with it when the views of leaves move to the front: a norm's weight and bias, a matmul's bias, the experts' products and their sum,
+// fork: how many of the nodes behind the first one stay with it when the views of leaves move to the front: a norm's weight and bias, a matmul's bias, a gate's up and GLU, the experts' products and their sum,
 // a rope and its write to the KV. A view of memory that exists before the graph (a weight, the KV) computes nothing and may come behind its reader
 static inline size_t ggml_cuda_lead_fork(const ggml_tensor * first, const std::vector<ggml_tensor *> & rest, const std::unordered_set<const ggml_tensor *> & hoisted,
         const std::unordered_set<const ggml_tensor *> & in_graph) {
-    if (first->op != GGML_OP_RMS_NORM && first->op != GGML_OP_NORM && first->op != GGML_OP_MUL && first->op != GGML_OP_MUL_MAT && first->op != GGML_OP_ROPE) { return 0; }
+    if (first->op != GGML_OP_RMS_NORM && first->op != GGML_OP_NORM && first->op != GGML_OP_MUL && first->op != GGML_OP_MUL_MAT && first->op != GGML_OP_MUL_MAT_ID &&
+        first->op != GGML_OP_ROPE) { return 0; }
+    const auto product = [](const ggml_tensor * t) { return t->op == GGML_OP_ADD || t->op == GGML_OP_ADD_ID ? t->src[0] : t; };
+    for (size_t j = 1; j <= 3; j += 2) {   // gate, up, GLU; each of the two with its bias: gate, bias, up, bias, GLU
+        const ggml_tensor * glu = j < rest.size() ? rest[j] : nullptr;
+        if (!glu || glu->op != GGML_OP_GLU || !glu->src[1]) { continue; }
+        const ggml_tensor * up = rest[j/2], * a = product(glu->src[0]), * b = product(glu->src[1]);
+        bool ok = up->op == first->op && up->src[1] == first->src[1] && ((a == first && b == up) || (a == up && b == first));
+        for (size_t k = 0; k < j; k++) { for (const ggml_tensor * s : rest[k]->src) { ok = ok && !(s && hoisted.count(s)); } }
+        if (ok) { return j + 1; }
+    }
     std::unordered_set<const ggml_tensor *> lead = { first };
     for (size_t i = 0; i < rest.size(); i++) {
         const ggml_tensor * t = rest[i];
