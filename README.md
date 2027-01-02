@@ -6,34 +6,9 @@
 
 **Run large AI models on the hardware you already have.** Sparky keeps the busy parts of a model on your graphics cards, computes the rest on the processor at the same time, and decides by itself what goes where. Text, pictures, video clips, speech and 3D objects, in one program.
 
-[Download](https://github.com/neurall/Sparky/releases/latest) · [Start](#start) · [Command line examples](#command-line-examples) · [Chat examples](#chat-examples) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
+[Download](https://github.com/neurall/Sparky/releases/latest) · [Start](#start) · [Command line examples](#command-line-examples) · [Chat examples](#chat-examples) · [One chat, every kind of model](#one-chat-every-kind-of-model) · [Speed tables](#text-models-against-stock-llamacpp) · [Features](fork/docs/features.md) · [Options](fork/docs/fork-knobs.md) · [All measurements](fork/docs/perf-history.md)
 
 ![How many times faster Sparky is than llama.cpp and stable-diffusion.cpp, and how long text, pictures, video, music, speech, 3D objects, upscaling, background removal and skeletons take](fork/docs/img/sparky-times-faster-input-output.svg)
-
-## Text models against stock llama.cpp
-
-Same machine for both, stock with its default settings. Speeds in tokens per second, stock → Sparky.
-
-| model | hardware | reading the prompt | answering | perplexity (ppl), stock / Sparky | Sparky build | stock build | answers |
-|---|---|---|---|---|---|---|---|
-| Kimi K3.1 Pro IQ1_S †‡ | 2x RTX 3090 | 1.49 → 77.2 (**52x**) | 0.31 → 3.03 (**9.8x**) | – / 1.380 | b19985, b19989 | b12426 | [ours](fork/outputs/57223.txt), [ours](fork/outputs/57227.txt), [stock](fork/outputs/29437s.txt) |
-| DeepSeek 4.1 Flash IQ2_XXS | 2x RTX 3090, Ryzen 7 | not measured | 1.47 → 32.95 (**22.4x**) | 1.5665 / 1.5662 | b14939 | b11887 | [ours](fork/outputs/24094.txt), [stock](fork/outputs/19818s.txt) |
-| MiMo 2.6 Flash 3-bit ‡ | 2x RTX 3090 | 115.6 → 2562.8 (**22.2x**) | 30.01 → 47.90 (1.6x) | 1.8758 / 1.8758 | b20462, b17365 | b12317 | [ours](fork/outputs/59294.txt), [ours 2](fork/outputs/38640.txt), [stock](fork/outputs/26475s.txt) |
-| Ling 3.2 Flash 189G | 2x RTX 3090 | 36.6 → 781.9 (**21.4x**) | 5.51 → 19.17 (3.5x) | – / 1.432 | b18571 | b13146 | [ours](fork/outputs/45432.txt), [stock](fork/outputs/45118s.txt), [stock 2](fork/outputs/45125s.txt) |
-| GLM 5.4 IQ2_XXS † | 2x RTX 3090 | 24.3 → 515.4 (**21.2x**) | 6.69 → 13.65 (**2.0x**) | – | b20483 | b13729 | [ours](fork/outputs/59487.txt), [stock](fork/outputs/59199s.txt) |
-| GLM 5.3 Flash 3.5-bit | 2x RTX 3090, Ryzen 7 | 34.3 → 614.9 (**17.9x**) | 10.72 → 15.18 (1.4x) | 1.6326 / 1.6265 | b14954 | b11829 | [ours](fork/outputs/24296.txt), [stock](fork/outputs/18275s.txt) |
-| Ergo IQ2_XXS (265 GiB) | 2x RTX 3090 | 25.5 → 377.7 (**14.8x**) | 0.84 → 10.54 (12.5x) | – / 1.335 | b18088 | b13086 | [ours](fork/outputs/44325.txt), [stock](fork/outputs/44313s.txt) |
-| ERNIE 5.5 Flash IQ3_XXS/IQ4_XS ‡ § | 2x RTX 3090 | 116.3 → 1549.4 (**13.3x**) | 18.05 → 32.22 (1.8x) | – / 1.216 | b20462, b17365 | open PR | [ours](fork/outputs/59297.txt), [ours 2](fork/outputs/37969.txt), [stock](fork/outputs/36687s.txt) |
-| Qwen3.8 Flash Next IQ4_XS | 2x RTX 3090, Ryzen 7 | 176.8 → 1934.1 (**10.9x**) | 29.14 → 52.31 (1.8x) | 1.4101 / 1.4101 | b13845, b14705 | b12131 | [ours](fork/outputs/23477.txt), [ours 2](fork/outputs/23510.txt), [stock](fork/outputs/23452s.txt) |
-| NemoChonk Flash 422B IQ1_S † | 2x RTX 3090 | 145.9 → 1204.0 (8.3x) | 3.43 → 36.39 (**10.6x**) | – | b19618 | b13515 | [ours](fork/outputs/54775.txt), [stock](fork/outputs/53669s.txt) |
-| Inkling 2 Mini IQ4_XS | RTX 4060 laptop, 8 GB | 196.7 → 556.2 (2.8x) | 3.78 → 36.59 (**9.7x**) | 1.5851 / 1.5863 | b18096, b18077 | b12833 | [ours](fork/outputs/44066.txt), [ours 2](fork/outputs/43879.txt), [stock](fork/outputs/37377s.txt) |
-| Qwen3-Next 80B IQ4_XS | one RTX 3090 | 617.3 → 5207.9 (**8.4x**) | 83.58 → 146.69 (1.8x) | – / 1.709 | b19611 | b13515 | [ours](fork/outputs/54683.txt), [stock](fork/outputs/54679s.txt) |
-| Hy 4.1 Flash Q3_K_M | 2x RTX 3090 | 251.7 → 1727.5 (**6.9x**) | 30.90 → 51.27 (1.7x) | – | b20462 | b13729 | [ours](fork/outputs/59256.txt), [stock](fork/outputs/59167s.txt) |
-| Agnes 3.1 Flash Q4_K_M, each with its own draft | one RTX 3090 | 719.8 → 3550.6 (**4.9x**) | 104.10 → 138.31 (1.3x) | – | b20876 | b13729 | [ours](fork/outputs/60221.txt), [stock](fork/outputs/60195s.txt) |
-| NemoChonk Nano 95B IQ2_M | RTX 4060 laptop, 8 GB | 122.2 → 534.8 (**4.4x**) | 17.63 → 25.00 (1.4x) | – / 1.677 | b20397 | b13515 | [ours](fork/outputs/58902.txt), [stock](fork/outputs/54750s.txt) |
-| Qwen3.6 35B-A3B 2-bit | RTX 4060 laptop, 8 GB | 874.6 → 2336.2 (**2.7x**) | 42.84 → 62.26 (1.5x) | 1.7843 / 1.7843 | b17210 | b12833 | [ours](fork/outputs/37331.txt), [stock](fork/outputs/37351s.txt) |
-
-<sub>† stock read a shorter or longer prompt: 1,200 tokens (Kimi), 8,192 (GLM 5.4, ours 11,461), 16,000 (NemoChonk Flash). ‡ the two speeds come from two runs. § stock with an open pull request, because it cannot load ERNIE yet. In the newest rows Sparky ran without drafts and copying. Perplexity: lower is better, equal means equal quality; – is not measured, and some values come from [other builds than the speeds](fork/docs/perplexity.md#values-in-the-readme). Every machine, test and build: [full tables](fork/docs/perf-history.md#full-tables).</sub>
 
 ## Start
 
@@ -286,5 +261,30 @@ Sparky stands on the shoulders of two giants: [llama.cpp](https://github.com/ggm
 ## Support this work
 
 I build Sparky alone, on my own hardware. Donations pay for test hardware, electricity and rent: [paypal.me/neuralll](https://paypal.me/neuralll). I am looking for work in LLM inference, CUDA and C++: **Ladislav Nevery**, [LinkedIn](https://www.linkedin.com/in/neuralll/).
+
+## Text models against stock llama.cpp
+
+Same machine for both, stock with its default settings. Speeds in tokens per second, stock → Sparky.
+
+| model | hardware | reading the prompt | answering | perplexity (ppl), stock / Sparky | Sparky build | stock build | answers |
+|---|---|---|---|---|---|---|---|
+| Kimi K3.1 Pro IQ1_S †‡ | 2x RTX 3090 | 1.49 → 77.2 (**52x**) | 0.31 → 3.03 (**9.8x**) | – / 1.380 | b19985, b19989 | b12426 | [ours](fork/outputs/57223.txt), [ours](fork/outputs/57227.txt), [stock](fork/outputs/29437s.txt) |
+| DeepSeek 4.1 Flash IQ2_XXS | 2x RTX 3090, Ryzen 7 | not measured | 1.47 → 32.95 (**22.4x**) | 1.5665 / 1.5662 | b14939 | b11887 | [ours](fork/outputs/24094.txt), [stock](fork/outputs/19818s.txt) |
+| MiMo 2.6 Flash 3-bit ‡ | 2x RTX 3090 | 115.6 → 2562.8 (**22.2x**) | 30.01 → 47.90 (1.6x) | 1.8758 / 1.8758 | b20462, b17365 | b12317 | [ours](fork/outputs/59294.txt), [ours 2](fork/outputs/38640.txt), [stock](fork/outputs/26475s.txt) |
+| Ling 3.2 Flash 189G | 2x RTX 3090 | 36.6 → 781.9 (**21.4x**) | 5.51 → 19.17 (3.5x) | – / 1.432 | b18571 | b13146 | [ours](fork/outputs/45432.txt), [stock](fork/outputs/45118s.txt), [stock 2](fork/outputs/45125s.txt) |
+| GLM 5.4 IQ2_XXS † | 2x RTX 3090 | 24.3 → 515.4 (**21.2x**) | 6.69 → 13.65 (**2.0x**) | – | b20483 | b13729 | [ours](fork/outputs/59487.txt), [stock](fork/outputs/59199s.txt) |
+| GLM 5.3 Flash 3.5-bit | 2x RTX 3090, Ryzen 7 | 34.3 → 614.9 (**17.9x**) | 10.72 → 15.18 (1.4x) | 1.6326 / 1.6265 | b14954 | b11829 | [ours](fork/outputs/24296.txt), [stock](fork/outputs/18275s.txt) |
+| Ergo IQ2_XXS (265 GiB) | 2x RTX 3090 | 25.5 → 377.7 (**14.8x**) | 0.84 → 10.54 (12.5x) | – / 1.335 | b18088 | b13086 | [ours](fork/outputs/44325.txt), [stock](fork/outputs/44313s.txt) |
+| ERNIE 5.5 Flash IQ3_XXS/IQ4_XS ‡ § | 2x RTX 3090 | 116.3 → 1549.4 (**13.3x**) | 18.05 → 32.22 (1.8x) | – / 1.216 | b20462, b17365 | open PR | [ours](fork/outputs/59297.txt), [ours 2](fork/outputs/37969.txt), [stock](fork/outputs/36687s.txt) |
+| Qwen3.8 Flash Next IQ4_XS | 2x RTX 3090, Ryzen 7 | 176.8 → 1934.1 (**10.9x**) | 29.14 → 52.31 (1.8x) | 1.4101 / 1.4101 | b13845, b14705 | b12131 | [ours](fork/outputs/23477.txt), [ours 2](fork/outputs/23510.txt), [stock](fork/outputs/23452s.txt) |
+| NemoChonk Flash 422B IQ1_S † | 2x RTX 3090 | 145.9 → 1204.0 (8.3x) | 3.43 → 36.39 (**10.6x**) | – | b19618 | b13515 | [ours](fork/outputs/54775.txt), [stock](fork/outputs/53669s.txt) |
+| Inkling 2 Mini IQ4_XS | RTX 4060 laptop, 8 GB | 196.7 → 556.2 (2.8x) | 3.78 → 36.59 (**9.7x**) | 1.5851 / 1.5863 | b18096, b18077 | b12833 | [ours](fork/outputs/44066.txt), [ours 2](fork/outputs/43879.txt), [stock](fork/outputs/37377s.txt) |
+| Qwen3-Next 80B IQ4_XS | one RTX 3090 | 617.3 → 5207.9 (**8.4x**) | 83.58 → 146.69 (1.8x) | – / 1.709 | b19611 | b13515 | [ours](fork/outputs/54683.txt), [stock](fork/outputs/54679s.txt) |
+| Hy 4.1 Flash Q3_K_M | 2x RTX 3090 | 251.7 → 1727.5 (**6.9x**) | 30.90 → 51.27 (1.7x) | – | b20462 | b13729 | [ours](fork/outputs/59256.txt), [stock](fork/outputs/59167s.txt) |
+| Agnes 3.1 Flash Q4_K_M, each with its own draft | one RTX 3090 | 719.8 → 3550.6 (**4.9x**) | 104.10 → 138.31 (1.3x) | – | b20876 | b13729 | [ours](fork/outputs/60221.txt), [stock](fork/outputs/60195s.txt) |
+| NemoChonk Nano 95B IQ2_M | RTX 4060 laptop, 8 GB | 122.2 → 534.8 (**4.4x**) | 17.63 → 25.00 (1.4x) | – / 1.677 | b20397 | b13515 | [ours](fork/outputs/58902.txt), [stock](fork/outputs/54750s.txt) |
+| Qwen3.6 35B-A3B 2-bit | RTX 4060 laptop, 8 GB | 874.6 → 2336.2 (**2.7x**) | 42.84 → 62.26 (1.5x) | 1.7843 / 1.7843 | b17210 | b12833 | [ours](fork/outputs/37331.txt), [stock](fork/outputs/37351s.txt) |
+
+<sub>† stock read a shorter or longer prompt: 1,200 tokens (Kimi), 8,192 (GLM 5.4, ours 11,461), 16,000 (NemoChonk Flash). ‡ the two speeds come from two runs. § stock with an open pull request, because it cannot load ERNIE yet. In the newest rows Sparky ran without drafts and copying. Perplexity: lower is better, equal means equal quality; – is not measured, and some values come from [other builds than the speeds](fork/docs/perplexity.md#values-in-the-readme). Every machine, test and build: [full tables](fork/docs/perf-history.md#full-tables).</sub>
 
 [MIT license](LICENSE), as llama.cpp.
