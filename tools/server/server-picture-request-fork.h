@@ -310,7 +310,7 @@ inline std::string media_page_rules(const json & body, const std::function<std::
     std::string asked;
     std::vector<std::string> files;
     const auto look = [&](const std::string & text) {
-        static const std::regex name("(picture|clip|sound|object)-[0-9a-z-]+\\.[0-9a-z]+");
+        static const std::regex name("(picture|clip|sound|object)-[0-9a-z_-]+\\.[0-9a-z]+");
         for (auto it = std::sregex_iterator(text.begin(), text.end(), name); it != std::sregex_iterator(); ++it) {
             const std::string file = it->str(), kind = media_kind(file) ? media_kind(file) : "";
             if (!kind.empty() && kind != "preview" && std::find(files.begin(), files.end(), file) == files.end()) { files.push_back(file); }
