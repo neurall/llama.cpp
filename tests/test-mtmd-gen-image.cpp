@@ -153,6 +153,13 @@ static void test_ltx(testing & t) {
     for (size_t i = 0; i < want.size(); i++) {
         t.assert_true("place " + std::to_string(i) + ": " + std::to_string(at[i]) + ", not " + std::to_string(want[i]), at.size() == want.size() && std::fabs(at[i] - want[i]) < 1e-6);
     }
+    // a given last picture of 121 frames: rows of its own behind the first frame, in the cells of it, over the one frame at 120/24 s
+    std::vector<int32_t> two[3];
+    mtmd_gen_image_video_positions(16, 1, 2, two);
+    mtmd_gen_image_ltx_add_end(two, 121);
+    const auto ends = mtmd_gen_image_ltx_places(two);
+    t.assert_true("one more frame of rows", two[0].size() == 34 && two[1].size() == 34 && two[2].size() == 34 && two[0][1] == 0 && two[0][4] == 1);
+    t.assert_true("the last picture", std::fabs(ends[2 * 3] - (120.5 / 24 / 20 * 2 - 1)) < 1e-6 && ends[2 * 3 + 2] == ends[2] && ends[3 * 3 + 2] == ends[3 + 2] && ends[2 * 3 + 2] != ends[3 * 3 + 2]);
     // 4096 values: 2 pairs stay, then 682 speeds for time, row and column in turn
     const auto f = mtmd_gen_image_ltx_freqs(3, 4096);
     const double half_pi = 1.5707963267948966;

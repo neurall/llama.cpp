@@ -3203,7 +3203,7 @@ bool mtmd_support_gen_video(const mtmd_context * ctx) {
 }
 
 bool mtmd_gen_video_takes_end(mtmd_context * ctx) {
-    return mtmd_support_gen_video(ctx) && ctx->gen_image->n_seen > 0;
+    return mtmd_support_gen_video(ctx) && (ctx->gen_image->n_seen > 0 || ctx->gen_image->is_ltx());
 }
 
 bool mtmd_support_gen_music(const mtmd_context * ctx) {
@@ -3585,6 +3585,10 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         LOG_ERR("%s: the last frame has another size than the clip, or this model takes none\n", __func__);
         return 1;
     }
+    if (input->end_image && !input->init_image) {
+        LOG_ERR("%s: a clip with a given last frame needs its first one too\n", __func__);
+        return 1;
+    }
     if (input->init_image && ((int) mtmd_bitmap_get_nx(input->init_image) != w || (int) mtmd_bitmap_get_ny(input->init_image) != h)) {
         LOG_ERR("%s: the picture to start from must have the size of the result\n", __func__);
         return 1;
@@ -3617,6 +3621,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     if (is_video) {
         mtmd_gen_image_video_positions(lt, lh / runner.n_patch, lw / runner.n_patch, pos);
         if (runner.is_h3()) { pos[0].resize(pos[0].size() + runner.sound_rows()); }
+        if (runner.is_ltx() && input->end_image && params->n_frames > 1) { mtmd_gen_image_ltx_add_end(pos, params->n_frames); }
     } else {
         std::vector<std::pair<int, int>> sizes;
         for (size_t i = 0; i < input->n_images; i++) {
@@ -3704,6 +3709,8 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         // of a clip its tokens are the first ones
         init = mtmd_gen_image_patchify(init, n_channels, lw, lh, runner.n_patch);
     }
+    const size_t n_end = runner.is_ltx() && input->end_image && params->n_frames > 1 ? init.size() : 0; // of LTX, the values of its last picture: rows beside those of the clip, behind the first frame
+    if (n_end > 0 && !encode(input->end_image, init)) { return 2; }
     const size_t n_fixed = is_video ? init.size() : 0; // known values at the start of x: the steps leave them as they are
 
     std::vector<float> anew, first_noise; // of each value of x: 1 = drawn, 0 = the noise falls from it along the straight way to init, whatever the sampler does
@@ -3742,6 +3749,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     std::vector<float> enough; // x when who looks on was content
     auto cells_of = [&](std::vector<float> x) {
         x.erase(x.begin(), x.begin() + n_sound);
+        x.erase(x.begin() + n_end, x.begin() + 2 * n_end);
         return runner.n_patch > 1 ? mtmd_gen_image_unpatchify(x, n_channels, lw, lh, runner.n_patch) : x;
     };
     std::vector<std::vector<float>> vs;
@@ -3827,6 +3835,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
             if (runner.n_patch > 1) {
                 noise = mtmd_gen_image_patchify(noise, n_channels, lw, lh, runner.n_patch);
             }
+            noise.insert(noise.begin() + n_end, n_end, 0.0f);
             if (n_sound > 0) { // rows of the network in front of the clip
                 std::vector<float> rows(n_sound, 0.0f);
                 for (size_t i = 0; i < sound.size(); i++) {

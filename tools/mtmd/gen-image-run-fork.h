@@ -279,6 +279,7 @@ struct gen_image_run {
     // one with a mask too
     void place_images() {
         if (!o.images.empty() && !edits()) { // what was given last counts, for a clip between two pictures both do
+            if (o.images.size() > 2) { LOG_WRN("%d pictures: this model does not read those in between\n", (int) o.images.size()); }
             if (o.images.size() > 1 && o.end_img.empty() && mtmd_gen_video_takes_end(ctx.get())) { o.end_img = o.images.back(); }
             else { o.images = { o.images.back() }; }
         }

@@ -60,11 +60,24 @@ int main() {
     g.need = g.share = { 21.9, 22.1 };
     q = place_for(two, { g }, { PLACE_STREAMED, 25.6, 25.6, PLACE_STREAMED }, 210);
     assert(q.unload == std::vector<std::string> { "gemma" } && q.share.empty());
-    // with room on one card it stays, and the share of that card is large enough
-    g.need = { 23, 20 };
+    // a clip is computed on the first card: with room there the other one stays, and the share of that card is large enough. Room on the second alone is none
+    g.need = { 23, 18 };
     g.share = {};
     q = place_for(two, { g }, { PLACE_STREAMED, 4, 4, PLACE_STREAMED }, 210);
-    assert(q.unload == std::vector<std::string> { "gemma" } && q.share.size() == 2 && q.share[1] >= PLACE_STREAMED);
+    assert(q.unload == std::vector<std::string> { "gemma" } && q.share.empty());
+    g.need = { 20, 23 };
+    g.share = {};
+    q = place_for(two, { g }, { PLACE_STREAMED, 4, 4, PLACE_STREAMED }, 210);
+    assert(q.unload == std::vector<std::string> { "gemma" } && q.share.size() == 2 && q.share[0] >= PLACE_STREAMED);
+    // measured, a chain of six models: an upscaler and a 3D model waited with 14.3 and 2.7 GiB of the first card, LTX 2.5 (38.8 GiB) was started with 2.4 there and did not come up
+    place_model up { "up2", 1, false, { 1.5, 1.5 }, { 14.3, 14.3 }, 5 }, solid { "trl2", 2, false, { 1.5, 1.5 }, { 2.7, 4.0 }, 13 };
+    const auto ltx = place_need_of(38.8, true, 0, 0, 47.2);
+    q = place_for(two, { up, solid }, ltx, 208);
+    assert(q.unload[0] == "up2" && !q.share.empty() && q.share[0] >= 11.8);
+    // back in turn: it finds enough beside LTX and nobody goes
+    place_model clip { "ltx", 3, false, { 1.5, 1.5 }, q.share, 38 };
+    q = place_for(two, { clip, solid }, place_need_of(4.9, true, 0, 0, 47.2), 170);
+    printf("the upscaler beside LTX: %zu go, share of %zu cards\n", q.unload.size(), q.share.size());
     // measured: Kokoro held 22 of 24 GiB, the model that listens was started with 1.2 GiB for 0.8 GiB of files and had no room for its context
     const std::vector<double> one = { 23.6 };
     const auto hears = place_need_of(0.8, false, 0, 0, 23.6);
@@ -76,6 +89,6 @@ int main() {
     kokoro.share = kokoro.need;
     assert(place_for(one, { kokoro, cohere }, hears).unload.empty());
     // what a model took the last time counts more than its files; a picture network streams
-    assert(place_need_of(20, false, 7, 1, 23.6).vram == 7 && place_need_of(20, true, 7, 1, 23.6).vram == PLACE_STREAMED && place_need_of(30, false, 0, 0, 23.6).ram > 6);
+    assert(place_need_of(20, false, 7, 1, 23.6).vram == 7 && place_need_of(20, true, 7, 1, 23.6).card == PLACE_STREAMED + PLACE_BESIDE && place_need_of(30, false, 0, 0, 23.6).ram > 6);
     printf("ok\n");
 }

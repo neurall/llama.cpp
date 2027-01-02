@@ -345,12 +345,21 @@ std::vector<int> mtmd_gen_image_latent_groups(int n_frames, int n_group, int n_a
     return res;
 }
 
+void mtmd_gen_image_ltx_add_end(std::vector<int32_t> pos[3], int n_frames) {
+    const size_t n = std::count(pos[0].begin(), pos[0].end(), 0);
+    for (int i = 0; i < 3; i++) {
+        const std::vector<int32_t> first(pos[i].begin(), pos[i].begin() + n);
+        pos[i].insert(pos[i].begin() + n, first.begin(), first.end());
+    }
+    std::fill_n(pos[0].begin() + n, n, -(n_frames - 1)); // below 0: a frame of the clip, not of the latent
+}
+
 std::vector<float> mtmd_gen_image_ltx_places(const std::vector<int32_t> pos[3]) {
     std::vector<float> res;
     res.reserve(3 * pos[0].size());
     auto second = [](int frame) { return std::max(0.0f, (float) (frame * 8 + 1 - 8)) / 24.0f; }; // shortcut: 24 frames a second, the rate the model is best at; ask for it when clips have another one
     for (size_t i = 0; i < pos[0].size(); i++) { // the middle of each cell, from -1 at the start to 1 at 20 seconds or 2048 pixels
-        res.push_back(0.5f * (second(pos[0][i]) + second(pos[0][i] + 1)) / 20.0f * 2.0f - 1.0f);
+        res.push_back((pos[0][i] < 0 ? (0.5f - pos[0][i]) / 24.0f : 0.5f * (second(pos[0][i]) + second(pos[0][i] + 1))) / 20.0f * 2.0f - 1.0f);
         res.push_back((pos[1][i] * 32 + 16.0f) / 2048.0f * 2.0f - 1.0f);
         res.push_back((pos[2][i] * 32 + 16.0f) / 2048.0f * 2.0f - 1.0f);
     }

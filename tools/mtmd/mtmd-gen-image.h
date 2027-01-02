@@ -111,6 +111,7 @@ std::vector<int> mtmd_gen_image_frame_groups(int n_frames);
 // latent frames for each run of the decoder, which reads n_ahead of the next run beside them: all but the last one have n_group
 std::vector<int> mtmd_gen_image_latent_groups(int n_frames, int n_group, int n_ahead);
 // LTX turns its heads by the time in seconds and the pixels: [3, tokens] and, for the values of a row, [3, width / 2]
+void mtmd_gen_image_ltx_add_end(std::vector<int32_t> pos[3], int n_frames); // the rows of a picture that is the last of n_frames, behind those of the first frame
 std::vector<float> mtmd_gen_image_ltx_places(const std::vector<int32_t> pos[3]);
 std::vector<float> mtmd_gen_image_ltx_freqs(int n_dims, int width);
 int mtmd_gen_image_ltx_sound_rows(int n_frames);                                                // 25 rows a second at 24 frames

@@ -26,7 +26,7 @@ struct place_need {
     double vram = 0; // on all cards, to be as fast as alone
     double most = 0; // that it can make use of, for the share of what is free
     double ram  = 0;
-    double card = 0; // of vram on one card: pictures and clips are computed on one, what is free on two cards does not add up for them
+    double card = 0; // of vram on the first card: pictures and clips are computed there, what another card has free does not help them
 };
 
 // Pictures and clips: the network's layers come from RAM ahead of their use. Wan 2.2 14B has the same step time with 3 GB as with all layers on the card, 11 % more
@@ -37,9 +37,10 @@ constexpr double PLACE_STREAMED = 3;
 // first rows of its context and a prompt pass 0.2. Qwen3-ASR (0.8 GiB) was started with 1.2 and had no room for its context. suspect: the encoder's share is that of one model
 constexpr double PLACE_BESIDE = 1.5;
 
-// pictures: a network of pictures or clips, by its files; took: GiB of the cards and of RAM the last time it ran, 0 = it did not run yet
+// pictures: a network of pictures or clips, by its files. Its text encoder reads the prompt on the card before, with its weights in RAM if need be: that of LTX 2.5 takes 2.4 for its graph, and with 2.1 left
+// it did not start. suspect: PLACE_BESIDE for it, from that one model; took: GiB of the cards and of RAM the last time it ran, 0 = it did not run yet
 inline place_need place_need_of(double size, bool pictures, double took_vram, double took_ram, double all_cards) {
-    if (pictures) { return { std::min(size, PLACE_STREAMED), size, size, std::min(size, PLACE_STREAMED) }; }
+    if (pictures) { const double least = std::min(size, PLACE_STREAMED + PLACE_BESIDE); return { least, size, size, least }; }
     if (took_vram > 0) { return { took_vram, took_vram, took_ram }; }
     return { size + PLACE_BESIDE, size + PLACE_BESIDE, std::max(0.0, size - all_cards) };
 }
@@ -55,7 +56,10 @@ inline place_plan place_for(const std::vector<double> & cards, std::vector<place
         }
         return res;
     };
-    const auto enough = [&](const std::vector<double> & v) { return need.vram <= sum(v) && std::any_of(v.begin(), v.end(), [&](double c) { return need.card <= c; }); };
+    const auto enough = [&](const std::vector<double> & v) { return need.vram <= sum(v) && (v.empty() || need.card <= v[0]); };
+    // a picture model that waits and holds more than it needs makes room for the next one: it took all that was left when it came. suspect: half of what the new one can use
+    const auto roomy = [&](const std::vector<double> & v) { return need.card <= 0 || v.empty() || v[0] >= std::min(need.most, cards[0]) / 2; };
+    const auto holds_more = [&](const place_model & m) { return !m.busy && sum(m.share) > 2 * sum(m.need); };
     place_plan plan;
     std::sort(running.begin(), running.end(), [](const place_model & a, const place_model & b) { return a.last_used < b.last_used; });
     while (!running.empty()) {
@@ -70,7 +74,7 @@ inline place_plan place_for(const std::vector<double> & cards, std::vector<place
     // one without a share holds all that was left: it goes and comes back into its place the next time it is asked for. One with a share stays where it is, unless
     // the new one finds no room beside what it holds
     const bool whole = std::any_of(running.begin(), running.end(), [](const place_model & m) { return m.share.empty(); });
-    if (!whole && enough(left(true))) { return plan; } // the new one takes the rest
+    if (!whole && enough(left(true)) && (roomy(left(true)) || std::none_of(running.begin(), running.end(), holds_more))) { return plan; } // the new one takes the rest
     std::vector<bool> goes;
     for (const auto & m : running) { goes.push_back(m.share.empty() && !m.busy); }
     const auto places = [&]() {
@@ -82,12 +86,12 @@ inline place_plan place_for(const std::vector<double> & cards, std::vector<place
         return res;
     };
     for (size_t i = 0; i < running.size() && !enough(places()); i++) { goes[i] = !running[i].busy; } // the one not used for longest first
+    for (size_t i = 0; i < running.size() && !roomy(places()); i++) { goes[i] = goes[i] || holds_more(running[i]); }
     const std::vector<double> place = places();
     const double free = sum(place), others = sum(cards) - free, spare = std::max(0.0, free - need.vram), most = std::max(need.vram, need.most);
     if (free <= 0) { return plan; }
     for (const double c : place) { plan.share.push_back(c / free * std::min(free, need.vram + spare * most / (most + others))); } // what nobody needs is divided by size
-    const size_t big = std::max_element(place.begin(), place.end()) - place.begin();
-    plan.share[big] = std::max(plan.share[big], std::min(need.card, place[big]));
+    plan.share[0] = std::max(plan.share[0], std::min(need.card, place[0]));
     for (size_t i = 0; i < running.size(); i++) { if (goes[i]) { plan.unload.push_back(running[i].name); } }
     return plan;
 }
